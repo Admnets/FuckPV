@@ -8,6 +8,9 @@
  * Функциональный объём: Acro/rate PID (P/I/D на измерении + feedforward),
  * базовые фильтры (biquad LPF гироскопа, PT1 LPF D-терма), ARM/DISARM по
  * AUX1 (канал 5), газ с idle-минимумом, микшер quad X, оценка motor_rpm.
+ * Канон осей/моторов — ADR-024: FRD (x вперёд, y вправо, z вниз), порядок
+ * моторов 0=FR, 1=RL, 2=FL, 3=RR; +roll — правый борт вниз (+x), +pitch —
+ * нос вверх (+y), +yaw — по часовой стрелке сверху (+z).
  * MSP/CLI/Blackbox/OSD — безопасные заглушки (см. docs/handoff/fc_sitl.md).
  *
  * // thread: sim thread only (владелец — mt_app).
@@ -358,11 +361,21 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
     float thr = fc_throttle_unit(st->rc.rc_us[2]);
     if (thr < FC_IDLE_THR) thr = FC_IDLE_THR;
 
+    /* Микшер quad X по ADR-024 §4 (r/p/y = roll/pitch/yaw, порядок FR,RL,FL,RR):
+     *   m[0] FR = thr - r + p + y
+     *   m[1] RL = thr + r - p + y
+     *   m[2] FL = thr + r + p - y
+     *   m[3] RR = thr - r - p - y
+     * Строки эффективности: roll [-1,+1,+1,-1], pitch [+1,-1,+1,-1],
+     * yaw = spin_dir {+1,+1,-1,-1} (FR+RL CCW сверху, FL+RR CW). */
+    const float r = axis_out[0];
+    const float p = axis_out[1];
+    const float y = axis_out[2];
     float m[4];
-    m[0] = thr + axis_out[0] + axis_out[1] - axis_out[2];
-    m[1] = thr - axis_out[0] + axis_out[1] + axis_out[2];
-    m[2] = thr - axis_out[0] - axis_out[1] - axis_out[2];
-    m[3] = thr + axis_out[0] - axis_out[1] + axis_out[2];
+    m[0] = thr - r + p + y;
+    m[1] = thr + r - p + y;
+    m[2] = thr + r + p - y;
+    m[3] = thr - r - p - y;
 
     for (int i = 0; i < 4; i++) {
         float v = fc_sanitize(c, m[i]);

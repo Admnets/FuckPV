@@ -254,6 +254,13 @@ static void test_load_all(cp_desc out[3], const char* const paths[3]) {
             if (!mt_is_finite(d.body.arm_pos_m[i][0])) arm_ok = 0;
         }
         CHECK(spin_ok, "spin_dir 4 motors");
+        int spin_canon = 1;
+        for (int i = 0; i < 4; i++) {
+            float want = (i < 2) ? 1.0f : -1.0f;
+            if (!(d.body.spin_dir[i] == want)) spin_canon = 0;
+            if (!(d.powertrain.spin_dir[i] == want)) spin_canon = 0;
+        }
+        CHECK(spin_canon, "spin_dir canon {+1,+1,-1,-1} (ADR-024)");
         CHECK(arm_ok, "arm_pos_m 4 motors finite");
         CHECK(d.body.arm_pos_m[0][0] > 0.0f && d.body.arm_pos_m[1][0] < 0.0f,
               "arm_pos FR/RL geometry");
@@ -495,6 +502,10 @@ static void test_negative(const char* text) {
              MT_ERR_INVALID, "pt_drone");
     mut_fail("bad root version", text, "\"format_version\": 2,",
              "\"format_version\": 1,", MT_ERR_INVALID, "must be 2");
+    mut_fail("spin_dir not +-1", text, "\"spin_dir\": [1.0, 1.0, -1.0, -1.0],",
+             "\"spin_dir\": [2.0, 1.0, -1.0, -1.0],", MT_ERR_INVALID, "spin_dir");
+    mut_fail("spin_dir degenerate", text, "\"spin_dir\": [1.0, 1.0, -1.0, -1.0],",
+             "\"spin_dir\": [1.0, -1.0, 1.0, -1.0],", MT_ERR_INVALID, "spin_dir");
     mut_fail("bad unicode escape", text, "\"class\": \"5in_freestyle_6s\"",
              "\"class\": \"5\\u00G0\"", MT_ERR_INVALID, "invalid \\u escape");
     mut_fail("unpaired surrogate", text, "\"class\": \"5in_freestyle_6s\"",

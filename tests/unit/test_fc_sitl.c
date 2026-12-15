@@ -281,8 +281,17 @@ static void test_arm_disarm(void) {
     fc_destroy(c);
 }
 
-static float motor_diff_roll(const fc_outputs* o) {
-    return (o->motor_cmd[0] + o->motor_cmd[3]) - (o->motor_cmd[1] + o->motor_cmd[2]);
+/* Физические разности моментов (ADR-024 §6), порядок моторов FR,RL,FL,RR. */
+static float moment_roll(const fc_outputs* o) {
+    return (o->motor_cmd[1] + o->motor_cmd[2]) - (o->motor_cmd[0] + o->motor_cmd[3]);
+}
+
+static float moment_pitch(const fc_outputs* o) {
+    return (o->motor_cmd[0] + o->motor_cmd[2]) - (o->motor_cmd[1] + o->motor_cmd[3]);
+}
+
+static float moment_yaw(const fc_outputs* o) {
+    return (o->motor_cmd[0] + o->motor_cmd[1]) - (o->motor_cmd[2] + o->motor_cmd[3]);
 }
 
 static void test_rate_setpoint_sign(void) {
@@ -295,8 +304,8 @@ static void test_rate_setpoint_sign(void) {
         fc_outputs opos, oneg;
         run_fixed(cpos, 0u, 1500u, 2000u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &opos);
         run_fixed(cneg, 0u, 1500u, 1000u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &oneg);
-        float dpos = motor_diff_roll(&opos);
-        float dneg = motor_diff_roll(&oneg);
+        float dpos = moment_roll(&opos);
+        float dneg = moment_roll(&oneg);
         CHECK(dpos > 0.05f, "positive roll setpoint -> positive roll moment");
         CHECK(dneg < -0.05f, "negative roll setpoint -> negative roll moment");
         CHECK(dpos > 0.0f && dneg < 0.0f, "roll response signs opposite");
@@ -308,7 +317,7 @@ static void test_rate_setpoint_sign(void) {
             /* sp = +8 рад/с (стик 2000), гироскоп = +8 рад/с -> ошибка ~0 (только FF). */
             run_fixed(ctrack, 0u, 1500u, 2000u, 1500u, 1500u, 2000u, 8.0f, 0.0f, 0.0f, 400u,
                       &otr);
-            float dtr = motor_diff_roll(&otr);
+            float dtr = moment_roll(&otr);
             CHECK(dtr < dpos, "zero error yields smaller moment than max error");
             CHECK(dtr >= 0.0f, "zero error feedforward non-negative");
             fc_destroy(ctrack);
@@ -317,25 +326,99 @@ static void test_rate_setpoint_sign(void) {
     if (cpos) fc_destroy(cpos);
     if (cneg) fc_destroy(cneg);
 
-    /* Pitch и yaw знаки через микшер. */
+    /* Pitch и yaw знаки через физические моменты микшера. */
     fc_ctx* cp = fc_create(&cfg, NULL);
     if (cp) {
         fc_outputs op;
         run_fixed(cp, 0u, 1500u, 1500u, 2000u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &op);
-        float dpitch = (op.motor_cmd[0] + op.motor_cmd[1]) -
-                       (op.motor_cmd[2] + op.motor_cmd[3]);
+        float dpitch = moment_pitch(&op);
         CHECK(dpitch > 0.05f, "positive pitch setpoint -> positive pitch moment");
     }
     fc_ctx* cy = fc_create(&cfg, NULL);
     if (cy) {
         fc_outputs oy;
         run_fixed(cy, 0u, 1500u, 1500u, 1500u, 2000u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &oy);
-        float dyaw = (oy.motor_cmd[1] + oy.motor_cmd[3]) -
-                     (oy.motor_cmd[0] + oy.motor_cmd[2]);
+        float dyaw = moment_yaw(&oy);
         CHECK(dyaw > 0.02f, "positive yaw setpoint -> positive yaw moment");
     }
     if (cp) fc_destroy(cp);
     if (cy) fc_destroy(cy);
+}
+
+/* ADR-024 §6: линейная независимость строк микшера и чистые команды по осям.
+ * Геометрия FRD: FR(+a,+a), RL(-a,-a), FL(+a,-a), RR(-a,+a) при a=1;
+ * thrust_axis (0,0,-1) => Mx = -y_i*T_i, My = +x_i*T_i, Mz = spin_dir_i*T_i;
+ * spin_dir {+1,+1,-1,-1} (FR+RL CCW сверху, FL+RR CW). */
+static void test_mixer_independence(void) {
+    /* Строки микшера FC (столбцы FR,RL,FL,RR), канон ADR-024 §4. */
+    static const float rows[3][4] = {
+        { -1.0f, 1.0f, 1.0f, -1.0f }, /* roll  */
+        { 1.0f, -1.0f, 1.0f, -1.0f }, /* pitch */
+        { 1.0f, 1.0f, -1.0f, -1.0f }, /* yaw   */
+    };
+    /* Коэффициенты физического момента по моторам из arm_pos/thrust/spin_dir. */
+    static const float cx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };  /* Mx = -y_i */
+    static const float cy[4] = { 1.0f, -1.0f, 1.0f, -1.0f };  /* My = +x_i */
+    static const float cz[4] = { 1.0f, 1.0f, -1.0f, -1.0f };  /* Mz = spin_dir_i */
+    float map[3][3]; /* map[physical][axis] */
+    for (int p = 0; p < 3; p++) {
+        const float* c = (p == 0) ? cx : (p == 1 ? cy : cz);
+        for (int a = 0; a < 3; a++) {
+            float s = 0.0f;
+            for (int m = 0; m < 4; m++) s += c[m] * rows[a][m];
+            map[p][a] = s;
+        }
+    }
+    /* Чистые команды по каждой оси: «свой» момент > 0, по остальным ~ 0. */
+    for (int a = 0; a < 3; a++) {
+        CHECK(map[a][a] > 0.0f, "mixer pure axis: own moment positive");
+        for (int p = 0; p < 3; p++) {
+            if (p == a) continue;
+            float v = map[p][a];
+            CHECK(v > -1e-6f && v < 1e-6f, "mixer pure axis: cross moment ~0");
+        }
+    }
+    /* Детерминант матрицы (r,p,y) -> (Mx,My,Mz) ненулевой: rank 3, det = 64. */
+    float det = map[0][0] * (map[1][1] * map[2][2] - map[1][2] * map[2][1]) -
+                map[0][1] * (map[1][0] * map[2][2] - map[1][2] * map[2][0]) +
+                map[0][2] * (map[1][0] * map[2][1] - map[1][1] * map[2][0]);
+    CHECK(det > 60.0f && det < 68.0f, "mixer determinant ~64 (rank 3)");
+
+    /* Проверка на реальном выходе FC: чистый стик по оси даёт «свой» момент
+     * и почти нулевые моменты по двум другим осям. */
+    fc_config cfg = make_cfg();
+    fc_outputs o;
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "mixer independence create");
+    if (c) {
+        /* roll+ */
+        run_fixed(c, 0u, 1500u, 2000u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &o);
+        float mx = moment_roll(&o), my = moment_pitch(&o), mz = moment_yaw(&o);
+        CHECK(mx > 0.05f, "FC pure roll: Mx > 0");
+        CHECK(my > -0.01f && my < 0.01f, "FC pure roll: My ~ 0");
+        CHECK(mz > -0.01f && mz < 0.01f, "FC pure roll: Mz ~ 0");
+        fc_destroy(c);
+    }
+    c = fc_create(&cfg, NULL);
+    if (c) {
+        /* pitch+ */
+        run_fixed(c, 0u, 1500u, 1500u, 2000u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &o);
+        float mx = moment_roll(&o), my = moment_pitch(&o), mz = moment_yaw(&o);
+        CHECK(my > 0.05f, "FC pure pitch: My > 0");
+        CHECK(mx > -0.01f && mx < 0.01f, "FC pure pitch: Mx ~ 0");
+        CHECK(mz > -0.01f && mz < 0.01f, "FC pure pitch: Mz ~ 0");
+        fc_destroy(c);
+    }
+    c = fc_create(&cfg, NULL);
+    if (c) {
+        /* yaw+ */
+        run_fixed(c, 0u, 1500u, 1500u, 1500u, 2000u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &o);
+        float mx = moment_roll(&o), my = moment_pitch(&o), mz = moment_yaw(&o);
+        CHECK(mz > 0.02f, "FC pure yaw: Mz > 0");
+        CHECK(mx > -0.01f && mx < 0.01f, "FC pure yaw: Mx ~ 0");
+        CHECK(my > -0.01f && my < 0.01f, "FC pure yaw: My ~ 0");
+        fc_destroy(c);
+    }
 }
 
 static void test_throttle_response(void) {
@@ -379,8 +462,8 @@ static void test_integrator_limit(void) {
             if (out.motor_cmd[i] < 0.0f || out.motor_cmd[i] > 1.0f) bounded = 0;
             if (out.dshot[i] > 2047u) bounded = 0;
         }
-        if (t == 20000u) d_mid = motor_diff_roll(&out);
-        if (t == 29999u) d_end = motor_diff_roll(&out);
+        if (t == 20000u) d_mid = moment_roll(&out);
+        if (t == 29999u) d_end = moment_roll(&out);
     }
     CHECK(bounded, "integrator test motor_cmd/dshot bounded");
     CHECK(finite, "integrator test outputs finite");
@@ -827,6 +910,7 @@ int main(void) {
     test_alloc_missing_free();
     test_arm_disarm();
     test_rate_setpoint_sign();
+    test_mixer_independence();
     test_throttle_response();
     test_integrator_limit();
     test_determinism();

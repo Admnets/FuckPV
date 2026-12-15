@@ -1,10 +1,27 @@
 # handoff: fc_sitl (Stage 2 — clean-room FC для web, план B2-A)
 
 **Состояние:** реализован clean-room FC для web по ADR-021 за замороженным контрактом
-`include/mt_api/fc_sitl.h` (ABI v2) в `src/fc_sitl/fc_cleanroom.c` (задача T-003).
+`include/mt_api/fc_sitl.h` (ABI v2) в `src/fc_sitl/fc_cleanroom.c` (задача T-003); канон
+осей/моторов FRD и микшер приведены к ADR-024 (задача T-006).
 Подключается сборкой: `-DMT_FC_BACKEND=cleanroom`. Бэкенд по умолчанию (`stub`) — прежняя
 заглушка `src/stubs/fc_stub.c` (не изменялась). `fc_version_string()` clean-room =
 `"fc_sitl 2.0 cleanroom (web)"`, `fc_abi_version()` = `FC_SITL_ABI_VERSION` (2).
+
+**Канон осей/моторов FRD (ADR-024):**
+- порядок моторов: `0=FR, 1=RL, 2=FL, 3=RR`; позиции `FR(+a,+a), RL(-a,-a), FL(+a,-a),
+  RR(-a,+a)`, тяга вдоль `(0,0,-1)` (FRD: x вперёд, y вправо, z вниз);
+- знаки положительных моментов/угловых скоростей: `+roll (+x)` — правый борт вниз,
+  `+pitch (+y)` — нос вверх, `+yaw (+z)` — по часовой стрелке сверху (yaw вправо);
+- `spin_dir` quad X: `{+1,+1,-1,-1}` (FR+RL CCW сверху, FL+RR CW); исправлен в
+  `presets/drone_{3_cinewhoop,5_freestyle,7_longrange}.json` и `src/app/mt_default_desc.c`
+  (в пресетах body и powertrain синхронно); `mt_preset.c` проверяет невырожденность
+  `spin_dir` (4 значения ±1, диагональные пары совпадают и противоположны);
+- микшер: `m[0] FR = thr - r + p + y`, `m[1] RL = thr + r - p + y`,
+  `m[2] FL = thr + r + p - y`, `m[3] RR = thr - r - p - y` (r/p/y = выходы осей
+  roll/pitch/yaw; строки эффективности roll `[-1,+1,+1,-1]`, pitch `[+1,-1,+1,-1]`,
+  yaw = `spin_dir` `[+1,+1,-1,-1]`); clamp 0..1, dshot/rpm как раньше;
+- сенсоры clean-room: `fc_sensors` уже в FRD (`gyro_rad_s`, оси совпадают с каноном);
+  `sensor_rot_*`/`sensor_sign_*` clean-room не применяет (Betaflight-бэкенд T-005 — по ним).
 
 **Реализовано (cleanroom):**
 - Acro/rate-режим: rate PID (P/I/D + feedforward от стика), D-term на измерении, ограничение
@@ -14,8 +31,8 @@
 - ARM/DISARM по AUX1 (канал 5, `rc_us[4]`), пороги 1700/1300 (гистерезис), режимы
   `FC_FLIGHT_MODE_DISARMED/ARMED`; при DISARM `motor_cmd[4] = 0`, `dshot[4] = 0`, `motor_rpm = 0`,
   интеграторы/фильтры сбрасываются; throttle/airmode-минимум 0.05 при armed;
-- микшер quad X на 4 мотора (`motor_cmd[4]` 0..1, `dshot[4]` 0..2047), детерминированная оценка
-  `motor_rpm[4] = motor_cmd * 26000`;
+- микшер quad X на 4 мотора по канону ADR-024 (см. выше; `motor_cmd[4]` 0..1, `dshot[4]`
+  0..2047), детерминированная оценка `motor_rpm[4] = motor_cmd * 26000`;
 - `fc_step` на сетке 8 кГц с делителем контура `8000 / loop_rate_hz` (2/4/8 кГц);
   проверка `s->tick` против внутреннего счётчика: при рассинхронизации — безопасный
   детерминированный DISARM, сброс делителя/фильтров и блокировка повторного ARM до перевода
@@ -57,21 +74,31 @@
   kff 0.02; max rate roll/pitch 8 рад/с, yaw 5 рад/с; iterm limit 0.35;
 - `fc_outputs.loop_rate_hz` (uint8_t) не вмещает 2000/4000/8000, поэтому отдаётся в кГц
   (2/4/8); это интерпретация поля, отмечена для ревью;
-- нет `sensor_rot_*`/`sensor_sign_*` пересчёта (вход `fc_sensors` уже в сенсорной системе
-  Betaflight, как требует контракт);
+- нет `sensor_rot_*`/`sensor_sign_*` пересчёта (вход `fc_sensors` — в FRD по ADR-024 §5;
+  Betaflight-бэкенд T-005 будет применять их для FRD→Betaflight sensor frame);
 - `fc_outputs.msp_out/bb_chunk/osd_seq` — без полезной нагрузки; `fc_get_stats` заполняет
   только `loop_rate_hz` и `bb_bytes`.
 
 **Тесты:** `tests/unit/test_fc_sitl.c` (зарегистрирован как `fc_sitl_unit`): общие ABI/lifecycle
 проверки выполняются и на `stub`, и на `cleanroom`; в `cleanroom` (`MT_FC_SITL_CLEANROOM`)
 дополнительно проверяются `fc_validate_config` (валидные/невалидные), allocator (включая
-`alloc` без `free`), ARM/DISARM и гистерезис, знак/направление реакции rate setpoint,
-throttle-отклик, ограничение интегратора, детерминизм (2×8000 тиков, reset/повтор, независимость
-от MSP), ресинхронизация тика, OSD/BB/MSP заглушки (включая исключение загрузки глифа из хеша),
-профили 2/4/8 кГц, NaN/Inf-входы с восстановлением и детерминизмом, внутренний IMU-шум, замер
-`fc_step` (бюджет ≤60 мкс). Гейты: `ctest` 15/15 (stub и cleanroom), `check_deps` OK,
-`check_flags` OK, `check_symbols` OK. Замер: `docs/perf/fc_sitl.md` (~0.065 мкс/тик на 8к,
-бюджет 60).
+`alloc` без `free`), ARM/DISARM и гистерезис, физические знаки моментов roll/pitch/yaw по
+ADR-024 §6, линейная независимость строк микшера (чистые оси, cross-моменты ≈ 0, det ≠ 0,
+rank 3), throttle-отклик, ограничение интегратора, детерминизм (2×8000 тиков, reset/повтор,
+независимость от MSP), ресинхронизация тика, OSD/BB/MSP заглушки (включая исключение загрузки
+глифа из хеша), профили 2/4/8 кГц, NaN/Inf-входы с восстановлением и детерминизмом, внутренний
+IMU-шум, замер `fc_step` (бюджет ≤60 мкс). `preset_loader` проверяет канон `spin_dir` во всех
+3 пресетах и негативные кейсы (не ±1, вырожденная пара). Гейты: `ctest` 15/15 (stub и
+cleanroom), `check_deps` OK, `check_flags` OK, `check_symbols` OK. Замер:
+`docs/perf/fc_sitl.md` (~0.063 мкс/тик на 8к, бюджет 60).
+
+**Golden-примечание (T-006):** смена `spin_dir` в `mt_default_desc.c` на канон `{+1,+1,-1,-1}`
+меняет хеши `det_hover`/`det_step`: траектория/поза совпадают, но из-за ulp-разницы моментов
+винтов по диагоналям сумма момента рыскания округляется иначе (≈1e-11 рад/с к тику 2780), что
+меняет `cp_state_hash`. По решению оркестратора эталоны перегенерированы в T-006:
+`tests/replays/{hover,step}.mtreplay` и `tests/determinism/golden/{hover,step}.hashes`
+(final: hover `0x196bac32aa1fb0d7`, step `0xa5bf636c4c12a905`); `free_fall`/`terminal`/`crash`
+не менялись (нулевой вход).
 
 **Не реализовано / PENDING:**
 - WASM-сборка и `--wasm`-гейты — PENDING (в среде Emscripten 3.1.40, нет `wasm-objdump`;
@@ -79,5 +106,7 @@ throttle-отклик, ограничение интегратора, детер
 - Linux/ARM64/MSVC — PENDING (CI).
 
 **Следующий шаг (T-004):** интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`:
-hover-реплей 60 с с `fc_step` 8 кГц и `cp_state_hash` с `fc_hash`; выбор бэкенда `cleanroom`
-для web-цели. Desktop Betaflight 4.5.1 host-HAL — T-005 (blocked до Linux CI/clang-cl).
+hover-реплей 60 с с `fc_step` 8 кГц и `cp_state_hash` с `fc_hash`; после T-006 перегенерировать
+`tests/replays/hover_fc.mtreplay` и `tests/determinism/golden/hover_fc.hashes` (ADR-024 §7);
+выбор бэкенда `cleanroom` для web-цели. Desktop Betaflight 4.5.1 host-HAL — T-005 (blocked до
+Linux CI/clang-cl).

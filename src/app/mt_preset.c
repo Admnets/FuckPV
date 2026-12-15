@@ -775,6 +775,25 @@ static int get_f32_mat4x3(mctx* m, const jval* o, const char* key, float out[4][
     return 1;
 }
 
+/* Невырожденность spin_dir для quad X (ADR-024): 4 значения ±1, диагональные
+ * пары совпадают (FR==RL, FL==RR) и противоположны (FR==-FL). Канон
+ * {+1,+1,-1,-1} даёт линейно независимые строки roll/pitch/yaw микшера. */
+static int validate_spin_dir(mctx* m, const jval* o, const float s[4]) {
+    for (int i = 0; i < 4; i++) {
+        if (!(s[i] == 1.0f || s[i] == -1.0f)) {
+            m_failf(m, o, "field 'spin_dir[%d]' must be +1 or -1", i);
+            return 0;
+        }
+    }
+    if (!(s[0] == s[1] && s[2] == s[3] && s[0] == -s[2])) {
+        m_failf(m, o,
+                "field 'spin_dir' is degenerate: diagonal pairs must match and be opposite "
+                "(canon quad X {+1,+1,-1,-1}, ADR-024)");
+        return 0;
+    }
+    return 1;
+}
+
 static int get_u64_opt(mctx* m, const jval* o, const char* key, uint64_t* out) {
     const jval* v = obj_get(o, key);
     if (!v) return 1;
@@ -917,6 +936,7 @@ static int map_body(mctx* m, const jval* o, cb_desc* b) {
     if (!get_f32_mat4x3(m, o, "arm_pos_m", b->arm_pos_m)) return 0;
     if (!get_f32_vec(m, o, "thrust_axis", 1, b->thrust_axis, 3u)) return 0;
     if (!get_f32_vec(m, o, "spin_dir", 1, b->spin_dir, 4u)) return 0;
+    if (!validate_spin_dir(m, o, b->spin_dir)) return 0;
     if (!get_f32(m, o, "dry_mass_kg", 1, &b->dry_mass_kg)) return 0;
     if (!get_f32(m, o, "battery_mass_kg", 1, &b->battery_mass_kg)) return 0;
     if (!get_f32_vec(m, o, "inertia_kgm2", 1, b->inertia_kgm2, 3u)) return 0;
@@ -1197,6 +1217,7 @@ static int map_powertrain(mctx* m, const jval* o, pt_desc* d) {
     if (!map_props(m, v, d)) return 0;
 
     if (!get_f32_vec(m, o, "spin_dir", 1, d->spin_dir, PT_MAX_MOTORS)) return 0;
+    if (!validate_spin_dir(m, o, d->spin_dir)) return 0;
     if (!get_f32_mat4x3(m, o, "arm_pos_m", d->arm_pos_m)) return 0;
     if (!get_f32(m, o, "ambient_c", 1, &d->ambient_c)) return 0;
     if (!get_f32(m, o, "air_rho_kg_m3", 1, &d->air_rho_kg_m3)) return 0;

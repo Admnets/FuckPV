@@ -12,7 +12,8 @@ static void default_body(cb_desc* d) {
     d->arm_pos_m[2][0] =  0.0813f; d->arm_pos_m[2][1] = -0.0813f; d->arm_pos_m[2][2] = 0.0f;
     d->arm_pos_m[3][0] = -0.0813f; d->arm_pos_m[3][1] =  0.0813f; d->arm_pos_m[3][2] = 0.0f;
     d->thrust_axis[0] = 0.0f; d->thrust_axis[1] = 0.0f; d->thrust_axis[2] = -1.0f;
-    d->spin_dir[0] = 1.0f; d->spin_dir[1] = -1.0f; d->spin_dir[2] = -1.0f; d->spin_dir[3] = 1.0f;
+    /* ADR-024: канон quad X для FR,RL,FL,RR — FR+RL CCW сверху, FL+RR CW. */
+    d->spin_dir[0] = 1.0f; d->spin_dir[1] = 1.0f; d->spin_dir[2] = -1.0f; d->spin_dir[3] = -1.0f;
     d->dry_mass_kg = 0.385f;
     d->battery_mass_kg = 0.215f;
     d->inertia_kgm2[0] = 2.60e-3f;
