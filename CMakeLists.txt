@@ -23,8 +23,24 @@ include(DeterminismFlags)
 mt_add_deterministic_module(core_math SOURCES
   src/core/math/core_math.c src/core/math/mt_xxh64.c)
 
+mt_add_deterministic_module(core_body SOURCES
+  src/core/body/cb_world.c
+  src/core/body/cb_aero.c
+  src/core/body/cb_collide.c
+  src/core/body/cb_integrator.c)
+
+mt_add_deterministic_module(core_powertrain SOURCES
+  src/core/powertrain/pt_battery.c
+  src/core/powertrain/pt_codec.c
+  src/core/powertrain/pt_esc.c
+  src/core/powertrain/pt_motor.c
+  src/core/powertrain/pt_prop.c
+  src/core/powertrain/pt_world.c)
+
+mt_add_deterministic_module(core_physics DEPS core_math core_body core_powertrain
+  SOURCES src/core/physics/cp_world.c)
+
 if(MT_FC_BACKEND STREQUAL "stub")
-  mt_add_deterministic_module(core_physics DEPS core_math SOURCES src/stubs/cp_stub.c)
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/stubs/fc_stub.c)
 else()
   message(FATAL_ERROR "MT_FC_BACKEND=betaflight требует submodule third_party/betaflight 4.5.1 (Stage 2, SPIKE-W1)")
@@ -32,7 +48,8 @@ endif()
 
 add_executable(mt_sim
   src/app/mt_sim_main.c
-  src/app/mt_replay.c)
+  src/app/mt_replay.c
+  src/app/mt_default_desc.c)
 target_include_directories(mt_sim PRIVATE src/app src/core/math)
 target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl)
 set_target_properties(mt_sim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -74,6 +91,45 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME core_math_extra COMMAND test_core_math_extra)
 
+  add_executable(test_core_body tests/unit/test_core_body.c)
+  target_include_directories(test_core_body PRIVATE src/core/math)
+  target_link_libraries(test_core_body PRIVATE core_body core_math)
+  set_target_properties(test_core_body PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_core_body PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME core_body_unit COMMAND test_core_body)
+
+  add_executable(test_core_powertrain tests/unit/test_core_powertrain.c)
+  target_link_libraries(test_core_powertrain PRIVATE core_powertrain core_math)
+  set_target_properties(test_core_powertrain PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_core_powertrain PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME core_powertrain_unit COMMAND test_core_powertrain)
+
+  add_executable(test_core_physics tests/unit/test_core_physics.c)
+  target_include_directories(test_core_physics PRIVATE src/core/math)
+  target_link_libraries(test_core_physics PRIVATE core_physics core_body core_powertrain core_math)
+  set_target_properties(test_core_physics PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_core_physics PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME core_physics_unit COMMAND test_core_physics)
+
+  add_executable(test_core_physics_refs tests/unit/test_core_physics_refs.c)
+  target_include_directories(test_core_physics_refs PRIVATE src/core/math)
+  target_link_libraries(test_core_physics_refs PRIVATE core_physics core_body core_powertrain core_math)
+  set_target_properties(test_core_physics_refs PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_core_physics_refs PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME core_physics_refs COMMAND test_core_physics_refs)
+
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)
   target_include_directories(test_replay PRIVATE src/app src/core/math)
   target_link_libraries(test_replay PRIVATE mt_deterministic)
@@ -94,6 +150,16 @@ if(MT_BUILD_TESTS)
             --replay "${CMAKE_SOURCE_DIR}/tests/replays/free_fall.mtreplay"
             --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/free_fall.hashes"
             --workdir "${CMAKE_CURRENT_BINARY_DIR}")
+
+  foreach(scen hover step terminal crash)
+    add_test(NAME det_${scen}
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
+              --sim "$<TARGET_FILE:mt_sim>"
+              --replay "${CMAKE_SOURCE_DIR}/tests/replays/${scen}.mtreplay"
+              --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/${scen}.hashes"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/det_${scen}"
+              --scenario ${scen})
+  endforeach()
 endif()
 
 if(EMSCRIPTEN)
@@ -105,6 +171,9 @@ if(EMSCRIPTEN)
       -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
   endforeach()
   foreach(tgt test_detmath test_core_math_extra test_headers)
+    target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
+  endforeach()
+  foreach(tgt test_core_body test_core_powertrain test_core_physics test_core_physics_refs)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
   endforeach()
 endif()

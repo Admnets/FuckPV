@@ -136,3 +136,48 @@
 - decisions: нет
 - next: Stage 1: ядро симуляции
 - refs: L-010
+
+## L-012 — 2026-12-15 — Stage 1: реализованы core_powertrain и core_body, оркестратор принял по гейтам
+- actor: orchestrator (current model, T2/T3)
+- task: постановка задач субагентам Dev-B/Dev-A, приёмка модулей, подключение в CMake, устранение нарушений check_deps (extern вместо stdlib.h/mt_xxh64.h)
+- files: src/core/powertrain/*, src/core/body/*, tests/unit/test_core_powertrain.c, tests/unit/test_core_body.c, CMakeLists.txt
+- checks: ctest 7/7 -> PASS; check_deps -> PASS (14 модулей); check_flags -> PASS; check_symbols -> PASS (5 библиотек); pt_step 1.06-1.22 us/tick; cb_step 0.95 us/tick
+- decisions: нет (в рамках ADR-020)
+- next: фасад core_physics и переход canonical cp_state_hash
+- refs: L-011; docs/perf/core_body.md; docs/perf/core_powertrain.md
+
+## L-013 — 2026-12-15 — Stage 1: фасад core_physics заменяет стаб; ADR-020; free_fall golden перегенерирован
+- actor: orchestrator (current model, T3)
+- task: интеграция cp_world.c (cb_world+pt_world), mt_default_desc, cp_state_hash по determinism_spec 4.2; кросс-ревью исправлений pt_prop/pt_esc; перегенерация free_fall.mtreplay и golden
+- files: src/core/physics/cp_world.c, tests/unit/test_core_physics.c, src/app/mt_default_desc.c/.h, src/app/mt_sim_main.c, docs/adr/ADR-020-stage1-physics-integration.md
+- checks: ctest 8/8 -> PASS (Windows GCC 16.2.0 и WASM Emscripten 7.0.5); check_deps/flags/symbols -> PASS; WASM symbols -> PASS (--allow-missing-tools)
+- decisions: ADR-020: cp_state_hash=xxHash64(tick,cb_hash,pt_hash,fc=0), q_level, env/state mapping, pt_prop torque sign + pt_esc carry-dither
+- next: 5 эталонных реплеев и физические эталоны Stage 1
+- refs: ADR-020; L-012
+
+## L-014 — 2026-12-15 — Созданы JSON-пресеты дронов 3-дюйм cinewhoop / 5-дюйм freestyle / 7-дюйм long-range
+- actor: subagent content/presets (T1)
+- task: данные пресетов body+powertrain из research 03/04 и PRODUCT_DECISIONS (3-дюйм Cinelog30 4S, 5-дюйм 2306 1750 6S1300 51466, 7-дюйм LR)
+- files: presets/drone_3_cinewhoop.json, presets/drone_5_freestyle.json, presets/drone_7_longrange.json
+- checks: python -m json.tool -> PASS; временный harness cb_validate/pt_validate -> OK для всех 3; масса body==battery
+- decisions: нет; загрузчик JSON — следующий шаг
+- next: подключение загрузчика пресетов и калибровка 3-дюйм под Cinelog30
+- refs: L-011
+
+## L-015 — 2026-12-15 — Stage 1: 5 эталонных реплеев проходят determinism_gate на Windows и WASM
+- actor: orchestrator + subagent integration/QA (T2)
+- task: расширение mt_sim сценариями free_fall/hover/step/terminal/crash, run_determinism --scenario, core_physics_refs, замеры
+- files: src/app/mt_sim_main.c, scripts/run_determinism.py, tests/unit/test_core_physics_refs.c, tests/replays/*.mtreplay, tests/determinism/golden/*.hashes, CMakeLists.txt
+- checks: ctest 13/13 -> PASS (Windows GCC 16.2.0 и WASM Emscripten 7.0.5); check_deps/flags/symbols -> PASS; hover тяга -0.047%, terminal -0.039%, crash 8.04 J; cp_step 2.24-2.69 us/tick (бюджет 25)
+- decisions: сценарий передаётся CLI (формат .mtreplay v2 заморожен); см. ADR-020
+- next: независимый аудит AUDIT-004 и закрытие гейта Stage 1
+- refs: L-013; docs/perf/core_physics.md
+
+## L-016 — 2026-12-15 — AUDIT-004 (Stage 1): PASS WITH FINDINGS; MINOR A-001..A-003 закрыты, Stage 1 закрыт
+- actor: independent auditor (T3, read-only) + orchestrator (current model)
+- task: независимый read-only аудит Stage 1 (сборки Windows/WASM, 13/13 ctest, check_deps/flags/symbols, перф/метрики, документы, git); исправление MINOR оркестратором (ADR-020/комментарий turbulence_sigma, трактовка перф-гейта в STATUS, README Stage 0->1, perf-оговорка, docstring run_determinism)
+- files: docs/audit/AUDIT-004-stage1.md, docs/audit/README.md, docs/STATUS.md, README.md, docs/adr/ADR-020-stage1-physics-integration.md, docs/perf/*.md, docs/handoff/core_physics.md, src/core/physics/cp_world.c (комментарий)
+- checks: Windows GCC ctest 13/13 -> PASS; WASM ctest 13/13 -> PASS (аудитор, свежие build/audit-004); check_deps/flags/symbols -> PASS (WASM disasm с wabt wasm-objdump -> PASS); BLOCKER/MAJOR -> 0
+- decisions: Stage 1 закрыт (PASS WITH FINDINGS); жёсткий бюджет C4 <=25 мкс/тик подтверждён; открытые API-вопросы ADR-020 — следующий ADR; CI-матрица и SPIKE-W1 — параллельно/Stage 2 gate
+- next: Stage 2 FC SITL: SPIKE-W1 (Betaflight под Emscripten/clang-cl), далее fc_sitl и hover 60 s с ZOH; CI-активация
+- refs: AUDIT-004-stage1.md; L-015; ADR-020

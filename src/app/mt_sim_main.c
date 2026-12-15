@@ -1,5 +1,14 @@
-/* mt_sim_main.c — headless-симулятор Stage 0: реплей .mtreplay v2, hash-лог, генерация
- * эталонного реплея free_fall. Линкуется только core_math + core_physics(stub) + fc_sitl(stub).
+/* mt_sim_main.c — headless-симулятор Stage 1: реплей .mtreplay v2, hash-лог, генерация
+ * эталонных реплеев по детерминированным сценариям (free_fall/hover/step/terminal/crash).
+ * Линкуется core_math + core_physics (реальный фасад) + fc_sitl(stub).
+ * Дефолтный cp_desc — пресет 5" freestyle (mt_default_desc) до появления загрузчика пресетов.
+ *
+ * Сценарии детерминированы (без time/rand): вход ESC формируется по сценарию и состоянию,
+ * а не из реплей-семплов. Входы на каждом тике:
+ *   free_fall / terminal / crash — нулевой вход;
+ *   hover  — замкнутый по вертикальной скорости контроллер газа (интегратор по -vy + P),
+ *            стартовый газ 560 (пресет 5", как в test_core_physics.c);
+ *   step   — hover 1 с, затем +12% общего газа на 0.5 с, затем возврат.
  */
 #include "mt_api/mt_api.h"
 #include "mt_api/core_math.h"
@@ -7,12 +16,118 @@
 #include "mt_api/fc_sitl.h"
 #include "mt_xxh64.h"
 #include "mt_replay.h"
+#include "mt_default_desc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MAX_HASHES 100000u
+
+#define SCEN_ARM_TICKS  2600u   /* 0.325 с нулевого газа с валидными кадрами (арминг ESC) */
+#define SCEN_BASE_INIT  560.0f  /* стартовый газ (test_core_physics.c) */
+#define SCEN_P_GAIN     120.0f  /* P вокруг целевой вертикальной скорости 0 */
+#define SCEN_KI_STEP    0.010f  /* шаг интегратора по -vy */
+#define SCEN_GAS_LO     48.0f
+#define SCEN_GAS_HI     2047.0f
+
+typedef enum {
+    SC_FREE_FALL,
+    SC_HOVER,
+    SC_STEP,
+    SC_TERMINAL,
+    SC_CRASH
+} scen_kind;
+
+typedef struct {
+    uint8_t  kind;
+    uint32_t step_start;    /* SC_STEP: начало ступеньки (1 с = 8000 тиков) */
+    uint32_t step_end;      /* SC_STEP: конец ступеньки (0.5 с -> 12000 тиков) */
+    float    step_boost;    /* относительный прирост газа на ступеньке */
+} scen_cfg;
+
+typedef struct {
+    float    base;
+    float    step_gas_cmd;
+    uint8_t  step_captured;
+} scen_run;
+
+static uint64_t scen_default_ticks(uint8_t kind) {
+    switch (kind) {
+        case SC_HOVER:    return 80000u;   /* 10 с */
+        case SC_STEP:     return 32000u;   /* 4 с */
+        case SC_TERMINAL: return 96000u;   /* 12 с */
+        case SC_CRASH:    return 12000u;   /* 1.5 с */
+        case SC_FREE_FALL:
+        default:          return 8000u;    /* 1 с (как было) */
+    }
+}
+
+static scen_kind scen_parse(const char* name, scen_cfg* cfg) {
+    if (!name) return SC_FREE_FALL;
+    if (!strcmp(name, "free_fall")) return SC_FREE_FALL;
+    if (!strcmp(name, "hover"))     return SC_HOVER;
+    if (!strcmp(name, "step")) {
+        cfg->step_start = 8000u;
+        cfg->step_end = 12000u;
+        cfg->step_boost = 1.12f;
+        return SC_STEP;
+    }
+    if (!strcmp(name, "terminal"))  return SC_TERMINAL;
+    if (!strcmp(name, "crash"))     return SC_CRASH;
+    return (scen_kind)0xFFFFu; /* invalid */
+}
+
+static const char* scen_name(uint8_t kind) {
+    switch (kind) {
+        case SC_HOVER:    return "hover";
+        case SC_STEP:     return "step";
+        case SC_TERMINAL: return "terminal";
+        case SC_CRASH:    return "crash";
+        case SC_FREE_FALL:
+        default:          return "free_fall";
+    }
+}
+
+static void scen_fill_input(const scen_cfg* cfg, uint64_t gtick, const cp_state* st,
+                            scen_run* r, cp_esc_input* out) {
+    memset(out, 0, sizeof(*out));
+    uint8_t kind = cfg->kind;
+    if (kind == SC_FREE_FALL || kind == SC_TERMINAL || kind == SC_CRASH) return;
+
+    /* hover / step: после армирующей паузы — контроллер вертикальной скорости */
+    out->dshot_valid = 0x0Fu;
+    if (gtick <= SCEN_ARM_TICKS) {
+        for (int i = 0; i < 4; i++) out->dshot[i] = 0u;
+        return;
+    }
+    float vy = st->pose.vel.y;
+    if (kind == SC_STEP && gtick >= cfg->step_start && gtick < cfg->step_end) {
+        if (!r->step_captured) {
+            r->base += (-vy) * SCEN_KI_STEP;
+            if (r->base < SCEN_GAS_LO) r->base = SCEN_GAS_LO;
+            if (r->base > SCEN_GAS_HI) r->base = SCEN_GAS_HI;
+            float gas = r->base - vy * SCEN_P_GAIN;
+            if (gas < SCEN_GAS_LO) gas = SCEN_GAS_LO;
+            if (gas > SCEN_GAS_HI) gas = SCEN_GAS_HI;
+            r->step_gas_cmd = gas;
+            r->step_captured = 1u;
+        }
+        float gs = r->step_gas_cmd * cfg->step_boost;
+        if (gs > SCEN_GAS_HI) gs = SCEN_GAS_HI;
+        uint16_t g = (uint16_t)gs;
+        for (int i = 0; i < 4; i++) out->dshot[i] = g;
+        return;
+    }
+    r->base += (-vy) * SCEN_KI_STEP;
+    if (r->base < SCEN_GAS_LO) r->base = SCEN_GAS_LO;
+    if (r->base > SCEN_GAS_HI) r->base = SCEN_GAS_HI;
+    float gas = r->base - vy * SCEN_P_GAIN;
+    if (gas < SCEN_GAS_LO) gas = SCEN_GAS_LO;
+    if (gas > SCEN_GAS_HI) gas = SCEN_GAS_HI;
+    uint16_t g = (uint16_t)gas;
+    for (int i = 0; i < 4; i++) out->dshot[i] = g;
+}
 
 typedef struct {
     uint64_t tick;
@@ -25,19 +140,35 @@ static void print_usage(void) {
            "  mt_sim --headless --replay <file.mtreplay> [--ticks N] [--hash-every K]\n"
            "         [--out hashes.txt] [--platform LABEL] [--scenario NAME] [--allow-nan]\n"
            "  mt_sim --headless --gen-replay <file.mtreplay> [--ticks N] [--hash-every K]\n"
-           "         [--seed S] [--config-hash H] [--level-hash H]\n");
+           "         [--seed S] [--config-hash H] [--level-hash H] [--scenario NAME]\n"
+           "scenario: free_fall | hover | step | terminal | crash (default free_fall)\n");
 }
 
-static int run_sim(const mt_replay_t* rep, uint64_t tick_count, uint32_t hash_every,
-                   hash_rec* hashes, size_t* hash_count, uint64_t* final_hash, uint64_t* final_nan) {
+static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
+                   uint32_t hash_every, hash_rec* hashes, size_t* hash_count,
+                   uint64_t* final_hash, uint64_t* final_nan) {
     cp_desc desc;
-    memset(&desc, 0, sizeof(desc));
-    desc.struct_size = (uint32_t)sizeof(desc);
-    desc.abi_version = CP_API_VERSION;
+    mt_default_desc(&desc);
+    if (kind == SC_CRASH) {
+        /* Площадка близко к спавну: контакт/удар за ~0.5 с. -1.5 м, чтобы энергия
+         * удара (≈8 Дж) превысила crash_energy_j=6 Дж; auto_respawn=0, чтобы флаг
+         * краша и impact_energy_j сохранялись в конце реплея. */
+        desc.body.ground_y_m = -1.5f;
+        desc.body.auto_respawn = 0u;
+    }
     desc.master_seed = rep ? rep->master_seed : 1u;
     cp_world* w = cp_create(&desc, NULL);
     if (!w) return 1;
     cp_reset(w, &desc, rep ? rep->master_seed : 1u);
+
+    scen_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.kind = kind;
+    if (kind == SC_STEP) { cfg.step_start = 8000u; cfg.step_end = 12000u; cfg.step_boost = 1.12f; }
+    scen_run run;
+    run.base = SCEN_BASE_INIT;
+    run.step_captured = 0u;
+    run.step_gas_cmd = 0.0f;
 
     size_t n = 0;
     uint64_t start = rep ? rep->start_tick : 0;
@@ -59,8 +190,8 @@ static int run_sim(const mt_replay_t* rep, uint64_t tick_count, uint32_t hash_ev
         sample_idx = 0;
     }
     cp_esc_input in;
-    memset(&in, 0, sizeof(in));
     cp_state st;
+    cp_get_state(w, &st);
 
     for (uint64_t i = 1; i <= tick_count; i++) {
         uint64_t gtick = start + i;
@@ -80,6 +211,8 @@ static int run_sim(const mt_replay_t* rep, uint64_t tick_count, uint32_t hash_ev
             }
         }
         (void)have_sample;
+        (void)cur;
+        scen_fill_input(&cfg, gtick, &st, &run, &in);
         cp_step(w, &in, &st);
         if (st.nan_count > 0) nan_total += (uint32_t)st.nan_count;
         if (hash_every && (i % hash_every == 0)) {
@@ -163,6 +296,15 @@ int main(int argc, char** argv) {
     }
     (void)headless;
 
+    scen_cfg scfg;
+    memset(&scfg, 0, sizeof(scfg));
+    scen_kind kind = scen_parse(scenario, &scfg);
+    if ((unsigned)kind == 0xFFFFu) {
+        fprintf(stderr, "unknown scenario: %s\n", scenario);
+        print_usage();
+        return 2;
+    }
+
     mt_fp_env_init();
     hash_rec* hashes = (hash_rec*)malloc(sizeof(hash_rec) * MAX_HASHES);
     if (!hashes) return 1;
@@ -181,10 +323,11 @@ int main(int argc, char** argv) {
         rep.hash_every = hash_every_override ? hash_every_override : 100u;
         rep.sample_count = 0;
         rep.start_tick = 0;
-        rep.tick_count = ticks_override ? ticks_override : 8000u;
+        rep.tick_count = ticks_override ? ticks_override : scen_default_ticks((uint8_t)kind);
         size_t hn = 0;
         uint64_t final_hash = 0, final_nan = 0;
-        if (run_sim(&rep, rep.tick_count, rep.hash_every, hashes, &hn, &final_hash, &final_nan)) {
+        if (run_sim((uint8_t)kind, &rep, rep.tick_count, rep.hash_every, hashes, &hn,
+                    &final_hash, &final_nan)) {
             free(hashes); return 1;
         }
         uint64_t* manifest = (uint64_t*)malloc(sizeof(uint64_t) * hn);
@@ -196,8 +339,9 @@ int main(int argc, char** argv) {
             free(manifest); free(hashes); return 1;
         }
         free(manifest);
-        printf("wrote %s: ticks=%llu hashes=%zu final=0x%016llx\n", gen_path,
-               (unsigned long long)rep.tick_count, hn, (unsigned long long)final_hash);
+        printf("wrote %s: scenario=%s ticks=%llu hashes=%zu final=0x%016llx\n", gen_path,
+               scen_name((uint8_t)kind), (unsigned long long)rep.tick_count, hn,
+               (unsigned long long)final_hash);
         free(hashes);
         return 0;
     }
@@ -219,7 +363,7 @@ int main(int argc, char** argv) {
     }
     size_t hn = 0;
     uint64_t final_hash = 0, final_nan = 0;
-    if (run_sim(&rep, ticks, every, hashes, &hn, &final_hash, &final_nan)) {
+    if (run_sim((uint8_t)kind, &rep, ticks, every, hashes, &hn, &final_hash, &final_nan)) {
         mt_replay_free(&rep); free(hashes); return 1;
     }
     if (rep.version == MT_REPLAY_VERSION_V1) rep.tick_count = ticks;

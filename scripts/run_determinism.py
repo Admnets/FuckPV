@@ -1,6 +1,8 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """run_determinism.py — прогон реплея mt_sim и сравнение hash-лога с golden.
-Сравнивает все строки данных и метаданные кроме platform (по determinism_qa.md §4).
+Сравнивает строки данных и метаданные scenario/hash_every/ticks (platform не сравнивается, determinism_qa.md §4).
+Сценарий передаётся в mt_sim через --scenario (по умолчанию free_fall) и сверяется
+с мета-полем scenario как golden, так и выходного лога.
 """
 import argparse
 import os
@@ -36,13 +38,20 @@ def main() -> int:
     ap.add_argument("--golden", required=True)
     ap.add_argument("--workdir", required=True)
     ap.add_argument("--platform", default="local")
+    ap.add_argument("--scenario", default="free_fall")
     a = ap.parse_args()
     wd = Path(a.workdir)
     wd.mkdir(parents=True, exist_ok=True)
-    out = wd / "free_fall.hashes"
+    out = wd / f"{a.scenario}.hashes"
     runner = shlex.split(os.environ.get("MT_RUN_PREFIX", ""))
     sim_cmd = [a.sim] if not a.sim.endswith(".js") else ["node", a.sim]
-    cmd = runner + sim_cmd + ["--headless", "--replay", a.replay, "--out", str(out), "--platform", a.platform]
+    cmd = runner + sim_cmd + [
+        "--headless",
+        "--replay", a.replay,
+        "--out", str(out),
+        "--platform", a.platform,
+        "--scenario", a.scenario,
+    ]
     r = subprocess.run(cmd)
     if r.returncode != 0:
         print("mt_sim failed with code", r.returncode)
@@ -54,6 +63,12 @@ def main() -> int:
         if gmeta.get(k) != ometa.get(k):
             print(f"meta mismatch {k}: golden={gmeta.get(k)} got={ometa.get(k)}")
             ok = False
+    if gmeta.get("scenario") != a.scenario:
+        print(f"golden scenario mismatch: golden={gmeta.get('scenario')} expected={a.scenario}")
+        ok = False
+    if ometa.get("scenario") != a.scenario:
+        print(f"output scenario mismatch: got={ometa.get('scenario')} expected={a.scenario}")
+        ok = False
     if grows != orows:
         print(f"hash rows mismatch: golden={len(grows)} got={len(orows)}")
         for i, (g, o) in enumerate(zip(grows, orows)):
@@ -61,9 +76,10 @@ def main() -> int:
                 print(f"  first diff at index {i}: golden={g} got={o}")
                 break
         ok = False
-    print("determinism free_fall:", "OK" if ok else "FAIL", f"({len(orows)} hashes)")
+    print(f"determinism {a.scenario}:", "OK" if ok else "FAIL", f"({len(orows)} hashes)")
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

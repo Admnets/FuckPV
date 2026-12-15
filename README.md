@@ -5,7 +5,9 @@
 исследование (архив) — `research/`.
 
 ## Статус
-Stage 0 «Фундамент» — базовый каркас собран и проверен локально (см. `docs/STATUS.md`).
+Stage 0 «Фундамент» и Stage 1 «Ядро симуляции» — реализованы и проверены локально
+(Windows GCC 16.2.0 + WASM Emscripten 7.0.5; см. `docs/STATUS.md`, `docs/audit/AUDIT-004-stage1.md`).
+Следующий этап — Stage 2 «FC SITL».
 
 ## Быстрый старт (локально, Windows/GCC)
 Нужны CMake 3.28+, Ninja, GCC (C17, strict-FP), Python 3.11+.

@@ -1,25 +1,39 @@
-# STATUS.md — доска оркестратора
+﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** Stage 0 завершён локально; **готовность к разработке — 100%**
-(`docs/READINESS.md`). Следующий шаг — Stage 1 «Ядро симуляции».
+**Дата:** 2026-12-15. **Этап:** Stage 1 «Ядро симуляции» **закрыт** — локальные гейты PASS,
+независимый аудит `AUDIT-004-stage1` — PASS WITH FINDINGS (BLOCKER/MAJOR нет; MINOR A-001..A-003
+исправлены оркестратором, см. L-016). Следующий шаг — Stage 2 «FC SITL».
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (читать последние `L-*`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-012..L-016`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
-`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-003-readiness.md`,
-PASS WITH FINDINGS; готовность к Stage 1 100%).
+`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-004-stage1.md`,
+PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 
-## Гейты Stage 0
+## Гейты Stage 1 (ядро симуляции)
 
 | Гейт | Статус | Детали |
 |---|---|---|
-| Сборка/тесты Windows GCC 16.2.0 strict-FP | PASS | `ctest` 5/5 (деталь ниже); ctest-набор: `det_math_gate`, `core_math_extra`, `replay_v1_v2`, `headers_compile`, `determinism_free_fall` |
-| Сборка/тесты WASM Emscripten 7.0.5 + Node 24.19.0 | PASS | `ctest` 5/5; финальный хеш `0xA7722B724A049FFC` совпал с Windows GCC и golden; см. ADR-019 |
-| `free_fall` replay (81 хеш) vs `trajectories.json` Agent 04 | PASS | 12/12 контрольных тиков + final `0xA7722B724A049FFC` (Windows и WASM) |
-| `check_deps.py` | PASS | 14 модулей (вкл. `stubs`), include-граф ацикличен |
-| `check_flags.py` | PASS | Windows gcc: 3 файла; WASM emcc: 3 файла |
-| `check_symbols.py` | PASS | Windows: 3 библиотеки; WASM: 3 библиотеки (`llvm-nm`, `wasm-objdump`) |
-| Linux x86_64 / Linux ARM64 / Windows MSVC-clang-cl | PENDING (CI) | черновик `ci/stage0.yml` (4 job'а); активация в `.github/workflows/` требует scope `workflow` у токена |
-| `.mtreplay` v2 writer/reader + CRC, v1 reader | PASS | `tests/unit/test_replay.c` |
+| Сборка/тесты Windows GCC 16.2.0 strict-FP | PASS | `ctest` 13/13: `det_math_gate`, `core_math_extra`, `core_body_unit`, `core_powertrain_unit`, `core_physics_unit`, `core_physics_refs`, `replay_v1_v2`, `headers_compile`, `determinism_free_fall`, `det_hover`, `det_step`, `det_terminal`, `det_crash` |
+| Сборка/тесты WASM Emscripten 7.0.5 + Node 24.19.0 | PASS | `ctest` 13/13; все 5 сценариев совпали с golden, снятым на Windows |
+| 5 эталонных реплеев `determinism_gate` | PASS | `free_fall`, `hover`, `step`, `terminal`, `crash` (финальные хеши: `0x467187F2A9315499`, `0x430039C2A4DACA37`, `0x88BD99D00A818F97`, `0x827490F4ED74694C`, `0x13D35A801ADD297D`) |
+| Физические эталоны (висение ±2 %, NaN-тест) | PASS | hover: тяга −0,047 % от mg, |vy|max 0,020 м/с; terminal −0,039 % от аналитики; crash 8,04 Дж > 6 Дж; NaN/стресс 50k — 0; см. `docs/perf/core_physics.md` |
+| Производительность (бюджет тика ≤25 мкс) | PASS | `cp_step` 2,24–2,69 мкс/тик (Windows; под нагрузкой до 3,76 по замеру аудитора), 2,45–2,51 (WASM); `cb_step` 0,95; `pt_step` 1,06–1,22 мкс/тик. Жёсткий бюджет C4 ≤25 мкс/тик соблюдён с запасом ≥6×; ориентир research 0,95–2,27 мкс/тик превышен незначительно (принято, AUDIT-004 A-002) |
+| `check_deps.py` | PASS | 14 модулей (вкл. `core_body`, `core_powertrain`, `core_physics`), граф ацикличен |
+| `check_flags.py` | PASS | Windows gcc: 14 файлов; WASM emcc: 14 файлов (`--wasm`) |
+| `check_symbols.py` | PASS (Windows и WASM) | Windows: 5 библиотек; WASM: 5 библиотек, дизассемблер-проверка с `wasm-objdump` (wabt `C:\Temp\wabt\wabt-1.0.42\bin`) — 0 нарушений (AUDIT-004 A-004) |
+| Linux x86_64 / Linux ARM64 / Windows MSVC-clang-cl | PENDING (CI) | черновик `ci/stage0.yml`; активация в `.github/workflows/` требует scope `workflow` |
+| `core_math` golden 13/13 | PASS | без изменений с Stage 0 |
+| Независимый аудит Stage 1 | PASS WITH FINDINGS | `AUDIT-004-stage1.md` (T3, read-only): BLOCKER/MAJOR нет; MINOR A-001 (маппинг turbulence_sigma в ADR-020/комментарии), A-002 (трактовка перф-ориентира), A-003 (README Stage 0→1) исправлены; INFO A-004..A-010 учтены |
+
+## Сделано на Stage 1
+- `core_body` (`src/core/body/`): 6-DoF, аэро, BVH/CCD, коллизии, триггеры, crash/respawn, канон-хеш;
+- `core_powertrain` (`src/core/powertrain/`): батарея 2-RC, Bluejay ESC FSM, BLDC, пропеллер,
+  кодеки DShot/GCR/eRPM/EDT, `pt_world`/`pt_hash`; исправлены sign torque и carry-dither (ADR-020);
+- `core_physics` (`src/core/physics/cp_world.c`): реальный фасад, стаб `cp_stub.c` удалён,
+  `cp_state_hash` по канону determinism_spec §4.2 (ADR-020);
+- `src/app/mt_default_desc.c` + сценарии `mt_sim`: `free_fall/hover/step/terminal/crash`;
+- пресеты `presets/drone_{3_cinewhoop,5_freestyle,7_longrange}.json` (JSON валиден; загрузчик — далее);
+- `docs/perf/{core_body,core_powertrain,core_physics}.md`, handoff-файлы модулей обновлены.
 
 ## Спайки
 
@@ -27,22 +41,25 @@ PASS WITH FINDINGS; готовность к Stage 1 100%).
 |---|---|---|
 | SPIKE-G1 | DONE (частично) | RX 550: GL 4.6 compat, GL2.1, FBO/VAO/S3TC есть; замер сцены B — в Stage 3 |
 | SPIKE-W2 | DONE (частично) | Chromium 150: WebHID/Gamepad/WebGL1/WebGL2/AudioWorklet 48 кГц есть; rAF/латентность — в видимом табе |
-| SPIKE-W1 | OPEN (Stage 2 gate) | нужны Emscripten/clang-cl/Linux; Betaflight 4.5.1 клонирован, `make TARGET=SITL` на MinGW не поддерживается; план B2-A согласован |
+| SPIKE-W1 | OPEN (Stage 2 gate) | нужны Emscripten/clang-cl/Linux; план B2-A согласован |
 
-## Открытые пункты (не блокируют старт Stage 1)
+## Открытые пункты (не блокируют Stage 1; закрыть до/в Stage 2)
 1. Активировать CI-матрицу `ci/stage0.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC);
-   снять golden на `linux-gcc 13.x` (AUDIT-001 A-001/A-003/A-008).
-2. Закрыть SPIKE-W1 до Stage 2 (AUDIT-001 A-002); при провале — новый ADR по плану B2-A.
-3. Для референсов hover/step/crash — реальный вход ZOH после Stage 1–2 (AUDIT-001 A-004).
+   снять golden на `linux-gcc 13.x` (AUDIT-001 A-001/A-003/A-008); добавить `wasm-objdump` (wabt) в CI.
+3. Закрыть SPIKE-W1 до Stage 2 (AUDIT-001 A-002); при провале — ADR по плану B2-A.
+4. Для референсных реплеев hover/step/crash — реальный вход ZOH от FC после Stage 2.
+5. JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) и калибровка 3" под Cinelog30.
+6. API-вопросы для отдельного ADR: spawn-поза в `cp_desc`, `CP_STATE_FLAG_*`, `turbulence_seed`,
+   `pt_out.err_count` (см. ADR-020).
 
-## Следующий приоритет — Stage 1 «Ядро симуляции»
-- Dev-A: `core_body` + `core_physics` вместо стаба (детерминированная физика, аэро, BVH/CCD);
-- Dev-B: `core_powertrain` (BLDC, пропеллер, Bluejay ESC, батарея Thevenin);
-- пресеты 3"/5"/7": 3" cinewhoop класса Cinelog30 (4S), 5" freestyle (6S 1300), 7" long-range;
-- физические эталоны (hover/падение/маятник/терминальная скорость), 5 эталонных реплеев.
-- Параллельно: CI-активация, SPIKE-W1, `docs/perf/*`.
+## Следующий приоритет — Stage 2 «FC SITL»
+- Dev-C: Betaflight 4.5.1 submodule + патчи, host-HAL, vSPI + ICM-42688P/BMI270/MAX7456/W25Q128,
+  MSP/CLI, Blackbox, OSD, IMU-шум; при провале SPIKE-W1 — clean-room FC для web (B2-A);
+- hover-реплей 60 с с реальным ZOH-входом FC; детерминированный `fc_step` 8 кГц.
 
 ## Локальное окружение (для воспроизведения)
-Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit`); Emscripten 7.0.5 (`C:\Temp\emsdk`, Node 24.19.0);
-CMake 4.5.1 + Ninja 1.13.2 (pip); Python 3.15.2; GPU Radeon RX 550. Пути с кириллицей ломают
-binutils MinGW/GCC — проверки запускать через ASCII-путь (`C:\Temp\fpv` junction на корень).
+Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit\bin`, там же cmake/ninja); Emscripten 7.0.5
+(`C:\Temp\emsdk\upstream\emscripten`, Node 24.19.0); CMake 4.5.1 + Ninja 1.13.2; Python 3.15.2.
+Пути с кириллицей ломают binutils MinGW/GCC — сборка/гейты запускаются через ASCII-путь:
+источник `C:\Temp\fpv` (junction), сборки `C:\Temp\fpv-build-final` и
+`C:\Temp\fpv-build-final-wasm`.
