@@ -298,3 +298,12 @@
 - decisions: срез 1: grid-only, без ассетных секций; uuid=2×xxHash64; GL-путь — заглушки; check_flags/check_symbols пока не покрывают src/render (D-11) — в T-010
 - next: T-010: исправления аудита + покрытие src/render; T-011: vSPI/IMU; далее GL-рендерер/rr_ref/шейдеры/уровни
 - refs: PR #9; commit 97c220b; T-009
+
+## L-030 — 2026-12-16 — T-010: исправлены MINOR AUDIT-005, расширены гейты, обновлены лицензии/доки (PR #11 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-G/Dev-C
+- task: постановка T-010 (A-001/A-002/A-003/A-004/A-005/A-006/A-007/A-012 + покрытие src/render гейтами), ревью PR #11, проверка CI, squash-merge
+- files: scripts/check_symbols.py, scripts/check_flags.py, tests/tooling/test_check_symbols.py, CMakeLists.txt, src/fc_sitl/fc_cleanroom.c, src/fc_sitl/fc_betaflight.c, src/fc_sitl/bf_host/bf_libm_shim.c, src/fc_sitl/bf_host/bf_host_clock.c, tests/unit/test_fc_sitl_bf_smoke.c, tests/replays/hover_fc.mtreplay, tests/determinism/golden/hover_fc.hashes, .github/workflows/ci.yml, .github/workflows/betaflight.yml, LICENSES/GPL-3.0-or-later.txt, LICENSES/MIT.txt, LICENSES/README.md, SOURCE_OFFER.md, README.md, docs/DEV_SETUP.md, docs/handoff/*.md, docs/perf/mt_sim.md
+- checks: локально Windows GCC: default ctest 19/19 PASS, stub 18/18 PASS, check_deps OK (14), check_flags OK (20/19, gcc), check_symbols OK (6 библиотек, 29349 инструкций), run_determinism 6/6 OK (hover_fc финал 0x84808355567409fc); CI: ci run 49605821315 success (4 jobs, 19/19), betaflight-desktop run 49605821118 success (ctest 19/19, smoke 126/126, check_flags 81, check_symbols 7 библиотек, 49118 инструкций)
+- decisions: A-003: общий LE-префикс хеша бэкендов + arm_lock/was_armed, hover_fc перегенерирован; A-005: GPL-3.0/MIT тексты, SOURCE_OFFER с GitHub Issues; A-007: actions закреплены по SHA, push main, SHA submodule; D-12
+- next: T-011: desktop Betaflight срез 3 — vSPI + ICM42688P/BMI270, калибровка accel mapping; далее OSD/BB/MSP/CLI/Configurator, повторный аудит и закрытие Stage 2; Stage 3 — GL/rr_ref/уровни
+- refs: PR #11; commit ad78d57; AUDIT-005; T-010; L-026..L-029
