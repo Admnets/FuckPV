@@ -100,9 +100,9 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | done | PR #2 (merged `0623cd2`), `src/app/mt_preset.c/.h`, `tests/unit/test_presets.c` |
 | T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | done | PR #3 (merged `8f3543b`); ветка `task/T-003-cleanroom-fc` |
 | T-004 | Интеграция реального ZOH-входа FC в `mt_sim` (ADR-023): сценарий `hover_fc` 60 с, `fc_step` 8 кГц, app-level `sim_state_hash` (`cp_state_hash` + `fc_state_hash`), goldens | Dev-C/Dev-I | done | PR #4 (merged `1ddf23f`); ветка `task/T-004-fc-zoh` |
-| T-005 | Desktop Betaflight 4.5.1 host-HAL / patch-set: подготовка к сборке на Linux CI/clang-cl (PENDING окружение) | Dev-C | todo (blocked: нужен T-007/CI или clang-cl) | — |
+| T-005 | Desktop Betaflight 4.5.1 submodule + patch-set + host-HAL каркас и сборка на Linux CI (ADR-025); первый срез desktop-пути | Dev-C (`src/fc_sitl/`, `third_party/betaflight/`, `.github/workflows/betaflight.yml`) | in-progress | ветка `task/T-005-betaflight-host-hal` |
 | T-006 | Фикс канона осей/моторов FRD (ADR-024): микшер и тесты `fc_cleanroom`, `spin_dir` в пресетах и `mt_default_desc.c` | Dev-C / данные пресетов | done | PR #5 (merged `9f9f21b`); ветка `task/T-006-fc-mixer-frd` |
-| T-007 | Активация CI-матрицы `ci/stage0.yml` → `.github/workflows/` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC), golden `linux-gcc 13.x`, `wasm-objdump` в CI; scope `workflow` есть | Dev-G (`ci/`, `.github/workflows/`, `scripts/`) | todo | ветка `infra/T-007-ci-matrix` (создаёт субагент) |
+| T-007 | Активация CI-матрицы `ci/stage0.yml` → `.github/workflows/ci.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC), `wasm-objdump` в CI, зелёный прогон на PR; scope `workflow` есть | Dev-G (`ci/`, `.github/workflows/`, `scripts/`) | in-progress | ветка `infra/T-007-ci-matrix` |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
 - T-003 закрыта (PR #3): clean-room FC для web реализован и принят; WASM-гейты — PENDING (окружение);
