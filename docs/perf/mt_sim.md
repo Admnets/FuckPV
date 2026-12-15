@@ -1,16 +1,21 @@
-# perf: mt_sim (Stage 2, T-004 — ZOH-вход FC, ADR-023; после T-006/ADR-024 и T-010)
+# perf: mt_sim (Stage 2, T-004 — ZOH-вход FC, ADR-023; после T-006/ADR-024, T-010 и T-014)
 
-**Дата:** 2026-12-15 (замеры), обновлено 2026-12-16 (T-010 — новый `fc_state_hash`).
+**Дата:** 2026-12-15 (замеры), обновлено 2026-12-16 (T-010 — новый `fc_state_hash`;
+T-014 — сценарий `hover_bf` на Betaflight).
 **Окружение:** Windows 10 x64, GCC 16.2.0 `-O2` + strict-FP (`mt_deterministic`);
-виртуализированное окружение; замеры зависят от нагрузки. Сборка: default
+виртуализированное окружение; замеры зависят от нагрузки. Сборка cleanroom: default
 (`MT_FC_BACKEND=cleanroom`, замеры T-004/T-006 на `C:\Temp\fpv-build-t004-final`, после merge
 T-006 `9f9f21b`; T-010 изменил только канонический хеш, не горячий путь — метрики полёта и
-порядок стоимости тика те же).
+порядок стоимости тика те же). Сборка `hover_bf`: Windows reference-сборка betaflight
+(`C:\Temp\fpv-t014-bf-ref`, bf-src + патчи 0001–0019, GCC 16.2.0 strict-FP; CI — Linux
+x86_64 CMake).
 
 | Сценарий / контур | Замер | Бюджет C4 | Статус |
 |---|---|---|---|
 | `mt_sim --headless --replay hover_fc.mtreplay --scenario hover_fc` (480 000 тиков = 60 с, 8k/8k, включая `cp_step` + `fc_step` + `sim_state_hash` каждые 100 тиков + I/O) | 1,104–1,106 с wall/CPU | — | PASS (информативно) |
 | `cp_step + fc_step` (сценарий `hover_fc`, серия 480 000 тиков после прогрева 4 000) | 2,210 мкс/тик (1,061 с на 480 000 тиков) | `cp_step` ≤25 + `fc_step` ≤60 | PASS |
+| `mt_sim --headless --replay hover_bf.mtreplay --scenario hover_bf` (480 000 тиков = 60 с, 8k/8k, Betaflight 4.5.1 + ICM42688P/INTERNAL + T-015, `sim_state_hash` каждые 100 тиков + I/O) | 1,588–1,618 с wall (3 прогона) | — | PASS (информативно) |
+| `cp_step + fc_step` (сценарий `hover_bf`, 480 000 тиков после прогрева 4 000) | 3,244–3,260 мкс/тик (1,557–1,565 с) | `cp_step` ≤25 + `fc_step` ≤60 (85) | PASS |
 
 **Команда замера:** `C:\Temp\fpv-build-t004-final\mt_sim.exe --headless --replay ... --out
 ... --scenario hover_fc` (прогоны 1,106 / 1,104 с; повторная генерация реплея/хешей
@@ -55,3 +60,31 @@ xxHash64(0, [cp_state_hash, fc_state_hash])` каждые 100 тиков. Алл
 T_HOVER golden `hover_fc` подлежит перегенерации (`mt_sim --gen-replay ... --scenario hover_fc
 --ticks 480000 --hash-every 100`), затем повторному снятию `hover_fc.hashes` (`--replay ...
 --scenario hover_fc --platform windows-gcc-local`). Так сделано в T-010 (A-003).
+
+**Сценарий `hover_bf` (T-014, desktop Betaflight 4.5.1, default 5" пресет, seed=1,
+480 000 тиков = 60 с, `FC_GYRO_ICM42688P`, `FC_IMU_INTERNAL` — полная модель шума/вибраций
+T-015, профиль High 8k/8k, OSD/BB off, CRSF 16ch):**
+- RC-таймлайн (`mt_sim_fc_fill_rc_bf`): тики `[0; 5200)` (0.650 с) AUX1=1000/throttle=1000
+  (RX-линк CRSF 250 Гц, RXLOSS-recovery ~0.5 с, калибровка гироскопа 500 мс); `[5200; 5800)`
+  AUX1=2000/throttle=1000 (ARM реальными проверками Betaflight); с тика 5800 throttle=**1242**
+  (`T_HOVER`, подобран по 60-с прогону); roll/pitch/yaw=1500; только постоянный RC, ZOH.
+- ARM происходит на тике 5249 (0.656 с), далее armed до конца (DISARM/respawn нет).
+- Финал 60 с: `pos=(-78.472, 12.068, 96.549) м`, `vel=(-2.779, -0.520, 3.503) м/с`,
+  `ω_body=(-0.00113, 0.00150, 0.00127) рад/с`, наклон `2.04°`; диапазон
+  `y ∈ [-25.813; 14.155] м`, `vy ∈ [-6.995; 1.419] м/с`, `max|ω|=0.0026 рад/с`,
+  `tilt_max=2.04°`; `motor_cmd=0…0.3249` (финал 0.269), `dshot=0…716`,
+  `vbat_min=24.382 В`, `vbat=24.717 В`, `ibat_max=56.520 А`, `ibat=4.283 А`, `soc=0.9431`;
+  `contact_flags=0`, `nan_count=0`; горизонтальный дрейф (rate-режим без удержания позиции) —
+  штатное поведение сценария.
+- Финальный хеш `hover_bf` = **`0xe722f95daebc40a8`**; реплей `hover_bf.mtreplay` 38 528 Б
+  (SHA-256 `dc21ee650be0e51464770be19ae9b05ea0d22886473e499c18aa934711ae6deb`), golden 4801
+  строка (SHA-256 `6920562be77d297608e523070386bc9da919ae3be4db9d632b4181712b2b360b`);
+  3 повторных прогона бит-в-бит совпадают.
+- Перф: `cp_step+fc_step` 3,244–3,260 мкс/тик (запас ~26× к суммарному бюджету 85 мкс),
+  время полного 60-с прогона 1,588–1,618 с wall; замер — временный харнесс
+  (`clock()/CLOCKS_PER_SEC`, тот же цикл, без хеширования/I/O) и `mt_sim --replay`.
+- При правках `fc_betaflight`/`fc_host`/`bf_host`/`fc_vspi`/`mt_sim_fc`/T_HOVER или
+  патч-сета golden `hover_bf` перегенерировать: `mt_sim --headless --gen-replay
+  tests/replays/hover_bf.mtreplay --scenario hover_bf --ticks 480000 --hash-every 100`, затем
+  `--replay tests/replays/hover_bf.mtreplay --out tests/determinism/golden/hover_bf.hashes
+  --platform windows-gcc-local --scenario hover_bf` (финальная платформа — CI Linux).

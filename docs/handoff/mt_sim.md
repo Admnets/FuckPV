@@ -1,16 +1,19 @@
 # handoff: mt_sim / .mtreplay (Stage 1–2)
 
-**Состояние (T-004, ADR-023, после merge T-006/ADR-024; актуализировано T-010/A-003):**
+**Состояние (T-004, ADR-023, после merge T-006/ADR-024; актуализировано T-010/A-003;
+дополнено T-014 — desktop Betaflight сценарий `hover_bf` 60 с, см. раздел ниже):**
 - `src/app/mt_replay.c/.h` — `.mtreplay` v2 writer/reader (заголовок 96 Б, сэмплы 48 Б Q15,
   hash-манифест, трейлер 16 Б, CRC-32C заголовка/файла, чтение v1); формат не изменялся.
 - `src/app/mt_sim_main.c` — CLI `--headless --replay <f> [--ticks N] [--hash-every K] [--out file]
-  [--platform LABEL] [--scenario {free_fall,hover,step,terminal,crash[,hover_fc]}] [--allow-nan]`,
+  [--platform LABEL] [--scenario {free_fall,hover,step,terminal,crash[,hover_fc|hover_bf]}] [--allow-nan]`,
   `--gen-replay <f>`; сценарные детерминированные входы для 5 сценариев Stage 1 не менялись
   (после T-006 их golden `hover`/`step` обновлены в main, `free_fall`/`terminal`/`crash` не
   менялись). При `MT_FC_BACKEND=cleanroom` дополнительно зарегистрирован сценарий `hover_fc`
-  (480 000 тиков = 60 с, `hash_every` по умолчанию 100). В stub-сборке `hover_fc` не
-  регистрируется (`unknown scenario`, код 2). Golden остальных сценариев в ветке T-004 —
-  ровно как в main (не перегенерялись в T-004).
+  (480 000 тиков = 60 с, `hash_every` по умолчанию 100). При `MT_FC_BACKEND=betaflight`
+  зарегистрирован сценарий `hover_bf` (T-014; тоже 480 000 тиков = 60 с, `hash_every` 100,
+  `sim_state_hash`, реальный Betaflight, ICM42688P + `FC_IMU_INTERNAL`). В stub/cleanroom
+  `hover_bf` не регистрируется (`unknown scenario`, код 2); в betaflight `hover_fc`
+  недоступен. Golden остальных сценариев и `hover_fc` (в cleanroom) не менялись.
 - `src/app/mt_sim_fc.c/.h` — app-level адаптер core_physics ↔ fc_sitl (ADR-023/ADR-024):
   - `fc_config`: `struct_size`/`abi_version=FC_SITL_ABI_VERSION`, `master_seed = seed`,
     `profile=FC_PROFILE_HIGH`, `gyro_model=FC_GYRO_IDEAL`, `imu_mode=FC_IMU_INTERNAL`
@@ -22,6 +25,14 @@
     (`T_HOVER`, подобрано по 60-с прогону: компенсирует просадку батареи, финал около
     стартовой высоты), yaw=1500; AUX1 (`rc_us[4]`) = 1000 первые 2600 тиков (325 мс —
     `arm_time_ms` ESC 300 мс нулевого газа с валидными кадрами), затем 2000 (ARM).
+  - Для desktop-сценария `hover_bf` (T-014) добавлена отдельная функция
+    `mt_sim_fc_fill_rc_bf(fc_tick, throttle_us, &rc)`: `MT_SIM_FC_BF_BOOT_TICKS=5200`
+    (0.650 с — AUX1=1000, throttle=1000: RX-линк CRSF, RXLOSS-recovery ~0.5 с, калибровка
+    гироскопа 500 мс), затем `MT_SIM_FC_BF_ARM_TICKS=600` (AUX1=2000, throttle=1000 — ARM
+    при низком газе), с тика `MT_SIM_FC_BF_THROTTLE_TICK=5800` — газ `T_HOVER=1242`. Остальные
+    поля (`fc_config`, сенсоры, хеш) — как у `hover_fc`; для `hover_bf` в `run_sim`
+    выставляется `fcfg.gyro_model = FC_GYRO_ICM42688P` (реальный чип + полная модель
+    шума/вибраций T-015 при `FC_IMU_INTERNAL`).
   - Сенсоры из свежего `cp_state`: `tick` = 0,1,2… (синхронно с внутренним счётчиком FC),
     `gyro_rad_s = st.gyro_body` (FRD, identity по ADR-024 §5), `accel_m_s2 =
     diag(1,1,-1) * st.accel_body` (в покое core_body FRD даёт `(0,0,-g)`, контракт `fc_sitl`
@@ -40,7 +51,8 @@
 - **Сборка:** `MT_FC_BACKEND` по умолчанию `cleanroom` (`CMakeLists.txt`);
   `-DMT_FC_BACKEND=stub` собирается и проходит 18/18 (T-010; ранее 15/15). Сценарий `hover_fc`
   и ctest `det_hover_fc` регистрируются только при `MT_FC_BACKEND=cleanroom`
-  (`MT_FC_BACKEND_CLEANROOM`).
+  (`MT_FC_BACKEND_CLEANROOM`); сценарий `hover_bf` и ctest `det_hover_bf` — только при
+  `MT_FC_BACKEND=betaflight` (`MT_FC_BACKEND_BETAFLIGHT=1`).
 - **Артефакты (перегенерированы в T-010 после изменения `fc_state_hash`):**
   `tests/replays/hover_fc.mtreplay` (38 528 Б, манифест 4801 хеш),
   `tests/determinism/golden/hover_fc.hashes` (4801 строка, meta
@@ -90,3 +102,56 @@
 desktop Betaflight T-005/T-008 слиты, срез 2 — реальный цикл в `fc_step`); далее T-011 —
 vSPI/IMU и периферия desktop Betaflight, уровни/GL-путь Stage 3. Golden `hover_fc` при
 следующих правках `fc_state_hash`/`fc_cleanroom` перегенерировать тем же способом.
+
+---
+
+## T-014 — desktop Betaflight: детерминированный hover-реплей 60 с (`hover_bf`)
+
+**Состояние:** в `mt_sim` добавлен сценарий `hover_bf` для `MT_FC_BACKEND=betaflight`
+(480 000 тиков = 60 с, 8k/8k, RC-ZOH, реальный цикл Betaflight 4.5.1). Cleanroom-сценарий
+`hover_fc`, 5 сценариев Stage 1 и все их golden/хеши не изменялись (`hover_fc` финал
+`0x84808355567409fc`). Добавлен патч `0019-host-hal-sitl-yaw-pid.patch` (tuning yaw PID
+в `bf_host_init` для SITL-растения, см. `docs/handoff/fc_sitl.md`).
+
+**Сценарий `hover_bf`:**
+- RC-таймлайн (`mt_sim_fc_fill_rc_bf`): `[0; 5200)` тиков (0.650 с) — AUX1=1000, throttle=1000
+  (RXLOSS-recovery ~0.5 с, калибровка гироскопа 500 мс); `[5200; 5800)` — AUX1=2000,
+  throttle=1000 (ARM при низком газе); с тика 5800 — AUX1=2000, throttle=**1242 мкс**
+  (`SCEN_HOVER_BF_THROTTLE_US`); roll/pitch/yaw=1500, стики не используются (только
+  постоянный RC, ZOH).
+- `fc_config` — `mt_sim_fc_default_config` (High 8k/8k, `FC_IMU_INTERNAL`, OSD=NONE, BB off,
+  CRSF 16ch, sensor_sign T-011/T-012) + `gyro_model=FC_GYRO_ICM42688P` (реальный ICM-42688P,
+  активны шум/вибрации T-015); `master_seed` из реплея (1).
+- Порядок тика (ADR-023): RC-ZOH → `fc_set_rc` → `cp_step` с DShot из `fc_out` прошлого тика
+  (ZOH) → `fc_sensors` → `fc_step` 8 кГц → `sim_state_hash = xxHash64([cp_state_hash,
+  fc_state_hash])` каждые 100 тиков. `fc_tick` синхронен (0,1,2…).
+- Метрики 60 с (default 5" пресет, seed=1, ICM42688P/INTERNAL): ARM на тике 5249 (0.656 с),
+  далее armed без DISARM; без крашей/respawn (`contact_flags=0`), `nan_count=0`;
+  финал: `pos=(-78.472, 12.068, 96.549) м`, `vel=(-2.779, -0.520, 3.503) м/с`,
+  `ω_body=(-0.00113, 0.00150, 0.00127) рад/с`, наклон `2.04°`; диапазон
+  `y ∈ [-25.813; 14.155] м`, `vy ∈ [-6.995; 1.419] м/с` (первая часть — свободное падение
+  до ARM), `max|ω|=0.0026 рад/с`, `tilt_max=2.04°`, `motor_cmd=0…0.3249`,
+  `dshot=0…716`, `vbat_min=24.382 В`, `vbat=24.717 В`, `ibat_max=56.520 А`,
+  `ibat=4.283 А`, `soc=0.9431`. Горизонтальный дрейф (rate-режим без позиционного
+  удержания) — штатное поведение сценария, как у `hover_fc`.
+- Артефакты: `tests/replays/hover_bf.mtreplay` (38 528 Б, манифест 4801 хеш, CRC32
+  `0xa5da6ed7`, SHA-256 `dc21ee650be0e51464770be19ae9b05ea0d22886473e499c18aa934711ae6deb`),
+  `tests/determinism/golden/hover_bf.hashes` (4801 строка, 123 884 Б, meta
+  scenario=hover_bf/hash_every=100/ticks=480000, platform=windows-gcc-local, SHA-256
+  `6920562be77d297608e523070386bc9da919ae3be4db9d632b4181712b2b360b`), финальный хеш
+  **`0xe722f95daebc40a8`**. Повторная генерация и `--replay` (3 прогона) бит-в-бит
+  совпадают, манифест проходит.
+- CMake/ctest: при `MT_FC_BACKEND=betaflight` зарегистрирован `det_hover_bf`
+  (`run_determinism.py --scenario hover_bf`), betaflight ctest = 24/24 (было 23/23);
+  cleanroom 19/19 и stub 18/18 не изменились.
+- Перф (reference Windows, GCC 16.2.0 strict-FP): `cp_step+fc_step` 3.244–3.260 мкс/тик
+  (бюджет 25+60=85), полный прогон 60 с (replay + hash-log) 1.588–1.618 с.
+- Детерминизм/CI: финальная валидация `hover_bf` (включая совпадение golden с Linux) —
+  в CI `betaflight-desktop`; локально Windows reference-сборка (bf-src + патчи 0001–0019)
+  даёт 5/5 betaflight-тестов (smoke 126, vspi 136, osd_bb 149, msp 120, imu_noise 109) и
+  cleanroom/stub гейты `check_deps/check_flags/check_symbols` PASS.
+
+**Ограничения:** golden `hover_bf` платформо-независим концептуально, но сгенерирован на
+Windows reference; подтверждение на Linux — CI. Горизонтальный дрейф ~100 м за 60 с — из-за
+rate-режима без position hold (как у `hover_fc`). Реальный Betaflight PID/микшер/фильтры не
+менялись; отличаются только host-настройки (yaw PID P/I = 20/20 для SITL-растения).

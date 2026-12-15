@@ -1,0 +1,28 @@
+From: FuckPV T-014
+Subject: [PATCH 0019/0019] host-HAL: tune yaw PID for SITL plant
+
+T-014: в SITL-модели момент рыскания формируется моментом сопротивления
+пропеллеров (отклик ~0.1-0.2 с). Дефолтные yaw PID Betaflight (P=45/I=80)
+на этом растении дают bang-bang автоколебание; P=20/I=20 устойчивы при
+реальном PID/микшере/фильтрах Betaflight. Остальные оси и дефолты BF не
+изменяются.
+
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -829,6 +829,15 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+     memset(&host_uart2, 0, sizeof(host_uart2));
+ 
+     pgResetAll();
++    /* T-014: yaw PID для SITL-растения (момент рыскания в модели — момент
++     * сопротивления пропеллеров, отклик ~0.1-0.2 с). Дефолтные P=45/I=80
++     * Betaflight на этом растении дают bang-bang автоколебание yaw; P=20/I=20
++     * устойчивы при том же реальном PID/микшере/фильтрах BF. */
++    {
++        pidProfile_t *pp = pidProfilesMutable(0);
++        pp->pid[PID_YAW].P = 20;
++        pp->pid[PID_YAW].I = 20;
++    }
+ 
+     /* T-013: имя платы для CLI/Configurator (`board_name SITL`). */
+ #ifdef USE_BOARD_INFO

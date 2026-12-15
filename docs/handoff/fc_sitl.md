@@ -998,3 +998,54 @@ cmake --build build/linux-bf
 ctest --test-dir build/linux-bf -R fc_sitl_bf_imu_noise --output-on-failure
 ./build/linux-bf/test_fc_sitl_bf_imu_noise
 ```
+
+---
+
+## T-014 — desktop Betaflight: hover-реплей 60 с в `mt_sim` (сценарий `hover_bf`)
+
+**Состояние:** в `mt_sim` (`MT_FC_BACKEND=betaflight`) добавлен детерминированный 60-секундный
+сценарий `hover_bf` (480 000 тиков, 8k/8k, RC-ZOH, реальный цикл Betaflight 4.5.1, ICM42688P +
+`FC_IMU_INTERNAL`). Артефакты: `tests/replays/hover_bf.mtreplay`,
+`tests/determinism/golden/hover_bf.hashes`, финальный хеш
+`0xe722f95daebc40a8`; ctest `det_hover_bf` (betaflight 24/24). Cleanroom `hover_fc` и его
+golden (`0x84808355567409fc`), а также cleanroom/stub-сборки не менялись (19/19 и 18/18).
+Подробности сценария/метрик — `docs/handoff/mt_sim.md`, `docs/perf/mt_sim.md`.
+
+### Патч 0019 (`0019-host-hal-sitl-yaw-pid.patch`)
+- В `bf_host_init` после `pgResetAll()` выставляются только yaw-гейны профиля PID:
+  `pid[PID_YAW].P = 20`, `pid[PID_YAW].I = 20` (было по умолчанию 45/80).
+- **Причина (обнаружено в T-014):** реальный Betaflight PID/микшер/фильтры на растении
+  `core_physics` с дефолтными yaw-гейнами (P=45/I=80, D=0) дают bang-bang автоколебание
+  рыскания (амплитуда до ~3 рад/с, насыщение моторов) — момент рыскания в `core_physics`
+  формируется моментом сопротивления пропеллеров (`po.torque_nm`), отклик которого на
+  команду мотора ~0.1–0.2 с (раскрутка винта), в отличие от быстрого момента реакции
+  статора; на фазе запаздывания петля с высоким P выходит в релейный предел. С P=20/I=20
+  тот же реальный контур устойчив: 60 с без крашей/респавнов, `max|ω|=0.0026 рад/с`, наклон
+  ≤2.1°, `contact_flags=0`, `nan_count=0`.
+- Остальные оси (roll/pitch PID, D/F, фильтры, микшер, arming, RX/CRSF, DShot/RPM, OSD/BB,
+  vSPI/IMU-шум) и дефолты Betaflight не изменяются; `fc_host.c` по-прежнему компилируется с
+  `-Wall -Wextra -Werror`; патч применяется поверх 0001–0018 (проверено `patch -p1 --forward
+  --batch` на чистом submodule 4.5.1: все 19 патчей OK).
+- Локальная Windows reference-сборка (bf-src + 0001–0019): все 5 betaflight-тестов PASS
+  (`fc_sitl_bf_smoke` 126, `fc_sitl_bf_vspi` 136, `fc_sitl_bf_osd_bb` 149, `fc_sitl_bf_msp`
+  120, `fc_sitl_bf_imu_noise` 109), `hover_bf` повторяется бит-в-бит, `cp_step+fc_step`
+  3.24–3.26 мкс/тик. Linux-сборка/гейты и `det_hover_bf` — CI `betaflight-desktop`.
+
+### Отклонения / открытые вопросы
+- yaw PID отличается от дефолта Betaflight (P/I 20/20 вместо 45/80) — вынужденная настройка
+  под SITL-растение (амортизация отклика момента рыскания); контракт `fc_config` полей PID не
+  содержит, поэтому настройка выполнена в host-HAL (патч 0019), зафиксирована для ревью.
+- Горизонтальный дрейф ~100 м за 60 с — rate-режим без удержания позиции/высоты (аналогично
+  `hover_fc`); по высоте коридор `y ∈ [-25.8; +14.2] м`, финал `+12.1 м`.
+- Golden `hover_bf` сгенерирован в Windows reference-сборке (`platform=windows-gcc-local`,
+  как у `hover_fc`); платформо-независимость подтверждается прогоном ctest `det_hover_bf` в
+  Linux CI `betaflight-desktop`.
+
+### Как воспроизвести
+```
+cmake -S . -B build/linux-bf -G Ninja -DMT_FC_BACKEND=betaflight
+cmake --build build/linux-bf
+ctest --test-dir build/linux-bf -R det_hover_bf --output-on-failure
+./build/linux-bf/mt_sim --headless --replay tests/replays/hover_bf.mtreplay \
+  --scenario hover_bf --platform linux-ci
+```

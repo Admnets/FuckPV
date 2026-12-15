@@ -34,6 +34,11 @@
 #define SCEN_GAS_LO     48.0f
 #define SCEN_GAS_HI     2047.0f
 #define SCEN_HOVER_FC_THROTTLE_US 1256u  /* RC газ висения/компенсации просадки (T-004) */
+/* T-014: RC газ сценария hover_bf (desktop Betaflight 4.5.1, 5" пресет). Подобран
+ * по 60-с прогону с реальным FC (ICM42688P, FC_IMU_INTERNAL): 1242 мкс держат
+ * высоту около стартовой (y ∈ [-26; +14] м, финал +12 м), без крашей/респавнов;
+ * компенсирует просадку батареи. */
+#define SCEN_HOVER_BF_THROTTLE_US 1242u
 
 typedef enum {
     SC_FREE_FALL,
@@ -41,7 +46,8 @@ typedef enum {
     SC_STEP,
     SC_TERMINAL,
     SC_CRASH,
-    SC_HOVER_FC
+    SC_HOVER_FC,
+    SC_HOVER_BF
 } scen_kind;
 
 typedef struct {
@@ -64,6 +70,7 @@ static uint64_t scen_default_ticks(uint8_t kind) {
         case SC_TERMINAL: return 96000u;   /* 12 с */
         case SC_CRASH:    return 12000u;   /* 1.5 с */
         case SC_HOVER_FC: return 480000u;  /* 60 с, hover_60s (determinism_spec §7) */
+        case SC_HOVER_BF: return 480000u;  /* 60 с, hover_60s на Betaflight (T-014) */
         case SC_FREE_FALL:
         default:          return 8000u;    /* 1 с (как было) */
     }
@@ -84,6 +91,9 @@ static scen_kind scen_parse(const char* name, scen_cfg* cfg) {
 #ifdef MT_FC_BACKEND_CLEANROOM
     if (!strcmp(name, "hover_fc"))  return SC_HOVER_FC;
 #endif
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+    if (!strcmp(name, "hover_bf"))  return SC_HOVER_BF;
+#endif
     return (scen_kind)0xFFFFu; /* invalid */
 }
 
@@ -94,6 +104,7 @@ static const char* scen_name(uint8_t kind) {
         case SC_TERMINAL: return "terminal";
         case SC_CRASH:    return "crash";
         case SC_HOVER_FC: return "hover_fc";
+        case SC_HOVER_BF: return "hover_bf";
         case SC_FREE_FALL:
         default:          return "free_fall";
     }
@@ -155,6 +166,8 @@ static void print_usage(void) {
            "         [--preset <preset.json> | --preset-name <3|5|7>]\n"
 #ifdef MT_FC_BACKEND_CLEANROOM
            "scenario: free_fall | hover | step | terminal | crash | hover_fc (default free_fall)\n");
+#elif defined(MT_FC_BACKEND_BETAFLIGHT)
+           "scenario: free_fall | hover | step | terminal | crash | hover_bf (default free_fall)\n");
 #else
            "scenario: free_fall | hover | step | terminal | crash (default free_fall)\n");
 #endif
@@ -192,11 +205,19 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
     if (!w) return 1;
     cp_reset(w, &desc, rep ? rep->master_seed : 1u);
 
-    int use_fc = (kind == SC_HOVER_FC);
+    int use_fc = (kind == SC_HOVER_FC || kind == SC_HOVER_BF);
     fc_ctx* fc = NULL;
     if (use_fc) {
         fc_config fcfg;
         mt_sim_fc_default_config(&desc, desc.master_seed, &fcfg);
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+        if (kind == SC_HOVER_BF) {
+            /* T-014: реалистичный IMU-путь — реальный чип ICM-42688P и полная
+             * детерминированная модель шума/вибраций (FC_IMU_INTERNAL, T-015).
+             * FC_GYRO_IDEAL отключил бы шум даже при INTERNAL. */
+            fcfg.gyro_model = (uint8_t)FC_GYRO_ICM42688P;
+        }
+#endif
         char ferr[128];
         if (fc_validate_config(&fcfg, ferr, sizeof(ferr)) != 0) {
             fprintf(stderr, "fc config error: %s\n", ferr);
@@ -255,7 +276,11 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
         if (use_fc) {
             /* Порядок тика MT (ADR-023, MASTER §5.1–5.2):
              * RC-ZOH -> cp_step(ESC от FC(T-1)) -> сенсоры -> fc_step -> хеш. */
-            mt_sim_fc_fill_rc(fc_tick, (uint16_t)SCEN_HOVER_FC_THROTTLE_US, &rc);
+            if (kind == SC_HOVER_BF) {
+                mt_sim_fc_fill_rc_bf(fc_tick, (uint16_t)SCEN_HOVER_BF_THROTTLE_US, &rc);
+            } else {
+                mt_sim_fc_fill_rc(fc_tick, (uint16_t)SCEN_HOVER_FC_THROTTLE_US, &rc);
+            }
             fc_set_rc(fc, &rc);
             memset(&in, 0, sizeof(in));
             if (fc_have_out) {

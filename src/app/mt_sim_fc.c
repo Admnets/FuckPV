@@ -113,6 +113,18 @@ void mt_sim_fc_fill_rc(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out)
     out->channel_count = 16u;
 }
 
+void mt_sim_fc_fill_rc_bf(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < 16; i++) out->rc_us[i] = 1500u;
+    out->rc_us[0] = 1500u; /* roll */
+    out->rc_us[1] = 1500u; /* pitch */
+    out->rc_us[2] = (fc_tick < MT_SIM_FC_BF_THROTTLE_TICK) ? 1000u : throttle_us;
+    out->rc_us[3] = 1500u; /* yaw */
+    out->rc_us[4] = (fc_tick < MT_SIM_FC_BF_BOOT_TICKS) ? 1000u : 2000u; /* AUX1 */
+    out->channel_count = 16u;
+}
+
 void mt_sim_fc_fill_sensors(const cp_state* st, uint64_t fc_tick, fc_sensors* out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));

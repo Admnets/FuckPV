@@ -248,6 +248,8 @@ target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl)
 target_compile_definitions(mt_sim PRIVATE MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 if(MT_FC_BACKEND STREQUAL "cleanroom")
   target_compile_definitions(mt_sim PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+elseif(MT_FC_BACKEND STREQUAL "betaflight")
+  target_compile_definitions(mt_sim PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
 endif()
 set_target_properties(mt_sim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(MT_WERROR)
@@ -475,6 +477,16 @@ if(MT_BUILD_TESTS)
               --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/hover_fc.hashes"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/det_hover_fc"
               --scenario hover_fc)
+  endif()
+
+  if(MT_FC_BACKEND STREQUAL "betaflight")
+    add_test(NAME det_hover_bf
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
+              --sim "$<TARGET_FILE:mt_sim>"
+              --replay "${CMAKE_SOURCE_DIR}/tests/replays/hover_bf.mtreplay"
+              --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/hover_bf.hashes"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/det_hover_bf"
+              --scenario hover_bf)
   endif()
 endif()
 

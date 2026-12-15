@@ -30,6 +30,21 @@ void mt_sim_fc_default_config(const cp_desc* desc, uint64_t master_seed, fc_conf
 #define MT_SIM_FC_ARM_DELAY_TICKS 2600u
 void mt_sim_fc_fill_rc(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out);
 
+/* Сценарный RC-ZOH для hover_bf (desktop Betaflight 4.5.1, T-014). Реальные
+ * требования ARM Betaflight: BOXARM на AUX1 (>=1700 мкс), RXLOSS-recovery ~0.5 с
+ * после старта RX-линка (CRSF 250 Гц), калибровка гироскопа 500 мс
+ * (gyroCalibrationDuration=50) и проверка «газ низкий при ARM».
+ * Фазы (тики 8 кГц):
+ *   [0; MT_SIM_FC_BF_BOOT_TICKS)                — AUX1=1000, throttle=1000;
+ *   [BOOT_TICKS; BOOT_TICKS+ARM_TICKS)          — AUX1=2000, throttle=1000 (ARM);
+ *   [THROTTLE_TICK; ...)                        — AUX1=2000, throttle=throttle_us.
+ * Каналы в порядке Betaflight/AETR: roll, pitch, throttle, yaw, AUX1.. */
+#define MT_SIM_FC_BF_BOOT_TICKS      5200u /* 0.650 с: boot/RX link/калибровка */
+#define MT_SIM_FC_BF_ARM_TICKS       600u  /* 0.075 с: AUX1 high, газ низкий (ARM) */
+#define MT_SIM_FC_BF_THROTTLE_TICK \
+    (MT_SIM_FC_BF_BOOT_TICKS + MT_SIM_FC_BF_ARM_TICKS)
+void mt_sim_fc_fill_rc_bf(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out);
+
 /* Сенсоры из свежего cp_state. gyro_rad_s = st->gyro_body (FRD, identity — cleanroom
  * ждёт FRD). accel_m_s2 = diag(1,1,-1) * st->accel_body: core_physics хранит удельную
  * силу в FRD (в покое ≈ (0,0,-9.80665)), контракт fc_sitl ждёт ≈ (0,0,+9.80665).
