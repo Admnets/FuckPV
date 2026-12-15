@@ -99,3 +99,34 @@ MAX7456) и Blackbox (`blackboxUpdate` → `flashfs` → `m25p16` → vSPI-ко�
 ~46×; прирост относительно T-011 (0,69) — OSD-рендер/передача кадра и запись лога.
 Тест `fc_sitl_bf_osd_bb` (149 проверок, arm+20 с полёта с OSD и отдельный BB-прогон)
 выполняется ~0,4 с на этой машине.
+
+---
+
+## Desktop Betaflight 4.5.1 (T-013, срез 5: MSP/CLI, CRSF RX, bidir DShot/RPM)
+
+**Дата:** 2026-12-16. **Окружение:** Windows 10 x64, MinGW GCC 16.2.0 `-O2` + strict-FP
+(`mt_deterministic`), локальная reference-сборка host-HAL (`bf-src` + патчи 0001–0017,
+реальные MSP/CLI/CRSF/RPM-filter + виртуальный ESC/GCR). Замер — `clock()/CLOCKS_PER_SEC`,
+N = 100 000 тиков после прогрева/ARM, газ 1500, `FC_GYRO_IDEAL`, `osd.mode=NONE`,
+`bb.enabled=0`, `msp.enabled=1` (VCP поднят, без CLI-команд в окне замера), `rx.proto=CRSF`
+250 Гц, `enable_dshot_telemetry=1`, `enable_rpm_filter=1`, `motor_pole_pairs=7`,
+`esc_erpm={35000,42000,28000,49000}`, `esc_temp_c={42,43,44,45}`.
+
+| Контур | Сценарий | Замер | Бюджет C4 | Статус |
+|---|---|---:|---:|---|
+| Betaflight 8k/8k, armed, MSP/CRSF/DShot/RPM | `fc_step`, 100 000 тиков, 2 прогона | 1,24 / 1,25 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Методика:** вокруг цикла `fc_step` с подготовленным `fc_sensors` (tick, покой accel +g,
+vbat/ibat, eRPM/температура ESC, `valid_mask` с `GYRO|ACCEL|VBAT|IBAT|RPM|TEMP`); в тике:
+проверка/синхронизация тика, санитизация, FRD→BF frame, VCP/UART2 и фоновые задачи
+(MSP serial/CLI idle, RX/CRSF-кадр каждые 32 тика, `taskUpdateRxMain`), запись IMU по vSPI,
+`updateDshotTelemetry` + RPM-фильтр (реальные `flight/rpm_filter.c`), `scheduler()` BF
+(PID/микшер/моторы), захват `dshot_rpm`/телеметрии и хеш-полей. OSD/Blackbox в этом замере
+выключены (их вклад — в разделе T-012). 0 аллокаций в тике (проверено allocator-хуком в
+`fc_sitl_bf_msp`).
+
+**Результат:** оба прогона дали одинаковые `motor_rpm = 5000/6000/4000/7000` и
+`fc_state_hash = 02f187466e3dddb3`; уровень сопоставим с T-012 (1,29 мкс/тик при
+OSD+BB), но здесь OSD/BB выключены, а добавлены поднятый MSP VCP, CRSF RX 250 Гц и
+RPM-фильтр; бюджет C4 соблюдён с запасом ~48×. CLI/MSP-обработка выполняется в фоновой
+задаче scheduler, а не в PID-контуре.

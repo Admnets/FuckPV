@@ -3,11 +3,11 @@
  * (ADR-025 / T-008) за замороженным контрактом include/mt_api/fc_sitl.h
  * (ABI v2).
  *
- * Срез 2: в fc_step выполняется реальный цикл управления Betaflight 4.5.1
- * (host-HAL: pgResetAll/config, виртуальные gyro/accel SITL, RC через MSP
- * RX, scheduler c виртуальным квантом без busy-wait, gyro-фильтры, PID,
- * микшер, моторный слой). Без vSPI/IMU-регистров/OSD/Blackbox/MSP/CLI
- * (T-010+) — OSD/BB/MSP остаются безопасными заглушками.
+ * Срезы 2–5: в fc_step выполняется реальный цикл управления Betaflight 4.5.1
+ * (host-HAL: pgResetAll/config, виртуальные gyro/accel на vSPI, CRSF/MSP RX,
+ * scheduler c виртуальным квантом без busy-wait, gyro-фильтры, PID, микшер,
+ * моторный слой, OSD/Blackbox, MSP/CLI, bidir DShot telemetry/RPM filter).
+ * MSP DisplayPort и полная вибрационная модель IMU — отложены.
  *
  * Канон осей/моторов (ADR-024): fc_sensors.gyro_rad_s/accel_m_s2 — FRD;
  * fc_config.board.sensor_rot_* / sensor_sign_* переводят FRD→Betaflight sensor
@@ -76,6 +76,9 @@ typedef struct {
 
     uint16_t dshot[4];
     float motor_cmd[4];
+    uint32_t msp_rx_bytes;
+    uint32_t msp_tx_bytes;
+    uint32_t msp_dropped;
 } bf_state;
 
 struct fc_ctx {
@@ -274,6 +277,14 @@ static int bf_boot(fc_ctx* c) {
     hc.flash_spi_bus = c->cfg.board.flash_spi_bus ? c->cfg.board.flash_spi_bus : 3u;
     hc.flash_spi_hz = c->cfg.bus.flash_spi_hz ? c->cfg.bus.flash_spi_hz : 24000000u;
     hc.flash_kb = c->cfg.bb.flash_kb ? c->cfg.bb.flash_kb : (uint32_t)FC_DEFAULT_FLASH_MB * 1024u;
+    /* T-013: MSP/CLI VCP, CRSF RX, bidir DShot telemetry + RPM filter. */
+    hc.rx_proto = c->cfg.rx.proto;
+    hc.enable_dshot_telemetry = c->cfg.enable_dshot_telemetry ? 1u : 0u;
+    hc.enable_rpm_filter = c->cfg.enable_rpm_filter ? 1u : 0u;
+    hc.rx_rate_hz = c->cfg.rx.rate_hz ? c->cfg.rx.rate_hz : 250u;
+    hc.rx_channel_count = c->cfg.rx.channel_count ? c->cfg.rx.channel_count : 16u;
+    hc.msp_rx_ring = c->cfg.msp.rx_ring;
+    hc.msp_tx_ring = c->cfg.msp.tx_ring;
     if (bf_host_init(&hc) != 0) return -1;
     return 0;
 }
@@ -430,7 +441,7 @@ static void bf_osd_update(fc_ctx* c, uint64_t cur) {
             }
         }
     } else {
-        /* FC_OSD_MODE_MSP_DP: MSP DisplayPort-путь отложен (T-013) — пустой кадр. */
+        /* FC_OSD_MODE_MSP_DP: MSP DisplayPort-путь не реализован — пустой кадр. */
         cols = (c->cfg.osd.cols >= 1u && c->cfg.osd.cols <= FC_OSD_COLS)
                    ? c->cfg.osd.cols : (uint8_t)FC_OSD_COLS;
         rows = (c->cfg.osd.rows >= 1u && c->cfg.osd.rows <= FC_OSD_ROWS)
@@ -505,8 +516,17 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         }
     }
 
+    static const uint8_t bf_to_contract[4] = { 1u, 2u, 3u, 0u };
+    float esc_erpm_bf[4];
+    float esc_temp_bf[4];
+    for (int i = 0; i < 4; i++) {
+        esc_erpm_bf[bf_to_contract[i]] = mt_flushf(s->esc_erpm[i]);
+        esc_temp_bf[bf_to_contract[i]] = mt_flushf(s->esc_temp_c[i]);
+    }
+
     const int bb_on = bf_bb_is_enabled(c);
     const uint32_t bb_before = bb_on ? bf_host_bb_offset() : 0u;
+    bf_host_set_esc_telemetry(esc_erpm_bf, esc_temp_bf);
     bf_host_step(gbf, abf, rc_bf, st->rc.channel_count, st->vbat, st->ibat);
     bf_host_get_state(&c->hs);
 
@@ -531,7 +551,6 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     }
 
     /* Выходы моторов: BF order RR,FR,RL,FL -> контракт FR,RL,FL,RR. */
-    static const uint8_t bf_to_contract[4] = { 1u, 2u, 3u, 0u };
     for (int i = 0; i < 4; i++) {
         float cmd = 0.0f;
         if (st->armed) {
@@ -556,6 +575,10 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
 
     st->status_flags = 0u;
     if (st->armed) st->status_flags |= FC_STATUS_ARMED;
+    if (c->cfg.msp.enabled && bf_host_msp_connected())
+        st->status_flags |= FC_STATUS_MSP_CONNECTED;
+    if (bf_host_reboot_required())
+        st->status_flags |= FC_STATUS_REBOOT_REQUIRED;
     if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE && c->cfg.osd.los)
         st->status_flags |= FC_STATUS_OSD_LOS;
     if (bb_on) {
@@ -569,7 +592,7 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     for (int i = 0; i < 4; i++) {
         out->dshot[i] = st->dshot[i];
         out->motor_cmd[i] = st->motor_cmd[i];
-        out->motor_rpm[i] = 0.0f; /* RPM-телеметрия — T-013 */
+        out->motor_rpm[i] = mt_flushf(c->hs.dshot_rpm[bf_to_contract[i]]);
     }
     out->osd = (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE) ? &c->osd : NULL;
     out->msp_out = NULL;
@@ -588,31 +611,32 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     out->ibat_a = st->ibat;
 }
 
-/* MSP / CLI: безопасные заглушки (реальный MSP/CLI — T-010+). */
+/* MSP / CLI: реальный MSP-мост Betaflight (VCP/RX, CLI через `#`), T-013. */
 size_t fc_msp_rx(fc_ctx* c, const uint8_t* in, size_t len) {
-    (void)c;
-    (void)in;
-    (void)len;
-    return 0u;
+    if (!c || !in || len == 0u || !c->cfg.msp.enabled) return 0u;
+    const size_t accepted = bf_host_msp_rx(in, len);
+    c->st.msp_rx_bytes += (uint32_t)accepted;
+    c->st.msp_dropped += (uint32_t)(len - accepted);
+    return accepted;
 }
 
 size_t fc_msp_poll(fc_ctx* c, uint8_t* out, size_t cap) {
-    (void)c;
-    (void)out;
-    (void)cap;
-    return 0u;
+    if (!c || !out || cap == 0u || !c->cfg.msp.enabled) return 0u;
+    const size_t got = bf_host_msp_tx_read(out, cap);
+    c->st.msp_tx_bytes += (uint32_t)got;
+    return got;
 }
 
 size_t fc_msp_tx_pending(const fc_ctx* c) {
-    (void)c;
-    return 0u;
+    if (!c || !c->cfg.msp.enabled) return 0u;
+    return bf_host_msp_tx_pending();
 }
 
 void fc_msp_disconnect(fc_ctx* c) {
-    (void)c;
+    if (!c) return;
+    bf_host_msp_disconnect();
 }
 
-/* Blackbox: виртуальный W25Q128 + flashfs + Betaflight .bbl (T-012). */
 size_t fc_blackbox_read(fc_ctx* c, uint8_t* out, size_t cap) {
     if (!c || !out || cap == 0u) return 0u;
     if (!bf_bb_is_enabled(c)) return 0u;
@@ -745,8 +769,8 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     hb_u8(&b, c->st.was_armed);
     hb_u8(&b, c->st.arm_lock);
     hb_u8(&b, c->st.flight_mode);
-    hb_u32(&b, c->st.status_flags);
-    hb_u32(&b, c->st.arming_flags);
+    hb_u32(&b, c->st.status_flags & ~(FC_STATUS_MSP_CONNECTED | FC_STATUS_REBOOT_REQUIRED));
+    hb_u32(&b, c->st.arming_flags & ~(uint32_t)(1u << 13)); /* MSP/CLI flags excluded */
     hb_f32(&b, c->st.vbat);
     hb_f32(&b, c->st.ibat);
     for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
@@ -763,7 +787,7 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     /* Реальное состояние контура Betaflight. */
     const bf_host_state* hs = &c->hs;
     hb_u8(&b, hs->armed);
-    hb_u32(&b, hs->arming_flags);
+    hb_u32(&b, hs->arming_flags & ~(uint32_t)(1u << 13));
     hb_u16(&b, hs->flight_mode_flags);
     for (int i = 0; i < 3; i++) hb_f32(&b, hs->gyro_dps[i]);
     for (int i = 0; i < 4; i++) hb_f32(&b, hs->rc_command[i]);
@@ -781,6 +805,18 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     hb_i32(&b, hs->batt_current_ca);
     hb_u32(&b, hs->motor_protocol_enabled);
     hb_u32(&b, hs->motor_hw_enabled);
+
+    /* T-013: RX-провайдер и bidir DShot telemetry / RPM filter. */
+    hb_u8(&b, hs->rx_provider);
+    hb_u8(&b, hs->serialrx_provider);
+    hb_u8(&b, hs->dshot_telemetry_active);
+    hb_u8(&b, hs->rpm_filter_enabled);
+    for (int i = 0; i < 4; i++) {
+        hb_u16(&b, hs->dshot_erpm[i]);
+        hb_u8(&b, hs->dshot_temp_c[i]);
+        hb_f32(&b, hs->dshot_rpm[i]);
+        hb_f32(&b, hs->motor_freq_hz[i]);
+    }
 
     /* T-011: состояние IMU/vSPI (детект, сырые counts, accADC, attitude, регистры). */
     hb_u8(&b, hs->gyro_hw);
@@ -815,6 +851,9 @@ void fc_get_stats(const fc_ctx* c, fc_stats* out) {
     if (!c) return;
     out->loop_rate_hz = c->cfg.loop_rate_hz;
     out->bb_bytes = c->st.bb_bytes_written;
+    out->msp_rx_bytes = c->st.msp_rx_bytes;
+    out->msp_tx_bytes = c->st.msp_tx_bytes;
+    out->msp_dropped = c->st.msp_dropped;
 }
 
 const char* fc_version_string(void) {

@@ -710,3 +710,176 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
 - `bb_log_number` — счётчик фронтов ARM (логов на флеше), сбрасывается `fc_blackbox_erase`.
 - CRSF RX, DShot/RPM-телеметрия (`motor_rpm=0`), полная вибрационная модель IMU,
   барометр/магнитометр/GPS, angle/horizon — не входили в T-012 (T-013/далее).
+
+---
+
+## Desktop Betaflight 4.5.1 — срез 5: MSP/CLI (`diff all`), CRSF RX и bidir DShot/RPM (T-013)
+
+**Состояние:** в реальном цикле Betaflight 4.5.1 (`MT_FC_BACKEND=betaflight`, Linux CI
+`betaflight-desktop`) включены:
+1. **MSP/CLI через виртуальный VCP:** настоящие `msp.c`/`msp_serial.c`/`cli.c`/`settings.c`
+   Betaflight (API **1.46**, вариант/версия/плата `BTFL`/4.5.1/`SITL`, команды `version`,
+   `status`, `get ...`, `mixer`, `diff all`); `fc_msp_rx` → RX-кольцо VCP, `fc_msp_poll` →
+   порционная выдача TX, `fc_msp_tx_pending`/`fc_msp_disconnect`.
+2. **CRSF RX:** виртуальный приёмник на UART2 420000 бод (реальные `rx/rx.c` + `rx/crsf.c`);
+   каналы/ARM/газ/оси приходят через CRSF-кадры, а не через MSP RX.
+3. **bidir DShot telemetry / RPM filter:** виртуальный ESC подаёт eRPM/температуру в
+   GCR/CRC-кадре в `dshotTelemetryState`; реальные `updateDshotTelemetry()`/`rpmFilter`/
+   `getDshotRpm()` считают механические `motor_rpm[4]` и состояние RPM-фильтра.
+
+Патч-сет дополнен `0016` и `0017`; новый тест `fc_sitl_bf_msp` (120 проверок). Дефолтные
+`cleanroom`/`stub` и `mt_sim_fc_default_config` не менялись (`hover_fc` golden
+`0x84808355567409FC` не затронут).
+
+### Патч-сет (`src/fc_sitl/patches/`, дополнение к 0001–0015)
+- `0016-target-msp-cli-crsf-dshot.patch`:
+  - `target/SITL/target.h`: `SERIAL_PORT_COUNT=9`, `DEFAULT_RX_FEATURE=FEATURE_RX_SERIAL`,
+    `TIM_ICInitTypeDef`, включены `USE_VCP`, `USE_CLI`, `USE_SERIALRX`,
+    `USE_SERIALRX_CRSF`, `USE_DSHOT`, `USE_DSHOT_TELEMETRY`, `USE_RPM_FILTER`; отключены
+    `USE_ESC_SENSOR`/`USE_ESC_SENSOR_UART` и `USE_CRSF_V3`.
+  - `rx/crsf.c`: ручная распаковка 16×11-битных каналов из 22-байтного payload (битфилд-
+    структура upstream на x86 GCC занимает 32 Б и ломала каналы ≥2; на ARM/в wire — 22 Б).
+  - `config.c`: пропуск проверки DShot telemetry в `validateAndFixConfig` при
+    `FC_SITL_VIRTUAL_CLOCK` (иначе `useDshotTelemetry` сбрасывался для PWM-протокола).
+  - `io/beeper.c`: при `FC_SITL_VIRTUAL_CLOCK` `getLastDshotBeaconCommandTimeUs()` возвращает
+    `micros() - DSHOT_BEACON_GUARD_DELAY_US`, иначе ARM задерживался на 1.2 с.
+  - `cli.c`/`cli.h`: guard `pgFind()==NULL` в `diff all`/`cliGetValuePointer` для несвязанных
+    PG и `cliResetStateForDisconnect()` (сброс `cliMode/cliPort/cliWriter/буфера`).
+  - `msp/msp_serial.c/.h`: `mspSerialResetPorts()` — сброс состояния порта, pending-запроса,
+    RX/TX колец и CRC-парсера при disconnect.
+  - `osd/osd_elements.c`: guard temperature-функций под `USE_DSHOT_TELEMETRY`.
+- `0017-host-hal-msp-cli-crsf-dshot.patch` (`target/SITL/fc_host.c`):
+  - виртуальные VCP (MSP/CLI) и UART2 (CRSF RX/MSP RX) с ring-буферами и callback'ами;
+    `FUNCTION_MSP` на VCP, `FUNCTION_RX_SERIAL`/`SERIALRX_CRSF` на UART2 по `cfg.rx.proto`;
+    `mspInit()`, `mspSerialInit()`, `initDshotTelemetry(gyro.targetLooptime)`;
+  - CRSF TX-генератор (виртуальный приёмник): кадр `0xC8`/`0x16` (RC_CHANNELS_PACKED),
+    длина 24, 22 байта 16×11-бит (обратное преобразование `crsfReadRawRC`), CRC8 DVB-S2;
+    отправка на UART2 каждый `8000/rx_rate_hz` тиков; диагностический `bf_host_uart2_rx_push`;
+  - виртуальный ESC bidir DShot: GCR 5b/4b + XOR-нибблы CRC (алгоритм upstream
+    `pwm_output_dshot_shared.c`), декодирование 21-битного кадра в 12-битное значение;
+    eRPM кодируется как `eRPM/100` (`0x0FFF` = 0), температура — `0x0200 | temp` каждая 8-я
+    фаза; `dshotTelemetryState.rawValue`/`telemetryTypes` → реальный `updateDshotTelemetry`;
+  - настройка PG: `rxConfig.serialrx_provider=CRSF`, `featureConfig` RX_SERIAL/FEATURE_OSD,
+    `motorConfig.motorPoleCount=2*pole_pairs`, `dev.useDshotTelemetry`, `dev.useDshotEdt=1`,
+    `rpmFilterConfig.rpm_filter_harmonics=3` (0 при выключенном фильтре);
+    `gyroCalibrationDuration=50` (минимум допустимого CLI-диапазона 50..3000, 500 мс на 8k;
+    значение 1 из T-012 делало конфиг некорректным для CLI);
+  - host-мост MSP: RX-кольцо/переполнение, TX-кольцо/`tx_pending`, `disconnect`
+    (очистка колец + `mspSerialResetPorts` + `cliResetStateForDisconnect`),
+    `bf_host_msp_connected`, `bf_host_reboot_required`, `bf_host_set_esc_telemetry`.
+- `CMakeLists.txt`: в `fc_sitl_bf` добавлены реальные `msp/msp.c`, `msp/msp_serial.c`,
+  `msp/msp_build_info.c`, `cli/cli.c`, `cli/settings.c`, `drivers/buf_writer.c`,
+  `common/strtol.c`, `string_light.c`, `printf_serial.c`, `huffman.c`, `huffman_table.c`,
+  `config/simplified_tuning.c`, `pg/msp.c`, `drivers/dshot.c`, `flight/rpm_filter.c`,
+  `pg/rpm_filter.c`, `rx/crsf.c`, `build/build_config.c`; тест `fc_sitl_bf_msp`
+  регистрируется только при betaflight.
+- Host-файлы (`bf_host.h`, `bf_host_clock.c` (`microsISR`), `bf_host_compat.h`
+  (`strcasestr`), `bf_libm_shim.c` (`ceilf` для RPM-фильтра)) — под `-Wall -Wextra -Werror`;
+  upstream BF — с `-w`.
+
+### MSP/CLI и Configurator-протокол (`fc_betaflight.c` + `fc_host.c`)
+- `fc_msp_rx()` пишет в RX-кольцо VCP (gated `cfg.msp.enabled`), считает `msp_rx_bytes` и
+  `msp_dropped` при переполнении; `fc_msp_poll()` выдаёт TX байты порциями (в т.ч. по 1 байту),
+  считает `msp_tx_bytes`; `fc_msp_tx_pending()` — остаток TX; `fc_msp_disconnect()` сбрасывает
+  состояние MSP-порта/CLI/колец; `bf_host_msp_connected()` становится 0, и на следующем
+  `fc_step` снимается флаг `FC_STATUS_MSP_CONNECTED`.
+- Проверено как Configurator (протокол MSP v1): `MSP_API_VERSION` (protocol 0, API **1.46** =
+  `FC_SITL_API_MAJOR/MINOR`), `MSP_FC_VARIANT` (`BTFL`), `MSP_FC_VERSION` (4.5.1),
+  `MSP_BOARD_INFO` (`SITL`), `MSP_STATUS`; побайтовый polling; частичный кадр + disconnect
+  корректно сбрасывает парсер, после чего MSP снова отвечает.
+- Вход в CLI: байт `#` (в BF 4.5.1 нет обработчика `MSP_CLI`; так же делает Configurator),
+  вывод `Entering CLI Mode` и приглашение `# `. Команды идут через реальные `cli.c`/`settings.c`:
+  `version` (Betaflight 4.5.1), `status`, `get mid_rc` (1500), `get p_pitch = ...`, `mixer`
+  (`Mixer:`), `diff all` (реальный вывод, **1313 Б** в тесте): `board_name SITL`, `feature`,
+  `serial`, `aux` (ARM на AUX1), `# master`, `profile 0`, `rateprofile 0`, `save`, завершается
+  приглашением `# `. PID/mixer-значения по умолчанию Betaflight не печатает в `diff` — они
+  проверены отдельными `get p_pitch` и `mixer`, а не подменой строк.
+- После `fc_msp_disconnect()` повторный вход `#` и повторный `version`/MSP API работают;
+  `fc_msp_tx_pending`/`poll` после disconnect пусты.
+- **Важное уточнение по e2e:** это протокольный тест «как Configurator» (MSP-кадры собраны/
+  разобраны по спецификации MSP v1 в `test_fc_sitl_bf_msp.c`), реальный Betaflight Configurator
+  не запускается. Он подтверждает критерий «Configurator читает `diff all`» на уровне
+  MSP-обмена и содержимого вывода; UI-проверка реальным Configurator и `MSP_DATAFLASH_READ`
+  (скачивание лога) не выполнялись.
+- `fc_state_hash`: добавлены поля RX/DShot (`rx_provider`, `serialrx_provider`,
+  `dshot_telemetry_active`, `rpm_filter_enabled`, `dshot_erpm[4]`, `dshot_temp_c[4]`,
+  `dshot_rpm[4]`, `motor_freq_hz[4]`); из хеша исключены MSP/CLI-зависимые биты
+  (`FC_STATUS_MSP_CONNECTED`, `FC_STATUS_REBOOT_REQUIRED`, `ARMING_DISABLED_CLI=1<<13`) и
+  статистика MSP. Тест подтверждает равенство хеша при одинаковом полёте с MSP/CLI-трафиком
+  и без него, и различие при включённой DShot-телеметрии/другой температуре.
+
+### CRSF RX
+- `target.h` включает `USE_SERIALRX` и `USE_SERIALRX_CRSF`; `rx/rx.c` + `rx/crsf.c` реально
+  компилируются и инициализируются (`rxInit()`), UART2 (9-портовый SITL) работает на 420000 бод
+  в host-HAL. `cfg.rx.proto` выбирает `FC_RX_CRSF` (основной, `provider=CRSF`) или
+  `FC_RX_MSP` (прежний путь `FEATURE_RX_MSP`/`rxMspFrameReceive`, `provider=MSP`);
+  `FC_RX_NONE` отключает оба.
+- Виртуальный приёмник каждый `8000/rx_rate_hz` тиков (по умолчанию 250 Гц = 32 тика) шлёт
+  кадр `CRSF_ADDRESS_FLIGHT_CONTROLLER (0xC8)` + `CRSF_FRAMETYPE_RC_CHANNELS_PACKED (0x16)` +
+  22 Б каналов (16×11 бит; 0..2047) + CRC8 DVB-S2; каналы получены обратным преобразованием
+  `crsfReadRawRC` из `fc_rc_input.rc_us[16]` (порядок AETR). Битфилд-структура upstream
+  заменена на ручную распаковку (см. `0016`).
+- Проверено: ARM по AUX1 (`rc_us[4]=2000`), газ → моторы (~0.5 при 1500), roll/pitch/yaw →
+  моменты по ADR-024 (включая инверсию PITCH), битый CRC игнорируется без разрыва связи/ARM,
+  провайдер называется `CRSF`, выходы конечны. `mt_sim_fc_default_config` не менялся.
+
+### bidir DShot telemetry / RPM filter
+- Вход `fc_sensors.esc_erpm[4]`/`esc_temp_c[4]` (порядок моторов контракта
+  `FR,RL,FL,RR`) фасад раскладывает в BF-порядок (`RR,FR,RL,FL`) через
+  `esc_erpm_bf[bf_to_contract[i]]`, `bf_to_contract={1,2,3,0}`, и передаёт в
+  `bf_host_set_esc_telemetry()` до `bf_host_step()`.
+- Виртуальный ESC в `decodeTelemetry`-колбэке (`host_decode_telemetry_cb`) формирует 21-битный
+  GCR-кадр с CRC и декодирует его тем же алгоритмом upstream в 12-битный `rawValue`; в
+  `dshotTelemetryState.motorState[i]` пишутся `rawValue` и `telemetryTypes` (eRPM:
+  `DSHOT_NORMAL_TEMPERATURE_MASK`, температура `0x0200 | temp` — каждая 8-я фаза). Далее
+  работают реальные `updateDshotTelemetry()`, RPM-фильтр (`rpm_filter_harmonics=3` при
+  `enable_rpm_filter`) и `getDshotRpm()`; `fc_outputs.motor_rpm[i]` =
+  `dshot_rpm[bf_to_contract[i]]` (механические обороты = eRPM / `pole_pairs`, тест:
+  35000/42000/28000/49000 / 7 → 5000/6000/4000/7000 ±допуск).
+- **Честная граница:** это минимальный честный путь телеметрии/RPM-фильтра, а не полный
+  драйвер bidirectional DShot: моторный выход по-прежнему идёт через host PWM-слой
+  (`PWM_TYPE_STANDARD`), физический bit-bang/DMA DShot-выход на host не моделируется;
+  виртуальный ESC+GCR/CRC кодек подают данные прямо в `dshotTelemetryState`, после чего
+  обработка/фильтрация/расчёт RPM — реальные Betaflight.
+- Детерминизм: 2 независимых прогона с включёнными MSP/CRSF/DShot/RPM дают одинаковые
+  `fc_state_hash` и `motor_rpm`; 0 аллокаций внутри `fc_step` (allocator-хук), без NaN.
+
+### Тесты, гейты и перф (T-013)
+- Новый `tests/unit/test_fc_sitl_bf_msp.c` (`fc_sitl_bf_msp`, только betaflight, **120 проверок,
+  0 падений**): MSP handshake/побайтовый poll/частичный кадр/disconnect; CLI `#`, `version`,
+  `status`, `get mid_rc`, `get p_pitch`, `mixer`, `diff all` (1313 Б, реальные секции);
+  reconnect; ring overflow/`msp_dropped`/stats; CRSF (провайдер, CRC, ARM/газ/оси, битый CRC);
+  DShot GCR/CRC roundtrip (8 значений), `motor_rpm=eRPM/pole_pairs`, порядок моторов, temp в
+  хеше, disabled→rpm 0/независимость от esc_erpm, детерминизм 2×, 0 аллокаций в тике;
+  MSP/CLI-трафик не меняет `fc_state_hash`.
+- Регрессия на локальной Windows reference-сборке (bf-src + патчи 0001–0017, MinGW GCC
+  16.2.0): `fc_sitl_bf_smoke` **126/126** (в smoke честно расширено окно disarm 50→200 тиков
+  под кадр CRSF 250 Гц / 32 тика и 4 кадра ARM_SWITCH; счётчики не менялись),
+  `fc_sitl_bf_vspi` **136/136**, `fc_sitl_bf_osd_bb` **149/149**, `fc_sitl_bf_msp` 120/120;
+  все PASS.
+- Локально Windows cleanroom/stub: default `ctest` **19/19** PASS (включая `det_hover_fc`),
+  stub **18/18** PASS; `check_deps` OK (14 модулей); `check_flags` OK (cleanroom 20 файлов,
+  stub 19; компилятор gcc); `check_symbols` OK (cleanroom 6 библиотек, 29349 инструкций;
+  stub 6 библиотек, 27776 инструкций; платформа windows). Для `libfc_sitl_bf.a` reference:
+  `check_local_syms.py` — `bad=0`, внешние undefined только libc/системные
+  (`memcpy/memmove/memset/str*/_popcountdi2/__chkstk_ms/_imp_GetModuleHandleA`).
+- Перф (локальная Windows reference-сборка, `clock()/CLOCKS_PER_SEC`, N=100000, armed 8k,
+  CRSF 250 Гц, MSP enabled, DShot telemetry+RPM filter, OSD/BB off, IDEAL gyro, 7 pole pairs):
+  **1,240/1,250 мкс/тик** (два прогона), `motor_rpm=5000/6000/4000/7000`, хеш
+  `02f187466e3dddb3`; бюджет C4 ≤60 мкс/тик соблюдён. В `fc_step` нет malloc/time/rand/libm
+  (CLI/MSP-обработка идёт в фоновой задаче scheduler).
+
+### Отклонения / что осталось
+- **MSP DisplayPort** (`FC_OSD_MODE_MSP_DP`) по-прежнему отдаёт пустой кадр 30×16
+  (`displayport_msp.c`/MSP-мост не реализованы); `MSP_DATAFLASH_READ` (скачивание Blackbox
+  через Configurator) не реализован.
+- CLI-вход только через `#` (в Betaflight 4.5.1 нет `MSP_CLI`); `diff all` — реальный вывод
+  `cli.c`/`settings.c`, но e2e-проверка протокольная, без запуска GUI Configurator.
+- Полная вибрационная модель IMU (моторные гармоники/резонансы рамы), барометр/магнитометр/
+  GPS, angle/horizon, Betaflight-сценарий `hover_fc` в `mt_sim` — вне T-013.
+- DShot-телеметрия — виртуальный ESC через GCR/CRC кодек в `dshotTelemetryState`, реальный
+  DShot-выход (bit-bang/DMA) и ESC-сенсор не моделируются; моторный слой — host PWM.
+- `clang-cl`/Windows host-HAL desktop-бэкенда остаётся отдельной задачей (ADR-025): локально
+  Windows используется reference-сборка; штатная betaflight-сборка и гейты — Linux CI.
+- `mt_sim_fc_default_config` не менялся: `msp.enabled=0`, CRSF/250, DShot/RPM off;
+  cleanroom `hover_fc` golden `0x84808355567409FC` подтверждён локально (`det_hover_fc`).

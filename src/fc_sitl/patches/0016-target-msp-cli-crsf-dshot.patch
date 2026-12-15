@@ -1,0 +1,236 @@
+diff --git a/src/main/target/SITL/target.h b/src/main/target/SITL/target.h
+--- a/src/main/target/SITL/target.h
++++ b/src/main/target/SITL/target.h
+@@ -95,9 +95,9 @@
+ #define USE_UART7
+ #define USE_UART8
+ 
+-#define SERIAL_PORT_COUNT 8
+-
+-#define DEFAULT_RX_FEATURE      FEATURE_RX_MSP
++#define SERIAL_PORT_COUNT 9
++
++#define DEFAULT_RX_FEATURE      FEATURE_RX_SERIAL
+ #define DEFAULT_FEATURES        (FEATURE_GPS | FEATURE_TELEMETRY)
+ 
+ #define USE_PARAMETER_GROUPS
+@@ -155,7 +155,19 @@
+ #undef USE_MAG
+ #undef USE_VIRTUAL_MAG
+ #undef USE_RCDEVICE
+-#undef USE_CLI
++/* T-013: VCP/MSP, CLI, CRSF RX, bidirectional DShot telemetry + RPM filter. */
++#define USE_VCP
++#define USE_CLI
++#define USE_SERIALRX
++#define USE_SERIALRX_CRSF
++#define USE_DSHOT
++#define USE_DSHOT_TELEMETRY
++#define USE_RPM_FILTER
++/* host-HAL: eRPM/температура идут через bidir DShot telemetry, ESC sensor не нужен */
++#undef USE_ESC_SENSOR
++#undef USE_ESC_SENSOR_INFO
++#undef USE_ESC_SENSOR_TELEMETRY
++#undef USE_CRSF_V3
+ #undef USE_GYRO_REGISTER_DUMP
+ /* T-011: USE_SPI включает маршрутизацию bus.c на виртуальную SPI-шину */
+ #define USE_SPI
+@@ -222,6 +234,11 @@
+     void* test;
+ } TIM_OCInitTypeDef;
+ 
++typedef struct
++{
++    void* test;
++} TIM_ICInitTypeDef;
++
+ typedef struct {
+     void* test;
+ } DMA_TypeDef;
+diff --git a/src/main/osd/osd_elements.c b/src/main/osd/osd_elements.c
+--- a/src/main/osd/osd_elements.c
++++ b/src/main/osd/osd_elements.c
+@@ -304,7 +304,7 @@
+ }
+ #endif
+ 
+-#if defined(USE_ADC_INTERNAL) || defined(USE_ESC_SENSOR)
++#if defined(USE_ADC_INTERNAL) || defined(USE_ESC_SENSOR) || defined(USE_DSHOT_TELEMETRY)
+ int osdConvertTemperatureToSelectedUnit(int tempInDegreesCelcius)
+ {
+     switch (osdConfig()->units) {
+@@ -643,7 +643,7 @@
+     }
+ }
+ 
+-#if defined(USE_ADC_INTERNAL) || defined(USE_ESC_SENSOR)
++#if defined(USE_ADC_INTERNAL) || defined(USE_ESC_SENSOR) || defined(USE_DSHOT_TELEMETRY)
+ char osdGetTemperatureSymbolForSelectedUnit(void)
+ {
+     switch (osdConfig()->units) {
+diff --git a/src/main/config/config.c b/src/main/config/config.c
+--- a/src/main/config/config.c
++++ b/src/main/config/config.c
+@@ -539,7 +539,7 @@
+         motorConfigMutable()->dev.useUnsyncedPwm = false;
+     }
+ 
+-#if defined(USE_DSHOT_TELEMETRY)
++#if defined(USE_DSHOT_TELEMETRY) && !defined(FC_SITL_VIRTUAL_CLOCK)
+     bool nChannelTimerUsed = false;
+     for (unsigned i = 0; i < getMotorCount(); i++) {
+         const ioTag_t tag = motorConfig()->dev.ioTags[i];
+diff --git a/src/main/io/beeper.c b/src/main/io/beeper.c
+--- a/src/main/io/beeper.c
++++ b/src/main/io/beeper.c
+@@ -543,6 +543,12 @@
+ #ifdef USE_DSHOT
+ timeUs_t getLastDshotBeaconCommandTimeUs(void)
+ {
++#ifdef FC_SITL_VIRTUAL_CLOCK
++    /* FC_SITL: virtual DShot has no real ESC beacon at boot; do not delay arming
++     * for DSHOT_BEACON_GUARD_DELAY_US from virtual time zero. */
++    return micros() - DSHOT_BEACON_GUARD_DELAY_US;
++#else
+     return lastDshotBeaconCommandTimeUs;
+-}
+-#endif
++#endif
++}
++#endif
+diff --git a/src/main/rx/crsf.c b/src/main/rx/crsf.c
+--- a/src/main/rx/crsf.c
++++ b/src/main/rx/crsf.c
+@@ -492,24 +492,21 @@
+         // unpack the RC channels
+         if (crsfChannelDataFrame.frame.type == CRSF_FRAMETYPE_RC_CHANNELS_PACKED) {
+             // use ordinary RC frame structure (0x16)
+-            const crsfPayloadRcChannelsPacked_t* const rcChannels = (crsfPayloadRcChannelsPacked_t*)&crsfChannelDataFrame.frame.payload;
++            /* FC_SITL: unpack 16x11-bit little-endian bitstream directly from payload
++             * (bitfield struct layout differs between host x86 and target ARM). */
++            const uint8_t *payloadBytes = crsfChannelDataFrame.frame.payload;
++            uint32_t bitpos = 0;
+             channelScale = CRSF_RC_CHANNEL_SCALE_LEGACY;
+-            crsfChannelData[0] = rcChannels->chan0;
+-            crsfChannelData[1] = rcChannels->chan1;
+-            crsfChannelData[2] = rcChannels->chan2;
+-            crsfChannelData[3] = rcChannels->chan3;
+-            crsfChannelData[4] = rcChannels->chan4;
+-            crsfChannelData[5] = rcChannels->chan5;
+-            crsfChannelData[6] = rcChannels->chan6;
+-            crsfChannelData[7] = rcChannels->chan7;
+-            crsfChannelData[8] = rcChannels->chan8;
+-            crsfChannelData[9] = rcChannels->chan9;
+-            crsfChannelData[10] = rcChannels->chan10;
+-            crsfChannelData[11] = rcChannels->chan11;
+-            crsfChannelData[12] = rcChannels->chan12;
+-            crsfChannelData[13] = rcChannels->chan13;
+-            crsfChannelData[14] = rcChannels->chan14;
+-            crsfChannelData[15] = rcChannels->chan15;
++            for (int ch = 0; ch < CRSF_MAX_CHANNEL; ch++) {
++                uint32_t value = 0;
++                for (int b = 0; b < 11; b++) {
++                    if (payloadBytes[bitpos >> 3] & (1u << (bitpos & 7))) {
++                        value |= 1u << b;
++                    }
++                    bitpos++;
++                }
++                crsfChannelData[ch] = value;
++            }
+         } else {
+             // use subset RC frame structure (0x17)
+             uint8_t readByteIndex = 0;
+diff --git a/src/main/cli/cli.c b/src/main/cli/cli.c
+--- a/src/main/cli/cli.c
++++ b/src/main/cli/cli.c
+@@ -750,6 +750,9 @@
+ STATIC_UNIT_TESTED void *cliGetValuePointer(const clivalue_t *value)
+ {
+     const pgRegistry_t* rec = pgFind(value->pgn);
++    if (!rec) {
++        return NULL;
++    }
+     if (isWritingConfigToCopy()) {
+         return CONST_CAST(void *, rec->copy + getValueOffset(value));
+     } else {
+@@ -760,12 +763,10 @@
+ static const char *dumpPgValue(const char *cmdName, const clivalue_t *value, dumpFlags_t dumpMask, const char *headingStr)
+ {
+     const pgRegistry_t *pg = pgFind(value->pgn);
+-#ifdef DEBUG
++    /* FC_SITL: optional PG modules may not be linked in the desktop/host build. */
+     if (!pg) {
+-        cliPrintLinef("VALUE %s ERROR", value->name);
+         return headingStr; // if it's not found, the pgn shouldn't be in the value table!
+     }
+-#endif
+ 
+     const char *format = "set %s = ";
+     const char *defaultFormat = "#set %s = ";
+@@ -6794,4 +6795,16 @@
+ #endif
+ }
+ 
++/* FC_SITL T-013: сброс состояния CLI при отключении VCP. */
++void cliResetStateForDisconnect(void)
++{
++    cliMode = false;
++    cliPort = NULL;
++    cliWriter = NULL;
++    cliErrorWriter = NULL;
++    bufferIndex = 0;
++    memset(cliBuffer, 0, sizeof(cliBuffer));
++    setPrintfSerialPort(NULL);
++    unsetArmingDisabled(ARMING_DISABLED_CLI);
++}
+ #endif // USE_CLI
+diff --git a/src/main/cli/cli.h b/src/main/cli/cli.h
+--- a/src/main/cli/cli.h
++++ b/src/main/cli/cli.h
+@@ -27,6 +27,7 @@
+ void cliProcess(void);
+ struct serialPort_s;
+ void cliEnter(struct serialPort_s *serialPort);
++void cliResetStateForDisconnect(void);
+ 
+ #ifdef USE_CLI_DEBUG_PRINT
+ void cliPrint(const char *str);
+diff --git a/src/main/msp/msp_serial.c b/src/main/msp/msp_serial.c
+--- a/src/main/msp/msp_serial.c
++++ b/src/main/msp/msp_serial.c
+@@ -624,3 +624,24 @@
+ 
+     return ret;
+ }
++
++/* FC_SITL T-013: сброс состояния MSP-порта при отключении VCP (в тесте/хосте). */
++void mspSerialResetPorts(void)
++{
++    for (uint8_t portIndex = 0; portIndex < MAX_MSP_PORT_COUNT; portIndex++) {
++        mspPort_t * const mspPort = &mspPorts[portIndex];
++        if (!mspPort->port) {
++            continue;
++        }
++        mspPort->pendingRequest = MSP_PENDING_NONE;
++        mspPort->c_state = MSP_IDLE;
++        mspPort->packetType = MSP_PACKET_COMMAND;
++        mspPort->cmdMSP = 0;
++        mspPort->cmdFlags = 0;
++        mspPort->offset = 0;
++        mspPort->dataSize = 0;
++        mspPort->checksum1 = 0;
++        mspPort->checksum2 = 0;
++        mspPort->lastActivityMs = 0;
++    }
++}
+diff --git a/src/main/msp/msp_serial.h b/src/main/msp/msp_serial.h
+--- a/src/main/msp/msp_serial.h
++++ b/src/main/msp/msp_serial.h
+@@ -115,6 +115,7 @@
+ } mspPort_t;
+ 
+ void mspSerialInit(void);
++void mspSerialResetPorts(void);
+ bool mspSerialWaiting(void);
+ void mspSerialProcess(mspEvaluateNonMspData_e evaluateNonMspData, mspProcessCommandFnPtr mspProcessCommandFn, mspProcessReplyFnPtr mspProcessReplyFn);
+ void mspSerialAllocatePorts(void);

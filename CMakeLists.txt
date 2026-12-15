@@ -170,7 +170,26 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/sensors/voltage.c"
     "${MT_BF_SRC}/src/main/sensors/current.c"
     "${MT_BF_SRC}/src/main/sensors/boardalignment.c"
-    "${MT_BF_SRC}/src/main/sensors/initialisation.c")
+    "${MT_BF_SRC}/src/main/sensors/initialisation.c"
+    # T-013: MSP/CLI, CRSF RX, bidir DShot telemetry / RPM filter.
+    "${MT_BF_SRC}/src/main/msp/msp.c"
+    "${MT_BF_SRC}/src/main/msp/msp_serial.c"
+    "${MT_BF_SRC}/src/main/msp/msp_build_info.c"
+    "${MT_BF_SRC}/src/main/cli/cli.c"
+    "${MT_BF_SRC}/src/main/cli/settings.c"
+    "${MT_BF_SRC}/src/main/drivers/buf_writer.c"
+    "${MT_BF_SRC}/src/main/common/strtol.c"
+    "${MT_BF_SRC}/src/main/common/string_light.c"
+    "${MT_BF_SRC}/src/main/common/printf_serial.c"
+    "${MT_BF_SRC}/src/main/common/huffman.c"
+    "${MT_BF_SRC}/src/main/common/huffman_table.c"
+    "${MT_BF_SRC}/src/main/config/simplified_tuning.c"
+    "${MT_BF_SRC}/src/main/pg/msp.c"
+    "${MT_BF_SRC}/src/main/drivers/dshot.c"
+    "${MT_BF_SRC}/src/main/flight/rpm_filter.c"
+    "${MT_BF_SRC}/src/main/pg/rpm_filter.c"
+    "${MT_BF_SRC}/src/main/rx/crsf.c"
+    "${MT_BF_SRC}/src/main/build/build_config.c")
   # Файлы host-HAL: компилируются с -Wall -Wextra -Werror (upstream — -w).
   set(MT_BF_HOST_SOURCES
     "${MT_BF_SRC}/src/main/target/SITL/fc_host.c"
@@ -351,6 +370,17 @@ if(MT_BUILD_TESTS)
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
     endif()
     add_test(NAME fc_sitl_bf_osd_bb COMMAND test_fc_sitl_bf_osd_bb)
+
+    add_executable(test_fc_sitl_bf_msp tests/unit/test_fc_sitl_bf_msp.c)
+    target_include_directories(test_fc_sitl_bf_msp PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_fc_sitl_bf_msp PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_msp PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_msp PRIVATE
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+    endif()
+    add_test(NAME fc_sitl_bf_msp COMMAND test_fc_sitl_bf_msp)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)

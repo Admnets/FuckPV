@@ -75,6 +75,16 @@ typedef struct {
     uint8_t  reserved2[3];
     uint32_t flash_spi_hz;
     uint32_t flash_kb;
+
+    /* T-013: MSP/CLI VCP, CRSF RX, bidir DShot telemetry + RPM filter. */
+    uint8_t  rx_proto;           /* fc_rx_proto: 0 CRSF, 1 MSP, 2 NONE */
+    uint8_t  enable_dshot_telemetry;
+    uint8_t  enable_rpm_filter;
+    uint8_t  reserved3;
+    uint16_t rx_rate_hz;         /* 250/500 */
+    uint16_t rx_channel_count;
+    uint16_t msp_rx_ring;        /* 0 -> default */
+    uint16_t msp_tx_ring;        /* 0 -> default */
 } bf_host_init_cfg;
 
 int bf_host_init(const bf_host_init_cfg* cfg);
@@ -93,6 +103,9 @@ void bf_host_step(const float gyro_rad_s[3], const float accel_m_s2[3],
                   const uint16_t rc_us[16], uint8_t rc_channels,
                   float vbat_v, float ibat_a);
 
+/* T-013: вход виртуальных ESC для bidir DShot (eRPM, °C) на ближайший тик. */
+void bf_host_set_esc_telemetry(const float esc_erpm[4], const float esc_temp_c[4]);
+
 /* Сырые выходы моторного слоя BF (PWM-значение минус idlePulse =
  * mincommand; для нашего host-HAL 0..1000). Индекс — порядок BF:
  * 0=RR, 1=FR, 2=RL, 3=FL. */
@@ -108,7 +121,7 @@ typedef struct {
     uint16_t reserved1;
     float    gyro_dps[3];      /* filtered gyro (BF axes), deg/s      */
     float    rc_command[4];    /* ROLL, PITCH, YAW, THROTTLE          */
-    uint16_t rc_data[4];       /* ROLL, PITCH, YAW, THROTTLE          */
+    uint16_t rc_data[16];       /* ROLL, PITCH, YAW, THROTTLE          */
     int16_t  motor_pwm[4];     /* порядок BF RR,FR,RL,FL (0..1000)    */
     float    motor_mix[4];     /* значения до микшер-масштабирования? */
     float    pid_p[3];
@@ -134,6 +147,18 @@ typedef struct {
     int16_t  attitude_pitch;
     int16_t  attitude_yaw;
     uint16_t reserved3;
+
+    /* T-013: CRSF RX и bidir DShot telemetry/RPM filter. */
+    uint8_t  rx_provider;       /* Betaflight rxProvider_e               */
+    uint8_t  serialrx_provider; /* Betaflight rx_spi_protocol/serialrx  */
+    uint8_t  dshot_telemetry_active;
+    uint8_t  rpm_filter_enabled;
+    uint8_t  dshot_temp_c[4];   /* extended telemetry temp, deg C       */
+    uint32_t host_rx_frames;    /* CRSF frames emitted by virtual RX    */
+    uint16_t dshot_erpm[4];     /* getDshotErpm(), units of 100 eRPM    */
+    uint16_t reserved4;
+    float    dshot_rpm[4];      /* mechanical RPM (BF motor order)      */
+    float    motor_freq_hz[4];  /* RPM filter frequency, Hz             */
 } bf_host_state;
 
 void bf_host_get_state(bf_host_state* st);
@@ -220,6 +245,19 @@ typedef struct {
 int bf_host_get_regions(bf_host_mem_region data[BF_HOST_MAX_DATA_REGIONS],
                         int* data_count,
                         bf_host_mem_region bss[1], int* bss_count);
+
+/* T-013: MSP/CLI VCP вход/выход (host-мост). */
+size_t bf_host_msp_rx(const uint8_t* in, size_t len);
+size_t bf_host_msp_tx_read(uint8_t* out, size_t cap);
+size_t bf_host_msp_tx_pending(void);
+void   bf_host_msp_disconnect(void);
+int    bf_host_reboot_required(void);
+int    bf_host_msp_connected(void);
+
+/* T-013: тестовые хуки (вне тика). */
+int    bf_host_uart2_rx_push(const uint8_t* data, size_t len);
+int    bf_host_dshot_codec_test(uint16_t value12, uint16_t* decoded_out);
+const char* bf_host_rx_provider_name(void);
 
 #ifdef __cplusplus
 }

@@ -58,3 +58,15 @@ float fminf(float x, float y) {
     if (y != y) return x;
     return x < y ? x : y;
 }
+
+/* Детерминированный ceilf без libm (нужен rpm_filter.c/rpmFilterInit). */
+float ceilf(float x);
+float ceilf(float x) {
+    if (!(x == x)) return x;
+    if (x >= BF_LRINTF_LIMIT || x <= -BF_LRINTF_LIMIT) return x;
+    int32_t t = (int32_t)x;
+    if ((float)t < x) {
+        return (float)(t + 1);
+    }
+    return (float)t;
+}

@@ -6,5 +6,7 @@
 
 /* glibc/MinGW: ffs() объявлен в <strings.h>; upstream core.c его не включает. */
 extern int ffs(int);
+/* MinGW: strcasestr не объявлен в <string.h> (GNU-расширение upstream CLI). */
+char *strcasestr(const char *haystack, const char *needle);
 
 #endif

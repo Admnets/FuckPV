@@ -347,7 +347,7 @@ int main(void) {
 
             /* DISARM по AUX1 низкому: моторы 0 */
             rc = make_rc(1800u, 1500u, 1500u, 1500u, 1000u);
-            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 50u, &out);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 200u, &out);
             CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed after AUX low");
             for (int i = 0; i < 4; i++) {
                 CHECK(out.motor_cmd[i] == 0.0f, "disarm motor_cmd == 0");

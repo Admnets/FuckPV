@@ -1,0 +1,884 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -18,6 +18,7 @@
+ 
+ #include "platform.h"
+ 
++#include "common/crc.h"
+ #include "common/maths.h"
+ #include "common/sensor_alignment.h"
+ #include "common/utils.h"
+@@ -26,6 +27,7 @@
+ 
+ #include "build/version.h"
+ 
++#include "cli/cli.h"
+ #include "config/config.h"
+ #include "config/config_eeprom.h"
+ #include "config/feature.h"
+@@ -33,6 +35,9 @@
+ #include "drivers/accgyro/accgyro.h"
+ #include "drivers/accgyro/accgyro_virtual.h"
+ #include "drivers/dshot.h"
++#include "drivers/dshot_command.h"
++#include "drivers/dshot_dpwm.h"
++#include "drivers/pwm_output_dshot_shared.h"
+ #include "drivers/flash.h"
+ #include "drivers/max7456.h"
+ #include "drivers/motor.h"
+@@ -40,10 +45,17 @@
+ #include "drivers/pwm_output.h"
+ #include "drivers/serial.h"
+ #include "drivers/serial_uart.h"
++#include "drivers/serial_usb_vcp.h"
++#include "drivers/system.h"
++#include "drivers/usb_io.h"
+ 
+ #include "io/displayport_max7456.h"
+ #include "io/flashfs.h"
+-
++#include "io/serial.h"
++
++#include "flight/rpm_filter.h"
++
++#include "fc/board_info.h"
+ #include "fc/core.h"
+ #include "fc/rc.h"
+ #include "fc/rc_controls.h"
+@@ -68,11 +80,14 @@
+ #include "pg/gyrodev.h"
+ #include "pg/max7456.h"
+ #include "pg/motor.h"
++#include "pg/msp.h"
+ #include "pg/pg.h"
++#include "pg/rpm_filter.h"
+ #include "pg/rx.h"
+ #include "pg/scheduler.h"
+ #include "pg/vcd.h"
+ 
++#include "rx/crsf.h"
+ #include "rx/rx.h"
+ #include "rx/msp.h"
+ 
+@@ -95,6 +110,401 @@
+ static float host_ibat_a;
+ static uint32_t host_vbat_cv;
+ static int32_t host_ibat_ca;
++
++/* T-013: конфигурация RX/MSP/DShot и состояние виртуального ESC. */
++static uint8_t  host_rx_proto;         /* 0 CRSF, 1 MSP, 2 NONE */
++static uint8_t  host_dshot_telemetry;
++static uint8_t  host_rpm_filter;
++static uint16_t host_rx_rate_hz;
++static uint16_t host_rx_channel_count;
++static uint16_t host_rx_period_ticks;
++static uint32_t host_rx_frames;
++static uint8_t  host_reboot_required;
++static uint8_t  host_msp_connected;
++static float    host_esc_erpm[4];
++static float    host_esc_temp_c[4];
++static uint32_t host_dshot_frames;
++static uint32_t host_dshot_temp_phase;
++
++/* --------------------------------------------------------------------- */
++/* T-013: host-серийные порты (VCP для MSP/CLI, UART2 для CRSF RX).       */
++/* --------------------------------------------------------------------- */
++
++#define HOST_VCP_RX_CAP_MAX 4096
++#define HOST_VCP_TX_CAP_MAX 32768
++#define HOST_UART2_RX_CAP   2048
++#define HOST_UART2_TX_CAP   1024
++
++typedef struct {
++    serialPort_t port;
++    uint8_t *rx;
++    uint8_t *tx;
++    uint16_t rx_cap;
++    uint16_t tx_cap;
++    uint16_t rx_head;
++    uint16_t rx_tail;
++    uint16_t tx_head;
++    uint16_t tx_tail;
++    serialReceiveCallbackPtr rxCallback;
++    void *rxCallbackData;
++    uint8_t in_use;
++} host_serial_t;
++
++static host_serial_t host_vcp;
++static host_serial_t host_uart2;
++static uint8_t host_vcp_rx_buf[HOST_VCP_RX_CAP_MAX];
++static uint8_t host_vcp_tx_buf[HOST_VCP_TX_CAP_MAX];
++static uint8_t host_uart2_rx_buf[HOST_UART2_RX_CAP];
++static uint8_t host_uart2_tx_buf[HOST_UART2_TX_CAP];
++static uint16_t host_msp_rx_cap_cfg;
++static uint16_t host_msp_tx_cap_cfg;
++
++static void host_serial_write(serialPort_t *instance, uint8_t ch) {
++    host_serial_t *p = (host_serial_t *)instance;
++    if (!p->in_use || p->tx_cap < 2u) return;
++    const uint16_t next = (uint16_t)((p->tx_head + 1u) % p->tx_cap);
++    if (next != p->tx_tail) {
++        p->tx[p->tx_head] = ch;
++        p->tx_head = next;
++    }
++}
++
++static uint32_t host_serial_rx_waiting(const serialPort_t *instance) {
++    const host_serial_t *p = (const host_serial_t *)instance;
++    if (!p->in_use) return 0u;
++    return (uint32_t)((p->rx_head + p->rx_cap - p->rx_tail) % p->rx_cap);
++}
++
++static uint32_t host_serial_tx_free(const serialPort_t *instance) {
++    const host_serial_t *p = (const host_serial_t *)instance;
++    if (!p->in_use) return 0u;
++    return (uint32_t)(p->tx_cap - 1u - ((p->tx_head + p->tx_cap - p->tx_tail) % p->tx_cap));
++}
++
++static uint8_t host_serial_read(serialPort_t *instance) {
++    host_serial_t *p = (host_serial_t *)instance;
++    if (!p->in_use || p->rx_head == p->rx_tail) return 0u;
++    const uint8_t c = p->rx[p->rx_tail];
++    p->rx_tail = (uint16_t)((p->rx_tail + 1u) % p->rx_cap);
++    return c;
++}
++
++static void host_serial_set_baud_rate(serialPort_t *instance, uint32_t baudRate) {
++    instance->baudRate = baudRate;
++}
++
++static bool host_serial_tx_empty(const serialPort_t *instance) {
++    (void)instance;
++    /* Виртуальный порт «передаёт» байты мгновенно в host-кольцо; wait* не блокирует. */
++    return true;
++}
++
++static void host_serial_set_mode(serialPort_t *instance, portMode_e mode) {
++    instance->mode = mode;
++}
++
++static void host_serial_write_buf(serialPort_t *instance, const void *data, int count) {
++    const uint8_t *bytes = (const uint8_t *)data;
++    for (int i = 0; i < count; i++) {
++        host_serial_write(instance, bytes[i]);
++    }
++}
++
++static const struct serialPortVTable host_serial_vtable = {
++    .serialWrite = host_serial_write,
++    .serialTotalRxWaiting = host_serial_rx_waiting,
++    .serialTotalTxFree = host_serial_tx_free,
++    .serialRead = host_serial_read,
++    .serialSetBaudRate = host_serial_set_baud_rate,
++    .isSerialTransmitBufferEmpty = host_serial_tx_empty,
++    .setMode = host_serial_set_mode,
++    .setCtrlLineStateCb = NULL,
++    .setBaudRateCb = NULL,
++    .writeBuf = host_serial_write_buf,
++    .beginWrite = NULL,
++    .endWrite = NULL,
++};
++
++static void host_serial_init(host_serial_t *p, uint8_t *rx, uint16_t rx_cap,
++                             uint8_t *tx, uint16_t tx_cap, uint32_t baud,
++                             portMode_e mode, portOptions_e options) {
++    memset(p, 0, sizeof(*p));
++    p->port.vTable = &host_serial_vtable;
++    p->port.mode = mode;
++    p->port.options = options;
++    p->port.baudRate = baud;
++    p->rx = rx;
++    p->tx = tx;
++    p->rx_cap = rx_cap;
++    p->tx_cap = tx_cap;
++    p->in_use = 1u;
++}
++
++static int host_serial_push_rx(host_serial_t *p, const uint8_t *data, size_t len) {
++    size_t accepted = 0u;
++    if (!p->in_use || !data || len == 0u) return 0;
++    for (size_t i = 0; i < len; i++) {
++        const uint16_t next = (uint16_t)((p->rx_head + 1u) % p->rx_cap);
++        if (next == p->rx_tail) break;
++        p->rx[p->rx_head] = data[i];
++        p->rx_head = next;
++        accepted++;
++    }
++    return (int)accepted;
++}
++
++static size_t host_serial_pop_tx(host_serial_t *p, uint8_t *out, size_t cap) {
++    size_t n = 0u;
++    if (!p->in_use) return 0u;
++    while (n < cap && p->tx_tail != p->tx_head) {
++        if (out) out[n] = p->tx[p->tx_tail];
++        p->tx_tail = (uint16_t)((p->tx_tail + 1u) % p->tx_cap);
++        n++;
++    }
++    return n;
++}
++
++serialPort_t *usbVcpOpen(void) {
++    const uint16_t rx_cap = (host_msp_rx_cap_cfg >= 64u && host_msp_rx_cap_cfg <= HOST_VCP_RX_CAP_MAX)
++                                ? host_msp_rx_cap_cfg : (uint16_t)HOST_VCP_RX_CAP_MAX;
++    const uint16_t tx_cap = (host_msp_tx_cap_cfg >= 512u && host_msp_tx_cap_cfg <= HOST_VCP_TX_CAP_MAX)
++                                ? host_msp_tx_cap_cfg : (uint16_t)HOST_VCP_TX_CAP_MAX;
++    host_serial_init(&host_vcp, host_vcp_rx_buf, rx_cap, host_vcp_tx_buf, tx_cap,
++                     115200u, MODE_RXTX, SERIAL_NOT_INVERTED);
++    return &host_vcp.port;
++}
++
++uint8_t usbVcpIsConnected(void) {
++    return host_vcp.in_use ? 1u : 0u;
++}
++
++bool usbCableIsInserted(void) {
++    return true;
++}
++
++serialPort_t *uartOpen(UARTDevice_e device, serialReceiveCallbackPtr rxCallback,
++                       void *rxCallbackData, uint32_t baudRate,
++                       portMode_e mode, portOptions_e options) {
++    if (device == UARTDEV_2) {
++        host_serial_init(&host_uart2, host_uart2_rx_buf, HOST_UART2_RX_CAP,
++                         host_uart2_tx_buf, HOST_UART2_TX_CAP, baudRate, mode, options);
++        host_uart2.rxCallback = rxCallback;
++        host_uart2.rxCallbackData = rxCallbackData;
++        return &host_uart2.port;
++    }
++    return NULL;
++}
++
++/* --------------------------------------------------------------------- */
++/* T-013: CRSF TX (виртуальный приёмник) и host-мост MSP.                 */
++/* --------------------------------------------------------------------- */
++
++static const uint8_t host_crsf_gcr5[16] = {
++    /* inverse of upstream GCR decode table (pwm_output_dshot_shared.c / dshot_bitbang_decode.c) */
++    25, 27, 18, 19, 29, 21, 22, 23, 26, 9, 10, 11, 30, 13, 14, 15,
++};
++
++static uint16_t host_crsf_us_to_raw(uint16_t us) {
++    /* inverse of crsfReadRawRC: pwm = 0.62477120195241 * raw + 881 */
++    if (us < 988u) us = 988u;
++    if (us > 2012u) us = 2012u;
++    const float scale = 0.62477120195241f;
++    float raw = ((float)us - 881.0f) / scale;
++    int v = (int)(raw + 0.5f);
++    if (v < 172) v = 172;
++    if (v > 1811) v = 1811;
++    return (uint16_t)v;
++}
++
++static void host_crsf_send_frame(const uint16_t rc_us[16], uint8_t channels) {
++    uint8_t frame[26];
++    uint8_t payload[22];
++    memset(payload, 0, sizeof(payload));
++    uint32_t bitpos = 0u;
++    for (unsigned ch = 0; ch < 16u; ch++) {
++        const uint16_t us = (ch < channels && rc_us) ? rc_us[ch] : 1500u;
++        const uint16_t raw = host_crsf_us_to_raw(us) & 0x7FFu;
++        for (unsigned b = 0; b < 11u; b++) {
++            if (raw & (1u << b)) {
++                payload[bitpos >> 3] |= (uint8_t)(1u << (bitpos & 7u));
++            }
++            bitpos++;
++        }
++    }
++    frame[0] = (uint8_t)CRSF_ADDRESS_FLIGHT_CONTROLLER;
++    frame[1] = 24u; /* 22 payload + type + crc */
++    frame[2] = (uint8_t)CRSF_FRAMETYPE_RC_CHANNELS_PACKED;
++    memcpy(&frame[3], payload, 22u);
++    uint8_t crc = crc8_dvb_s2(0, frame[2]);
++    crc = crc8_dvb_s2_update(crc, payload, 22u);
++    frame[25] = crc;
++    if (host_uart2.in_use && host_uart2.rxCallback) {
++        for (size_t i = 0; i < sizeof(frame); i++) {
++            host_uart2.rxCallback(frame[i], host_uart2.rxCallbackData);
++        }
++        host_rx_frames++;
++    }
++}
++
++static void host_uart2_inject_raw(const uint8_t *data, size_t len) {
++    if (!host_uart2.in_use || !host_uart2.rxCallback) return;
++    for (size_t i = 0; i < len; i++) {
++        host_uart2.rxCallback(data[i], host_uart2.rxCallbackData);
++    }
++}
++
++/* GCR/CRC кодек bidir DShot telemetry: тот же алгоритм, что в
++ * upstream pwm_output_dshot_shared.c (таблица GCR 5b/4b, XOR-нибблы CRC).
++ * Виртуальный ESC формирует 21-битный GCR-кадр и тайминги фронтов, host
++ * декодирует его и отдаёт 12-битное значение в dshotTelemetryState BF. */
++static uint32_t host_dshot_gcr_decode(const uint32_t *edges, uint32_t count) {
++    uint32_t value = 0u;
++    uint32_t oldValue = edges[0];
++    int bits = 0;
++    for (uint32_t i = 1; i <= count; i++) {
++        int len;
++        if (i < count) {
++            if (bits >= 21) break;
++            const int diff = (int)(edges[i] - oldValue);
++            len = (diff + 8) / 16;
++            if (len < 1) len = 1;
++            oldValue = edges[i];
++        } else {
++            len = 21 - bits;
++        }
++        if (len <= 0 || bits + len > 21) return DSHOT_TELEMETRY_INVALID;
++        value <<= (unsigned)len;
++        value |= (1u << (unsigned)(len - 1));
++        bits += len;
++    }
++    if (bits != 21) return DSHOT_TELEMETRY_INVALID;
++    static const uint32_t decode[32] = {
++        0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 10, 11, 0, 13, 14, 15,
++        0, 0, 2, 3, 0, 5, 6, 7, 0, 0, 8, 1, 0, 4, 12, 0 };
++    uint32_t decodedValue = decode[value & 0x1f];
++    decodedValue |= decode[(value >> 5) & 0x1f] << 4;
++    decodedValue |= decode[(value >> 10) & 0x1f] << 8;
++    decodedValue |= decode[(value >> 15) & 0x1f] << 12;
++    const uint32_t v0 = value & 0x1f;
++    const uint32_t v1 = (value >> 5) & 0x1f;
++    const uint32_t v2 = (value >> 10) & 0x1f;
++    const uint32_t v3 = (value >> 15) & 0x1f;
++    if (v0 == 0u || v1 == 0u || v2 == 0u || v3 == 0u) return DSHOT_TELEMETRY_INVALID;
++    uint32_t csum = decodedValue;
++    csum ^= csum >> 8;
++    csum ^= csum >> 4;
++    if ((csum & 0xfu) != 0xfu) return DSHOT_TELEMETRY_INVALID;
++    return decodedValue >> 4;
++}
++
++static uint8_t host_dshot_encode_crc(uint16_t value12) {
++    uint8_t x = (uint8_t)(((value12 >> 0) & 0xfu) ^ ((value12 >> 4) & 0xfu) ^
++                          ((value12 >> 8) & 0xfu));
++    return (uint8_t)(0xfu ^ x);
++}
++
++static int host_dshot_build_gcr(uint16_t value12, uint32_t *edges, uint32_t max_edges) {
++    const uint16_t decoded16 = (uint16_t)((value12 << 4) | host_dshot_encode_crc(value12));
++    uint32_t word = (1u << 20); /* start bit */
++    for (unsigned n = 0; n < 4u; n++) {
++        const uint8_t nib = (uint8_t)((decoded16 >> (4u * n)) & 0xfu);
++        word |= ((uint32_t)host_crsf_gcr5[nib]) << (5u * n);
++    }
++    int positions[22];
++    int k = 0;
++    for (int b = 20; b >= 0; b--) {
++        if (word & (1u << (unsigned)b)) {
++            if (k >= (int)(sizeof(positions) / sizeof(positions[0]))) return 0;
++            positions[k++] = b;
++        }
++    }
++    if (k < 1 || k + 1 > (int)max_edges) return 0;
++    edges[0] = 0u;
++    uint32_t prev = 0u;
++    int idx = 1;
++    for (int i = 0; i < k - 1; i++) {
++        const int len = positions[i] - positions[i + 1];
++        prev += (uint32_t)(len * 16);
++        edges[idx++] = prev;
++    }
++    /* count = k сегментов: последний добирается декодером как 21 - bits */
++    return k;
++}
++
++static int host_dshot_codec_roundtrip(uint16_t value12, uint16_t *decoded_out) {
++    uint32_t edges[24];
++    const int n = host_dshot_build_gcr(value12, edges, 24u);
++    if (n <= 0) return -1;
++    const uint32_t raw = host_dshot_gcr_decode(edges, (uint32_t)n);
++    if (decoded_out) *decoded_out = (raw == DSHOT_TELEMETRY_INVALID) ? 0xFFFFu : (uint16_t)(raw & 0xFFFu);
++    return (raw == ((uint32_t)value12 & 0xFFFu) && raw != DSHOT_TELEMETRY_INVALID) ? 0 : -1;
++}
++
++static uint16_t host_dshot_encode_erpm(float erpm) {
++    if (!(erpm > 0.0f)) return 0x0FFFu; /* BF: 0x0FFF -> eRPM 0 */
++    const float decoded_target = erpm * 0.01f; /* value = eRPM / 100 */
++    if (!(decoded_target > 0.0f)) return 0x0FFFu;
++    float period_f = 600000.0f / decoded_target;
++    int period = (int)(period_f + 0.5f);
++    if (period < 1) period = 1;
++    if (period > 511 * 128) period = 511 * 128;
++    int best_e = 0;
++    int best_m = 1;
++    int best_err = -1;
++    for (int e = 0; e < 8; e++) {
++        int m = (period + (1 << e) / 2) >> e;
++        if (m < 1) m = 1;
++        if (m > 511) m = 511;
++        const int approx = m << e;
++        int err = approx - period;
++        if (err < 0) err = -err;
++        if (best_err < 0 || err < best_err) {
++            best_err = err;
++            best_e = e;
++            best_m = m;
++        }
++    }
++    return (uint16_t)(((best_e & 7) << 9) | (best_m & 0x1FF));
++}
++
++static void host_dshot_emit_telemetry(void) {
++#ifdef USE_DSHOT_TELEMETRY
++    if (!useDshotTelemetry || !host_dshot_telemetry) return;
++    const unsigned motorCount = motorDeviceCount();
++    if (motorCount == 0u) return;
++    const uint8_t temp_phase = (uint8_t)((host_dshot_temp_phase++ % 8u) == 7u);
++    for (unsigned i = 0; i < motorCount && i < MAX_SUPPORTED_MOTORS; i++) {
++        uint16_t value12;
++        uint8_t types;
++        if (temp_phase) {
++            int t = (int)(host_esc_temp_c[i] + 0.5f);
++            if (t < 0) t = 0;
++            if (t > 255) t = 255;
++            value12 = (uint16_t)(0x0200u | (uint16_t)(t & 0xFF));
++            types = (uint8_t)(1u << DSHOT_TELEMETRY_TYPE_TEMPERATURE);
++        } else {
++            value12 = host_dshot_encode_erpm(host_esc_erpm[i]);
++            types = DSHOT_NORMAL_TELEMETRY_MASK;
++        }
++        uint32_t edges[24];
++        const int n = host_dshot_build_gcr(value12, edges, 24u);
++        if (n <= 0) continue;
++        const uint32_t raw = host_dshot_gcr_decode(edges, (uint32_t)n);
++        if (raw == DSHOT_TELEMETRY_INVALID) continue;
++        dshotTelemetryState.motorState[i].telemetryTypes = types;
++        dshotTelemetryState.motorState[i].rawValue = (uint16_t)raw;
++        host_dshot_frames++;
++    }
++    dshotTelemetryState.rawValueState = DSHOT_RAW_VALUE_STATE_NOT_PROCESSED;
++#endif
++}
++
++static bool host_decode_telemetry_cb(void) {
++#ifdef USE_DSHOT_TELEMETRY
++    host_dshot_emit_telemetry();
++#endif
++    return true;
++}
+ 
+ /* Экспорт в патченные sensors/voltage.c и sensors/current.c. */
+ uint16_t fc_host_vbat_cv(void) {
+@@ -180,7 +590,7 @@
+         .enable = host_pwm_enable_motors,
+         .disable = host_pwm_disable_motors,
+         .isMotorEnabled = host_pwm_is_enabled,
+-        .decodeTelemetry = motorDecodeTelemetryNull,
++        .decodeTelemetry = host_decode_telemetry_cb,
+         .write = host_pwm_write_motor,
+         .writeInt = host_pwm_write_motor_int,
+         .updateComplete = host_pwm_complete_update,
+@@ -209,10 +619,18 @@
+ /* EEPROM / MSP / CLI / UART: безопасные заглушки (T-010+).              */
+ /* --------------------------------------------------------------------- */
+ 
++/* --------------------------------------------------------------------- */
++/* EEPROM: RAM-заглушка (CONFIG_IN_RAM; персистентность — отдельная задача) */
++/* --------------------------------------------------------------------- */
++
+ bool isEEPROMStructureValid(void) {
+     return false;
+ }
+ 
++bool isEEPROMVersionValid(void) {
++    return false;
++}
++
+ bool loadEEPROM(void) {
+     return false;
+ }
+@@ -220,59 +638,160 @@
+ void writeConfigToEEPROM(void) {
+ }
+ 
+-bool cliMode = false;
+-
+-void mspSerialProcess(mspEvaluateNonMspData_e evaluateNonMspData, mspProcessCommandFnPtr mspProcessCommandFn, mspProcessReplyFnPtr mspProcessReplyFn) {
+-    UNUSED(evaluateNonMspData);
+-    UNUSED(mspProcessCommandFn);
+-    UNUSED(mspProcessReplyFn);
+-}
+-
+-mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *mspPostProcessFn) {
+-    UNUSED(srcDesc);
+-    UNUSED(cmd);
+-    UNUSED(reply);
+-    UNUSED(mspPostProcessFn);
+-    return MSP_RESULT_ACK;
+-}
+-
+-void mspFcProcessReply(mspPacket_t *reply) {
+-    UNUSED(reply);
+-}
+-
+-void mspSerialAllocatePorts(void) {
+-}
+-
+-void mspSerialReleasePortIfAllocated(serialPort_t *serialPort) {
+-    UNUSED(serialPort);
+-}
+-
+-/* T-012: таблица имён для blackbox-заголовка (upstream cli/settings.c не в сборке). */
+-const char * const lookupTableMixerType[] = {
+-    "LEGACY", "LINEAR", "DYNAMIC", "EZLANDING",
+-};
+-
+-serialPort_t *uartOpen(UARTDevice_e device, serialReceiveCallbackPtr rxCallback, void *rxCallbackData, uint32_t baudRate, portMode_e mode, portOptions_e options) {
+-    UNUSED(device);
+-    UNUSED(rxCallback);
+-    UNUSED(rxCallbackData);
+-    UNUSED(baudRate);
+-    UNUSED(mode);
+-    UNUSED(options);
++uint16_t getEEPROMConfigSize(void) {
++    return 0u;
++}
++
++size_t getEEPROMStorageSize(void) {
++    return (size_t)EEPROM_SIZE;
++}
++
++/* --------------------------------------------------------------------- */
++/* DShot command layer: host-заглушки (аппаратный таймер/DMA не моделируется) */
++/* --------------------------------------------------------------------- */
++
++bool useDshotTelemetry = false;
++dshotDMAHandlerCycleCounters_t dshotDMAHandlerCycleCounters;
++static uint8_t host_last_dshot_cmd;
++
++void dshotCommandWrite(uint8_t index, uint8_t motorCount, uint8_t command, dshotCommandType_e commandType) {
++    UNUSED(index);
++    UNUSED(motorCount);
++    UNUSED(commandType);
++    host_last_dshot_cmd = command;
++}
++
++void dshotSetPidLoopTime(uint32_t pidLoopTime) {
++    UNUSED(pidLoopTime);
++}
++
++bool dshotCommandQueueEmpty(void) {
++    return true;
++}
++
++bool dshotCommandIsProcessing(void) {
++    return false;
++}
++
++uint8_t dshotCommandGetCurrent(uint8_t index) {
++    UNUSED(index);
++    return 0u;
++}
++
++bool dshotCommandOutputIsEnabled(uint8_t motorCount) {
++    UNUSED(motorCount);
++    return true;
++}
++
++bool dshotStreamingCommandsAreEnabled(void) {
++    return false;
++}
++
++/* Аппаратный DShot-вывод (DMA/bitbang) на host не реализован: моторный
++ * слой идёт через host PWM-девайс (PWM_TYPE_STANDARD), а bidir-телеметрия —
++ * через виртуальный ESC -> dshotTelemetryState (см. host_dshot_emit_telemetry). */
++motorDevice_t *dshotPwmDevInit(const motorDevConfig_t *motorConfig, uint16_t idlePulse,
++                               uint8_t motorCount, bool useUnsyncedPwm) {
++    UNUSED(motorConfig);
++    UNUSED(idlePulse);
++    UNUSED(motorCount);
++    UNUSED(useUnsyncedPwm);
+     return NULL;
+ }
+ 
+-bool useDshotTelemetry = false;
+-
+-void validateAndfixMotorOutputReordering(uint8_t *array, unsigned int size) {
+-    UNUSED(array);
+-    UNUSED(size);
+-}
+-
+-/* --------------------------------------------------------------------- */
+-/* Инициализация и шаг контура.                                           */
+-/* --------------------------------------------------------------------- */
+-
++const timerHardware_t *timerGetConfiguredByTag(ioTag_t tag) {
++    UNUSED(tag);
++    return NULL;
++}
++
++/* CLI/status host-заглушки. */
++uint32_t stackTotalSize(void) {
++    return 0u;
++}
++
++uint32_t stackHighMem(void) {
++    return 0u;
++}
++
++void systemReset(void) {
++    host_reboot_required = 1u;
++    unsetArmingDisabled(ARMING_DISABLED_CLI);
++}
++
++void systemResetToBootloader(bootloaderRequestType_e requestType) {
++    UNUSED(requestType);
++    host_reboot_required = 1u;
++    unsetArmingDisabled(ARMING_DISABLED_CLI);
++}
++
++/* --------------------------------------------------------------------- */
++/* T-013: MSP/CLI host-мост и сброс состояния при disconnect.              */
++/* --------------------------------------------------------------------- */
++
++extern void mspSerialResetPorts(void);
++extern void cliResetStateForDisconnect(void);
++
++size_t bf_host_msp_rx(const uint8_t* in, size_t len) {
++    if (!host_vcp.in_use || !in || len == 0u) return 0u;
++    const int accepted = host_serial_push_rx(&host_vcp, in, len);
++    if (accepted > 0) host_msp_connected = 1u;
++    return (size_t)accepted;
++}
++
++size_t bf_host_msp_tx_read(uint8_t* out, size_t cap) {
++    if (!host_vcp.in_use) return 0u;
++    return host_serial_pop_tx(&host_vcp, out, cap);
++}
++
++size_t bf_host_msp_tx_pending(void) {
++    if (!host_vcp.in_use) return 0u;
++    return (size_t)((host_vcp.tx_head + host_vcp.tx_cap - host_vcp.tx_tail) % host_vcp.tx_cap);
++}
++
++void bf_host_msp_disconnect(void) {
++    host_vcp.rx_head = 0u;
++    host_vcp.rx_tail = 0u;
++    host_vcp.tx_head = 0u;
++    host_vcp.tx_tail = 0u;
++    host_msp_connected = 0u;
++    mspSerialResetPorts();
++    cliResetStateForDisconnect();
++}
++
++int bf_host_reboot_required(void) {
++    return host_reboot_required ? 1 : 0;
++}
++
++int bf_host_msp_connected(void) {
++    return host_msp_connected ? 1 : 0;
++}
++
++int bf_host_uart2_rx_push(const uint8_t* data, size_t len) {
++    if (!host_uart2.in_use || !data || len == 0u) return 0;
++    host_uart2_inject_raw(data, len);
++    return (int)len;
++}
++
++int bf_host_dshot_codec_test(uint16_t value12, uint16_t* decoded_out) {
++    return host_dshot_codec_roundtrip((uint16_t)(value12 & 0xFFFu), decoded_out);
++}
++
++const char* bf_host_rx_provider_name(void) {
++    switch (host_rx_proto) {
++    case 0: return "CRSF";
++    case 1: return "MSP";
++    default: return "NONE";
++    }
++}
++
++void bf_host_set_esc_telemetry(const float esc_erpm[4], const float esc_temp_c[4]) {
++    for (int i = 0; i < 4; i++) {
++        host_esc_erpm[i] = esc_erpm ? esc_erpm[i] : 0.0f;
++        host_esc_temp_c[i] = esc_temp_c ? esc_temp_c[i] : 0.0f;
++    }
++}
++
++/* --------------------------------------------------------------------- */
+ int bf_host_init(const bf_host_init_cfg *cfg) {
+     if (!cfg) return -1;
+     const uint32_t lr = cfg->loop_rate_hz;
+@@ -284,7 +803,59 @@
+     host_vbat_cv = 0u;
+     host_ibat_ca = 0;
+ 
++    /* T-013: сброс состояния host-моста RX/MSP/DShot. */
++    host_rx_proto = cfg->rx_proto;
++    host_dshot_telemetry = cfg->enable_dshot_telemetry ? 1u : 0u;
++    host_rpm_filter = cfg->enable_rpm_filter ? 1u : 0u;
++    host_rx_rate_hz = (cfg->rx_rate_hz >= 50u && cfg->rx_rate_hz <= 1000u) ? cfg->rx_rate_hz : 250u;
++    host_rx_channel_count = (cfg->rx_channel_count >= 1u && cfg->rx_channel_count <= 16u)
++                                ? cfg->rx_channel_count : 16u;
++    host_rx_period_ticks = (uint16_t)(8000u / host_rx_rate_hz);
++    if (host_rx_period_ticks == 0u) host_rx_period_ticks = 1u;
++    host_msp_rx_cap_cfg = cfg->msp_rx_ring;
++    host_msp_tx_cap_cfg = cfg->msp_tx_ring;
++    host_rx_frames = 0u;
++    host_reboot_required = 0u;
++    host_msp_connected = 0u;
++    host_dshot_frames = 0u;
++    host_dshot_temp_phase = 0u;
++    host_last_dshot_cmd = 0u;
++    for (int i = 0; i < 4; i++) {
++        host_esc_erpm[i] = 0.0f;
++        host_esc_temp_c[i] = 0.0f;
++    }
++    useDshotTelemetry = false;
++    memset(&host_vcp, 0, sizeof(host_vcp));
++    memset(&host_uart2, 0, sizeof(host_uart2));
++
+     pgResetAll();
++
++    /* T-013: имя платы для CLI/Configurator (`board_name SITL`). */
++#ifdef USE_BOARD_INFO
++    initBoardInformation();
++    setBoardName("SITL");
++#endif
++
++    /* T-013: VCP = MSP, USART2 = CRSF RX (или MSP RX по cfg.rx_proto). */
++    {
++        serialPortConfig_t *vcpCfg = serialFindPortConfigurationMutable(SERIAL_PORT_USB_VCP);
++        if (vcpCfg) vcpCfg->functionMask = FUNCTION_MSP;
++        serialPortConfig_t *rxCfg = serialFindPortConfigurationMutable(SERIAL_PORT_USART2);
++        if (rxCfg) rxCfg->functionMask = FUNCTION_NONE;
++        if (host_rx_proto == 0u) {
++            rxConfigMutable()->serialrx_provider = SERIALRX_CRSF;
++            featureConfigMutable()->enabledFeatures |= FEATURE_RX_SERIAL;
++            featureConfigMutable()->enabledFeatures &= ~(uint32_t)FEATURE_RX_MSP;
++            if (rxCfg) rxCfg->functionMask = FUNCTION_RX_SERIAL;
++        } else if (host_rx_proto == 1u) {
++            featureConfigMutable()->enabledFeatures |= FEATURE_RX_MSP;
++            featureConfigMutable()->enabledFeatures &= ~(uint32_t)FEATURE_RX_SERIAL;
++            rxConfigMutable()->serialrx_provider = SERIALRX_NONE;
++        } else {
++            featureConfigMutable()->enabledFeatures &= ~(uint32_t)(FEATURE_RX_SERIAL | FEATURE_RX_MSP);
++            rxConfigMutable()->serialrx_provider = SERIALRX_NONE;
++        }
++    }
+ 
+     /* ARM-тумблер BOXARM на AUX1 (rcData[4]), порог 1700..2100 мкс. */
+     {
+@@ -303,6 +874,16 @@
+      * maxthrottle/mincommand — дефолты Betaflight (1070/2000/1000). */
+     motorConfigMutable()->dev.motorPwmProtocol = PWM_TYPE_STANDARD;
+     motorConfigMutable()->dev.useUnsyncedPwm = true;
++    /* T-013: bidir DShot telemetry + RPM filter; pole count = 2 * pole_pairs. */
++    {
++        uint32_t poles = (uint32_t)cfg->motor_pole_pairs * 2u;
++        if (poles < 2u) poles = 2u;
++        if (poles > 255u) poles = 255u;
++        motorConfigMutable()->motorPoleCount = (uint8_t)poles;
++        motorConfigMutable()->dev.useDshotTelemetry = host_dshot_telemetry ? 1u : 0u;
++        motorConfigMutable()->dev.useDshotEdt = 1u;
++        rpmFilterConfigMutable()->rpm_filter_harmonics = host_rpm_filter ? 3u : 0u;
++    }
+     mixerConfigMutable()->mixerMode = MIXER_QUADX;
+     /* Виртуальные meters батареи — значения подаёт host (fc_host_vbat_cv). */
+     batteryConfigMutable()->voltageMeterSource = VOLTAGE_METER_ADC;
+@@ -315,7 +896,7 @@
+     /* T-011: виртуальный IMU без дрейфа — быстрая детерминированная
+      * калибровка гироскопа (10 мс = 80 отсчётов на 8 кГц), чтобы ARM и
+      * 2x8000-тиковые прогоны не блокировались ARMING_DISABLED_CALIBRATING. */
+-    gyroConfigMutable()->gyroCalibrationDuration = 1;
++    gyroConfigMutable()->gyroCalibrationDuration = 50;
+ 
+     /* T-011: гироскоп на виртуальной SPI-шине (CS-тег 1, alignment CW0_DEG). */
+     {
+@@ -397,6 +978,7 @@
+     tasksInitData();
+ 
+     readEEPROM();
++    useDshotTelemetry = (motorConfig()->dev.useDshotTelemetry != 0u) ? true : false;
+     batteryInit();
+ 
+     mixerInit(mixerConfig()->mixerMode);
+@@ -409,14 +991,21 @@
+     gyroSetTargetLooptime(pidConfig()->pid_process_denom);
+     validateAndFixGyroConfig();
+     gyroSetTargetLooptime(pidConfig()->pid_process_denom);
++
++#if defined(USE_DSHOT_TELEMETRY) || defined(USE_ESC_SENSOR)
++    initDshotTelemetry(gyro.targetLooptime);
++#endif
+ 
+     gyroInitFilters();
+     pidInit(currentPidProfile);
+     mixerInitProfile();
+     imuInit();
+     failsafeInit();
++    serialInit(false, SERIAL_PORT_NONE);
+     rxInit();
+     motorEnable();
++    mspInit();
++    mspSerialInit();
+ 
+     /* T-012: flashfs/Blackbox (W25Q128) и OSD (MAX7456) до tasksInit(). */
+ #ifdef USE_FLASHFS
+@@ -457,13 +1046,25 @@
+                   float vbat_v, float ibat_a) {
+     /* RC: MSP RX provider (rxMspFrameReceive) в порядке каналов Betaflight.
+      * Недостающие каналы — 1500 (нейтраль/выключенный тумблер). */
+-    uint16_t frame[MAX_SUPPORTED_RC_CHANNEL_COUNT];
+-    for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) frame[i] = 1500u;
+-    const uint8_t n = rc_channels > MAX_SUPPORTED_RC_CHANNEL_COUNT
+-                          ? (uint8_t)MAX_SUPPORTED_RC_CHANNEL_COUNT
+-                          : (rc_channels ? rc_channels : (uint8_t)MAX_SUPPORTED_RC_CHANNEL_COUNT);
+-    for (uint8_t i = 0; i < n; i++) frame[i] = rc_us ? rc_us[i] : 1500u;
+-    rxMspFrameReceive(frame, MAX_SUPPORTED_RC_CHANNEL_COUNT);
++    if (host_rx_proto == 0u) {
++        /* T-013: CRSF RX -- кадр 0x16 с CRC8 DVB-S2 в UART2 на частоте rx_rate_hz. */
++        if ((bf_host_tick() % (uint64_t)host_rx_period_ticks) == 0u) {
++            uint16_t ch[16];
++            for (int i = 0; i < 16; i++) ch[i] = 1500u;
++            const uint8_t n = (rc_channels == 0u || rc_channels > 16u) ? 16u : rc_channels;
++            const uint8_t lim = n > host_rx_channel_count ? host_rx_channel_count : n;
++            for (uint8_t i = 0; i < lim; i++) ch[i] = rc_us ? rc_us[i] : 1500u;
++            host_crsf_send_frame(ch, (uint8_t)host_rx_channel_count);
++        }
++    } else if (host_rx_proto == 1u) {
++        uint16_t frame[MAX_SUPPORTED_RC_CHANNEL_COUNT];
++        for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) frame[i] = 1500u;
++        const uint8_t n = rc_channels > MAX_SUPPORTED_RC_CHANNEL_COUNT
++                              ? (uint8_t)MAX_SUPPORTED_RC_CHANNEL_COUNT
++                              : (rc_channels ? rc_channels : (uint8_t)MAX_SUPPORTED_RC_CHANNEL_COUNT);
++        for (uint8_t i = 0; i < n; i++) frame[i] = rc_us ? rc_us[i] : 1500u;
++        rxMspFrameReceive(frame, MAX_SUPPORTED_RC_CHANNEL_COUNT);
++    }
+ 
+     /* T-011: значения gyro/accel в BF sensor frame (rad/s, m/s^2) пишутся
+      * в регистры выбранной модели чипа (ICM42688P/BMI270) на vSPI; драйвер
+@@ -486,12 +1087,29 @@
+     for (int i = 0; i < 3; i++) {
+         st->gyro_dps[i] = gyro.gyroADCf[i];
+     }
++    for (int i = 0; i < 16; i++) {
++        st->rc_data[i] = rcData[i];
++    }
+     for (int i = 0; i < 4; i++) {
+         st->rc_command[i] = (float)rcCommand[i];
+-        st->rc_data[i] = rcData[i];
+         st->motor_pwm[i] = host_motor_pwm[i];
+         st->motor_mix[i] = motor[i];
+     }
++    st->rx_provider = (uint8_t)rxRuntimeState.rxProvider;
++    st->serialrx_provider = rxConfig()->serialrx_provider;
++    st->host_rx_frames = host_rx_frames;
++#ifdef USE_DSHOT_TELEMETRY
++    st->dshot_telemetry_active = isDshotTelemetryActive() ? 1u : 0u;
++    for (int i = 0; i < 4; i++) {
++        st->dshot_erpm[i] = getDshotErpm((uint8_t)i);
++        st->dshot_rpm[i] = getDshotRpm((uint8_t)i);
++        st->motor_freq_hz[i] = getMotorFrequencyHz((uint8_t)i);
++        st->dshot_temp_c[i] = (uint8_t)(dshotTelemetryState.motorState[i].telemetryData[DSHOT_TELEMETRY_TYPE_TEMPERATURE] & 0xFFu);
++    }
++#endif
++#ifdef USE_RPM_FILTER
++    st->rpm_filter_enabled = isRpmFilterEnabled() ? 1u : 0u;
++#endif
+     for (int a = 0; a < 3; a++) {
+         st->pid_p[a] = pidData[a].P;
+         st->pid_i[a] = pidData[a].I;

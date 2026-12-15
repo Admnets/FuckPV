@@ -46,6 +46,10 @@ uint32_t micros(void) {
     return (uint32_t)(bf_tick * 125u);
 }
 
+uint32_t microsISR(void) {
+    return (uint32_t)(bf_tick * 125u);
+}
+
 uint32_t millis(void) {
     return (uint32_t)((bf_tick * 125u) / 1000u);
 }
