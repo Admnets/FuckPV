@@ -1,0 +1,21 @@
+diff --git a/src/main/io/serial.c b/src/main/io/serial.c
+--- a/src/main/io/serial.c
++++ b/src/main/io/serial.c
+@@ -39,7 +39,7 @@
+ #include "drivers/serial_softserial.h"
+ #endif
+ 
+-#if defined(SIMULATOR_BUILD)
++#if defined(SIMULATOR_BUILD) && !defined(FC_SITL_VIRTUAL_CLOCK)
+ #include "drivers/serial_tcp.h"
+ #endif
+ 
+@@ -485,7 +485,7 @@
+ #ifdef USE_LPUART1
+         case SERIAL_PORT_LPUART1:
+ #endif
+-#if defined(SIMULATOR_BUILD)
++#if defined(SIMULATOR_BUILD) && !defined(FC_SITL_VIRTUAL_CLOCK)
+             // emulate serial ports over TCP
+             serialPort = serTcpOpen(SERIAL_PORT_IDENTIFIER_TO_UARTDEV(identifier), rxCallback, rxCallbackData, baudRate, mode, options);
+ #else

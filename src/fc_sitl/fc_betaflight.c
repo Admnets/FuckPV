@@ -1,19 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* fc_betaflight.c — фасад модуля fc_sitl для desktop-бэкенда Betaflight 4.5.1
- * (ADR-025, T-005) за замороженным контрактом include/mt_api/fc_sitl.h
+ * (ADR-025 / T-008) за замороженным контрактом include/mt_api/fc_sitl.h
  * (ABI v2).
  *
- * Первый срез desktop-пути: библиотека fc_sitl_bf собрана из реальных
- * исходников Betaflight 4.5.1 (single-thread host-HAL: виртуальные часы,
- * PG-границы, lrintf-шим), а фасад определяет ВСЕ символы контракта.
+ * Срез 2: в fc_step выполняется реальный цикл управления Betaflight 4.5.1
+ * (host-HAL: pgResetAll/config, виртуальные gyro/accel SITL, RC через MSP
+ * RX, scheduler c виртуальным квантом без busy-wait, gyro-фильтры, PID,
+ * микшер, моторный слой). Без vSPI/IMU-регистров/OSD/Blackbox/MSP/CLI
+ * (T-010+) — OSD/BB/MSP остаются безопасными заглушками.
  *
- * Виртуальная периферия (vSPI/IMU/OSD/Blackbox/MSP/CLI) в T-005 ещё не
- * подключена, поэтому реальный цикл Betaflight (scheduler/PID/микшер) в
- * fc_step не запускается: fc_step выполняет безопасное детерминированное
- * поведение по контракту (синхронизация тика, ARM/DISARM по AUX1 с
- * гистерезисом, нулевые моторы/DShot, без malloc/time/rand/libm в тике).
- * Подключение реального цикла Betaflight — следующие задачи (T-008+);
- * см. docs/handoff/fc_sitl.md.
+ * Канон осей/моторов (ADR-024): fc_sensors.gyro_rad_s/accel_m_s2 — FRD;
+ * fc_config.board.sensor_rot_* / sensor_sign_* переводят FRD→Betaflight sensor
+ * frame (если все поля нулевые — откалиброванный default: rot=I,
+ * sign_gyro={+1,-1,-1}, sign_acc={+1,+1,+1}). RC-каналы — AETR (0=roll,
+ * 1=pitch, 2=throttle, 3=yaw, 4=AUX1 ARM); нативный Betaflight pitch-канал
+ * инвертирован (высокий стик = нос вниз), поэтому фасад симметрично
+ * инвертирует канал PITCH вокруг 1500 (семантика как ADR-024/cleanroom).
+ * Выходы мотора: Betaflight order 0=RR,1=FR,2=RL,3=FL сопоставляется
+ * контрактному порядку 0=FR,1=RL,2=FL,3=RR.
  *
  * // thread: sim thread only (владелец — mt_app).
  * // deterministic: yes для заданных (config, seed, поток входов).
@@ -23,6 +27,8 @@
 
 #include "bf_host/bf_host.h"
 
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 /* Разрешённые стандартные/math-символы объявлены явно (как в cleanroom):
@@ -37,8 +43,12 @@ extern const char* const targetName;
 extern const char* const shortGitRevision;
 
 #define FC_AUX_ARM_CH      4u      /* канал 5 (AUX1), 0-based            */
-#define FC_AUX_ARM_HIGH    1700u   /* порог ARM                          */
-#define FC_AUX_ARM_LOW     1300u   /* порог DISARM (гистерезис)          */
+#define FC_AUX_ARM_LOW     1300u   /* порог снятия arm_lock после resync */
+
+/* Снимок data-регионов BF (soft-reset BF между прогонами в процессе). */
+static unsigned char* g_bf_snap[BF_HOST_MAX_DATA_REGIONS];
+static size_t g_bf_snap_size[BF_HOST_MAX_DATA_REGIONS];
+static int g_bf_snap_ready;
 
 typedef struct {
     fc_rc_input rc;
@@ -46,9 +56,6 @@ typedef struct {
     uint64_t tick_cur;
     uint64_t next_tick;
     uint64_t total_ticks;
-
-    uint32_t loop_period;
-    uint32_t loop_count;
 
     uint8_t  armed;
     uint8_t  arm_lock; /* после ресинхронизации тика: до AUX low */
@@ -62,6 +69,9 @@ typedef struct {
     uint32_t osd_seq;
     uint32_t bb_bytes_written;
     uint32_t seq_seen;
+
+    uint16_t dshot[4];
+    float motor_cmd[4];
 } bf_state;
 
 struct fc_ctx {
@@ -69,6 +79,7 @@ struct fc_ctx {
     mt_alloc alloc;
     uint8_t has_alloc;
     bf_state st;
+    bf_host_state hs;
     fc_osd_frame osd;
     uint8_t osd_font[FC_OSD_FONT_BYTES];
 };
@@ -81,28 +92,98 @@ static float bf_sanitize(fc_ctx* c, float x) {
     return mt_flushf(x);
 }
 
-static void bf_clear_motors(bf_state* st) {
-    /* В T-005 цикл Betaflight не запущен: моторы всегда 0. */
-    (void)st;
+static int bf_rot_is_zero(const float m[9]) {
+    for (int i = 0; i < 9; i++) {
+        if (m[i] != 0.0f) return 0;
+    }
+    return 1;
 }
 
-static void bf_disarm_state(fc_ctx* c) {
-    bf_state* st = &c->st;
-    st->armed = 0u;
-    bf_clear_motors(st);
+static int bf_sign_is_zero(const float s[3]) {
+    return (s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f) ? 1 : 0;
+}
+
+static void bf_map_frame(fc_ctx* c, const float in[3], float out[3],
+                         const float rot[9], const float sign[3],
+                         const float def_sign[3]) {
+    float s[3];
+    if (bf_sign_is_zero(sign)) {
+        s[0] = def_sign[0];
+        s[1] = def_sign[1];
+        s[2] = def_sign[2];
+    } else {
+        s[0] = sign[0];
+        s[1] = sign[1];
+        s[2] = sign[2];
+    }
+    if (bf_rot_is_zero(rot)) {
+        out[0] = s[0] * in[0];
+        out[1] = s[1] * in[1];
+        out[2] = s[2] * in[2];
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        const float v = rot[i * 3 + 0] * in[0] +
+                        rot[i * 3 + 1] * in[1] +
+                        rot[i * 3 + 2] * in[2];
+        out[i] = s[i] * v;
+    }
+    (void)c;
+}
+
+static uint16_t bf_clamp_rc(uint16_t v) {
+    if (v < 1000u) return 1000u;
+    if (2000u < v) return 2000u;
+    return v;
+}
+
+static uint16_t bf_cmd_to_dshot(float cmd) {
+    if (!(cmd > 0.0f)) return 0u;
+    float scaled = cmd * 2047.0f + 0.5f;
+    int v = (int)scaled;
+    if (v < 0) v = 0;
+    if (v > 2047) v = 2047;
+    return (uint16_t)v;
+}
+
+/* Восстановление памяти BF: bf_data из снимка (первый вызов — снятие
+ * снимка), bf_bss — в ноль. Эмулирует reboot перед инициализацией ядра. */
+static int bf_mem_reset(void) {
+    bf_host_mem_region data[BF_HOST_MAX_DATA_REGIONS];
+    bf_host_mem_region bss[1];
+    int data_count = 0;
+    int bss_count = 0;
+    if (bf_host_get_regions(data, &data_count, bss, &bss_count) != 0) {
+        return g_bf_snap_ready ? 0 : 1;
+    }
+    if (!g_bf_snap_ready) {
+        for (int i = 0; i < data_count; i++) {
+            g_bf_snap[i] = (unsigned char*)malloc(data[i].size);
+            if (!g_bf_snap[i]) return -1;
+            memcpy(g_bf_snap[i], data[i].start, data[i].size);
+            g_bf_snap_size[i] = data[i].size;
+        }
+        g_bf_snap_ready = 1;
+    } else {
+        for (int i = 0; i < data_count && i < BF_HOST_MAX_DATA_REGIONS; i++) {
+            if (g_bf_snap_size[i] == data[i].size) {
+                memcpy(data[i].start, g_bf_snap[i], data[i].size);
+            }
+        }
+    }
+    for (int i = 0; i < bss_count; i++) {
+        if (bss[i].start && bss[i].size) memset(bss[i].start, 0, bss[i].size);
+    }
+    return 0;
 }
 
 static void bf_init_state(fc_ctx* c) {
     memset(&c->st, 0, sizeof(c->st));
+    memset(&c->hs, 0, sizeof(c->hs));
     memset(&c->osd, 0, sizeof(c->osd));
     memset(c->osd_font, 0, sizeof(c->osd_font));
 
     bf_host_reset();
-
-    uint32_t lr = c->cfg.loop_rate_hz;
-    if (lr == 0u) lr = 8000u;
-    c->st.loop_period = 8000u / lr;
-    if (c->st.loop_period == 0u) c->st.loop_period = 1u;
 
     for (int i = 0; i < 16; i++) {
         c->st.rc.rc_us[i] = 1500u;
@@ -115,7 +196,7 @@ static void bf_init_state(fc_ctx* c) {
     c->st.armed = 0u;
     c->st.flight_mode = (uint8_t)FC_FLIGHT_MODE_DISARMED;
     c->st.status_flags = 0u;
-    c->st.arming_flags = 1u; /* arm switch off */
+    c->st.arming_flags = 1u;
 
     c->osd.mode = c->cfg.osd.mode;
     c->osd.cols = (c->cfg.osd.cols >= 1u && c->cfg.osd.cols <= FC_OSD_COLS)
@@ -134,6 +215,18 @@ static void bf_init_state(fc_ctx* c) {
         if (c->cfg.osd.invert) flags |= FC_OSD_FLAG_INVERT;
         c->osd.flags = flags;
     }
+}
+
+static int bf_boot(fc_ctx* c) {
+    int rc = bf_mem_reset();
+    if (rc < 0) return -1;
+    bf_host_init_cfg hc;
+    memset(&hc, 0, sizeof(hc));
+    hc.loop_rate_hz = c->cfg.loop_rate_hz;
+    hc.motor_count = 4u;
+    hc.motor_pole_pairs = c->cfg.board.motor_pole_pairs;
+    if (bf_host_init(&hc) != 0) return -1;
+    return 0;
 }
 
 static void bf_set_err(char* err, size_t err_cap, const char* msg) {
@@ -189,6 +282,7 @@ int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
     }
     return 0;
 }
+
 fc_ctx* fc_create(const fc_config* cfg, const mt_alloc* alloc) {
     if (fc_validate_config(cfg, NULL, 0u) != 0) return NULL;
     if (!targetName || !shortGitRevision) return NULL;
@@ -206,6 +300,14 @@ fc_ctx* fc_create(const fc_config* cfg, const mt_alloc* alloc) {
     if (use_alloc) {
         c->alloc = *alloc;
         c->has_alloc = 1u;
+    }
+    if (bf_boot(c) != 0) {
+        if (c->has_alloc) {
+            if (c->alloc.free) c->alloc.free(c->alloc.ctx, c);
+        } else {
+            free(c);
+        }
+        return NULL;
     }
     bf_init_state(c);
     return c;
@@ -227,6 +329,7 @@ void fc_reset(fc_ctx* c, const fc_config* cfg) {
         c->cfg = *cfg;
     }
     bf_init_state(c);
+    bf_boot(c);
 }
 
 void fc_set_rc(fc_ctx* c, const fc_rc_input* rc) {
@@ -246,34 +349,66 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     uint64_t cur = s->tick;
     int resync = (cur != st->next_tick);
     if (resync) {
-        bf_disarm_state(c);
-        st->loop_count = 0u;
         st->arm_lock = 1u;
+        bf_host_force_disarm();
     }
     st->tick_cur = cur;
     st->next_tick = cur + 1u;
     st->total_ticks++;
     bf_host_set_tick(cur);
 
-    /* ARM/DISARM по AUX1 с гистерезисом (как cleanroom). */
-    uint16_t aux = st->rc.rc_us[FC_AUX_ARM_CH];
-    if (aux <= FC_AUX_ARM_LOW) st->arm_lock = 0u;
-    int armed = st->armed ? 1 : 0;
-    if (st->arm_lock) armed = 0;
-    else if (aux >= FC_AUX_ARM_HIGH) armed = 1;
-    else if (aux <= FC_AUX_ARM_LOW) armed = 0;
+    /* Санитизация и FRD -> Betaflight sensor frame (float32). */
+    float gin[3], ain[3], gbf[3], abf[3];
+    gin[0] = bf_sanitize(c, s->gyro_rad_s.x);
+    gin[1] = bf_sanitize(c, s->gyro_rad_s.y);
+    gin[2] = bf_sanitize(c, s->gyro_rad_s.z);
+    ain[0] = bf_sanitize(c, s->accel_m_s2.x);
+    ain[1] = bf_sanitize(c, s->accel_m_s2.y);
+    ain[2] = bf_sanitize(c, s->accel_m_s2.z);
+    static const float gyro_def_sign[3] = { 1.0f, -1.0f, -1.0f };
+    static const float acc_def_sign[3] = { 1.0f, 1.0f, 1.0f };
+    bf_map_frame(c, gin, gbf, c->cfg.board.sensor_rot_gyro,
+                 c->cfg.board.sensor_sign_gyro, gyro_def_sign);
+    bf_map_frame(c, ain, abf, c->cfg.board.sensor_rot_acc,
+                 c->cfg.board.sensor_sign_acc, acc_def_sign);
+    st->vbat = bf_sanitize(c, s->vbat_v);
+    st->ibat = bf_sanitize(c, s->ibat_a);
 
-    if (!armed) {
-        bf_disarm_state(c);
-        st->arming_flags = 1u;
-    } else {
-        st->armed = 1u;
-        st->arming_flags = 0u;
+    /* RC: AETR в порядке Betaflight; PITCH инвертируется к семантике ADR-024
+     * (высокий стик = нос вверх, как cleanroom); arm_lock удерживает AUX1
+     * в низком положении до явного low после рассинхрона тика. */
+    uint16_t rc_bf[16];
+    for (int i = 0; i < 16; i++) rc_bf[i] = bf_clamp_rc(st->rc.rc_us[i]);
+    {
+        uint16_t pitch = bf_clamp_rc(st->rc.rc_us[1]);
+        rc_bf[1] = (uint16_t)(3000u - pitch);
+        uint16_t aux = bf_clamp_rc(st->rc.rc_us[FC_AUX_ARM_CH]);
+        if (st->arm_lock) {
+            if (aux <= FC_AUX_ARM_LOW) st->arm_lock = 0u;
+            rc_bf[FC_AUX_ARM_CH] = 1000u;
+        }
     }
 
-    st->loop_count++;
-    if (st->loop_count >= st->loop_period) {
-        st->loop_count = 0u;
+    bf_host_step(gbf, abf, rc_bf, st->rc.channel_count, st->vbat, st->ibat);
+    bf_host_get_state(&c->hs);
+
+    st->armed = c->hs.armed;
+    st->arming_flags = c->hs.arming_flags;
+    st->flight_mode = st->armed ? (uint8_t)FC_FLIGHT_MODE_ARMED
+                                : (uint8_t)FC_FLIGHT_MODE_DISARMED;
+
+    /* Выходы моторов: BF order RR,FR,RL,FL -> контракт FR,RL,FL,RR. */
+    static const uint8_t bf_to_contract[4] = { 1u, 2u, 3u, 0u };
+    for (int i = 0; i < 4; i++) {
+        float cmd = 0.0f;
+        if (st->armed) {
+            int16_t pwm = c->hs.motor_pwm[bf_to_contract[i]];
+            cmd = (float)pwm * 0.001f; /* 0..1000 -> 0..1 */
+            if (cmd < 0.0f) cmd = 0.0f;
+            if (cmd > 1.0f) cmd = 1.0f;
+        }
+        st->motor_cmd[i] = mt_flushf(cmd);
+        st->dshot[i] = st->armed ? bf_cmd_to_dshot(st->motor_cmd[i]) : 0u;
     }
 
     /* OSD-кадр: пустой (без рендера контента; см. handoff). */
@@ -289,21 +424,16 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         }
     }
 
-    st->vbat = bf_sanitize(c, s->vbat_v);
-    st->ibat = bf_sanitize(c, s->ibat_a);
-
     st->status_flags = 0u;
     if (st->armed) st->status_flags |= FC_STATUS_ARMED;
     if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE && c->cfg.osd.los)
         st->status_flags |= FC_STATUS_OSD_LOS;
-    st->flight_mode = st->armed ? (uint8_t)FC_FLIGHT_MODE_ARMED
-                                : (uint8_t)FC_FLIGHT_MODE_DISARMED;
 
     if (!out) return;
     for (int i = 0; i < 4; i++) {
-        out->dshot[i] = 0u;
-        out->motor_cmd[i] = 0.0f;
-        out->motor_rpm[i] = 0.0f;
+        out->dshot[i] = st->dshot[i];
+        out->motor_cmd[i] = st->motor_cmd[i];
+        out->motor_rpm[i] = 0.0f; /* RPM-телеметрия — T-010+ */
     }
     out->osd = (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE) ? &c->osd : NULL;
     out->msp_out = NULL;
@@ -322,7 +452,7 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     out->ibat_a = st->ibat;
 }
 
-/* MSP / CLI: безопасные заглушки (реальный MSP/CLI — T-008+). */
+/* MSP / CLI: безопасные заглушки (реальный MSP/CLI — T-010+). */
 size_t fc_msp_rx(fc_ctx* c, const uint8_t* in, size_t len) {
     (void)c;
     (void)in;
@@ -380,7 +510,7 @@ void fc_blackbox_erase(fc_ctx* c) {
     (void)c;
 }
 
-/* OSD: пустой кадр + шрифт-буфер (без рендера; MAX7456/DP — T-008+). */
+/* OSD: пустой кадр + шрифт-буфер (без рендера; MAX7456/DP — T-010+). */
 const fc_osd_frame* fc_osd_get(const fc_ctx* c) {
     if (!c) return NULL;
     if (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_NONE) return NULL;
@@ -412,11 +542,24 @@ static void hb_u8(bf_hbuf* b, uint8_t v) {
     b->p[b->n++] = v;
 }
 
+static void hb_u16(bf_hbuf* b, uint16_t v) {
+    b->p[b->n++] = (uint8_t)(v & 0xFFu);
+    b->p[b->n++] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void hb_i16(bf_hbuf* b, int16_t v) {
+    hb_u16(b, (uint16_t)v);
+}
+
 static void hb_u32(bf_hbuf* b, uint32_t v) {
     b->p[b->n++] = (uint8_t)(v & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 8) & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 16) & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void hb_i32(bf_hbuf* b, int32_t v) {
+    hb_u32(b, (uint32_t)v);
 }
 
 static void hb_u64(bf_hbuf* b, uint64_t v) {
@@ -431,14 +574,13 @@ static void hb_f32(bf_hbuf* b, float v) {
 
 uint64_t fc_state_hash(const fc_ctx* c) {
     if (!c) return 0u;
-    uint8_t buf[256];
+    uint8_t buf[384];
     bf_hbuf b;
     b.p = buf;
     b.n = 0u;
 
     hb_u64(&b, c->st.tick_cur);
     hb_u64(&b, c->st.total_ticks);
-    hb_u32(&b, c->st.loop_count);
     hb_u8(&b, c->st.armed);
     hb_u8(&b, c->st.flight_mode);
     hb_u32(&b, c->st.status_flags);
@@ -451,6 +593,30 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     hb_u32(&b, c->st.nan_count);
     hb_u32(&b, c->st.osd_seq);
     hb_u32(&b, c->st.bb_bytes_written);
+    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
+    for (int i = 0; i < 4; i++) hb_u16(&b, c->st.dshot[i]);
+
+    /* Реальное состояние контура Betaflight. */
+    const bf_host_state* hs = &c->hs;
+    hb_u8(&b, hs->armed);
+    hb_u32(&b, hs->arming_flags);
+    hb_u16(&b, hs->flight_mode_flags);
+    for (int i = 0; i < 3; i++) hb_f32(&b, hs->gyro_dps[i]);
+    for (int i = 0; i < 4; i++) hb_f32(&b, hs->rc_command[i]);
+    for (int i = 0; i < 4; i++) hb_u16(&b, hs->rc_data[i]);
+    for (int i = 0; i < 4; i++) hb_i16(&b, hs->motor_pwm[i]);
+    for (int i = 0; i < 4; i++) hb_f32(&b, hs->motor_mix[i]);
+    for (int i = 0; i < 3; i++) {
+        hb_f32(&b, hs->pid_p[i]);
+        hb_f32(&b, hs->pid_i[i]);
+        hb_f32(&b, hs->pid_d[i]);
+        hb_f32(&b, hs->pid_sum[i]);
+    }
+    hb_f32(&b, hs->mixer_throttle);
+    hb_u16(&b, hs->batt_voltage_cv);
+    hb_i32(&b, hs->batt_current_ca);
+    hb_u32(&b, hs->motor_protocol_enabled);
+    hb_u32(&b, hs->motor_hw_enabled);
 
     return mt_xxh64(buf, b.n, 0u);
 }

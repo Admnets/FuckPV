@@ -35,3 +35,19 @@ long lrintf(float x) {
     }
     return t;
 }
+
+/* Детерминированные fmaxf/fminf без libm (C99-семантика, NaN-безопасно). */
+float fmaxf(float x, float y);
+float fminf(float x, float y);
+
+float fmaxf(float x, float y) {
+    if (x != x) return y;
+    if (y != y) return x;
+    return x > y ? x : y;
+}
+
+float fminf(float x, float y) {
+    if (x != x) return y;
+    if (y != y) return x;
+    return x < y ? x : y;
+}

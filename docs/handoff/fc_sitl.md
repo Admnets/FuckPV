@@ -253,3 +253,113 @@ RC-каналы, vbat/ibat, счётчики NaN/OSD/BB). MSP/CLI/Blackbox — �
   MSP/CLI/Configurator, CRSF RX, RPM/DShot-телеметрия, hover 60 с на Betaflight.
 - clang-cl/Windows host-HAL — отдельная задача (ADR-025).
 - `fc_version_string()` при поднятии версии Betaflight обновлять синхронно с submodule.
+
+---
+
+## Desktop Betaflight 4.5.1 — срез 2: реальный цикл FC в fc_step (T-008)
+
+**Состояние:** в `fc_step` (сетка 8 кГц) выполняется реальный цикл управления Betaflight
+4.5.1: host-HAL поднимает ядро (`pgResetAll` → `readEEPROM/config` → `tasksInitData` →
+sensors/gyro/acc → pid/mixer/rx → `tasksInit`), на каждом тике вызывается `scheduler()` BF с
+виртуальным квантом без busy-wait; вызываются реальные `gyroUpdate`/`gyroFiltering`/
+`pidController`/`mixTable`/`writeMotors`. Сборка только Linux x86_64
+(`-DMT_FC_BACKEND=betaflight`, CI `betaflight-desktop`); дефолт `cleanroom`/`stub` не менялся.
+
+### Патч-сет (`src/fc_sitl/patches/`, применяется к submodule 4.5.1 в bf-src)
+- `0001-sitl-single-thread-virtual-clock.patch` (T-005): single-thread (без
+  `SIMULATOR_MULTITHREAD`), `FC_SITL_VIRTUAL_CLOCK`, `USE_IMU_CALC`.
+- `0002-target-h-control-slice.patch`: `target.h` — `#undef USE_BARO/USE_VIRTUAL_BARO/USE_MAG/
+  USE_VIRTUAL_MAG/USE_RCDEVICE/USE_CLI/USE_GYRO_REGISTER_DUMP` (срез только контур управления;
+  baro/mag/CLI/rcdevice/register-dump отложены).
+- `0003-pg-registry-sections.patch`: `pg.h`/`pg.c` — секции `pg_registry`/`pg_resetdata` без
+  точки, GNU ld создаёт `__start_*`/`__stop_*`; реальный реестр PG (32 записи) вместо пустого.
+- `0004-serial-host-hal.patch`: `io/serial.c` — не включать `serial_tcp.h`/`dyad`/`serTcpOpen`
+  при `FC_SITL_VIRTUAL_CLOCK`.
+- `0005-scheduler-virtual-quantum.patch`: `scheduler.c` — виртуальный квант: один вызов
+  `scheduler()` = один тик 8 кГц; gyro/filter/pid по готовности (`pidUpdateCounter`/
+  `activePidLoopDenom`), `rxFrameCheck`, failsafe-check по виртуальному времени; никакого
+  busy-wait. Фоновые задачи (RX/ACC/ATTITUDE/SERIAL/MAIN/BATTERY) выбираются детерминированно
+  по статическим приоритетам/возрасту (upstream-логика).
+- `0006-battery-host-injection.patch`: `sensors/voltage.c`/`current.c` — при
+  `FC_SITL_VIRTUAL_CLOCK` значения vbat/ibat берутся из host-инъекции (`fc_host_vbat_cv`/
+  `fc_host_ibat_ca`, centivolts/centiamps) вместо ADC.
+- `0007-host-hal-fc-host.patch`: новый файл `src/main/target/SITL/fc_host.c` — BF-зависимый
+  host-HAL слой (init/step/state/моторный PWM-девайс/EEPROM-MSP-CLI-UART заглушки/границы
+  секций bf_data/bf_bss).
+
+### Что реально выполняется в fc_step
+- Инициализация (`fc_create`/`fc_reset`): soft-reset памяти BF (секции `bf_data` из снимка +
+  обнуление `bf_bss`) → `pgResetAll()` → host-конфиг PG (BOXARM на AUX1 `rcData[4]` порог
+  1700..2100 мкс; `powerOnArmingGraceTime=0`; motor protocol `PWM_TYPE_STANDARD`,
+  `useUnsyncedPwm=true`, дефолтные minthrottle/maxthrottle/mincommand 1070/2000/1000;
+  `mixerMode=QUADX`; `pid_process_denom = 8000/loop_rate_hz` (1/2/4); battery meters =
+  `VOLTAGE_METER_ADC`/`CURRENT_METER_ADC`) → `readEEPROM()` (featureInit,
+  validateAndFixConfig, activateConfig) → `batteryInit()` → `mixerInit()` →
+  `motorDevInit()` → `gyroPreInit()` → `sensorsAutodetect()` (виртуальные gyro/acc SITL:
+  sampleRate 8000 Гц, acc 1000 Гц) → `gyroSetTargetLooptime`/`validateAndFixGyroConfig` →
+  `gyroInitFilters()` → `pidInit(currentPidProfile)` → `mixerInitProfile()` → `imuInit()` →
+  `failsafeInit()` → `rxInit()` (RX MSP provider) → `motorEnable()` → `tasksInit()`.
+- Каждый `fc_step` (тик `s.tick`): проверка синхронизации тика (при рассинхроне —
+  `bf_host_force_disarm()` + `arm_lock` до AUX1 low), `bf_host_set_tick(tick)`, санитизация
+  входов, FRD→BF sensor frame, RC AETR с инверсией PITCH к семантике ADR-024, вызов
+  `scheduler()`: реальные `taskGyroSample` (`gyroUpdate` виртуального датчика), `taskFiltering`
+  (`gyroFiltering`, фильтры BF), `taskMainPidLoop` (`processRcCommand` → `pidController` →
+  `mixTable` → `writeMotors`), плюс `rxFrameCheck`/failsafe и одна фоновая задача по
+  детерминированному приоритету (в т.ч. `taskUpdateRxMain`: `processRx`/`processRxModes`/
+  `updateRcCommands`/`updateArmingStatus`).
+- **ARM/DISARM — реальный Betaflight**, без host-гейта: MODE BOXARM на AUX1 (≥1700 мкс),
+  реальные arming-проверки BF (RXLOSS recovery ~0.5 с после старта, THROTTLE при взводе,
+  BOOT_GRACE off, ARM_SWITCH latch при запрете — требуется цикл тумблера). При DISARM
+  `motor_cmd`/`dshot`=0. Инициализация стартует обезоруженной.
+- **Входы:** `fc_sensors.gyro_rad_s`/`accel_m_s2` (FRD, ADR-024) переводятся в BF sensor frame
+  через `fc_config.board.sensor_rot_*/sensor_sign_*`; если все поля нулевые — default:
+  rot=I, `sign_gyro={+1,-1,-1}`, `sign_acc={+1,+1,+1}` (эмпирически подтверждено: нативный
+  BF gyro +X = +roll ADR, +Y = nose-down, +Z = CCW; accel Z + = 1g в покое). Единицы:
+  gyro rad/s → LSB (×938.73407f, 2000 dps/16.384 LSB/dps), accel m/s² → LSB
+  (×26.104734f, acc_1G=256 на SIMULATOR_BUILD); значения round/clamp, float32, без libm.
+  `fc_rc_input.rc_us[16]` (AETR: 0=roll,1=pitch,2=throttle,3=yaw,4=AUX1) подаются через
+  `rxMspFrameReceive` (MSP RX, 16 каналов); `vbat_v`/`ibat_a` инъецируются в voltage/current
+  meters BF (battery/tasks видят их).
+- **Выходы:** моторный слой BF (PWM 1000..2000, idlePulse=mincommand=1000) захватывается
+  host-PWM-девайсом как `raw - idlePulse` (0..1000). Порядок моторов BF
+  `0=RR,1=FR,2=RL,3=FL` сопоставляется контрактному `0=FR,1=RL,2=FL,3=RR`
+  (`bf_to_contract={1,2,3,0}`). `motor_cmd = clamp(pwm/1000)` при armed (иначе 0),
+  `dshot = 0` при disarmed / `round(cmd*2047)` при armed. `motor_rpm=0` (RPM-телеметрия —
+  T-010+). Семантика осей (проверено тестами): roll-стик вправо / gyro roll+ → левые/правые
+  пары по ADR-024 (стик → +roll, gyro+ → коррекция -roll); pitch-стик вверх → передняя пара
+  (после инверсии PITCH: BF нативный высокий стик = нос вниз); yaw-стик вправо → FR+RL
+  (`spin_dir {+1,+1,-1,-1}`), gyro-оси — отрицательная обратная связь.
+- **`fc_state_hash`:** xxHash64 по канонической LE-раскладке: tick/счётчики/режим/флаги/RC/
+  vbat/ibat/NaN/OSD/BB, контрактные motor_cmd/dshot + реальное состояние контура BF
+  (`bf_host_state`: armed, armingDisableFlags, flightModeFlags, gyroADCf (deg/s), rcCommand,
+  rcData, motor_pwm BF, mixer motor[], PID P/I/D/Sum, mixerThrottle, battery cv/ca, motor
+  protocol flags). MSP/CLI черновики и `osd.font_rev` в хеш не входят.
+- **Детерминизм:** два независимых прогона 2×8000 тиков в одном процессе дают одинаковый
+  `fc_state_hash` (soft-reset секций bf_data/bf_bss через `objcopy --rename-section` при
+  сборке + GNU ld `__start_bf_data/__start_bf_bss`; MinGW local — PE section table fallback).
+  В `fc_step` нет malloc/time/rand/getenv/libm (BF clock/lrintf/fmaxf/fminf шимы).
+
+### Тесты и гейты
+- `tests/unit/test_fc_sitl.c` (общие ABI/lifecycle) + расширенный
+  `tests/unit/test_fc_sitl_bf_smoke.c` (100 проверок): validate/ABI/version, allocator и
+  0 аллокаций в тике, ARM по AUX1 через реальные проверки BF, газ (dshot/motor_cmd > 0, рост
+  с газом), порядок моторов FR,RL,FL,RR и знаки осей roll/pitch/yaw (стики и гироскоп),
+  DISARM/рассинхрон тика + arm_lock, профили 2/4/8 кГц, детерминизм 2×8000, зависимость
+  хеша от состояния, заглушки MSP/CLI/BB/OSD.
+- Локально (Windows MinGW, reference): smoke 100/100 PASS, generic `fc_sitl` PASS,
+  `check_deps` OK; `fc_step` 0.650 мкс/тик (armed, 8k) — вне бюджета C4 ≤60 мкс с запасом.
+- CI (`betaflight.yml`, Linux x86_64): configure/build/ctest/smoke/check_deps/check_flags/
+  check_symbols — см. статус PR.
+- Сузить `-w` до `-Wall -Wextra -Werror` для host-файлов (`fc_host.c`, `bf_host_clock.c`,
+  `bf_libm_shim.c`) удалось; upstream BF-исходники остаются `-w` (много предупреждений
+  upstream, зафиксировано).
+
+### Что осталось заглушкой / отложено (T-010+)
+- vSPI + реальные драйверы ICM42688P/BMI270 (сейчас виртуальные SITL gyro/acc без регистров;
+  `gyro_model` в конфиге не переключает драйвер); барометр/магнитометр/GPS/AHRS-режимы
+  (angle/horizon) не проверялись; accel sign mapping по x/y не калиброван (identity).
+- OSD (MAX7456/MSP DP) — пустой кадр/шрифт-буфер; Blackbox/W25Q128 — пусто; MSP/CLI/
+  Configurator `diff all` — заглушки; CRSF RX/DShot-телеметрия/RPM-фильтр — отложены;
+  EEPROM-персистентность (RAM-конфиг → сброс на reboot); DSM/ESC sensor/rcdriver отключены
+  патчем target.h.
+- clang-cl/Windows host-HAL — отдельная задача (ADR-025); betaflight-сборка только Linux.

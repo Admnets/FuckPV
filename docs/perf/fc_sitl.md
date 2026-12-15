@@ -29,3 +29,25 @@ Clean-room FC сознательно не содержит периферии, M
 **Примечание:** число на текущей виртуализированной машине; при переносе на слабый CPU
 (2 ядра 2,4 ГГц) перемерять по `docs/DEV_SETUP.md` (ожидаемый порядок — единицы мкс/тик,
 всё равно с большим запасом от 60 мкс).
+
+---
+
+## Desktop Betaflight 4.5.1 (T-008, срез 2)
+
+**Дата:** 2026-12-15. **Окружение:** Windows 10 x64, MinGW GCC 16.2.0 `-O2` + strict-FP
+(`mt_deterministic`), локальная reference-сборка host-HAL (`bf-src` + патч-сет 0001-0007);
+Linux CI (`betaflight-desktop`) собирает тот же набор. Замер — `clock()/CLOCKS_PER_SEC`,
+N = 200 000 тиков после прогрева/взвода (ARM по AUX1, газ 1500, гироскоп ~0.01 рад/с).
+
+| Контур | Сценарий | Замер | Бюджет C4 | Статус |
+|---|---|---|---|---|
+| Betaflight 8k/8k (реальный scheduler+gyro filter+PID+mixer+motor layer) | `fc_step`, armed, 200 000 тиков | 0,650 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Методика:** замер вокруг цикла `fc_step` с подготовленным `fc_sensors` (меняется `tick` и
+малый gyro). В тике: проверка/синхронизация тика, санитизация, FRD→BF frame, RC MSP frame,
+`scheduler()` BF (taskGyroSample → taskFiltering → taskMainPidLoop: processRcCommand,
+pidController, mixTable, writeMotors), фоновые задачи по приоритету, чтение состояния/мотора,
+хеш-поля. Периферии (vSPI/IMU-регистры/OSD/Blackbox/MSP/CLI) нет; 0 аллокаций в тике.
+
+**Примечание:** reference-число на локальной машине; ориентир research 4–27 мкс/тик
+относится к полному SITL с виртуальной периферией (T-010+). Бюджет C4 соблюдён с запасом.

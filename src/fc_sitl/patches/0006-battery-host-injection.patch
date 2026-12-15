@@ -1,0 +1,42 @@
+diff --git a/src/main/sensors/voltage.c b/src/main/sensors/voltage.c
+--- a/src/main/sensors/voltage.c
++++ b/src/main/sensors/voltage.c
+@@ -171,7 +171,17 @@
+ {
+     for (uint8_t i = 0; i < MAX_VOLTAGE_SENSOR_ADC && i < ARRAYLEN(voltageMeterAdcChannelMap); i++) {
+         voltageMeterADCState_t *state = &voltageMeterADCStates[i];
+-#ifdef USE_ADC
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++        {
++            extern uint16_t fc_host_vbat_cv(void);
++            const uint16_t cv = fc_host_vbat_cv();
++            state->voltageDisplayFiltered = cv;
++            state->voltageUnfiltered = cv;
++#if defined(USE_BATTERY_VOLTAGE_SAG_COMPENSATION)
++            state->voltageSagFiltered = cv;
++#endif
++        }
++#elif defined(USE_ADC)
+         // store the battery voltage with some other recent battery voltage readings
+ 
+         const voltageSensorADCConfig_t *config = voltageSensorADCConfig(i);
+diff --git a/src/main/sensors/current.c b/src/main/sensors/current.c
+--- a/src/main/sensors/current.c
++++ b/src/main/sensors/current.c
+@@ -146,7 +146,15 @@
+ 
+ void currentMeterADCRefresh(int32_t lastUpdateAt)
+ {
+-#ifdef USE_ADC
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++    {
++        extern int32_t fc_host_ibat_ca(void);
++        UNUSED(lastUpdateAt);
++        UNUSED(currentMeterADCToCentiamps);
++        currentMeterADCState.amperageLatest = fc_host_ibat_ca();
++        currentMeterADCState.amperage = currentMeterADCState.amperageLatest;
++    }
++#elif defined(USE_ADC)
+     const uint16_t iBatSample = adcGetChannel(ADC_CURRENT);
+     currentMeterADCState.amperageLatest = currentMeterADCToCentiamps(iBatSample);
+     currentMeterADCState.amperage = currentMeterADCToCentiamps(pt1FilterApply(&adciBatFilter, iBatSample));

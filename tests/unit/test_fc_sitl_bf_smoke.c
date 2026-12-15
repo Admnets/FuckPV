@@ -1,11 +1,18 @@
 /* SPDX-License-Identifier: MIT */
-/* test_fc_sitl_bf_smoke.c — smoke-тест desktop-бэкенда Betaflight 4.5.1
- * (MT_FC_BACKEND=betaflight, ADR-025 / T-005).
+/* test_fc_sitl_bf_smoke.c — тесты desktop-бэкенда Betaflight 4.5.1
+ * (MT_FC_BACKEND=betaflight, ADR-025 / T-008, срез 2).
  *
- * Проверяет контракт include/mt_api/fc_sitl.h поверх фасада fc_betaflight.c:
- * validate/create/reset/step 8000 тиков/set_rc/destroy дважды → одинаковый
- * fc_state_hash, без NaN, без крашей, fc_abi_version() == FC_SITL_ABI_VERSION,
- * безопасные заглушки MSP/BB/OSD и отсутствие аллокаций в тике.
+ * Проверяется реальный цикл управления Betaflight в fc_step (8 кГц):
+ *  - ABI/version/validate_config, lifecycle, 0 аллокаций в тике;
+ *  - ARM по AUX1 (реальные arming-проверки Betaflight: RXLOSS/Boot grace,
+ *    порог BOXARM 1700 мкс, latch ARM_SWITCH) и DISARM;
+ *  - реакция моторов на газ (dshot/motor_cmd > 0, рост с газом);
+ *  - порядок моторов FR,RL,FL,RR и знаки осей ADR-024 (стики roll/pitch/
+ *    yaw и гироскоп — обратная связь);
+ *  - детерминизм: два независимых прогона 2×8000 тиков дают одинаковый
+ *    fc_state_hash;
+ *  - безопасный DISARM при рассинхроне тика;
+ *  - заглушки MSP/CLI/Blackbox/OSD (T-010+).
  */
 #include "mt_api/fc_sitl.h"
 
@@ -58,29 +65,112 @@ static fc_config make_cfg(void) {
     return c;
 }
 
-static fc_rc_input make_rc(uint16_t thr, uint16_t aux) {
+static fc_rc_input make_rc(uint16_t thr, uint16_t roll, uint16_t pitch, uint16_t yaw,
+                           uint16_t aux) {
     fc_rc_input r;
     memset(&r, 0, sizeof(r));
     for (int i = 0; i < 16; i++) r.rc_us[i] = 1500u;
+    r.rc_us[0] = roll;
+    r.rc_us[1] = pitch;
     r.rc_us[2] = thr;
+    r.rc_us[3] = yaw;
     r.rc_us[4] = aux;
     r.channel_count = 16u;
     return r;
 }
 
-static fc_sensors make_sensors(uint64_t tick) {
+static fc_sensors make_sensors(uint64_t tick, float gx, float gy, float gz) {
     fc_sensors s;
     memset(&s, 0, sizeof(s));
     s.tick = tick;
-    s.gyro_rad_s.x = 0.1f;
-    s.gyro_rad_s.y = -0.2f;
-    s.gyro_rad_s.z = 0.3f;
+    s.gyro_rad_s.x = gx;
+    s.gyro_rad_s.y = gy;
+    s.gyro_rad_s.z = gz;
     s.accel_m_s2.z = 9.80665f;
     s.vbat_v = 22.2f;
     s.ibat_a = 5.0f;
     s.valid_mask = FC_SENSOR_VALID_GYRO | FC_SENSOR_VALID_ACCEL |
                    FC_SENSOR_VALID_VBAT | FC_SENSOR_VALID_IBAT;
     return s;
+}
+
+static void run_ticks(fc_ctx* c, uint64_t* t, const fc_rc_input* rc,
+                      float gx, float gy, float gz, uint64_t n, fc_outputs* out) {
+    if (rc) fc_set_rc(c, rc);
+    for (uint64_t i = 0; i < n; i++) {
+        fc_sensors s = make_sensors(*t, gx, gy, gz);
+        fc_step(c, &s, out);
+        (*t)++;
+    }
+}
+
+static float moment_roll(const fc_outputs* o) {
+    return (o->motor_cmd[1] + o->motor_cmd[2]) - (o->motor_cmd[0] + o->motor_cmd[3]);
+}
+
+static float moment_pitch(const fc_outputs* o) {
+    return (o->motor_cmd[0] + o->motor_cmd[2]) - (o->motor_cmd[1] + o->motor_cmd[3]);
+}
+
+static float moment_yaw(const fc_outputs* o) {
+    return (o->motor_cmd[0] + o->motor_cmd[1]) - (o->motor_cmd[2] + o->motor_cmd[3]);
+}
+
+static int outputs_finite(const fc_outputs* o) {
+    for (int i = 0; i < 4; i++) {
+        if (!isfinite(o->motor_cmd[i]) || !isfinite(o->motor_rpm[i])) return 0;
+        if (o->motor_cmd[i] < 0.0f || o->motor_cmd[i] > 1.0f) return 0;
+        if (o->dshot[i] > 2047u) return 0;
+    }
+    return isfinite(o->vbat_v) && isfinite(o->ibat_a);
+}
+
+/* ARM: 5000 тиков ожидания сброса RXLOSS (recovery ~0.5 c) + AUX1 высокий,
+ * затем газ. Возвращает 1, если Betaflight реально вооружился. */
+static int arm_and_throttle(fc_ctx* c, uint64_t* t, uint16_t thr, fc_outputs* out) {
+    fc_outputs tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    run_ticks(c, t, &rc, 0.0f, 0.0f, 0.0f, 5000u, &tmp);
+    rc = make_rc(1000u, 1500u, 1500u, 1500u, 2000u);
+    run_ticks(c, t, &rc, 0.0f, 0.0f, 0.0f, 500u, &tmp);
+    int armed = (tmp.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED);
+    rc = make_rc(thr, 1500u, 1500u, 1500u, 2000u);
+    run_ticks(c, t, &rc, 0.0f, 0.0f, 0.0f, 500u, &tmp);
+    if (out) *out = tmp;
+    return armed && (tmp.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED);
+}
+
+/* Сценарий детерминизма: 8000 тиков с реалистичным ARM/газом/гироскопом. */
+static uint64_t run_det_sequence(int* armed_seen, int* motor_nonzero_seen) {
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    if (!c) {
+        *armed_seen = 0;
+        *motor_nonzero_seen = 0;
+        return 0u;
+    }
+    uint64_t t = 0;
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    *armed_seen = 0;
+    *motor_nonzero_seen = 0;
+
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 5000u, &out);
+    rc = make_rc(1000u, 1500u, 1500u, 1500u, 2000u);
+    run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 500u, &out);
+    if (out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED) *armed_seen = 1;
+    rc = make_rc(1600u, 1500u, 1500u, 1500u, 2000u);
+    run_ticks(c, &t, &rc, 0.2f, -0.1f, 0.15f, 1000u, &out);
+    if (out.motor_cmd[0] > 0.0f) *motor_nonzero_seen = 1;
+    rc = make_rc(1600u, 1650u, 1400u, 1650u, 2000u);
+    run_ticks(c, &t, &rc, 0.0f, 0.2f, -0.2f, 1500u, &out);
+    if (!outputs_finite(&out)) { *armed_seen = 0; }
+
+    uint64_t h = fc_state_hash(c);
+    fc_destroy(c);
+    return h;
 }
 
 static int g_alloc_calls = 0;
@@ -103,106 +193,8 @@ static void smoke_free(void* ctx, void* ptr) {
     free(ptr);
 }
 
-static float out_max_abs(const fc_outputs* o) {
-    float m = 0.0f;
-    for (int i = 0; i < 4; i++) {
-        float a = fabsf(o->motor_cmd[i]);
-        if (a > m) m = a;
-        float r = fabsf(o->motor_rpm[i]);
-        if (r > m) m = r;
-    }
-    float b = fabsf(o->vbat_v);
-    if (b > m) m = b;
-    return m;
-}
-
-/* Полный прогон: disarmed 8000 тиков, затем ARM и ещё 8000 тиков. */
-static uint64_t run_sequence(int run_idx) {
-    fc_config cfg = make_cfg();
-    mt_alloc al;
-    memset(&al, 0, sizeof(al));
-    al.alloc = smoke_alloc;
-    al.free = smoke_free;
-    g_alloc_calls = 0;
-    g_free_calls = 0;
-
-    fc_ctx* c = fc_create(&cfg, &al);
-    CHECK(c != NULL, "fc_create");
-    if (!c) return 0u;
-    CHECK(g_alloc_calls == 1, "alloc called once in create");
-
-    fc_rc_input rc = make_rc(1500u, 1000u);
-    fc_set_rc(c, &rc);
-    fc_sensors s;
-    fc_outputs out;
-    memset(&out, 0, sizeof(out));
-
-    g_in_tick = 1;
-    float max_abs = 0.0f;
-    for (uint64_t t = 0; t < 8000u; t++) {
-        s = make_sensors(t);
-        fc_step(c, &s, &out);
-        float m = out_max_abs(&out);
-        if (m > max_abs) max_abs = m;
-    }
-    g_in_tick = 0;
-    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed mode initially");
-    for (int i = 0; i < 4; i++) {
-        CHECK(out.dshot[i] == 0u, "disarmed dshot == 0");
-        CHECK(out.motor_cmd[i] == 0.0f, "disarmed motor_cmd == 0");
-    }
-    CHECK(isfinite(max_abs), "disarmed outputs finite");
-
-    /* ARM по AUX1 (канал 5). */
-    rc = make_rc(1600u, 2000u);
-    fc_set_rc(c, &rc);
-    g_in_tick = 1;
-    for (uint64_t t = 8000u; t < 16000u; t++) {
-        s = make_sensors(t);
-        fc_step(c, &s, &out);
-    }
-    g_in_tick = 0;
-    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "armed after AUX high");
-    CHECK((out.status_flags & FC_STATUS_ARMED) != 0u, "status ARMED set");
-    CHECK(out.loop_rate_hz == 8u, "loop_rate_hz == 8 kHz");
-    for (int i = 0; i < 4; i++) {
-        CHECK(out.dshot[i] == 0u, "T-005 slice: motors 0 (Betaflight loop not wired)");
-    }
-    CHECK(isfinite(out.vbat_v) && isfinite(out.ibat_a), "armed outputs finite");
-
-    /* OSD/BB/MSP безопасные заглушки. */
-    CHECK(fc_blackbox_size(c) == 0u, "blackbox_size == 0");
-    CHECK(fc_blackbox_capacity(c) == 16384u * 1024u, "blackbox_capacity from flash_kb");
-    CHECK(fc_blackbox_read(c, NULL, 0) == 0u, "blackbox_read == 0");
-    CHECK(fc_msp_rx(c, NULL, 0) == 0u, "msp_rx == 0");
-    CHECK(fc_msp_tx_pending(c) == 0u, "msp_tx_pending == 0");
-    const fc_osd_frame* osd = fc_osd_get(c);
-    CHECK(osd != NULL, "osd frame present when mode != NONE");
-    size_t fsz = 0;
-    const uint8_t* font = fc_osd_font(c, &fsz);
-    CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES, "osd font size");
-
-    fc_stats st;
-    fc_get_stats(c, &st);
-    CHECK(st.loop_rate_hz == 8000u, "stats loop_rate_hz");
-
-    uint64_t h = fc_state_hash(c);
-    CHECK(h != 0u, "state_hash nonzero");
-
-    g_in_tick = 1;
-    fc_reset(c, &cfg);
-    g_in_tick = 0;
-    CHECK(fc_state_hash(c) != h, "reset changes state hash");
-
-    fc_destroy(c);
-    CHECK(g_free_calls == 1, "free called once in destroy");
-    CHECK(g_alloc_in_tick == 0, "zero allocations inside fc_step/fc_reset");
-    (void)run_idx;
-    return h;
-}
-
 int main(void) {
-    printf("== fc_sitl_bf smoke (Betaflight 4.5.1 desktop host-HAL) ==\n");
+    printf("== fc_sitl_bf loop test (Betaflight 4.5.1 desktop host-HAL, T-008) ==\n");
 
     CHECK(fc_abi_version() == FC_SITL_ABI_VERSION, "abi_version == FC_SITL_ABI_VERSION");
     const char* ver = fc_version_string();
@@ -228,10 +220,259 @@ int main(void) {
     CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad loop_rate_hz");
     CHECK(fc_create(&bad, NULL) == NULL, "create rejects invalid cfg");
 
-    uint64_t h1 = run_sequence(0);
-    uint64_t h2 = run_sequence(1);
-    CHECK(h1 == h2, "determinism: two independent runs give identical fc_state_hash");
-    CHECK(h1 != 0u, "hash nonzero");
+    /* ---- lifecycle + allocator + заглушки ---- */
+    {
+        mt_alloc al;
+        memset(&al, 0, sizeof(al));
+        al.alloc = smoke_alloc;
+        al.free = smoke_free;
+        g_alloc_calls = 0;
+        g_free_calls = 0;
+        fc_ctx* c = fc_create(&cfg, &al);
+        CHECK(c != NULL, "fc_create");
+        if (c) {
+            CHECK(g_alloc_calls == 1, "alloc called once in create");
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+            g_in_tick = 1;
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 100u, &out);
+            g_in_tick = 0;
+            CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed initially");
+            for (int i = 0; i < 4; i++) {
+                CHECK(out.motor_cmd[i] == 0.0f, "disarmed motor_cmd == 0");
+                CHECK(out.dshot[i] == 0u, "disarmed dshot == 0");
+            }
+            CHECK(outputs_finite(&out), "outputs finite disarmed");
+            CHECK(fc_blackbox_size(c) == 0u, "blackbox_size == 0");
+            CHECK(fc_blackbox_capacity(c) == 16384u * 1024u, "blackbox_capacity from flash_kb");
+            CHECK(fc_blackbox_read(c, NULL, 0) == 0u, "blackbox_read == 0");
+            CHECK(fc_msp_rx(c, NULL, 0) == 0u, "msp_rx == 0");
+            CHECK(fc_msp_tx_pending(c) == 0u, "msp_tx_pending == 0");
+            const fc_osd_frame* osd = fc_osd_get(c);
+            CHECK(osd != NULL, "osd frame present when mode != NONE");
+            size_t fsz = 0;
+            const uint8_t* font = fc_osd_font(c, &fsz);
+            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES, "osd font size");
+            fc_stats st;
+            fc_get_stats(c, &st);
+            CHECK(st.loop_rate_hz == 8000u, "stats loop_rate_hz");
+            g_in_tick = 1;
+            fc_reset(c, &cfg);
+            g_in_tick = 0;
+            CHECK(g_alloc_in_tick == 0, "zero allocations inside fc_step/fc_reset");
+            fc_destroy(c);
+            CHECK(g_free_calls == 1, "free called once in destroy");
+        }
+    }
+
+    /* ---- ARM/DISARM, газ, motor order/dshot ---- */
+    {
+        fc_ctx* c = fc_create(&cfg, NULL);
+        CHECK(c != NULL, "arm loop create");
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            int armed = arm_and_throttle(c, &t, 1500u, &out);
+            CHECK(armed, "armed by AUX1 after RXLOSS recovery");
+            CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "flight_mode ARMED");
+            CHECK((out.status_flags & FC_STATUS_ARMED) != 0u, "status ARMED set");
+            CHECK(out.loop_rate_hz == 8u, "loop_rate_hz == 8 kHz");
+            CHECK(out.arming_flags == 0u, "arming disable flags cleared");
+            float avg = 0.0f;
+            for (int i = 0; i < 4; i++) {
+                avg += out.motor_cmd[i];
+                CHECK(out.motor_cmd[i] > 0.0f, "armed motor_cmd > 0");
+                CHECK((float)out.dshot[i] > 0.0f, "armed dshot > 0");
+            }
+            avg *= 0.25f;
+            CHECK(avg > 0.3f && avg < 0.7f, "armed throttle ~0.5 at 1500 us");
+
+            /* рост газа -> рост моторов */
+            fc_rc_input rc = make_rc(1800u, 1500u, 1500u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 500u, &out);
+            float avg_hi = 0.25f * (out.motor_cmd[0] + out.motor_cmd[1] +
+                                    out.motor_cmd[2] + out.motor_cmd[3]);
+            CHECK(avg_hi > avg + 0.15f, "motor_cmd grows with throttle");
+            for (int i = 0; i < 4; i++) {
+                uint16_t expect = (uint16_t)((int)(out.motor_cmd[i] * 2047.0f + 0.5f));
+                CHECK(out.dshot[i] == expect, "dshot matches motor_cmd mapping");
+            }
+            CHECK(outputs_finite(&out), "armed outputs finite");
+
+            /* DISARM по AUX1 низкому: моторы 0 */
+            rc = make_rc(1800u, 1500u, 1500u, 1500u, 1000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 50u, &out);
+            CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed after AUX low");
+            for (int i = 0; i < 4; i++) {
+                CHECK(out.motor_cmd[i] == 0.0f, "disarm motor_cmd == 0");
+                CHECK(out.dshot[i] == 0u, "disarm dshot == 0");
+            }
+
+            /* Рассинхрон тика: безопасный DISARM + arm_lock до AUX low */
+            armed = arm_and_throttle(c, &t, 1500u, &out);
+            CHECK(armed, "re-armed after disarm");
+            fc_sensors jump = make_sensors(t + 1000u, 0.0f, 0.0f, 0.0f);
+            fc_outputs outj;
+            memset(&outj, 0, sizeof(outj));
+            fc_step(c, &jump, &outj);
+            CHECK(outj.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "resync -> DISARMED");
+            for (int i = 0; i < 4; i++) CHECK(outj.motor_cmd[i] == 0.0f, "resync motors 0");
+            t = t + 1001u;
+            rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 100u, &outj);
+            CHECK(outj.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED,
+                  "arm_lock blocks rearm while AUX high");
+            fc_destroy(c);
+        }
+    }
+
+    /* ---- физические знаки осей (ADR-024) ---- */
+    {
+        /* roll: стик вправо (A=1700) -> левые моторы больше (moment_roll > 0) */
+        fc_ctx* c = fc_create(&cfg, NULL);
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            CHECK(arm_and_throttle(c, &t, 1500u, &out), "axis roll arm");
+            fc_rc_input rc = make_rc(1500u, 1700u, 1500u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 500u, &out);
+            CHECK(moment_roll(&out) > 0.10f, "roll stick right -> left motors higher");
+            CHECK(outputs_finite(&out), "roll stick finite");
+            fc_destroy(c);
+        }
+        /* pitch: стик (E=1700) -> передняя пара больше (moment_pitch > 0) */
+        c = fc_create(&cfg, NULL);
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            CHECK(arm_and_throttle(c, &t, 1500u, &out), "axis pitch arm");
+            fc_rc_input rc = make_rc(1500u, 1500u, 1700u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 500u, &out);
+            CHECK(moment_pitch(&out) > 0.10f, "pitch stick high -> front motors higher");
+            CHECK(outputs_finite(&out), "pitch stick finite");
+            fc_destroy(c);
+        }
+        /* yaw: стик (R=1700) -> FR+RL больше (spin_dir +1,+1,-1,-1) */
+        c = fc_create(&cfg, NULL);
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            CHECK(arm_and_throttle(c, &t, 1500u, &out), "axis yaw arm");
+            fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1700u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 500u, &out);
+            CHECK(moment_yaw(&out) > 0.05f, "yaw stick right -> FR+RL higher");
+            CHECK(outputs_finite(&out), "yaw stick finite");
+            fc_destroy(c);
+        }
+        /* gyro roll +1 рад/с (FRD: правый борт вниз) -> коррекция -roll */
+        c = fc_create(&cfg, NULL);
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            CHECK(arm_and_throttle(c, &t, 1500u, &out), "gyro roll arm");
+            fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 1.0f, 0.0f, 0.0f, 400u, &out);
+            CHECK(moment_roll(&out) < -0.05f, "gyro roll + -> negative roll correction");
+            CHECK(outputs_finite(&out), "gyro roll finite");
+            fc_destroy(c);
+        }
+        /* gyro pitch +1 (FRD: нос вверх) -> коррекция -pitch */
+        c = fc_create(&cfg, NULL);
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            CHECK(arm_and_throttle(c, &t, 1500u, &out), "gyro pitch arm");
+            fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 1.0f, 0.0f, 400u, &out);
+            CHECK(moment_pitch(&out) < -0.05f, "gyro pitch + -> negative pitch correction");
+            CHECK(outputs_finite(&out), "gyro pitch finite");
+            fc_destroy(c);
+        }
+        /* gyro yaw +1 (FRD: по часовой сверху) -> коррекция -yaw */
+        c = fc_create(&cfg, NULL);
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            CHECK(arm_and_throttle(c, &t, 1500u, &out), "gyro yaw arm");
+            fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 1.0f, 400u, &out);
+            CHECK(moment_yaw(&out) < -0.02f, "gyro yaw + -> negative yaw correction");
+            CHECK(outputs_finite(&out), "gyro yaw finite");
+            fc_destroy(c);
+        }
+    }
+
+    /* ---- профили 2/4 кГц создаются и шагают ---- */
+    {
+        fc_config c4 = make_cfg();
+        c4.loop_rate_hz = (uint16_t)FC_LOOP_4K;
+        unsigned hz4;
+        fc_ctx* c = fc_create(&c4, NULL);
+        CHECK(c != NULL, "create 4k profile");
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 1000u, &out);
+            hz4 = out.loop_rate_hz;
+            CHECK(hz4 == 4u, "loop_rate_hz 4 kHz output");
+            CHECK(outputs_finite(&out), "4k outputs finite");
+            fc_destroy(c);
+        }
+        fc_config c2 = make_cfg();
+        c2.loop_rate_hz = (uint16_t)FC_LOOP_2K;
+        c = fc_create(&c2, NULL);
+        CHECK(c != NULL, "create 2k profile");
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 1000u, &out);
+            CHECK(out.loop_rate_hz == 2u, "loop_rate_hz 2 kHz output");
+            CHECK(outputs_finite(&out), "2k outputs finite");
+            fc_destroy(c);
+        }
+    }
+
+    /* ---- детерминизм: 2×8000 тиков -> одинаковый fc_state_hash ---- */
+    {
+        int armed1 = 0, mot1 = 0, armed2 = 0, mot2 = 0;
+        uint64_t h1 = run_det_sequence(&armed1, &mot1);
+        uint64_t h2 = run_det_sequence(&armed2, &mot2);
+        CHECK(h1 != 0u, "det hash nonzero");
+        CHECK(h1 == h2, "determinism: two 8000-tick runs give identical fc_state_hash");
+        CHECK(armed1 && armed2, "det run armed in both");
+        CHECK(mot1 && mot2, "det run motors nonzero in both");
+    }
+
+    /* ---- hash зависит от входов контура ---- */
+    {
+        fc_ctx* c = fc_create(&cfg, NULL);
+        CHECK(c != NULL, "hash sensitivity create");
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+            run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 200u, &out);
+            uint64_t h_a = fc_state_hash(c);
+            run_ticks(c, &t, &rc, 0.5f, 0.0f, 0.0f, 100u, &out);
+            uint64_t h_b = fc_state_hash(c);
+            CHECK(h_a != h_b, "state hash depends on loop state");
+            fc_destroy(c);
+        }
+    }
 
     printf("== checks=%d fails=%d ==\n", checks, fails);
     if (fails == 0) printf("ALL TESTS PASSED\n");

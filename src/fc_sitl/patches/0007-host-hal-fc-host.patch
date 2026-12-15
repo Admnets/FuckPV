@@ -1,0 +1,487 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- /dev/null
++++ b/src/main/target/SITL/fc_host.c
+@@ -0,0 +1,483 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* fc_host.c — host-HAL слой Betaflight 4.5.1 для fc_sitl (desktop, T-008).
++ *
++ * Добавляется патч-сетом в bf-src (src/main/target/SITL/fc_host.c):
++ *  - реальная инициализация ядра Betaflight (PG, config, sensors/gyro/acc,
++ *    pid/mixer/rx/tasks) без периферии и wall-clock;
++ *  - один шаг scheduler() на тик 8 кГц с входами gyro/accel (виртуальные
++ *    датчики SITL), RC (MSP RX frame), vbat/ibat (хост-инъекция в voltage/
++ *    current meters);
++ *  - моторный PWM-девайс (захват 0..1000 после вычета mincommand);
++ *  - EEPROM/MSP/CLI/UART — безопасные заглушки (T-010+);
++ *  - границы секций bf_data/bf_bss для детерминированного soft-reset.
++ */
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#include "platform.h"
++
++#include "common/maths.h"
++#include "common/utils.h"
++
++#include "build/version.h"
++
++#include "config/config.h"
++#include "config/config_eeprom.h"
++#include "config/feature.h"
++
++#include "drivers/accgyro/accgyro.h"
++#include "drivers/accgyro/accgyro_virtual.h"
++#include "drivers/dshot.h"
++#include "drivers/motor.h"
++#include "drivers/pwm_output.h"
++#include "drivers/serial.h"
++#include "drivers/serial_uart.h"
++
++#include "fc/core.h"
++#include "fc/rc.h"
++#include "fc/rc_controls.h"
++#include "fc/rc_modes.h"
++#include "fc/runtime_config.h"
++#include "fc/tasks.h"
++
++#include "flight/failsafe.h"
++#include "flight/imu.h"
++#include "flight/mixer.h"
++#include "flight/pid.h"
++#include "flight/pid_init.h"
++
++#include "msp/msp.h"
++#include "msp/msp_serial.h"
++
++#include "pg/motor.h"
++#include "pg/pg.h"
++#include "pg/rx.h"
++#include "pg/scheduler.h"
++
++#include "rx/rx.h"
++#include "rx/msp.h"
++
++#include "scheduler/scheduler.h"
++
++#include "sensors/acceleration.h"
++#include "sensors/battery.h"
++#include "sensors/gyro.h"
++#include "sensors/gyro_init.h"
++#include "sensors/initialisation.h"
++#include "sensors/sensors.h"
++
++#include "bf_host.h"
++
++/* --------------------------------------------------------------------- */
++/* Состояние host-HAL (в bf_bss/bf_data — сбрасывается soft-reset'ом).   */
++/* --------------------------------------------------------------------- */
++
++static float host_vbat_v;
++static float host_ibat_a;
++static uint32_t host_vbat_cv;
++static int32_t host_ibat_ca;
++
++/* Экспорт в патченные sensors/voltage.c и sensors/current.c. */
++uint16_t fc_host_vbat_cv(void) {
++    return (uint16_t)host_vbat_cv;
++}
++
++int32_t fc_host_ibat_ca(void) {
++    return host_ibat_ca;
++}
++
++static int16_t host_float_to_i16(float x) {
++    if (!(x == x)) return 0;
++    if (x > 32767.0f) x = 32767.0f;
++    if (x < -32768.0f) x = -32768.0f;
++    return (int16_t)(x >= 0.0f ? x + 0.5f : x - 0.5f);
++}
++
++static uint32_t host_float_to_clamp_u32(float x, float hi) {
++    if (!(x == x) || x <= 0.0f) return 0u;
++    if (x >= hi) x = hi;
++    return (uint32_t)(x + 0.5f);
++}
++
++static int32_t host_float_to_clamp_i32(float x, float lo, float hi) {
++    if (!(x == x)) return 0;
++    if (x <= lo) x = lo;
++    if (x >= hi) x = hi;
++    return (int32_t)(x >= 0.0f ? x + 0.5f : x - 0.5f);
++}
++
++/* --------------------------------------------------------------------- */
++/* Моторный PWM-девайс (как в upstream SITL, без сокетов/мьютексов).     */
++/* --------------------------------------------------------------------- */
++
++pwmOutputPort_t motors[MAX_SUPPORTED_MOTORS];
++
++static int16_t host_motor_pwm[MAX_SUPPORTED_MOTORS];
++static uint8_t host_motor_count;
++static int16_t host_idle_pulse;
++
++int16_t bf_host_motor_get_pwm(int index) {
++    if (index < 0 || index >= MAX_SUPPORTED_MOTORS) return 0;
++    return host_motor_pwm[index];
++}
++
++uint8_t bf_host_motor_count(void) {
++    return host_motor_count;
++}
++
++static float host_pwm_convert_from_external(uint16_t externalValue) {
++    return (float)externalValue;
++}
++
++static uint16_t host_pwm_convert_to_external(float motorValue) {
++    return (uint16_t)motorValue;
++}
++
++static void host_pwm_disable_motors(void) {
++}
++
++static bool host_pwm_enable_motors(void) {
++    return true;
++}
++
++static void host_pwm_write_motor(uint8_t index, float value) {
++    if (index < MAX_SUPPORTED_MOTORS) {
++        host_motor_pwm[index] = (int16_t)(value - (float)host_idle_pulse);
++    }
++}
++
++static void host_pwm_write_motor_int(uint8_t index, uint16_t value) {
++    host_pwm_write_motor(index, (float)value);
++}
++
++static void host_pwm_shutdown(void) {
++}
++
++static bool host_pwm_is_enabled(uint8_t index) {
++    return index < MAX_SUPPORTED_MOTORS ? motors[index].enabled : false;
++}
++
++static void host_pwm_complete_update(void) {
++}
++
++static motorDevice_t host_motor_device = {
++    .vTable = {
++        .postInit = motorPostInitNull,
++        .convertExternalToMotor = host_pwm_convert_from_external,
++        .convertMotorToExternal = host_pwm_convert_to_external,
++        .enable = host_pwm_enable_motors,
++        .disable = host_pwm_disable_motors,
++        .isMotorEnabled = host_pwm_is_enabled,
++        .decodeTelemetry = motorDecodeTelemetryNull,
++        .write = host_pwm_write_motor,
++        .writeInt = host_pwm_write_motor_int,
++        .updateComplete = host_pwm_complete_update,
++        .shutdown = host_pwm_shutdown,
++    }
++};
++
++motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorConfig, uint16_t idlePulse, uint8_t motorCount, bool useUnsyncedPwm) {
++    UNUSED(motorConfig);
++    UNUSED(useUnsyncedPwm);
++
++    memset(motors, 0, sizeof(motors));
++    memset(host_motor_pwm, 0, sizeof(host_motor_pwm));
++    host_idle_pulse = (int16_t)idlePulse;
++    host_motor_count = motorCount;
++    for (int i = 0; i < MAX_SUPPORTED_MOTORS && i < motorCount; i++) {
++        motors[i].enabled = true;
++    }
++    host_motor_device.count = motorCount;
++    host_motor_device.initialized = true;
++    host_motor_device.enabled = false;
++    return &host_motor_device;
++}
++
++/* --------------------------------------------------------------------- */
++/* EEPROM / MSP / CLI / UART: безопасные заглушки (T-010+).              */
++/* --------------------------------------------------------------------- */
++
++bool isEEPROMStructureValid(void) {
++    return false;
++}
++
++bool loadEEPROM(void) {
++    return false;
++}
++
++void writeConfigToEEPROM(void) {
++}
++
++bool cliMode = false;
++
++void mspSerialProcess(mspEvaluateNonMspData_e evaluateNonMspData, mspProcessCommandFnPtr mspProcessCommandFn, mspProcessReplyFnPtr mspProcessReplyFn) {
++    UNUSED(evaluateNonMspData);
++    UNUSED(mspProcessCommandFn);
++    UNUSED(mspProcessReplyFn);
++}
++
++mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *mspPostProcessFn) {
++    UNUSED(srcDesc);
++    UNUSED(cmd);
++    UNUSED(reply);
++    UNUSED(mspPostProcessFn);
++    return MSP_RESULT_ACK;
++}
++
++void mspFcProcessReply(mspPacket_t *reply) {
++    UNUSED(reply);
++}
++
++serialPort_t *uartOpen(UARTDevice_e device, serialReceiveCallbackPtr rxCallback, void *rxCallbackData, uint32_t baudRate, portMode_e mode, portOptions_e options) {
++    UNUSED(device);
++    UNUSED(rxCallback);
++    UNUSED(rxCallbackData);
++    UNUSED(baudRate);
++    UNUSED(mode);
++    UNUSED(options);
++    return NULL;
++}
++
++bool useDshotTelemetry = false;
++
++void validateAndfixMotorOutputReordering(uint8_t *array, unsigned int size) {
++    UNUSED(array);
++    UNUSED(size);
++}
++
++/* --------------------------------------------------------------------- */
++/* Инициализация и шаг контура.                                           */
++/* --------------------------------------------------------------------- */
++
++int bf_host_init(const bf_host_init_cfg *cfg) {
++    if (!cfg) return -1;
++    const uint32_t lr = cfg->loop_rate_hz;
++    if (lr != 2000u && lr != 4000u && lr != 8000u) return -1;
++    if (cfg->motor_count != 4u) return -1;
++
++    host_vbat_v = 0.0f;
++    host_ibat_a = 0.0f;
++    host_vbat_cv = 0u;
++    host_ibat_ca = 0;
++
++    pgResetAll();
++
++    /* ARM-тумблер BOXARM на AUX1 (rcData[4]), порог 1700..2100 мкс. */
++    {
++        modeActivationCondition_t *mac = modeActivationConditionsMutable(0);
++        memset(mac, 0, sizeof(*mac));
++        mac->modeId = BOXARM;
++        mac->auxChannelIndex = 0;
++        mac->range.startStep = 32; /* 900 + 25*32 = 1700 us */
++        mac->range.endStep = 48;   /* 2100 us */
++        mac->modeLogic = MODELOGIC_OR;
++        mac->linkedTo = 0;
++    }
++    /* Детерминированный старт без 5-секундного boot grace. */
++    systemConfigMutable()->powerOnArmingGraceTime = 0;
++    /* Аналоговый PWM-выход (в SITL-сборке нет USE_DSHOT); minthrottle/
++     * maxthrottle/mincommand — дефолты Betaflight (1070/2000/1000). */
++    motorConfigMutable()->dev.motorPwmProtocol = PWM_TYPE_STANDARD;
++    motorConfigMutable()->dev.useUnsyncedPwm = true;
++    mixerConfigMutable()->mixerMode = MIXER_QUADX;
++    /* Виртуальные meters батареи — значения подаёт host (fc_host_vbat_cv). */
++    batteryConfigMutable()->voltageMeterSource = VOLTAGE_METER_ADC;
++    batteryConfigMutable()->currentMeterSource = CURRENT_METER_ADC;
++    /* PID loop = 8000 / loop_rate_hz (делитель gyro 8 кГц сетки). */
++    {
++        const uint8_t denom = (uint8_t)(8000u / lr);
++        pidConfigMutable()->pid_process_denom = denom;
++    }
++
++    tasksInitData();
++
++    readEEPROM();
++    batteryInit();
++
++    mixerInit(mixerConfig()->mixerMode);
++    motorDevInit(&motorConfig()->dev, motorConfig()->mincommand, getMotorCount());
++    if (getMotorCount() != 4u) return -1;
++
++    gyroPreInit();
++    if (!sensorsAutodetect()) return -1;
++
++    gyroSetTargetLooptime(pidConfig()->pid_process_denom);
++    validateAndFixGyroConfig();
++    gyroSetTargetLooptime(pidConfig()->pid_process_denom);
++
++    gyroInitFilters();
++    pidInit(currentPidProfile);
++    mixerInitProfile();
++    imuInit();
++    failsafeInit();
++    rxInit();
++    motorEnable();
++    tasksInit();
++
++    return 0;
++}
++
++void bf_host_force_disarm(void) {
++    if (ARMING_FLAG(ARMED)) {
++        disarm(DISARM_REASON_SWITCH);
++    }
++}
++
++void bf_host_step(const float gyro_rad_s[3], const float accel_m_s2[3],
++                  const uint16_t rc_us[16], uint8_t rc_channels,
++                  float vbat_v, float ibat_a) {
++    /* RC: MSP RX provider (rxMspFrameReceive) в порядке каналов Betaflight.
++     * Недостающие каналы — 1500 (нейтраль/выключенный тумблер). */
++    uint16_t frame[MAX_SUPPORTED_RC_CHANNEL_COUNT];
++    for (int i = 0; i < MAX_SUPPORTED_RC_CHANNEL_COUNT; i++) frame[i] = 1500u;
++    const uint8_t n = rc_channels > MAX_SUPPORTED_RC_CHANNEL_COUNT
++                          ? (uint8_t)MAX_SUPPORTED_RC_CHANNEL_COUNT
++                          : (rc_channels ? rc_channels : (uint8_t)MAX_SUPPORTED_RC_CHANNEL_COUNT);
++    for (uint8_t i = 0; i < n; i++) frame[i] = rc_us ? rc_us[i] : 1500u;
++    rxMspFrameReceive(frame, MAX_SUPPORTED_RC_CHANNEL_COUNT);
++
++    /* Датчики: rad/s -> LSB (2000 dps, 16.384 LSB/dps); m/s^2 -> LSB
++     * (acc_1G=256 на SIMULATOR_BUILD: 256 / 9.80665). */
++    if (virtualGyroDev) {
++        virtualGyroSet(virtualGyroDev,
++                       host_float_to_i16(gyro_rad_s[0] * 938.73407f),
++                       host_float_to_i16(gyro_rad_s[1] * 938.73407f),
++                       host_float_to_i16(gyro_rad_s[2] * 938.73407f));
++    }
++    if (virtualAccDev) {
++        virtualAccSet(virtualAccDev,
++                      host_float_to_i16(accel_m_s2[0] * 26.104734f),
++                      host_float_to_i16(accel_m_s2[1] * 26.104734f),
++                      host_float_to_i16(accel_m_s2[2] * 26.104734f));
++    }
++
++    host_vbat_v = vbat_v;
++    host_ibat_a = ibat_a;
++    host_vbat_cv = host_float_to_clamp_u32(vbat_v * 100.0f, 65535.0f);
++    host_ibat_ca = host_float_to_clamp_i32(ibat_a * 100.0f, -2147483000.0f, 2147483000.0f);
++
++    scheduler();
++}
++
++void bf_host_get_state(bf_host_state *st) {
++    memset(st, 0, sizeof(*st));
++    st->armed = ARMING_FLAG(ARMED) ? 1u : 0u;
++    st->arming_flags = (uint32_t)getArmingDisableFlags();
++    st->flight_mode_flags = flightModeFlags;
++    for (int i = 0; i < 3; i++) {
++        st->gyro_dps[i] = gyro.gyroADCf[i];
++    }
++    for (int i = 0; i < 4; i++) {
++        st->rc_command[i] = (float)rcCommand[i];
++        st->rc_data[i] = rcData[i];
++        st->motor_pwm[i] = host_motor_pwm[i];
++        st->motor_mix[i] = motor[i];
++    }
++    for (int a = 0; a < 3; a++) {
++        st->pid_p[a] = pidData[a].P;
++        st->pid_i[a] = pidData[a].I;
++        st->pid_d[a] = pidData[a].D;
++        st->pid_sum[a] = pidData[a].Sum;
++    }
++    st->mixer_throttle = mixerGetThrottle();
++    st->batt_voltage_cv = getBatteryVoltage();
++    st->batt_current_ca = getAmperage();
++    st->motor_protocol_enabled = isMotorProtocolEnabled() ? 1u : 0u;
++    st->motor_hw_enabled = motorIsEnabled() ? 1u : 0u;
++}
++
++/* --------------------------------------------------------------------- */
++/* Границы секций bf_data/bf_bss для soft-reset (ELF/PE).                 */
++/* --------------------------------------------------------------------- */
++
++#if defined(_WIN32)
++
++#include <windows.h>
++
++int bf_host_get_regions(bf_host_mem_region data[BF_HOST_MAX_DATA_REGIONS],
++                        int *data_count,
++                        bf_host_mem_region bss[1], int *bss_count) {
++    HMODULE mod = GetModuleHandleA(NULL);
++    if (!mod) return 1;
++    const unsigned char *base = (const unsigned char *)mod;
++    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
++    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 1;
++    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
++    if (nt->Signature != IMAGE_NT_SIGNATURE) return 1;
++    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
++    *data_count = 0;
++    *bss_count = 0;
++    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++) {
++        char name[9];
++        memcpy(name, sec->Name, 8);
++        name[8] = '\0';
++        void *addr = (void *)(base + sec->VirtualAddress);
++        size_t sz = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData;
++        if (strcmp(name, "bf_bss") == 0) {
++            if (*bss_count < 1) {
++                bss[*bss_count].start = addr;
++                bss[*bss_count].size = sz;
++                (*bss_count)++;
++            }
++        } else if (strcmp(name, "bf_data") == 0 ||
++                   strcmp(name, "bf_data_rl") == 0 ||
++                   strcmp(name, "bf_data_r") == 0) {
++            if (*data_count < BF_HOST_MAX_DATA_REGIONS) {
++                data[*data_count].start = addr;
++                data[*data_count].size = sz;
++                (*data_count)++;
++            }
++        }
++    }
++    return (*data_count > 0 && *bss_count > 0) ? 0 : 1;
++}
++#else
++extern unsigned char __start_bf_data[];
++extern unsigned char __stop_bf_data[];
++extern unsigned char __start_bf_data_rl[];
++extern unsigned char __stop_bf_data_rl[];
++extern unsigned char __start_bf_data_r[];
++extern unsigned char __stop_bf_data_r[];
++extern unsigned char __start_bf_bss[];
++extern unsigned char __stop_bf_bss[];
++
++/* Якоря гарантируют наличие необязательных PIC-секций и символов __start_*. */
++static unsigned char bf_anchor_data_rl[1] __attribute__((section("bf_data_rl"), used)) = { 0 };
++static unsigned char bf_anchor_data_r[1] __attribute__((section("bf_data_r"), used)) = { 0 };
++
++int bf_host_get_regions(bf_host_mem_region data[BF_HOST_MAX_DATA_REGIONS],
++                        int *data_count,
++                        bf_host_mem_region bss[1], int *bss_count) {
++    (void)bf_anchor_data_rl;
++    (void)bf_anchor_data_r;
++    *data_count = 0;
++    *bss_count = 0;
++    size_t sz = (size_t)(__stop_bf_data - __start_bf_data);
++    if (sz > 0) {
++        data[*data_count].start = (void *)__start_bf_data;
++        data[*data_count].size = sz;
++        (*data_count)++;
++    }
++    sz = (size_t)(__stop_bf_data_rl - __start_bf_data_rl);
++    if (sz > 0) {
++        data[*data_count].start = (void *)__start_bf_data_rl;
++        data[*data_count].size = sz;
++        (*data_count)++;
++    }
++    sz = (size_t)(__stop_bf_data_r - __start_bf_data_r);
++    if (sz > 0) {
++        data[*data_count].start = (void *)__start_bf_data_r;
++        data[*data_count].size = sz;
++        (*data_count)++;
++    }
++    sz = (size_t)(__stop_bf_bss - __start_bf_bss);
++    if (sz > 0) {
++        bss[0].start = (void *)__start_bf_bss;
++        bss[0].size = sz;
++        *bss_count = 1;
++    }
++    return (*data_count > 0 && *bss_count > 0) ? 0 : 1;
++}
++#endif

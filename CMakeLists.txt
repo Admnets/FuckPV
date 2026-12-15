@@ -74,28 +74,73 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
   endif()
 
   # Реальное ядро Betaflight 4.5.1 (single-thread, без sockets/pthread) +
-  # host-HAL шимы (виртуальные часы от тика, PG-границы, lrintf).
-  set(MT_BF_SOURCES
+  # host-HAL шимы (T-008): контрольный цикл, scheduler/PID/mixer,
+  # виртуальные gyro/accel, MSP RX, battery host-инъекция.
+  set(MT_BF_UPSTREAM_SOURCES
     "${MT_BF_SRC}/src/main/common/maths.c"
     "${MT_BF_SRC}/src/main/common/filter.c"
     "${MT_BF_SRC}/src/main/common/crc.c"
     "${MT_BF_SRC}/src/main/common/printf.c"
     "${MT_BF_SRC}/src/main/common/typeconversion.c"
+    "${MT_BF_SRC}/src/main/common/bitarray.c"
+    "${MT_BF_SRC}/src/main/common/sensor_alignment.c"
+    "${MT_BF_SRC}/src/main/common/streambuf.c"
     "${MT_BF_SRC}/src/main/build/debug.c"
     "${MT_BF_SRC}/src/main/build/version.c"
-    "${MT_BF_SRC}/src/main/pg/pg.c"
-    "${MT_BF_SRC}/src/main/scheduler/scheduler.c"
+    "${MT_BF_SRC}/src/main/config/config.c"
+    "${MT_BF_SRC}/src/main/config/feature.c"
+    "${MT_BF_SRC}/src/main/fc/core.c"
+    "${MT_BF_SRC}/src/main/fc/rc.c"
+    "${MT_BF_SRC}/src/main/fc/rc_controls.c"
+    "${MT_BF_SRC}/src/main/fc/rc_adjustments.c"
+    "${MT_BF_SRC}/src/main/fc/rc_modes.c"
+    "${MT_BF_SRC}/src/main/fc/runtime_config.c"
+    "${MT_BF_SRC}/src/main/fc/controlrate_profile.c"
+    "${MT_BF_SRC}/src/main/fc/dispatch.c"
+    "${MT_BF_SRC}/src/main/fc/stats.c"
     "${MT_BF_SRC}/src/main/fc/tasks.c"
-    "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_virtual.c"
     "${MT_BF_SRC}/src/main/flight/imu.c"
     "${MT_BF_SRC}/src/main/flight/pid.c"
+    "${MT_BF_SRC}/src/main/flight/pid_init.c"
     "${MT_BF_SRC}/src/main/flight/mixer.c"
-    "${MT_BF_SRC}/src/main/fc/controlrate_profile.c"
+    "${MT_BF_SRC}/src/main/flight/mixer_init.c"
+    "${MT_BF_SRC}/src/main/flight/failsafe.c"
+    "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_virtual.c"
+    "${MT_BF_SRC}/src/main/drivers/accgyro/gyro_sync.c"
+    "${MT_BF_SRC}/src/main/drivers/adc.c"
+    "${MT_BF_SRC}/src/main/drivers/motor.c"
+    "${MT_BF_SRC}/src/main/drivers/serial.c"
+    "${MT_BF_SRC}/src/main/io/beeper.c"
+    "${MT_BF_SRC}/src/main/io/serial.c"
+    "${MT_BF_SRC}/src/main/io/statusindicator.c"
+    "${MT_BF_SRC}/src/main/io/piniobox.c"
+    "${MT_BF_SRC}/src/main/msp/msp_box.c"
+    "${MT_BF_SRC}/src/main/pg/pg.c"
+    "${MT_BF_SRC}/src/main/pg/gyrodev.c"
+    "${MT_BF_SRC}/src/main/pg/rx.c"
+    "${MT_BF_SRC}/src/main/pg/motor.c"
+    "${MT_BF_SRC}/src/main/pg/scheduler.c"
+    "${MT_BF_SRC}/src/main/pg/stats.c"
+    "${MT_BF_SRC}/src/main/rx/rx.c"
+    "${MT_BF_SRC}/src/main/rx/rx_bind.c"
+    "${MT_BF_SRC}/src/main/rx/msp.c"
+    "${MT_BF_SRC}/src/main/rx/msp_override.c"
+    "${MT_BF_SRC}/src/main/scheduler/scheduler.c"
     "${MT_BF_SRC}/src/main/sensors/gyro.c"
+    "${MT_BF_SRC}/src/main/sensors/gyro_init.c"
+    "${MT_BF_SRC}/src/main/sensors/acceleration.c"
+    "${MT_BF_SRC}/src/main/sensors/acceleration_init.c"
+    "${MT_BF_SRC}/src/main/sensors/battery.c"
+    "${MT_BF_SRC}/src/main/sensors/voltage.c"
+    "${MT_BF_SRC}/src/main/sensors/current.c"
+    "${MT_BF_SRC}/src/main/sensors/boardalignment.c"
+    "${MT_BF_SRC}/src/main/sensors/initialisation.c")
+  # Файлы host-HAL: компилируются с -Wall -Wextra -Werror (upstream — -w).
+  set(MT_BF_HOST_SOURCES
+    "${MT_BF_SRC}/src/main/target/SITL/fc_host.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_clock.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_pg.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_libm_shim.c")
-  add_library(fc_sitl_bf STATIC ${MT_BF_SOURCES})
+  add_library(fc_sitl_bf STATIC ${MT_BF_UPSTREAM_SOURCES} ${MT_BF_HOST_SOURCES})
   target_include_directories(fc_sitl_bf PRIVATE
     "${MT_BF_SRC}/src/main" "${MT_BF_SRC}/src/main/target/SITL"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host")
@@ -103,10 +148,28 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     SIMULATOR_BUILD SITL TARGET_FLASH_SIZE=2048
     __TARGET__="SITL" __REVISION__="4.5.1" __CONFIG_REVISION__="none")
   target_link_libraries(fc_sitl_bf PUBLIC mt_deterministic)
-  target_compile_options(fc_sitl_bf PRIVATE -w)
+  target_compile_options(fc_sitl_bf PRIVATE
+    "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_compat.h")
+  foreach(src IN LISTS MT_BF_UPSTREAM_SOURCES)
+    set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "-w")
+  endforeach()
+  foreach(src IN LISTS MT_BF_HOST_SOURCES)
+    set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+  endforeach()
   set_target_properties(fc_sitl_bf PROPERTIES
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS ON
     INTERPROCEDURAL_OPTIMIZATION OFF POSITION_INDEPENDENT_CODE ON)
+  # Детерминированный soft-reset BF (между fc_create/fc_reset): .data/.bss
+  # выносятся в секции bf_data/bf_bss (см. fc_host.c / bf_host_get_sections).
+  find_program(MT_OBJCOPY objcopy REQUIRED)
+  add_custom_command(TARGET fc_sitl_bf POST_BUILD
+    COMMAND "${MT_OBJCOPY}"
+      --rename-section .data=bf_data
+      --rename-section .bss=bf_bss
+      --rename-section .data.rel.local=bf_data_rl
+      --rename-section .data.rel=bf_data_r
+      "$<TARGET_FILE:fc_sitl_bf>"
+    VERBATIM)
 
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/fc_sitl/fc_betaflight.c)
   target_include_directories(fc_sitl PRIVATE src/fc_sitl)

@@ -1,0 +1,51 @@
+diff --git a/src/main/scheduler/scheduler.c b/src/main/scheduler/scheduler.c
+--- a/src/main/scheduler/scheduler.c
++++ b/src/main/scheduler/scheduler.c
+@@ -485,6 +485,38 @@
+     }
+ #endif
+ 
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++    /* fc_sitl host-HAL (T-008): виртуальный квант без busy-wait. Один вызов
++     * scheduler() = один тик сетки 8 кГц; gyro/filter/pid выполняются по
++     * готовности, фоновые задачи — детерминированно по приоритету ниже. */
++    if (gyroEnabled) {
++        currentTimeUs = micros();
++        task_t *gyroTask = getTask(TASK_GYRO);
++        taskExecutionTimeUs += schedulerExecuteTask(gyroTask, currentTimeUs);
++
++        if (gyroFilterReady()) {
++            taskExecutionTimeUs += schedulerExecuteTask(getTask(TASK_FILTER), currentTimeUs);
++        }
++        if (pidLoopReady()) {
++            taskExecutionTimeUs += schedulerExecuteTask(getTask(TASK_PID), currentTimeUs);
++        }
++
++        rxFrameCheck(currentTimeUs, cmpTimeUs(currentTimeUs, getTask(TASK_RX)->lastExecutedAtUs));
++
++        if (cmp32(millis(), lastFailsafeCheckMs) > PERIOD_RXDATA_FAILURE) {
++            failsafeCheckDataFailurePeriod();
++            failsafeUpdateState();
++            lastFailsafeCheckMs = millis();
++        }
++
++        lastTargetCycles = getCycleCounter();
++        nextTargetCycles = lastTargetCycles + desiredPeriodCycles;
++        schedLoopRemainingCycles = desiredPeriodCycles;
++    } else {
++        nextTargetCycles = getCycleCounter() + desiredPeriodCycles;
++        schedLoopRemainingCycles = desiredPeriodCycles;
++    }
++#else
+     if (gyroEnabled) {
+         // Realtime gyro/filtering/PID tasks get complete priority
+         task_t *gyroTask = getTask(TASK_GYRO);
+@@ -665,6 +697,8 @@
+             }
+        }
+     }
++
++#endif // FC_SITL_VIRTUAL_CLOCK
+ 
+     nowCycles = getCycleCounter();
+     schedLoopRemainingCycles = cmpTimeCycles(nextTargetCycles, nowCycles);
