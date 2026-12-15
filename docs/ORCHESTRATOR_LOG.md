@@ -181,3 +181,12 @@
 - decisions: Stage 1 закрыт (PASS WITH FINDINGS); жёсткий бюджет C4 <=25 мкс/тик подтверждён; открытые API-вопросы ADR-020 — следующий ADR; CI-матрица и SPIKE-W1 — параллельно/Stage 2 gate
 - next: Stage 2 FC SITL: SPIKE-W1 (Betaflight под Emscripten/clang-cl), далее fc_sitl и hover 60 s с ZOH; CI-активация
 - refs: AUDIT-004-stage1.md; L-015; ADR-020
+
+## L-017 — 2026-12-15 — Введён git-процесс с ветками/PR/ревью и роль Human-Review Session
+- actor: orchestrator (current model, T3)
+- task: обновлены инструкции всех агентов: обязательное делегирование субагентам и запрет оркестратору писать код самому, субагент коммитит/пушит/открывает PR, оркестратор ревьюит/возвращает/сливает; создан human-review.md (запуск с чистым контекстом), docs/reviews/
+- files: AGENTS.md, docs/ORCHESTRATOR.md (§4, §7, §7.1, §7.2, §11, §15), docs/AUDITOR.md, human-review.md, docs/reviews/README.md
+- checks: документная сверка ссылок и разделов -> PASS; git status чистый после коммита
+- decisions: нейминг: ветка <type>/<T-NNN>-<slug>, коммит Conventional Commits + Refs, PR [T-NNN] + шаблон; squash-merge оркестратором; human-review-session — новая read-only роль
+- next: Stage 2: SPIKE-W1 и FC SITL через субагентов по новому процессу
+- refs: L-016; commit 5720515 (Stage 1 pushed)
