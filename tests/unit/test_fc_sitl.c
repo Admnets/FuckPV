@@ -1,0 +1,845 @@
+/* test_fc_sitl.c — unit, контрактные и детерминизм-тесты модуля fc_sitl.
+ *
+ * В сборке MT_FC_BACKEND=stub прогоняются только общие ABI/lifecycle проверки
+ * (заглушка не реализует управление). В сборке MT_FC_BACKEND=cleanroom
+ * (макрос MT_FC_SITL_CLEANROOM) дополнительно проверяются валидация конфига,
+ * ARM/DISARM, rate PID + feedforward, микшер, детерминизм 8 кГц, OSD/BB/MSP
+ * заглушки и бюджет fc_step (<=60 мкс/тик).
+ */
+#include "mt_api/fc_sitl.h"
+#include "mt_api/core_math.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static int fails = 0;
+static int checks = 0;
+
+#define CHECK(cond, msg)                                                       \
+    do {                                                                       \
+        checks++;                                                              \
+        if (!(cond)) {                                                         \
+            printf("FAIL: %s (%s:%d)\n", msg, __FILE__, __LINE__);             \
+            fails++;                                                           \
+        }                                                                      \
+    } while (0)
+
+static fc_config make_cfg(void) {
+    fc_config c;
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.abi_version = FC_SITL_ABI_VERSION;
+    c.master_seed = 12345u;
+    c.profile = (uint8_t)FC_PROFILE_HIGH;
+    c.gyro_model = (uint8_t)FC_GYRO_IDEAL;
+    c.imu_mode = (uint8_t)FC_IMU_EXTERNAL;
+    c.loop_rate_hz = (uint16_t)FC_LOOP_8K;
+    c.imu.odr_hz = 8000u;
+    c.imu.gyro_fsr_dps = 2000.0f;
+    c.imu.accel_fsr_g = 16.0f;
+    c.imu.temperature_c = 25.0f;
+    c.vib.broadband_dps = 0.0f;
+    c.osd.mode = (uint8_t)FC_OSD_MODE_MAX7456;
+    c.osd.cols = (uint8_t)FC_OSD_COLS;
+    c.osd.rows = (uint8_t)FC_OSD_ROWS;
+    c.osd.video_system = (uint8_t)FC_VIDEO_PAL;
+    c.osd.framerate_hz = 12u;
+    c.bb.enabled = 1u;
+    c.bb.device = (uint8_t)FC_BB_DEVICE_FLASH;
+    c.bb.flash_kb = 16384u;
+    c.msp.rx_ring = (uint16_t)FC_MSP_RX_RING_DEFAULT;
+    c.msp.tx_ring = (uint16_t)FC_MSP_TX_RING_DEFAULT;
+    c.rx.proto = (uint8_t)FC_RX_CRSF;
+    c.rx.channel_count = 16u;
+    c.board.cell_count = 6u;
+    c.board.motor_pole_pairs = 7u;
+    c.board.flash_size_mb = 16u;
+    return c;
+}
+
+static fc_sensors make_sensors(uint64_t tick, float gx, float gy, float gz) {
+    fc_sensors s;
+    memset(&s, 0, sizeof(s));
+    s.tick = tick;
+    s.gyro_rad_s.x = gx;
+    s.gyro_rad_s.y = gy;
+    s.gyro_rad_s.z = gz;
+    s.accel_m_s2.z = 9.80665f;
+    s.vbat_v = 22.2f;
+    s.ibat_a = 5.0f;
+    s.valid_mask = FC_SENSOR_VALID_GYRO | FC_SENSOR_VALID_ACCEL |
+                   FC_SENSOR_VALID_VBAT | FC_SENSOR_VALID_IBAT;
+    return s;
+}
+
+static fc_rc_input make_rc(uint16_t thr, uint16_t roll, uint16_t pitch, uint16_t yaw,
+                           uint16_t aux) {
+    fc_rc_input r;
+    memset(&r, 0, sizeof(r));
+    for (int i = 0; i < 16; i++) r.rc_us[i] = 1500u;
+    r.rc_us[0] = roll;
+    r.rc_us[1] = pitch;
+    r.rc_us[2] = thr;
+    r.rc_us[3] = yaw;
+    r.rc_us[4] = aux;
+    r.channel_count = 16u;
+    return r;
+}
+
+/* Общие проверки: проходят на обоих бэкендах (stub и cleanroom). */
+static void test_common(void) {
+    fc_config cfg = make_cfg();
+    CHECK(fc_abi_version() == FC_SITL_ABI_VERSION, "abi_version == FC_SITL_ABI_VERSION");
+    const char* ver = fc_version_string();
+    CHECK(ver != NULL && ver[0] != '\0', "version_string non-empty");
+
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "create valid cfg");
+    if (c) {
+        fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 1000u);
+        fc_set_rc(c, &rc);
+        fc_sensors s = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+        fc_outputs out;
+        memset(&out, 0, sizeof(out));
+        fc_step(c, &s, &out);
+        uint64_t h = fc_state_hash(c);
+        (void)h;
+        fc_stats st;
+        fc_get_stats(c, &st);
+        CHECK(fc_blackbox_size(c) == 0u, "blackbox_size is 0");
+        fc_destroy(c);
+    }
+}
+
+#ifdef MT_FC_SITL_CLEANROOM
+
+static void test_validate_config(void) {
+    char err[128];
+    fc_config cfg = make_cfg();
+    CHECK(fc_validate_config(&cfg, err, sizeof(err)) == 0, "validate valid cfg");
+    CHECK(err[0] == '\0', "validate valid cfg no error text");
+    CHECK(fc_validate_config(NULL, err, sizeof(err)) == -1, "validate NULL cfg");
+
+    fc_config bad = cfg;
+    bad.struct_size = (uint32_t)sizeof(bad) - 4u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate struct_size mismatch");
+    CHECK(err[0] != '\0', "validate struct_size error text");
+
+    bad = cfg;
+    bad.abi_version = FC_SITL_ABI_VERSION + 1u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate abi_version mismatch");
+
+    bad = cfg;
+    bad.profile = 7u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad profile");
+
+    bad = cfg;
+    bad.loop_rate_hz = 3000u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad loop_rate_hz");
+
+    bad = cfg;
+    bad.osd.mode = 9u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad osd.mode");
+
+    bad = cfg;
+    bad.osd.framerate_hz = 0u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad osd.framerate_hz");
+
+    bad = cfg;
+    bad.board.cell_count = 9u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad cell_count");
+
+    bad = cfg;
+    bad.board.motor_pole_pairs = 0u;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate bad pole pairs");
+
+    CHECK(fc_create(&bad, NULL) == NULL, "create rejects invalid cfg");
+    CHECK(fc_create(NULL, NULL) == NULL, "create rejects NULL cfg");
+
+    fc_config c2 = make_cfg();
+    c2.loop_rate_hz = (uint16_t)FC_LOOP_4K;
+    c2.profile = (uint8_t)FC_PROFILE_MEDIUM;
+    CHECK(fc_validate_config(&c2, err, sizeof(err)) == 0, "validate 4k cfg");
+    c2.loop_rate_hz = (uint16_t)FC_LOOP_2K;
+    c2.profile = (uint8_t)FC_PROFILE_LOW;
+    CHECK(fc_validate_config(&c2, err, sizeof(err)) == 0, "validate 2k cfg");
+}
+
+static int g_alloc_calls = 0;
+static int g_free_calls = 0;
+static void* test_alloc(void* ctx, size_t size, size_t align) {
+    (void)ctx;
+    (void)align;
+    g_alloc_calls++;
+    return malloc(size);
+}
+static void test_free(void* ctx, void* ptr) {
+    (void)ctx;
+    g_free_calls++;
+    free(ptr);
+}
+
+static void test_allocator(void) {
+    g_alloc_calls = 0;
+    g_free_calls = 0;
+    fc_config cfg = make_cfg();
+    mt_alloc a;
+    a.alloc = test_alloc;
+    a.free = test_free;
+    a.ctx = NULL;
+    fc_ctx* c = fc_create(&cfg, &a);
+    CHECK(c != NULL, "create with custom alloc");
+    CHECK(g_alloc_calls == 1, "custom alloc called once in create");
+    fc_destroy(c);
+    CHECK(g_free_calls == 1, "custom free called once in destroy");
+}
+
+static _Alignas(16) unsigned char g_static_buf[65536];
+static void* static_alloc(void* ctx, size_t size, size_t align) {
+    (void)ctx;
+    (void)align;
+    if (size > sizeof(g_static_buf)) return NULL;
+    return g_static_buf;
+}
+
+static void test_alloc_missing_free(void) {
+    fc_config cfg = make_cfg();
+    mt_alloc a;
+    a.alloc = static_alloc;
+    a.free = NULL;
+    a.ctx = NULL;
+    fc_ctx* c = fc_create(&cfg, &a);
+    CHECK(c != NULL, "create with alloc and free=NULL");
+    if (c) {
+        fc_destroy(c); /* не должен вызывать libc free для чужой памяти */
+        CHECK(1, "destroy with alloc but free=NULL is safe");
+    }
+}
+
+/* Прогон nticks тиков с заданным RC/гироскопом, начиная с тика start. */
+static void run_fixed(fc_ctx* c, uint64_t start, uint16_t thr, uint16_t roll, uint16_t pitch,
+                      uint16_t yaw, uint16_t aux, float gx, float gy, float gz, uint64_t nticks,
+                      fc_outputs* final_out) {
+    fc_rc_input rc = make_rc(thr, roll, pitch, yaw, aux);
+    fc_set_rc(c, &rc);
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    for (uint64_t t = 0; t < nticks; t++) {
+        fc_sensors s = make_sensors(start + t, gx, gy, gz);
+        fc_step(c, &s, &out);
+    }
+    if (final_out) *final_out = out;
+}
+
+static void test_arm_disarm(void) {
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "arm/disarm create");
+    if (!c) return;
+
+    fc_outputs out;
+    /* Только throttle выше idle, AUX1=1000 (disarmed). */
+    run_fixed(c, 0u, 1600u, 1500u, 1500u, 1500u, 1000u, 0.0f, 0.0f, 0.0f, 50u, &out);
+    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed mode initially");
+    CHECK((out.status_flags & FC_STATUS_ARMED) == 0u, "status ARMED bit clear");
+    for (int i = 0; i < 4; i++) {
+        CHECK(out.motor_cmd[i] == 0.0f, "disarmed motor_cmd == 0");
+        CHECK(out.dshot[i] == 0u, "disarmed dshot == 0");
+    }
+
+    /* AUX1=2000 -> ARM. */
+    run_fixed(c, 50u, 1600u, 1500u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 100u, &out);
+    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "armed after AUX high");
+    CHECK((out.status_flags & FC_STATUS_ARMED) != 0u, "status ARMED bit set");
+    float avg = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        avg += out.motor_cmd[i];
+        CHECK(out.dshot[i] > 0u, "armed dshot > 0");
+    }
+    avg *= 0.25f;
+    CHECK(avg > 0.5f && avg < 0.8f, "armed throttle ~0.6 at 1600 us");
+
+    /* Гистерезис: AUX в мёртвой зоне (1500) не меняет состояние. */
+    fc_rc_input rc = make_rc(1600u, 1500u, 1500u, 1500u, 1500u);
+    fc_set_rc(c, &rc);
+    fc_sensors s = make_sensors(150u, 0.0f, 0.0f, 0.0f);
+    fc_step(c, &s, &out);
+    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "hysteresis keeps armed in deadband");
+
+    /* AUX1=1000 -> DISARM, моторы 0. */
+    run_fixed(c, 151u, 1600u, 1500u, 1500u, 1500u, 1000u, 0.0f, 0.0f, 0.0f, 10u, &out);
+    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed after AUX low");
+    for (int i = 0; i < 4; i++) {
+        CHECK(out.motor_cmd[i] == 0.0f, "disarm motor_cmd == 0");
+        CHECK(out.dshot[i] == 0u, "disarm dshot == 0");
+    }
+
+    /* Таймстемп/частота контура. */
+    CHECK(out.loop_rate_hz == 8u, "loop_rate_hz reported in kHz (8)");
+    fc_destroy(c);
+}
+
+static float motor_diff_roll(const fc_outputs* o) {
+    return (o->motor_cmd[0] + o->motor_cmd[3]) - (o->motor_cmd[1] + o->motor_cmd[2]);
+}
+
+static void test_rate_setpoint_sign(void) {
+    fc_config cfg = make_cfg();
+    /* Положительный setpoint крена, гироскоп 0 -> момент в сторону +roll. */
+    fc_ctx* cpos = fc_create(&cfg, NULL);
+    fc_ctx* cneg = fc_create(&cfg, NULL);
+    CHECK(cpos != NULL && cneg != NULL, "rate test create");
+    if (cpos && cneg) {
+        fc_outputs opos, oneg;
+        run_fixed(cpos, 0u, 1500u, 2000u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &opos);
+        run_fixed(cneg, 0u, 1500u, 1000u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &oneg);
+        float dpos = motor_diff_roll(&opos);
+        float dneg = motor_diff_roll(&oneg);
+        CHECK(dpos > 0.05f, "positive roll setpoint -> positive roll moment");
+        CHECK(dneg < -0.05f, "negative roll setpoint -> negative roll moment");
+        CHECK(dpos > 0.0f && dneg < 0.0f, "roll response signs opposite");
+        /* Знак ошибки: при measurement == setpoint (ошибка 0) момент меньше. */
+        fc_ctx* ctrack = fc_create(&cfg, NULL);
+        CHECK(ctrack != NULL, "track create");
+        if (ctrack) {
+            fc_outputs otr;
+            /* sp = +8 рад/с (стик 2000), гироскоп = +8 рад/с -> ошибка ~0 (только FF). */
+            run_fixed(ctrack, 0u, 1500u, 2000u, 1500u, 1500u, 2000u, 8.0f, 0.0f, 0.0f, 400u,
+                      &otr);
+            float dtr = motor_diff_roll(&otr);
+            CHECK(dtr < dpos, "zero error yields smaller moment than max error");
+            CHECK(dtr >= 0.0f, "zero error feedforward non-negative");
+            fc_destroy(ctrack);
+        }
+    }
+    if (cpos) fc_destroy(cpos);
+    if (cneg) fc_destroy(cneg);
+
+    /* Pitch и yaw знаки через микшер. */
+    fc_ctx* cp = fc_create(&cfg, NULL);
+    if (cp) {
+        fc_outputs op;
+        run_fixed(cp, 0u, 1500u, 1500u, 2000u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &op);
+        float dpitch = (op.motor_cmd[0] + op.motor_cmd[1]) -
+                       (op.motor_cmd[2] + op.motor_cmd[3]);
+        CHECK(dpitch > 0.05f, "positive pitch setpoint -> positive pitch moment");
+    }
+    fc_ctx* cy = fc_create(&cfg, NULL);
+    if (cy) {
+        fc_outputs oy;
+        run_fixed(cy, 0u, 1500u, 1500u, 1500u, 2000u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &oy);
+        float dyaw = (oy.motor_cmd[1] + oy.motor_cmd[3]) -
+                     (oy.motor_cmd[0] + oy.motor_cmd[2]);
+        CHECK(dyaw > 0.02f, "positive yaw setpoint -> positive yaw moment");
+    }
+    if (cp) fc_destroy(cp);
+    if (cy) fc_destroy(cy);
+}
+
+static void test_throttle_response(void) {
+    fc_config cfg = make_cfg();
+    fc_ctx* c1 = fc_create(&cfg, NULL);
+    fc_ctx* c2 = fc_create(&cfg, NULL);
+    CHECK(c1 && c2, "throttle test create");
+    if (c1 && c2) {
+        fc_outputs lo, hi;
+        run_fixed(c1, 0u, 1200u, 1500u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 100u, &lo);
+        run_fixed(c2, 0u, 1800u, 1500u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 100u, &hi);
+        float alo = 0.0f, ahi = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            alo += lo.motor_cmd[i];
+            ahi += hi.motor_cmd[i];
+        }
+        CHECK(ahi > alo, "higher throttle -> higher motor_cmd");
+        CHECK(ahi / 4.0f <= 1.0f && alo / 4.0f >= 0.0f, "motor_cmd in [0,1]");
+    }
+    if (c1) fc_destroy(c1);
+    if (c2) fc_destroy(c2);
+}
+
+static void test_integrator_limit(void) {
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "integrator test create");
+    if (!c) return;
+    /* roll sp ~ +1 рад/с (rc=1562), ошибка постоянная, гироскоп 0. */
+    fc_rc_input rc = make_rc(1500u, 1562u, 1500u, 1500u, 2000u);
+    fc_set_rc(c, &rc);
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    float d_mid = 0.0f, d_end = 0.0f;
+    int bounded = 1, finite = 1;
+    for (uint64_t t = 0; t < 30000u; t++) {
+        fc_sensors s = make_sensors(t, 0.0f, 0.0f, 0.0f);
+        fc_step(c, &s, &out);
+        for (int i = 0; i < 4; i++) {
+            if (!mt_is_finite(out.motor_cmd[i])) finite = 0;
+            if (out.motor_cmd[i] < 0.0f || out.motor_cmd[i] > 1.0f) bounded = 0;
+            if (out.dshot[i] > 2047u) bounded = 0;
+        }
+        if (t == 20000u) d_mid = motor_diff_roll(&out);
+        if (t == 29999u) d_end = motor_diff_roll(&out);
+    }
+    CHECK(bounded, "integrator test motor_cmd/dshot bounded");
+    CHECK(finite, "integrator test outputs finite");
+    CHECK(d_mid > 0.2f, "integrator builds moment");
+    CHECK(d_end - d_mid < 0.01f && d_mid - d_end < 0.01f,
+          "integrator clamped (moment stops growing)");
+    fc_destroy(c);
+}
+
+static int outputs_numeric_equal(const fc_outputs* a, const fc_outputs* b) {
+    if (a->osd_seq != b->osd_seq) return 0;
+    if (a->status_flags != b->status_flags) return 0;
+    if (a->arming_flags != b->arming_flags) return 0;
+    if (a->flight_mode != b->flight_mode) return 0;
+    if (a->tick_us != b->tick_us) return 0;
+    if (a->loop_rate_hz != b->loop_rate_hz) return 0;
+    if (a->vbat_v != b->vbat_v || a->ibat_a != b->ibat_a) return 0;
+    for (int i = 0; i < 4; i++) {
+        if (a->dshot[i] != b->dshot[i]) return 0;
+        if (a->motor_cmd[i] != b->motor_cmd[i]) return 0;
+        if (a->motor_rpm[i] != b->motor_rpm[i]) return 0;
+    }
+    return 1;
+}
+
+static void test_determinism(void) {
+    fc_config cfg = make_cfg();
+    fc_ctx* a = fc_create(&cfg, NULL);
+    fc_ctx* b = fc_create(&cfg, NULL);
+    CHECK(a != NULL && b != NULL, "determinism create");
+    if (!a || !b) {
+        if (a) fc_destroy(a);
+        if (b) fc_destroy(b);
+        return;
+    }
+    fc_outputs oa, ob;
+    memset(&oa, 0, sizeof(oa));
+    memset(&ob, 0, sizeof(ob));
+    fc_outputs last_a, last_b;
+    memset(&last_a, 0, sizeof(last_a));
+    memset(&last_b, 0, sizeof(last_b));
+
+    uint32_t lcg = 0x12345678u;
+    for (uint64_t t = 0; t < 8000u; t++) {
+        lcg = lcg * 1664525u + 1013904223u;
+        int sroll = 1500 + (int)((lcg >> 16) % 901u) - 450;
+        uint16_t thr = (uint16_t)(1200u + (t % 400u));
+        fc_rc_input rc = make_rc(thr, (uint16_t)sroll, 1500u, 1500u, 2000u);
+        fc_set_rc(a, &rc);
+        fc_set_rc(b, &rc);
+        lcg = lcg * 1664525u + 1013904223u;
+        float gx = ((float)(int)((lcg >> 16) % 201u) - 100.0f) * 0.01f;
+        lcg = lcg * 1664525u + 1013904223u;
+        float gy = ((float)(int)((lcg >> 16) % 201u) - 100.0f) * 0.01f;
+        fc_sensors s = make_sensors(t, gx, gy, 0.0f);
+        fc_step(a, &s, &oa);
+        fc_step(b, &s, &ob);
+        if (t % 100u == 0u) {
+            /* MSP-трафик не должен влиять на состояние/хеш. */
+            uint8_t msp[8] = { '$', 'M', '>', 0, 0x64, 0, 0, 0 };
+            (void)fc_msp_rx(b, msp, sizeof(msp));
+            uint8_t poll[16];
+            CHECK(fc_msp_poll(b, poll, sizeof(poll)) == 0u, "msp_poll stub returns 0");
+        }
+        last_a = oa;
+        last_b = ob;
+    }
+    uint64_t ha = fc_state_hash(a);
+    uint64_t hb = fc_state_hash(b);
+    CHECK(ha == hb && ha != 0u, "two runs 8000 steps -> same state hash");
+    CHECK(outputs_numeric_equal(&last_a, &last_b), "two runs same outputs");
+    CHECK(outputs_numeric_equal(&oa, &ob), "two runs same final outputs");
+
+    /* Reset/repeat -> исходный хеш совпадает между контекстами. */
+    fc_reset(a, &cfg);
+    fc_reset(b, &cfg);
+    uint64_t h0a = fc_state_hash(a);
+    uint64_t h0b = fc_state_hash(b);
+    CHECK(h0a == h0b, "reset determinism equal hashes");
+    CHECK(h0a != ha, "reset hash differs from evolved state");
+
+    /* Повторный прогон после reset даёт тот же хеш. */
+    uint32_t lcg2 = 0x12345678u;
+    for (uint64_t t = 0; t < 8000u; t++) {
+        lcg2 = lcg2 * 1664525u + 1013904223u;
+        int sroll = 1500 + (int)((lcg2 >> 16) % 901u) - 450;
+        uint16_t thr = (uint16_t)(1200u + (t % 400u));
+        fc_rc_input rc = make_rc(thr, (uint16_t)sroll, 1500u, 1500u, 2000u);
+        fc_set_rc(a, &rc);
+        lcg2 = lcg2 * 1664525u + 1013904223u;
+        float gx = ((float)(int)((lcg2 >> 16) % 201u) - 100.0f) * 0.01f;
+        lcg2 = lcg2 * 1664525u + 1013904223u;
+        float gy = ((float)(int)((lcg2 >> 16) % 201u) - 100.0f) * 0.01f;
+        fc_sensors s = make_sensors(t, gx, gy, 0.0f);
+        fc_step(a, &s, &oa);
+    }
+    CHECK(fc_state_hash(a) == ha, "reset+repeat reproduces same hash");
+
+    /* Изменение входа меняет хеш (одинаковая синхронизация тиков). */
+    fc_ctx* cA = fc_create(&cfg, NULL);
+    fc_ctx* cB = fc_create(&cfg, NULL);
+    CHECK(cA && cB, "input-change create");
+    if (cA && cB) {
+        fc_outputs o;
+        fc_rc_input rc_mid = make_rc(1300u, 1500u, 1500u, 1500u, 2000u);
+        fc_rc_input rc_changed = make_rc(1300u, 1900u, 1500u, 1500u, 2000u);
+        fc_sensors sz = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+        fc_set_rc(cA, &rc_mid);
+        fc_set_rc(cB, &rc_mid);
+        fc_step(cA, &sz, &o);
+        fc_step(cB, &sz, &o);
+        CHECK(fc_state_hash(cA) == fc_state_hash(cB), "identical input -> identical hash");
+        fc_set_rc(cA, &rc_mid);
+        fc_set_rc(cB, &rc_changed);
+        fc_sensors s1 = make_sensors(1u, 0.0f, 0.0f, 0.0f);
+        fc_step(cA, &s1, &o);
+        fc_step(cB, &s1, &o);
+        CHECK(fc_state_hash(cA) != fc_state_hash(cB), "different input -> different hash");
+    }
+    if (cA) fc_destroy(cA);
+    if (cB) fc_destroy(cB);
+
+    /* MSP-трафик не меняет хеш (проверка на одинаковом тике). */
+    fc_ctx* c1 = fc_create(&cfg, NULL);
+    fc_ctx* c2 = fc_create(&cfg, NULL);
+    if (c1 && c2) {
+        fc_rc_input rc0 = make_rc(1500u, 1500u, 1500u, 1500u, 1000u);
+        fc_set_rc(c1, &rc0);
+        fc_set_rc(c2, &rc0);
+        fc_sensors sx = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+        fc_outputs ox;
+        for (int k = 0; k < 50; k++) {
+            uint8_t msp[16];
+            memset(msp, k, sizeof(msp));
+            (void)fc_msp_rx(c2, msp, sizeof(msp));
+            fc_sensors sk = make_sensors((uint64_t)k, 0.0f, 0.0f, 0.0f);
+            fc_step(c1, &sk, &ox);
+            fc_step(c2, &sk, &ox);
+        }
+        (void)sx;
+        CHECK(fc_state_hash(c1) == fc_state_hash(c2), "MSP traffic excluded from state hash");
+        CHECK(fc_msp_tx_pending(c1) == 0u, "msp_tx_pending stub 0");
+        fc_msp_disconnect(c2);
+        CHECK(fc_state_hash(c1) == fc_state_hash(c2), "msp_disconnect does not affect hash");
+    }
+    if (c1) fc_destroy(c1);
+    if (c2) fc_destroy(c2);
+
+    fc_destroy(a);
+    fc_destroy(b);
+}
+
+static void test_tick_resync(void) {
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "resync create");
+    if (!c) return;
+    fc_outputs out;
+    run_fixed(c, 0u, 1600u, 1500u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 100u, &out);
+    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "resync test armed");
+    /* Прыжок тика -> безопасный DISARM. */
+    fc_sensors s = make_sensors(99999u, 0.0f, 0.0f, 0.0f);
+    fc_step(c, &s, &out);
+    CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "tick jump -> safe disarm");
+    for (int i = 0; i < 4; i++) {
+        CHECK(out.motor_cmd[i] == 0.0f, "tick jump motors 0");
+    }
+    fc_destroy(c);
+}
+
+static void test_osd_bb_msp(void) {
+    fc_config cfg = make_cfg();
+    cfg.osd.mode = (uint8_t)FC_OSD_MODE_NONE;
+    fc_ctx* cn = fc_create(&cfg, NULL);
+    CHECK(cn != NULL, "osd none create");
+    if (cn) {
+        CHECK(fc_osd_get(cn) == NULL, "osd_get NULL when NONE");
+        size_t fsz = 123u;
+        CHECK(fc_osd_font(cn, &fsz) == NULL && fsz == 0u, "osd_font NULL when NONE");
+        fc_outputs o;
+        fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 1000u);
+        fc_set_rc(cn, &rc);
+        fc_sensors s = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+        fc_step(cn, &s, &o);
+        CHECK(o.osd == NULL, "outputs.osd NULL when NONE");
+        fc_destroy(cn);
+    }
+
+    cfg = make_cfg();
+    cfg.osd.mode = (uint8_t)FC_OSD_MODE_MAX7456;
+    fc_ctx* ce = fc_create(&cfg, NULL);
+    CHECK(ce != NULL, "osd enabled create");
+    if (ce) {
+        const fc_osd_frame* fr = fc_osd_get(ce);
+        CHECK(fr != NULL, "osd_get non-NULL when enabled");
+        if (fr) {
+            CHECK(fr->cols == FC_OSD_COLS && fr->rows == FC_OSD_ROWS, "osd cols/rows");
+            CHECK((fr->flags & FC_OSD_FLAG_PAL) != 0u, "osd PAL flag");
+        }
+        size_t fsz = 0u;
+        const uint8_t* font = fc_osd_font(ce, &fsz);
+        CHECK(font != NULL && fsz == (size_t)FC_OSD_FONT_BYTES, "osd_font size 13824");
+        uint8_t glyph[FC_OSD_GLYPH_BYTES];
+        for (int i = 0; i < FC_OSD_GLYPH_BYTES; i++) glyph[i] = (uint8_t)(i * 3);
+        CHECK(fc_osd_upload_glyph(ce, 5u, glyph) == 0, "osd_upload_glyph ok");
+        CHECK(memcmp(font + 5 * FC_OSD_GLYPH_BYTES, glyph, FC_OSD_GLYPH_BYTES) == 0,
+              "uploaded glyph stored");
+        fc_destroy(ce);
+    }
+
+    /* Загрузка глифа (путь Configurator/MSP) не должна влиять на fc_state_hash. */
+    {
+        fc_config cfg_h = make_cfg();
+        fc_ctx* h1 = fc_create(&cfg_h, NULL);
+        fc_ctx* h2 = fc_create(&cfg_h, NULL);
+        CHECK(h1 && h2, "glyph hash create");
+        if (h1 && h2) {
+            uint8_t g2[FC_OSD_GLYPH_BYTES];
+            memset(g2, 0x5A, sizeof(g2));
+            CHECK(fc_state_hash(h1) == fc_state_hash(h2), "glyph hash equal initially");
+            CHECK(fc_osd_upload_glyph(h1, 3u, g2) == 0, "glyph hash upload ok");
+            CHECK(fc_state_hash(h1) == fc_state_hash(h2),
+                  "glyph upload (font_rev) excluded from fc_state_hash");
+        }
+        if (h1) fc_destroy(h1);
+        if (h2) fc_destroy(h2);
+    }
+
+    /* Blackbox/MSP заглушки. */
+    fc_config cfg_bb = make_cfg();
+    fc_ctx* c = fc_create(&cfg_bb, NULL);
+    CHECK(c != NULL, "bb/msp create");
+    if (c) {
+        uint8_t buf[16];
+        CHECK(fc_blackbox_read(c, buf, sizeof(buf)) == 0u, "blackbox_read stub 0");
+        CHECK(fc_blackbox_seek(c, 100u) == 0, "blackbox_seek ok");
+        CHECK(fc_blackbox_size(c) == 0u, "blackbox_size 0");
+        CHECK(fc_blackbox_capacity(c) == 16384u * 1024u, "blackbox_capacity from cfg");
+        CHECK(fc_blackbox_flash_offset(c) == 0u, "blackbox_flash_offset 0");
+        fc_blackbox_erase(c);
+        CHECK(fc_msp_rx(c, buf, sizeof(buf)) == 0u, "msp_rx stub 0");
+        CHECK(fc_msp_poll(c, buf, sizeof(buf)) == 0u, "msp_poll stub 0");
+        fc_destroy(c);
+    }
+}
+
+static void test_loop_rates(void) {
+    const uint16_t rates[3] = { 2000u, 4000u, 8000u };
+    for (int r = 0; r < 3; r++) {
+        fc_config cfg = make_cfg();
+        cfg.loop_rate_hz = rates[r];
+        cfg.profile = (r == 0) ? (uint8_t)FC_PROFILE_LOW
+                               : (r == 1 ? (uint8_t)FC_PROFILE_MEDIUM
+                                         : (uint8_t)FC_PROFILE_HIGH);
+        cfg.imu.odr_hz = rates[r];
+        fc_ctx* c = fc_create(&cfg, NULL);
+        CHECK(c != NULL, "loop rate create");
+        if (!c) continue;
+        fc_outputs out;
+        run_fixed(c, 0u, 1600u, 1800u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 2000u, &out);
+        CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "loop rate armed");
+        CHECK(out.loop_rate_hz == (uint8_t)(rates[r] / 1000u), "loop_rate_hz kHz");
+        int finite = 1;
+        for (int i = 0; i < 4; i++) if (!mt_is_finite(out.motor_cmd[i])) finite = 0;
+        CHECK(finite, "loop rate finite");
+        CHECK(out.tick_us == (uint32_t)(1999u * 125u), "tick_us = tick*125");
+        fc_destroy(c);
+    }
+}
+
+static void test_nan_inputs(void) {
+    fc_config cfg = make_cfg();
+    fc_ctx* a = fc_create(&cfg, NULL);
+    fc_ctx* b = fc_create(&cfg, NULL);
+    CHECK(a && b, "nan inputs create");
+    if (!a || !b) {
+        if (a) fc_destroy(a);
+        if (b) fc_destroy(b);
+        return;
+    }
+    fc_rc_input rc = make_rc(1600u, 1500u, 1500u, 1500u, 2000u);
+    fc_set_rc(a, &rc);
+    fc_set_rc(b, &rc);
+    fc_outputs oa, ob;
+    memset(&oa, 0, sizeof(oa));
+    memset(&ob, 0, sizeof(ob));
+    int finite = 1, armed_seen = 0;
+    uint64_t tick = 0;
+    /* 30 тиков с NaN/Inf в гироскопе, vbat, ibat. */
+    for (int k = 0; k < 30; k++) {
+        fc_sensors s = make_sensors(tick++, 0.0f, 0.0f, 0.0f);
+        if (k % 3 == 0) {
+            s.gyro_rad_s.x = MT_NAN;
+            s.vbat_v = MT_NAN;
+            s.ibat_a = MT_INF;
+        } else if (k % 3 == 1) {
+            s.gyro_rad_s.y = MT_INF;
+            s.gyro_rad_s.z = -MT_INF;
+            s.vbat_v = -MT_INF;
+        } else {
+            s.gyro_rad_s.x = MT_NAN;
+            s.gyro_rad_s.y = MT_NAN;
+            s.gyro_rad_s.z = MT_NAN;
+            s.ibat_a = MT_NAN;
+        }
+        fc_step(a, &s, &oa);
+        fc_step(b, &s, &ob);
+        if (oa.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED) armed_seen = 1;
+        for (int i = 0; i < 4; i++) {
+            if (!mt_is_finite(oa.motor_cmd[i]) || !mt_is_finite(oa.motor_rpm[i])) finite = 0;
+        }
+        if (!mt_is_finite(oa.vbat_v) || !mt_is_finite(oa.ibat_a)) finite = 0;
+    }
+    CHECK(finite, "NaN/Inf inputs -> finite outputs");
+    CHECK(armed_seen, "NaN/Inf test armed");
+    CHECK(outputs_numeric_equal(&oa, &ob), "NaN/Inf inputs deterministic outputs");
+    uint64_t ha = fc_state_hash(a);
+    uint64_t hb = fc_state_hash(b);
+    CHECK(ha == hb && ha != 0u, "NaN/Inf inputs -> equal hashes (no NaN in state)");
+
+    /* После нормальных датчиков выходы восстанавливаются и конечны. */
+    for (int k = 0; k < 400; k++) {
+        fc_sensors s = make_sensors(tick++, 0.0f, 0.0f, 0.0f);
+        fc_step(a, &s, &oa);
+        fc_step(b, &s, &ob);
+        for (int i = 0; i < 4; i++) {
+            if (!mt_is_finite(oa.motor_cmd[i])) finite = 0;
+        }
+    }
+    CHECK(finite, "normal sensors after NaN inputs -> finite");
+    CHECK(outputs_numeric_equal(&oa, &ob), "post-NaN outputs deterministic");
+    float avg = 0.0f;
+    for (int i = 0; i < 4; i++) avg += oa.motor_cmd[i];
+    CHECK(avg > 0.1f, "motors recover after NaN inputs");
+    CHECK(fc_state_hash(a) == fc_state_hash(b), "post-NaN equal hashes");
+    fc_destroy(a);
+    fc_destroy(b);
+}
+
+static void test_imu_internal_determinism(void) {
+    fc_config cfg = make_cfg();
+    cfg.imu_mode = (uint8_t)FC_IMU_INTERNAL;
+    cfg.imu.gyro_arw_dps_sqrthz = 0.0028f;
+    cfg.imu.gyro_bias_instability_dps = 0.01f;
+    cfg.imu.gyro_bias_tau_s = 300.0f;
+    cfg.imu.gyro_bias0_dps = 0.05f;
+    cfg.vib.broadband_dps = 0.15f;
+    fc_ctx* a = fc_create(&cfg, NULL);
+    fc_ctx* b = fc_create(&cfg, NULL);
+    CHECK(a && b, "imu internal create");
+    if (a && b) {
+        fc_outputs oa, ob;
+        uint64_t ta = 0, tb = 0;
+        int finite = 1;
+        for (int k = 0; k < 2000; k++) {
+            fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+            fc_set_rc(a, &rc);
+            fc_set_rc(b, &rc);
+            fc_sensors s = make_sensors((uint64_t)k, 0.0f, 0.0f, 0.0f);
+            fc_step(a, &s, &oa);
+            fc_step(b, &s, &ob);
+            for (int i = 0; i < 4; i++) if (!mt_is_finite(oa.motor_cmd[i])) finite = 0;
+            ta = fc_state_hash(a);
+            tb = fc_state_hash(b);
+        }
+        CHECK(finite, "imu internal finite");
+        CHECK(ta == tb, "imu internal deterministic");
+        CHECK(ta != 0u, "imu internal hash nonzero");
+    }
+    if (a) fc_destroy(a);
+    if (b) fc_destroy(b);
+}
+
+static void test_benchmark(void) {
+    const int N = 1000000;
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "bench create");
+    if (!c) return;
+    fc_rc_input rc = make_rc(1500u, 1600u, 1500u, 1500u, 2000u);
+    fc_set_rc(c, &rc);
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    fc_sensors s = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+    uint64_t tick = 0;
+    for (int k = 0; k < 2000; k++) {
+        s.tick = tick++;
+        fc_step(c, &s, &out);
+    }
+    clock_t t0 = clock();
+    for (int k = 0; k < N; k++) {
+        s.tick = tick++;
+        fc_step(c, &s, &out);
+    }
+    clock_t t1 = clock();
+    double sec = (double)(t1 - t0) / (double)CLOCKS_PER_SEC;
+    double us = sec * 1.0e6 / (double)N;
+    printf("BENCH fc_step (8k, armed, pid): N=%d ticks in %.4f s -> %.3f us/tick\n", N, sec, us);
+    CHECK(us <= 60.0, "fc_step budget <= 60 us/tick");
+    int finite = 1;
+    for (int i = 0; i < 4; i++) if (!mt_is_finite(out.motor_cmd[i])) finite = 0;
+    CHECK(finite, "bench output finite");
+
+    /* Профиль 4k/2k: тот же замер для полноты отчёта. */
+    const uint16_t rates[2] = { 4000u, 2000u };
+    for (int r = 0; r < 2; r++) {
+        fc_config cf = make_cfg();
+        cf.loop_rate_hz = rates[r];
+        cf.profile = (r == 0) ? (uint8_t)FC_PROFILE_MEDIUM : (uint8_t)FC_PROFILE_LOW;
+        fc_ctx* cc = fc_create(&cf, NULL);
+        if (!cc) continue;
+        fc_set_rc(cc, &rc);
+        uint64_t tk = 0;
+        for (int k = 0; k < 2000; k++) {
+            s.tick = tk++;
+            fc_step(cc, &s, &out);
+        }
+        clock_t a0 = clock();
+        for (int k = 0; k < N; k++) {
+            s.tick = tk++;
+            fc_step(cc, &s, &out);
+        }
+        clock_t a1 = clock();
+        double sec2 = (double)(a1 - a0) / (double)CLOCKS_PER_SEC;
+        double us2 = sec2 * 1.0e6 / (double)N;
+        printf("BENCH fc_step (%u Hz, armed, pid): N=%d ticks -> %.3f us/tick\n",
+               (unsigned)rates[r], N, us2);
+        CHECK(us2 <= 60.0, "fc_step budget <= 60 us/tick (lower rate)");
+        fc_destroy(cc);
+    }
+    fc_destroy(c);
+}
+
+#endif /* MT_FC_SITL_CLEANROOM */
+
+int main(void) {
+    mt_fp_env_init();
+    printf("== fc_sitl tests ==\n");
+    test_common();
+#ifdef MT_FC_SITL_CLEANROOM
+    printf("-- cleanroom backend --\n");
+    test_validate_config();
+    test_allocator();
+    test_alloc_missing_free();
+    test_arm_disarm();
+    test_rate_setpoint_sign();
+    test_throttle_response();
+    test_integrator_limit();
+    test_determinism();
+    test_tick_resync();
+    test_osd_bb_msp();
+    test_loop_rates();
+    test_nan_inputs();
+    test_imu_internal_determinism();
+    test_benchmark();
+#else
+    printf("-- stub backend (contract/lifecycle only) --\n");
+#endif
+    printf("== checks=%d fails=%d ==\n", checks, fails);
+    if (fails == 0) printf("ALL TESTS PASSED\n");
+    return fails ? 1 : 0;
+}
