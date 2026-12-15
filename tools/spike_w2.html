@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>SPIKE-W2</title></head>
+<body>
+<pre id="out">running...</pre>
+<script>
+(async () => {
+  const out = document.getElementById('out');
+  const res = {};
+  res.userAgent = navigator.userAgent;
+  res.secureContext = window.isSecureContext;
+  res.webhid = !!(navigator.hid && navigator.hid.requestDevice);
+  res.gamepad = !!navigator.getGamepads;
+  res.gamepadsNow = navigator.getGamepads ? navigator.getGamepads().length : -1;
+  try {
+    const c = document.createElement('canvas');
+    const gl1 = c.getContext('webgl');
+    res.webgl1 = !!gl1;
+    if (gl1) {
+      const dbg = gl1.getExtension('WEBGL_debug_renderer_info');
+      res.glRenderer = dbg ? gl1.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl1.getParameter(gl1.RENDERER);
+      res.glVersion = gl1.getParameter(gl1.VERSION);
+      res.maxTex = gl1.getParameter(gl1.MAX_TEXTURE_SIZE);
+    }
+    const gl2 = document.createElement('canvas').getContext('webgl2');
+    res.webgl2 = !!gl2;
+  } catch (e) { res.glError = String(e); }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC();
+    res.audioSampleRate = ac.sampleRate;
+    res.audioBaseLatency = ac.baseLatency;
+    res.audioOutputLatency = ac.outputLatency;
+    res.audioWorklet = !!(ac.audioWorklet);
+    if (ac.close) ac.close();
+  } catch (e) { res.audioError = String(e); }
+  // rAF cadence for ~2 s
+  const ts = [];\n  await Promise.race([\n    new Promise(resolve => {\n      const start = performance.now();\n      function f(t) { ts.push(t); if (t - start < 2000) requestAnimationFrame(f); else resolve(); }\n      requestAnimationFrame(f);\n    }),\n    new Promise(resolve => setTimeout(resolve, 2500))\n  ]);
+  const d = [];
+  for (let i = 1; i < ts.length; i++) d.push(ts[i] - ts[i-1]);
+  d.sort((a,b)=>a-b);
+  res.rafFrames = ts.length;
+  res.rafAvgMs = d.reduce((a,b)=>a+b,0) / Math.max(1,d.length);
+  res.rafP95Ms = d[Math.floor(d.length*0.95)] || 0;
+  res.rafMaxMs = d[d.length-1] || 0;
+  out.textContent = JSON.stringify(res, null, 2);
+  window.__SPIKE_W2__ = res;
+})();
+</script>
+</body>
+</html>

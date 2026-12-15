@@ -1,0 +1,18 @@
+#include "mt_api/mt_api.h"
+#include "mt_api/mt_types.h"
+#include "mt_api/mt_constants.h"
+#include "mt_api/core_math.h"
+#include "mt_api/core_powertrain.h"
+#include "mt_api/core_body.h"
+#include "mt_api/core_physics.h"
+#include "mt_api/fc_sitl.h"
+#include "mt_api/platform_hid.h"
+#include "mt_api/audio_synth.h"
+#include "mt_api/render_retro.h"
+#include "mt_api/camera.h"
+#include "mt_api/ui_layer.h"
+#include "mt_api/mt_platform.h"
+#include "mt_api/mt_log.h"
+#include "mt_api/mt_fs.h"
+
+int main(void) { return 0; }

@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "modules": {
+    "core_math":       { "path": "src/core/math",       "deps": [] },
+    "core_body":       { "path": "src/core/body",       "deps": ["core_math"] },
+    "core_powertrain": { "path": "src/core/powertrain", "deps": ["core_math"] },
+    "core_physics":    { "path": "src/core/physics",    "deps": ["core_math", "core_body", "core_powertrain"] },
+    "fc_sitl":         { "path": "src/fc_sitl",         "deps": ["core_math"], "private": ["third_party/betaflight"] },
+    "render_retro":    { "path": "src/render",          "deps": ["core_math", "mt_platform", "core_physics", "fc_sitl"], "system": true },
+    "rr_ref":          { "path": "src/render/ref",      "deps": ["core_math", "render_retro", "core_physics", "fc_sitl"] },
+    "audio_synth":     { "path": "src/audio",           "deps": ["core_math"] },
+    "ui_layer":        { "path": "src/ui",              "deps": ["core_math", "render_retro", "core_physics", "fc_sitl", "platform_hid"] },
+    "camera":          { "path": "src/ui/camera",       "deps": ["core_math"] },
+    "mt_platform":     { "path": "src/platform",        "deps": [], "system": true },
+    "platform_hid":    { "path": "src/platform/hid",    "deps": ["mt_platform", "core_math"], "system": true },
+    "platform_fs":     { "path": "src/platform/fs",     "deps": ["mt_platform"], "system": true }
+  },
+  "public_headers": {
+    "mt_types.h": "mt_api",
+    "mt_constants.h": "mt_api",
+    "mt_api.h": "mt_api",
+    "mt_platform.h": "mt_platform",
+    "mt_fs.h": "mt_platform",
+    "mt_log.h": "mt_platform",
+    "core_math.h": "core_math",
+    "core_body.h": "core_body",
+    "core_powertrain.h": "core_powertrain",
+    "core_physics.h": "core_physics",
+    "fc_sitl.h": "fc_sitl",
+    "render_retro.h": "render_retro",
+    "audio_synth.h": "audio_synth",
+    "ui_layer.h": "ui_layer",
+    "camera.h": "camera",
+    "platform_hid.h": "platform_hid"
+  }
+}

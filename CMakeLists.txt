@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.28)
+project(mt_fpv VERSION 0.1.0 LANGUAGES C)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+option(MT_BUILD_TESTS "Собирать тесты" ON)
+option(MT_WERROR "Предупреждения как ошибки" ON)
+option(MT_HEADLESS "Только headless-бинарь mt_sim" ON)
+set(MT_FC_BACKEND "stub" CACHE STRING "betaflight | stub (Stage 0: stub)")
+set_property(CACHE MT_FC_BACKEND PROPERTY STRINGS betaflight stub)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(DeterminismFlags)
+
+mt_add_deterministic_module(core_math SOURCES
+  src/core/math/core_math.c src/core/math/mt_xxh64.c)
+
+if(MT_FC_BACKEND STREQUAL "stub")
+  mt_add_deterministic_module(core_physics DEPS core_math SOURCES src/stubs/cp_stub.c)
+  mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/stubs/fc_stub.c)
+else()
+  message(FATAL_ERROR "MT_FC_BACKEND=betaflight требует submodule third_party/betaflight 4.5.1 (Stage 2, SPIKE-W1)")
+endif()
+
+add_executable(mt_sim
+  src/app/mt_sim_main.c
+  src/app/mt_replay.c)
+target_include_directories(mt_sim PRIVATE src/app src/core/math)
+target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl)
+set_target_properties(mt_sim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+if(MT_WERROR)
+  target_compile_options(mt_sim PRIVATE
+    $<$<C_COMPILER_ID:MSVC>:/W4;/WX>
+    $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+endif()
+
+if(MT_BUILD_TESTS)
+  enable_testing()
+
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  set(VECTORS_H "${CMAKE_CURRENT_BINARY_DIR}/generated/vectors.h")
+  add_custom_command(
+    OUTPUT "${VECTORS_H}"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/gen_c_vectors.py"
+            --vectors "${CMAKE_SOURCE_DIR}/research/04_aerodynamics/test_vectors"
+            --out "${VECTORS_H}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/tools/gen_c_vectors.py"
+    COMMENT "Generating det_math vectors.h")
+
+  add_executable(test_detmath tests/unit/test_detmath.c "${VECTORS_H}")
+  target_include_directories(test_detmath PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" src/core/math)
+  target_link_libraries(test_detmath PRIVATE core_math)
+  set_target_properties(test_detmath PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_detmath PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME det_math_gate COMMAND test_detmath)
+
+  add_executable(test_headers tests/headers_all.c)
+  target_include_directories(test_headers PRIVATE include)
+  add_test(NAME headers_compile COMMAND test_headers)
+
+  add_test(NAME determinism_free_fall
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
+            --sim "$<TARGET_FILE:mt_sim>"
+            --replay "${CMAKE_SOURCE_DIR}/tests/replays/free_fall.mtreplay"
+            --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/free_fall.hashes"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
