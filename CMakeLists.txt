@@ -351,6 +351,10 @@ if(MT_BUILD_TESTS)
             --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
             --c-checker "$<TARGET_FILE:test_render_retro_level>")
 
+  add_test(NAME check_symbols_selftest
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_check_symbols.py"
+            --script "${CMAKE_SOURCE_DIR}/scripts/check_symbols.py")
+
   add_test(NAME determinism_free_fall
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
             --sim "$<TARGET_FILE:mt_sim>"

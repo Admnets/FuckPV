@@ -1,6 +1,6 @@
 # handoff: mt_sim / .mtreplay (Stage 1–2)
 
-**Состояние (T-004, ADR-023, после merge T-006/ADR-024):**
+**Состояние (T-004, ADR-023, после merge T-006/ADR-024; актуализировано T-010/A-003):**
 - `src/app/mt_replay.c/.h` — `.mtreplay` v2 writer/reader (заголовок 96 Б, сэмплы 48 Б Q15,
   hash-манифест, трейлер 16 Б, CRC-32C заголовка/файла, чтение v1); формат не изменялся.
 - `src/app/mt_sim_main.c` — CLI `--headless --replay <f> [--ticks N] [--hash-every K] [--out file]
@@ -38,36 +38,42 @@
   hash-лога v2 и строки (включая tick=0 и финальную) сохранены. Для 5 сценариев без FC
   пишется прежний `cp_state_hash`.
 - **Сборка:** `MT_FC_BACKEND` по умолчанию `cleanroom` (`CMakeLists.txt`);
-  `-DMT_FC_BACKEND=stub` собирается и проходит 15/15. Сценарий `hover_fc` и ctest
-  `det_hover_fc` регистрируются только при `MT_FC_BACKEND=cleanroom`
+  `-DMT_FC_BACKEND=stub` собирается и проходит 18/18 (T-010; ранее 15/15). Сценарий `hover_fc`
+  и ctest `det_hover_fc` регистрируются только при `MT_FC_BACKEND=cleanroom`
   (`MT_FC_BACKEND_CLEANROOM`).
-- **Артефакты:** `tests/replays/hover_fc.mtreplay` (38 528 Б, манифест 4801 хеш),
+- **Артефакты (перегенерированы в T-010 после изменения `fc_state_hash`):**
+  `tests/replays/hover_fc.mtreplay` (38 528 Б, манифест 4801 хеш),
   `tests/determinism/golden/hover_fc.hashes` (4801 строка, meta
   scenario=hover_fc/hash_every=100/ticks=480000, platform=windows-gcc-local),
-  финальный хеш `0x9b70b5bed256498a`; SHA-256 реплея
-  `12ac0122f00f5b05ff9d15077382b4a41108158c6b4bd415fe8b0d9d3d5b088e`;
-  повторная генерация/прогон бит-в-бит совпадают. Сгенерированы после merge main с
-  T-006/ADR-024 (`spin_dir={+1,+1,-1,-1}`, канонический микшер FRD).
+  финальный хеш **`0x84808355567409fc`** (до T-010 был `0x9b70b5bed256498a`); SHA-256 реплея
+  **`9ba31a19517627a13cb8dcd69516b63950fcf8e9d9bc4a183d88ffe0be7ff658`** (был `12ac0122…`);
+  повторная генерация/прогон бит-в-бит совпадают. Сгенерированы после T-006/ADR-024 и
+  расширения cleanroom `fc_state_hash` в T-010/A-003 (`arm_lock`, `was_armed`, общий префикс
+  с betaflight-бэкендом); физические метрики полёта не изменились.
 - `src/app/mt_default_desc.c/.h`, `mt_preset.c/.h` — без изменений в T-004 (взяты из main
   после T-006); сценарий `hover_fc` использует тот же пресет (default 5" или
   `--preset`/`--preset-name`).
 
-**Проверено (T-004, свежие сборки после merge T-006):**
-- default (cleanroom): сборка OK, `ctest` **16/16 PASS** (включая `det_hover_fc` и
-  обновлённые T-006 `det_hover`/`det_step`); `run_determinism.py --scenario hover_fc` → OK
-  (4801 hashes); повторная генерация реплея/хешей бит-в-бит совпадает;
-- stub: сборка OK, `ctest` **15/15 PASS** (без `det_hover_fc`), `hover_fc` → код 2;
-- `check_deps.py` OK (14 модулей); `check_flags.py` OK (cleanroom 15 файлов, stub 14);
-  `check_symbols.py --platform windows` OK (5 библиотек) для обеих сборок;
+**Проверено (T-004/T-006 и актуализация T-010; Windows GCC 16.2.0):**
+- default (cleanroom): сборка OK, `ctest` **19/19 PASS** (T-010: включая `det_hover_fc` и
+  `check_symbols_selftest`; T-009 было 18/18, T-004 — 16/16); `run_determinism.py` по 6
+  сценариям → OK; повторная генерация реплея/хешей `hover_fc` бит-в-бит совпадает;
+- stub: сборка OK, `ctest` **18/18 PASS** (без `det_hover_fc`), `hover_fc` → код 2;
+- `check_deps.py` OK (14 модулей); `check_flags.py` OK (cleanroom 20 файлов, stub 19 —
+  включая `src/render`); `check_symbols.py --platform windows` OK (6 библиотек, включая
+  `render_retro`) для обеих сборок; дизасм-счётчик/порог (A-001) активен;
 - 60-с полёт `hover_fc` (default 5", seed=1): управляемый, без краша/respawn (`contact_flags=0`,
   `nan_count=0`); финал: `y=0,020 м`, `vy=-0,893 м/с`, наклон (tilt) `4,24°`, финальные
   `ω_body=(-0,0026,-0,0017,-0,0008) рад/с`, `max|ω|=0,129 рад/с`, диапазон
   `motor_cmd=0…0,278`, `dshot=0…569`, `vbat=24,718 В`, `ibat=4,184 А`, `soc=0,943`;
   траектория: `ymin=-6,089 м`, `ymax=17,851 м`, `vymin=-3,639 м/с` (свободное падение в
-  первые 2600 тиков до ARM/ESC arming), `vymax=1,236 м/с`;
-- перф: 60-с прогон 1,104–1,106 с wall/CPU, `cp_step+fc_step` 2,210 мкс/тик (бюджеты
-  25+60) — `docs/perf/mt_sim.md`;
-- WASM-гейты для `hover_fc` — PENDING (Emscripten 3.1.40, нет `wasm-objdump`).
+  первые 2600 тиков до ARM/ESC arming), `vymax=1,236 м/с` — физические метрики не изменились
+  при смене хеша в T-010;
+- перф: 60-с прогон 1,104–1,106 с wall/CPU (замер T-004/T-006), `cp_step+fc_step`
+  2,210 мкс/тик (бюджеты 25+60) — `docs/perf/mt_sim.md`;
+- WASM-гейты `hover_fc` **подтверждены CI** (job `wasm-node`, Emscripten 7.0.5 + Node 24 +
+  wabt; `det_hover_fc` в `ctest` 19/19); Linux x64/ARM64/Windows MSVC — также зелёные CI job'ы
+  `ci.yml` (T-007; T-010 — см. PR).
 
 **Ограничения:**
 - ARM-задержка AUX1 = 2600 тиков (325 мс): ESC `arm_time_ms=300` требует 300 мс нулевого
@@ -80,5 +86,7 @@
 - `docs/handoff/fc_sitl.md` хранит канонические разделы T-006/ADR-024 (микшер, `spin_dir`,
   физические тесты); интеграция T-004 отражена там отдельным разделом.
 
-**Следующий шаг:** включить WASM-гейты `hover_fc` на CI (Emscripten 7.0.5/Node 24.x),
-снять эталонный golden на `linux-gcc 13.x`; T-005 desktop Betaflight — blocked до Linux CI/clang-cl.
+**Следующий шаг:** T-010 закрыл обновление golden и гейты (WASM/Linux/ARM64/MSVC зелёные в CI;
+desktop Betaflight T-005/T-008 слиты, срез 2 — реальный цикл в `fc_step`); далее T-011 —
+vSPI/IMU и периферия desktop Betaflight, уровни/GL-путь Stage 3. Golden `hover_fc` при
+следующих правках `fc_state_hash`/`fc_cleanroom` перегенерировать тем же способом.

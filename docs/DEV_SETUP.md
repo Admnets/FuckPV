@@ -18,7 +18,7 @@
 | Emscripten | 7.0.5 + Node 24.19.0 (`--preset` WASM-цели) | сборка WASM и `ctest` под Node |
 | wabt | 1.0.42 (`wasm-objdump.exe`) | `check_symbols.py --platform wasm` (дизассемблер) |
 | clang-format | LLVM, стиль `.clang-format` (100 колонок) | форматирование; необязательно для сборки |
-| Опционально: clang-cl 18+ / Linux CI или WSL2 | — | нужды desktop-ветки Betaflight SITL (Stage 2, PENDING) |
+| Опционально: Linux x86_64/WSL2 (или clang-cl 18+ — отдельная задача) | — | сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`, Linux x86_64; CI `betaflight.yml`) |
 | Опционально: исходники Betaflight 4.5.1 | тег `4.5.1` | SPIKE-W1 / будущий desktop host-HAL (в репозиторий не входит) |
 
 **Важно (Windows):** пути с кириллицей ломают `objdump`/binutils MinGW/GCC. Клонируй репозиторий
@@ -54,11 +54,11 @@ cmake -S . -B C:\dev\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COM
 cmake --build C:\dev\build-win
 ctest --test-dir C:\dev\build-win --output-on-failure
 ```
-Ожидается (после T-004, дефолтный бэкенд `cleanroom`): `16/16` PASS (включая `det_hover_fc`,
-`fc_sitl_unit`, `det_hover`/`det_step` после T-006). Сборка `-DMT_FC_BACKEND=stub` — `15/15`
-(без `det_hover_fc`).
-Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight` пока
-`FATAL_ERROR`), `MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
+Ожидается (после T-010, дефолтный бэкенд `cleanroom`): `19/19` PASS (включая `det_hover_fc`,
+`fc_sitl_unit`, `det_hover`/`det_step` после T-006, `check_symbols_selftest`). Сборка
+`-DMT_FC_BACKEND=stub` — `18/18` (без `det_hover_fc`).
+Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight`
+только Linux x86_64 — см. `betaflight.yml`), `MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
 
 ## 4. Гейты (обязательны перед PR)
 
@@ -67,10 +67,12 @@ python scripts/check_deps.py
 python scripts/check_flags.py --compile-commands C:\dev\build-win\compile_commands.json
 python scripts/check_symbols.py --build-dir C:\dev\build-win --platform windows
 ```
-Успех: `check_deps: OK (14 модулей, граф ацикличен)`, `check_flags: OK` (cleanroom — 15
-детерминированных файлов, stub — 14), `check_symbols: OK (5 библиотек, платформа windows)`.
-Для WASM: `check_flags.py ... --wasm` и `check_symbols.py --build-dir ... --platform wasm`
-(нужен `llvm-nm` из Emscripten и `wasm-objdump` из wabt).
+Успех (T-010): `check_deps: OK (14 модулей, граф ацикличен)`, `check_flags: OK` (cleanroom — 20
+детерминированных файлов, включая `src/render`; stub — 19; компилятор распознан как `gcc`),
+`check_symbols: OK (6 библиотек, платформа windows)` (включая `render_retro`; печатается сводка
+дизасма и число инструкций, при 0 инструкций — ошибка). Для WASM: `check_flags.py ... --wasm` и
+`check_symbols.py --build-dir ... --platform wasm` (нужен `llvm-nm` из Emscripten и
+`wasm-objdump` из wabt).
 
 ## 5. Сборка WASM (Emscripten 7.0.5 + Node 24.19.0)
 
@@ -84,8 +86,9 @@ ctest --test-dir C:\dev\build-wasm --output-on-failure
 ```
 Тесты `.js` запускаются через Node (`cmake/toolchains/emscripten.cmake` ищет `node` в PATH);
 `scripts/run_determinism.py` сам запускает `.js` через `node` (или `MT_RUN_PREFIX`, например QEMU).
-Ожидается `16/16` (default cleanroom, включая `det_hover_fc`; stub — `15/15`), хеши реплеев
-совпадают с golden Windows. WASM-гейт `hover_fc` проверяется на Emscripten 7.0.5/CI (PENDING).
+Ожидается `19/19` (default cleanroom, включая `det_hover_fc`; stub — `18/18`), хеши реплеев
+совпадают с golden Windows. WASM-гейт `hover_fc` подтверждён CI job `wasm-node` (Emscripten
+7.0.5/Node 24; локально Emscripten 3.1.40/wabt может отсутствовать).
 
 ## 6. Сборка и гейты Linux x86_64 (Ubuntu 20.04+)
 
@@ -136,11 +139,13 @@ Golden: `tests/determinism/golden/*.hashes`.
   из §1; пути в скриптах и CMake на них не завязаны.
 - Секреты/токены в репозиторий не пишутся: авторизация `gh`/git — через `gh auth login` и
   credential storage машины.
-- Если нужны desktop-путь Betaflight SITL (Stage 2, T-005) — понадобится Linux CI/WSL2 или
-  clang-cl 18+; без них desktop-путь остаётся PENDING (см. `docs/adr/ADR-021-web-cleanroom-fc.md`,
-  `docs/spikes/SPIKE-W1.md`).
+- Desktop-путь Betaflight SITL (`-DMT_FC_BACKEND=betaflight`, T-005/T-008) собирается на
+  Linux x86_64 (Ubuntu/WSL2) и проверяется CI `betaflight.yml`; на Windows host-HAL/clang-cl —
+  отдельная задача (ADR-025). См. `docs/handoff/fc_sitl.md`.
 - CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
-  (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`; см. §10.
+  (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`; desktop-путь —
+  `.github/workflows/betaflight.yml` (`push` в `main` + `pull_request`, SHA submodule
+  проверяется жёстко); см. §10.
 
 ## 10. CI (`.github/workflows/ci.yml`)
 
@@ -149,22 +154,26 @@ concurrency по `github.ref` (новый push отменяет предыдущ
 
 | Джоб | Окружение | Что проверяет |
 |---|---|---|
-| `linux-x64` | ubuntu-latest, GCC, Python 3.12 | configure (Release/Ninja, default `MT_FC_BACKEND=cleanroom`) → build → `ctest` (16/16) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform linux` |
+| `linux-x64` | ubuntu-latest, GCC, Python 3.12 | configure (Release/Ninja, default `MT_FC_BACKEND=cleanroom`) → build → `ctest` (19/19) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform linux` |
 | `linux-arm64` | ubuntu-latest, `gcc-aarch64-linux-gnu` + `qemu-user` | cross через `cmake/toolchains/aarch64-linux.cmake` → build → `ctest` под QEMU (`QEMU_LD_PREFIX` и `MT_RUN_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu"`) → `check_deps`, `check_flags`, `check_symbols --platform linux --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump` |
-| `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk@v14`), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest` под Node (16/16, включая `det_hover_fc` и `fc_sitl_unit`) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
-| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd@v1`, LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest` (16/16) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
+| `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk` v14, pin SHA), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest` под Node (19/19, включая `det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest`) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
+| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest` (19/19) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
 
 Каждый джоб выгружает hash-логи детерминизма (`build/<dir>/*.hashes`, `build/<dir>/det_*/*.hashes`)
 артефактом `hashes-<job>`. Локальный аналог — команды из §3–§6; для ARM64 дополнительно
 `qemu-aarch64` и `binutils-aarch64-linux-gnu`.
 
-Примечание (T-007): `scripts/check_symbols.py` исправлен — парсер `wasm-objdump -d` разбирает
-фактический формат строк (`<addr>: <bytes> | <mnemonic>`), поэтому WASM-дизассемблер-скан реально
-проверяет инструкции (SIMD/f64/atomics); для ARM64 `fmov` между GPR (`x/w`) и FPR (`d`) —
-побитовая передача, а не double-арифметика, и не считается нарушением. `tests/unit/test_replay.c` проверяет результаты
+Примечание (T-007/T-010): `scripts/check_symbols.py` исправлен — парсер `wasm-objdump -d`
+разбирает фактический формат строк (`<addr>: <bytes> | <mnemonic>`), с T-010 (A-001) считает
+распознанные инструкции по модулям/платформе и падает при 0 инструкций/пропавших объектах;
+самотест `tests/tooling/test_check_symbols.py` (ctest `check_symbols_selftest`) проверяет парсер
+WASM/x86/ARM и libm-список (A-002); для ARM64 `fmov` между GPR (`x/w`) и FPR (`d`) — побитовая
+передача, а не double-арифметика, и не считается нарушением. `tests/unit/test_replay.c` проверяет результаты
 `fread`/`fwrite` (нужно для `-Werror=unused-result` в glibc Linux), в `tests/unit/test_presets.c`
 увеличен буфер под длинную строку (нужно для `-Werror=stringop-overflow` в glibc Linux).
 Для ARM64 под QEMU в CI выставлен `MT_EMULATED=1`: тесты по-прежнему проверяют функциональность,
 детерминизм и хеши, но пропускают проверки бюджета времени (`us/tick`) — они не имеют смысла под
 эмуляцией (QEMU даёт ~1.1–1.2× накладных расходов и превышает 25/10 мкс/тик); нативный x64
 (Linux/Windows/WASM) бюджеты проверяет.
+T-010: оба workflow (`ci.yml`, `betaflight.yml`) пиннят actions на commit SHA; `betaflight.yml`
+также запускается на `push` в `main` и проверяет SHA submodule `77d01ba…`.

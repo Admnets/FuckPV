@@ -750,6 +750,11 @@ static void hb_u8(fc_hbuf* b, uint8_t v) {
     b->p[b->n++] = v;
 }
 
+static void hb_u16(fc_hbuf* b, uint16_t v) {
+    b->p[b->n++] = (uint8_t)(v & 0xFFu);
+    b->p[b->n++] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
 static void hb_u32(fc_hbuf* b, uint32_t v) {
     b->p[b->n++] = (uint8_t)(v & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 8) & 0xFFu);
@@ -774,13 +779,28 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     b.p = buf;
     b.n = 0u;
 
+    /* Общий канонический префикс с betaflight-фасадом (T-010, A-003):
+     * tick/total_ticks, armed/was_armed/arm_lock/flight_mode, флаги, vbat/ibat,
+     * motor_cmd/dshot, счётчики OSD/BB/NaN. Остаточные поля ниже — состояние
+     * фильтров/PID/RNG/bias IMU clean-room (у betaflight — реальное состояние BF). */
     hb_u64(&b, c->st.tick_cur);
+    hb_u64(&b, c->st.total_ticks);
+    hb_u8(&b, c->st.armed);
+    hb_u8(&b, c->st.was_armed);
+    hb_u8(&b, c->st.arm_lock);
     hb_u8(&b, c->st.flight_mode);
     hb_u32(&b, c->st.status_flags);
     hb_u32(&b, c->st.arming_flags);
-    hb_u32(&b, (uint32_t)c->st.total_ticks);
-    hb_u32(&b, c->st.loop_count);
+    hb_f32(&b, c->st.vbat);
+    hb_f32(&b, c->st.ibat);
+    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
+    for (int i = 0; i < 4; i++) hb_u16(&b, c->st.dshot[i]);
+    hb_u32(&b, c->st.nan_count);
+    hb_u32(&b, c->st.osd_seq);
+    hb_u32(&b, c->st.bb_bytes_written);
 
+    /* Остаточное состояние clean-room. */
+    hb_u32(&b, c->st.loop_count);
     for (int i = 0; i < 3; i++) hb_f32(&b, c->st.i_term[i]);
     for (int i = 0; i < 3; i++) hb_f32(&b, c->st.d_filt[i]);
     for (int i = 0; i < 3; i++) hb_f32(&b, c->st.gyro_prev[i]);
@@ -789,13 +809,7 @@ uint64_t fc_state_hash(const fc_ctx* c) {
         hb_f32(&b, c->st.gyro_lpf[i].z1);
         hb_f32(&b, c->st.gyro_lpf[i].z2);
     }
-    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
-    for (int i = 0; i < 4; i++) hb_u32(&b, (uint32_t)c->st.dshot[i]);
     for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_rpm[i]);
-
-    hb_u32(&b, c->st.osd_seq);
-    hb_u32(&b, c->st.bb_bytes_written);
-    hb_u32(&b, c->st.nan_count);
     /* font_rev не хешируется: загрузка глифов идёт путём Configurator
      * (MSP_OSD_CHAR_WRITE), а MSP-трафик исключён из fc_state_hash. */
     for (int i = 0; i < 3; i++) hb_f32(&b, c->st.bias_g[i]);

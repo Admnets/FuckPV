@@ -21,6 +21,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* host-HAL шимы (bf_libm_shim.c / bf_host_clock.c), A-006. */
+extern uint64_t bf_host_tick(void);
+extern uint32_t bf_host_time_us(void);
+extern uint32_t micros(void);
+extern uint32_t millis(void);
+extern uint32_t getCycleCounter(void);
+extern uint32_t clockMicrosToCycles(uint32_t us);
+extern int32_t clockCyclesToMicros(int32_t clockCycles);
+extern float clockCyclesToMicrosf(int32_t clockCycles);
+
 static int fails = 0;
 static int checks = 0;
 
@@ -204,6 +214,30 @@ int main(void) {
         CHECK(strstr(ver, "desktop host-HAL") != NULL, "version mentions desktop host-HAL");
     }
 
+    /* ---- host-HAL lrintf-шим (A-006): half-to-even, отрицательные, границы ---- */
+    {
+        long (*volatile lr)(float) = lrintf;
+        CHECK(lr(0.0f) == 0L, "lrintf 0 -> 0");
+        CHECK(lr(0.4f) == 0L, "lrintf 0.4 -> 0");
+        CHECK(lr(0.5f) == 0L, "lrintf 0.5 half-to-even -> 0");
+        CHECK(lr(1.5f) == 2L, "lrintf 1.5 half-to-even -> 2");
+        CHECK(lr(2.5f) == 2L, "lrintf 2.5 half-to-even -> 2");
+        CHECK(lr(3.5f) == 4L, "lrintf 3.5 half-to-even -> 4");
+        CHECK(lr(1.4f) == 1L, "lrintf 1.4 -> 1");
+        CHECK(lr(1.6f) == 2L, "lrintf 1.6 -> 2");
+        CHECK(lr(-0.4f) == 0L, "lrintf -0.4 -> 0");
+        CHECK(lr(-0.5f) == 0L, "lrintf -0.5 half-to-even -> 0");
+        CHECK(lr(-1.5f) == -2L, "lrintf -1.5 half-to-even -> -2");
+        CHECK(lr(-2.5f) == -2L, "lrintf -2.5 half-to-even -> -2");
+        CHECK(lr(-3.5f) == -4L, "lrintf -3.5 half-to-even -> -4");
+        CHECK(lr(-1.6f) == -2L, "lrintf -1.6 -> -2");
+        CHECK(lr(2147483520.0f) == 2147483520L, "lrintf max float32 <= INT32_MAX");
+        CHECK(lr(-2147483520.0f) == -2147483520L, "lrintf min float32 >= INT32_MIN");
+        CHECK(lr(3.0e9f) == 0L, "lrintf out of int32 range (+) -> 0");
+        CHECK(lr(-3.0e9f) == 0L, "lrintf out of int32 range (-) -> 0");
+        CHECK(lr(NAN) == 0L, "lrintf NaN -> 0");
+    }
+
     char err[128];
     fc_config cfg = make_cfg();
     CHECK(fc_validate_config(&cfg, err, sizeof(err)) == 0, "validate valid cfg");
@@ -239,6 +273,15 @@ int main(void) {
             g_in_tick = 1;
             run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 100u, &out);
             g_in_tick = 0;
+            /* Виртуальные часы: getCycleCounter/clock* — намеренные 1-мкс псевдо-циклы (A-006). */
+            CHECK(getCycleCounter() == (uint32_t)(bf_host_tick() * 125u),
+                  "getCycleCounter = tick*125 (1-us pseudo-cycles)");
+            CHECK(micros() == bf_host_time_us(), "micros == bf_host_time_us");
+            CHECK(micros() == getCycleCounter(), "micros == getCycleCounter");
+            CHECK(millis() == (uint32_t)((bf_host_tick() * 125u) / 1000u), "millis = micros/1000");
+            CHECK(clockMicrosToCycles(1234u) == 1234u, "clockMicrosToCycles 1:1 us");
+            CHECK(clockCyclesToMicros(1234) == 1234, "clockCyclesToMicros 1:1 us");
+            CHECK(clockCyclesToMicrosf(-1234) == -1234.0f, "clockCyclesToMicrosf 1:1 us");
             CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_DISARMED, "disarmed initially");
             for (int i = 0; i < 4; i++) {
                 CHECK(out.motor_cmd[i] == 0.0f, "disarmed motor_cmd == 0");

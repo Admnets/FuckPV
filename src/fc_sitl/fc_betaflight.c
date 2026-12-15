@@ -58,6 +58,7 @@ typedef struct {
     uint64_t total_ticks;
 
     uint8_t  armed;
+    uint8_t  was_armed; /* armed предыдущего тика (аналог was_armed cleanroom, T-010) */
     uint8_t  arm_lock; /* после ресинхронизации тика: до AUX low */
     uint8_t  flight_mode;
     uint32_t status_flags;
@@ -194,6 +195,8 @@ static void bf_init_state(fc_ctx* c) {
     c->st.rc.channel_count = 16u;
 
     c->st.armed = 0u;
+    c->st.was_armed = 0u;
+    c->st.arm_lock = 0u;
     c->st.flight_mode = (uint8_t)FC_FLIGHT_MODE_DISARMED;
     c->st.status_flags = 0u;
     c->st.arming_flags = 1u;
@@ -392,6 +395,7 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     bf_host_step(gbf, abf, rc_bf, st->rc.channel_count, st->vbat, st->ibat);
     bf_host_get_state(&c->hs);
 
+    st->was_armed = st->armed;
     st->armed = c->hs.armed;
     st->arming_flags = c->hs.arming_flags;
     st->flight_mode = st->armed ? (uint8_t)FC_FLIGHT_MODE_ARMED
@@ -579,22 +583,30 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     b.p = buf;
     b.n = 0u;
 
+    /* Общий канонический префикс с cleanroom-бэкендом (T-010, A-003):
+     * tick/total_ticks, armed/was_armed/arm_lock/flight_mode, флаги, vbat/ibat,
+     * motor_cmd/dshot, счётчики OSD/BB/NaN. Остаточные поля ниже — RC-каналы и
+     * реальное состояние контура Betaflight. */
     hb_u64(&b, c->st.tick_cur);
     hb_u64(&b, c->st.total_ticks);
     hb_u8(&b, c->st.armed);
+    hb_u8(&b, c->st.was_armed);
+    hb_u8(&b, c->st.arm_lock);
     hb_u8(&b, c->st.flight_mode);
     hb_u32(&b, c->st.status_flags);
     hb_u32(&b, c->st.arming_flags);
-    hb_u8(&b, c->st.rc.channel_count);
-    for (int i = 0; i < 16; i++) hb_u32(&b, (uint32_t)c->st.rc.rc_us[i]);
-    for (int i = 0; i < 16; i++) hb_u8(&b, c->st.rc.switch_state[i]);
     hb_f32(&b, c->st.vbat);
     hb_f32(&b, c->st.ibat);
+    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
+    for (int i = 0; i < 4; i++) hb_u16(&b, c->st.dshot[i]);
     hb_u32(&b, c->st.nan_count);
     hb_u32(&b, c->st.osd_seq);
     hb_u32(&b, c->st.bb_bytes_written);
-    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
-    for (int i = 0; i < 4; i++) hb_u16(&b, c->st.dshot[i]);
+
+    /* Остаточное состояние Betaflight. */
+    hb_u8(&b, c->st.rc.channel_count);
+    for (int i = 0; i < 16; i++) hb_u32(&b, (uint32_t)c->st.rc.rc_us[i]);
+    for (int i = 0; i < 16; i++) hb_u8(&b, c->st.rc.switch_state[i]);
 
     /* Реальное состояние контура Betaflight. */
     const bf_host_state* hs = &c->hs;

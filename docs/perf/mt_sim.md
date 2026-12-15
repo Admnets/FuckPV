@@ -1,9 +1,11 @@
-# perf: mt_sim (Stage 2, T-004 — ZOH-вход FC, ADR-023; после T-006/ADR-024)
+# perf: mt_sim (Stage 2, T-004 — ZOH-вход FC, ADR-023; после T-006/ADR-024 и T-010)
 
-**Дата:** 2026-12-15. **Окружение:** Windows 10 x64, GCC 16.2.0 `-O2` + strict-FP
-(`mt_deterministic`); виртуализированное окружение; замеры зависят от нагрузки.
-Сборка: default (`MT_FC_BACKEND=cleanroom`, `C:\Temp\fpv-build-t004-final`, после merge
-T-006 `9f9f21b`).
+**Дата:** 2026-12-15 (замеры), обновлено 2026-12-16 (T-010 — новый `fc_state_hash`).
+**Окружение:** Windows 10 x64, GCC 16.2.0 `-O2` + strict-FP (`mt_deterministic`);
+виртуализированное окружение; замеры зависят от нагрузки. Сборка: default
+(`MT_FC_BACKEND=cleanroom`, замеры T-004/T-006 на `C:\Temp\fpv-build-t004-final`, после merge
+T-006 `9f9f21b`; T-010 изменил только канонический хеш, не горячий путь — метрики полёта и
+порядок стоимости тика те же).
 
 | Сценарий / контур | Замер | Бюджет C4 | Статус |
 |---|---|---|---|
@@ -39,7 +41,9 @@ T-006 `9f9f21b`).
   просадки батареи (rate-режим без altitude hold, подъём/дрейф допустим);
 - полёт управляемый: крашей/respawn нет, углы/угловые скорости не расходятся
   (наклон 4,2° к концу 60 с, `max|ω|=0,129 рад/с`), NaN нет;
-- финальный хеш `hover_fc` = `0x9b70b5bed256498a`; реплей `hover_fc.mtreplay` 38 528 Б,
+- финальный хеш `hover_fc` = **`0x84808355567409fc`** (T-010, после включения `arm_lock`/
+  `was_armed` и общего префикса `fc_state_hash`; прежний `0x9b70b5bed256498a`); реплей
+  `hover_fc.mtreplay` 38 528 Б (SHA-256 `9ba31a19517627a13cb8dcd69516b63950fcf8e9d9bc4a183d88ffe0be7ff658`),
   golden 4801 строка.
 
 **Методика:** один тик — RC-ZOH (`fc_set_rc`) → `cp_step` с `cp_esc_input` из
@@ -47,6 +51,7 @@ T-006 `9f9f21b`).
 1 раз (внутренний счётчик FC синхронен: 0,1,2…) → хеш `sim_state_hash =
 xxHash64(0, [cp_state_hash, fc_state_hash])` каждые 100 тиков. Аллокаций в тике нет.
 
-**Примечание:** при правках `fc_cleanroom`/`mt_default_desc`/пресетов или T_HOVER golden
-`hover_fc` подлежит перегенерации (`--gen-replay ... --scenario hover_fc --ticks 480000
---hash-every 100`), затем повторному снятию `hover_fc.hashes`.
+**Примечание:** при правках `fc_cleanroom`/`fc_state_hash`/`mt_default_desc`/пресетов или
+T_HOVER golden `hover_fc` подлежит перегенерации (`mt_sim --gen-replay ... --scenario hover_fc
+--ticks 480000 --hash-every 100`), затем повторному снятию `hover_fc.hashes` (`--replay ...
+--scenario hover_fc --platform windows-gcc-local`). Так сделано в T-010 (A-003).

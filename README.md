@@ -5,9 +5,16 @@
 исследование (архив) — `research/`.
 
 ## Статус
-Stage 0 «Фундамент» и Stage 1 «Ядро симуляции» — реализованы и проверены локально
-(Windows GCC 16.2.0 + WASM Emscripten 7.0.5; см. `docs/STATUS.md`, `docs/audit/AUDIT-004-stage1.md`).
-Следующий этап — Stage 2 «FC SITL».
+Stage 0 «Фундамент» и Stage 1 «Ядро симуляции» закрыты (`AUDIT-004-stage1` — PASS WITH FINDINGS;
+5 эталонных реплеев, Linux/ARM64/WASM/Windows MSVC CI — `docs/STATUS.md`).
+**Stage 2 «FC SITL» — в работе:** web-часть (clean-room FC, `hover_fc` 60 с) и CI-матрица
+(`ci.yml`: Linux x64/ARM64, WASM, Windows MSVC) зелёные; desktop-срез Betaflight 4.5.1
+(T-005 срез 1, T-008 срез 2 — реальный цикл FC в `fc_step`, `betaflight-desktop` CI) — работает;
+T-010 (исправления AUDIT-005) и T-011 (vSPI/IMU и периферия Betaflight) — в работе.
+**Stage 3 — срез 1:** формат `.mtlvl` (компилятор `tools/mtlvl_build.py` + CPU-загрузчик в
+`render_retro`, тесты/golden) реализован; GL-рендерер, `rr_ref`, шейдеры и уровни — следующие срезы.
+Ограничения web (без Betaflight Configurator/MSP/CLI/Blackbox/полного OSD) перечислены в
+`docs/adr/ADR-021-web-cleanroom-fc.md` и `docs/handoff/fc_sitl.md`; полный статус — `docs/STATUS.md`.
 
 ## Быстрый старт (локально, Windows/GCC)
 Полная инструкция по развёртыванию (новая машина, Linux, WASM, git/gh, гейты, окружение) —

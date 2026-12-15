@@ -6,6 +6,13 @@
  * счётчика тиков симуляции (тик = 125 мкс), без wall-clock, nanosleep и
  * busy-wait. delay/delayMicroseconds — no-op: виртуальные устройства готовы
  * сразу (см. research/02_fc_sitl/betaflight_integration.md §3.1).
+ *
+ * Единицы getCycleCounter/clockMicrosToCycles/clockCyclesToMicros — НАМЕРЕННЫЕ
+ * 1-мкс псевдо-циклы (A-006): getCycleCounter() = tick*125 = micros, а конверсии
+ * цикл↔мкс тождественны. SystemCoreClock = 500 МГц оставлен только для
+ * совместимости с Betaflight (target.h/исходный sitl.c); он НЕ используется для
+ * пересчёта этих «циклов». Так scheduler/таймеры BF видят стабильную
+ * виртуальную шкалу 1 цикл = 1 мкс без привязки к реальной частоте CPU.
  */
 #include "bf_host.h"
 
@@ -13,7 +20,8 @@
 
 static uint64_t bf_tick;
 
-/* SITL использует SystemCoreClock = 500 МГц (target.h/исходный sitl.c). */
+/* Только совместимость с Betaflight (SITL SystemCoreClock = 500 МГц);
+ * псевдо-циклы host-HAL — 1 мкс (см. комментарий выше). */
 uint32_t SystemCoreClock = 500000000u;
 
 void bf_host_reset(void) {
@@ -42,20 +50,21 @@ uint32_t millis(void) {
     return (uint32_t)((bf_tick * 125u) / 1000u);
 }
 
+/* Псевдо-циклы 1 мкс (намеренно, не SystemCoreClock): см. шапку файла. */
 uint32_t getCycleCounter(void) {
     return (uint32_t)(bf_tick * 125u);
 }
 
 uint32_t clockMicrosToCycles(uint32_t us) {
-    return us;
+    return us; /* 1 цикл = 1 мкс */
 }
 
 int32_t clockCyclesToMicros(int32_t clockCycles) {
-    return clockCycles;
+    return clockCycles; /* 1 цикл = 1 мкс */
 }
 
 float clockCyclesToMicrosf(int32_t clockCycles) {
-    return (float)clockCycles;
+    return (float)clockCycles; /* 1 цикл = 1 мкс */
 }
 
 void delay(uint32_t ms) {

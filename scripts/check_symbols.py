@@ -26,19 +26,29 @@ import sys
 from pathlib import Path
 
 DET_MODULES = ["core_math", "core_units", "core_body", "core_powertrain",
-               "core_physics", "fc_sitl", "fc_sitl_port", "fc_sitl_bf", "rr_ref"]
+               "core_physics", "fc_sitl", "fc_sitl_port", "fc_sitl_bf", "rr_ref",
+               "render_retro"]
 DISASM_MODULES = ["core_math", "core_units", "core_body", "core_powertrain",
-                  "core_physics", "fc_sitl", "fc_sitl_port", "fc_sitl_bf", "rr_ref"]
+                  "core_physics", "fc_sitl", "fc_sitl_port", "fc_sitl_bf", "rr_ref",
+                  "render_retro"]
 NO_DOUBLE_MODULES = set(DISASM_MODULES) - {"fc_sitl_bf"}   # upstream FC имеет double в CLI/GPS (Agent 02)
+MIN_DISASM_INSTRUCTIONS = 1   # ниже порога — вероятна регрессия парсера (A-001)
 
-LIBM_FORBIDDEN = {
-    "sin", "sinf", "cos", "cosf", "tan", "tanf", "asin", "asinf", "acos", "acosf",
-    "atan", "atanf", "atan2", "atan2f", "sinh", "sinhf", "cosh", "coshf", "tanh", "tanhf",
-    "exp", "expf", "exp2", "exp2f", "log", "logf", "log2", "log2f", "log10", "log10f",
-    "pow", "powf", "fmod", "fmodf", "floor", "floorf", "ceil", "ceilf", "round", "roundf",
-    "trunc", "truncf", "cbrt", "cbrtf", "hypot", "hypotf", "ldexp", "ldexpf", "frexp", "frexpf",
-    "modf", "modff", "rint", "rintf", "nearbyint", "nearbyintf", "sqrt", "fabs",
-}
+# Полный список C99 libm-функций (double/float/long double): любой undefined-символ из него
+# запрещён (кроме ALLOWED_SYMBOLS: sqrtf/fabsf). Определённые внутри той же статической
+# библиотеки символы (например, lrintf/fmaxf/fminf в fc_sitl_bf — шим bf_libm_shim.c)
+# не считаются внешней зависимостью от libm (см. defined_symbols/filter_forbidden_symbols).
+_LIBM_BASE = (
+    "acos asin atan atan2 ceil cos cosh exp fabs floor fmod frexp ldexp log log10 modf "
+    "pow sin sinh sqrt tan tanh erf erfc gamma hypot j0 j1 jn lgamma log1p log2 logb "
+    "lround llround nearbyint nextafter nexttoward remainder remquo rint lrint llrint "
+    "round scalbln scalbn tgamma trunc cbrt copysign exp2 expm1 fdim fma fmax fmin "
+    "ilogb nan asinh acosh atanh"
+).split()
+LIBM_FORBIDDEN = set(_LIBM_BASE)
+for _libm_name in _LIBM_BASE:
+    LIBM_FORBIDDEN.add(_libm_name + "f")
+    LIBM_FORBIDDEN.add(_libm_name + "l")
 ALLOWED_SYMBOLS = {"sqrtf", "fabsf", "memcpy", "memset", "memmove", "memcmp", "strlen", "strnlen"}
 FORBIDDEN_PREFIXES = ("pthread_", "thrd_", "mtx_", "cnd_", "tss_", "__pthread_", "__cxa_thread")
 FORBIDDEN_NAMES = {
@@ -117,6 +127,44 @@ def is_forbidden_symbol(sym: str) -> str | None:
     return None
 
 
+def filter_forbidden_symbols(syms: list[str], defined: set[str]) -> list[tuple[str, str]]:
+    """Возвращает [(symbol, reason)] для запрещённых undefined-символов.
+
+    Символы, определённые в той же статической библиотеке (defined, нормализованные
+    имена), не являются внешней зависимостью (например, lrintf/fmaxf/fminf из
+    bf_libm_shim.c в составе fc_sitl_bf).
+    """
+    out: list[tuple[str, str]] = []
+    for s in sorted(set(syms)):
+        if normalize_symbol(s) in defined:
+            continue
+        reason = is_forbidden_symbol(s)
+        if reason:
+            out.append((s, reason))
+    return out
+
+
+def defined_symbols(lib: Path, nm: str | None) -> set[str]:
+    """Символы, определённые внутри библиотеки (для исключения внутренних ссылок)."""
+    if nm is None:
+        return set()
+    rc, out, _ = run([nm, str(lib)])
+    if rc != 0:
+        return set()
+    defined: set[str] = set()
+    for line in out.splitlines():
+        parts = line.split()
+        t = name = None
+        if len(parts) >= 3 and len(parts[-2]) == 1 and parts[-2].isalpha():
+            t, name = parts[-2], parts[-1]
+        elif len(parts) == 2 and len(parts[0]) == 1 and parts[0].isalpha():
+            t, name = parts[0], parts[1]
+        if t is None or name is None or t in ("U", "w", "v"):
+            continue
+        defined.add(normalize_symbol(name))
+    return defined
+
+
 def discover_libs(build_dir: Path, platform: str) -> dict[str, Path]:
     found: dict[str, Path] = {}
     candidates: list[Path] = []
@@ -172,45 +220,61 @@ def obj_files_for(build_dir: Path, mod: str) -> list[Path]:
     return sorted(files)
 
 
-def scan_disasm_obj(obj: Path, objdump: str, platform: str, check_double: bool,
-                    module: str) -> list[dict]:
-    violations: list[dict] = []
-    rc, out, err = run([objdump, "-d", str(obj)])
-    if rc != 0:
-        return [{"kind": "objdump-error", "where": str(obj), "detail": err.strip()[:200]}]
-    is_wasm = obj.suffix == ".o" and platform == "wasm"
-    for line in out.splitlines():
+def parse_disasm_text(text: str, is_wasm: bool) -> list[tuple[str, str, str]]:
+    """Разбирает вывод objdump/wasm-objdump в список (mnemonic, operands, raw_line)."""
+    rows: list[tuple[str, str, str]] = []
+    for line in text.splitlines():
         if is_wasm:
             m = INSTR_WASM_RE.match(line)
-            if not m:
-                continue
-            mnem, rest = m.group(1), m.group(2)
-            if mnem.startswith(WASM_SIMD_PREFIXES) or "relaxed" in mnem or "atomic" in mnem:
-                violations.append({"kind": "simd/atomic", "where": f"{obj.name}:{module}",
-                                   "detail": line.strip()[:120]})
-            if check_double and (mnem.startswith("f64.") or mnem.startswith("f64x2.")):
-                violations.append({"kind": "double", "where": f"{obj.name}:{module}",
-                                   "detail": line.strip()[:120]})
-            continue
-        m = INSTR_X86_RE.match(line) or INSTR_ARM_RE.match(line)
+        else:
+            m = INSTR_X86_RE.match(line) or INSTR_ARM_RE.match(line)
         if not m:
             continue
-        mnem, rest = m.group(1).lower(), m.group(2)
+        rows.append((m.group(1), m.group(2), line))
+    return rows
+
+
+def scan_disasm_text(text: str, obj_name: str, platform: str, check_double: bool,
+                     module: str, is_wasm: bool) -> tuple[list[dict], int]:
+    """Сканирует текст дизассемблирования; возвращает (нарушения, число инструкций)."""
+    violations: list[dict] = []
+    rows = parse_disasm_text(text, is_wasm)
+    for mnem_raw, rest, line in rows:
+        if is_wasm:
+            mnem = mnem_raw
+            if mnem.startswith(WASM_SIMD_PREFIXES) or "relaxed" in mnem or "atomic" in mnem:
+                violations.append({"kind": "simd/atomic", "where": f"{obj_name}:{module}",
+                                   "detail": line.strip()[:120]})
+            if check_double and (mnem.startswith("f64.") or mnem.startswith("f64x2.")):
+                violations.append({"kind": "double", "where": f"{obj_name}:{module}",
+                                   "detail": line.strip()[:120]})
+            continue
+        mnem = mnem_raw.lower()
         if FMA_X86_RE.match(mnem) or FMA_ARM_RE.match(mnem):
-            violations.append({"kind": "fma", "where": f"{obj.name}:{module}",
+            violations.append({"kind": "fma", "where": f"{obj_name}:{module}",
                                "detail": line.strip()[:120]})
         if check_double:
             if mnem in DOUBLE_X86:
-                violations.append({"kind": "double", "where": f"{obj.name}:{module}",
+                violations.append({"kind": "double", "where": f"{obj_name}:{module}",
                                    "detail": line.strip()[:120]})
             elif (ARM_DOUBLE_PREFIXES.match(mnem) and re.search(r"\bd\d+\b", rest)):
                 # fmov между GPR (x/w) и FPR (d) — побитовая передача, не double-арифметика.
                 gpr_fpr_move = (mnem == "fmov" and re.match(
                     r"^(?:[xw]\d+,\s*d\d+|d\d+,\s*[xw]\d+)\b", rest.strip()) is not None)
                 if not gpr_fpr_move:
-                    violations.append({"kind": "double", "where": f"{obj.name}:{module}",
+                    violations.append({"kind": "double", "where": f"{obj_name}:{module}",
                                        "detail": line.strip()[:120]})
-    return violations
+    return violations, len(rows)
+
+
+def scan_disasm_obj(obj: Path, objdump: str, platform: str, check_double: bool,
+                    module: str) -> tuple[list[dict], int]:
+    rc, out, err = run([objdump, "-d", str(obj)])
+    if rc != 0:
+        return [{"kind": "objdump-error", "where": str(obj),
+                 "detail": err.strip()[:200]}], 0
+    is_wasm = obj.suffix == ".o" and platform == "wasm"
+    return scan_disasm_text(out, obj.name, platform, check_double, module, is_wasm)
 
 
 def check_wasm_final(wasm: Path, wasm_objdump: str) -> tuple[list[dict], list[str]]:
@@ -274,6 +338,8 @@ def main() -> int:
     errors: list[str] = []
     notes: list[str] = []
     report_libs: dict[str, dict] = {}
+    disasm_report: dict[str, dict] = {}
+    disasm_total = 0
 
     for mod, lib in sorted(libs.items()):
         syms: list[str] = []
@@ -284,10 +350,10 @@ def main() -> int:
                 syms, err = undefined_symbols(lib, args.platform, nm, dumpbin)
                 if err:
                     errors.append(err)
-            for s in sorted(set(syms)):
-                reason = is_forbidden_symbol(s)
-                if reason:
-                    violations.append({"kind": f"symbol:{reason}", "where": f"{mod}:{lib.name}", "detail": s})
+                defined = defined_symbols(lib, nm) if nm is not None else set()
+                for s, reason in filter_forbidden_symbols(syms, defined):
+                    violations.append({"kind": f"symbol:{reason}", "where": f"{mod}:{lib.name}",
+                                       "detail": s})
         report_libs[mod] = {"path": str(lib), "undefined": len(syms)}
 
     # Дизассемблер объектов
@@ -302,11 +368,29 @@ def main() -> int:
             if mod not in libs:
                 continue
             objs = obj_files_for(bd, mod)
+            mod_instr = 0
             if not objs:
-                notes.append(f"объектные файлы {mod} не найдены (CMakeFiles/{mod}.dir)")
+                errors.append(
+                    f"дизассемблер: объектные файлы {mod} не найдены "
+                    f"(CMakeFiles/{mod}.dir) — дизасм {mod} не выполнен")
+                disasm_report[mod] = {"objects": 0, "instructions": 0}
                 continue
             for obj in objs:
-                violations += scan_disasm_obj(obj, tool, args.platform, mod in NO_DOUBLE_MODULES, mod)
+                v, n_instr = scan_disasm_obj(obj, tool, args.platform,
+                                             mod in NO_DOUBLE_MODULES, mod)
+                violations += v
+                mod_instr += n_instr
+            disasm_report[mod] = {"objects": len(objs), "instructions": mod_instr}
+            disasm_total += mod_instr
+            if mod_instr < MIN_DISASM_INSTRUCTIONS:
+                errors.append(
+                    f"дизассемблер: распознано {mod_instr} инструкций для модуля {mod} "
+                    f"({len(objs)} объектов, платформа {args.platform}, порог "
+                    f"{MIN_DISASM_INSTRUCTIONS}) — вероятна регрессия парсера")
+        if disasm_total < MIN_DISASM_INSTRUCTIONS:
+            errors.append(
+                f"дизассемблер: на платформе {args.platform} распознано {disasm_total} "
+                f"инструкций по всем модулям — проверка инструкций не выполнялась")
 
     if args.platform == "wasm" and wasm_objdump:
         wasm_path = args.wasm
@@ -319,6 +403,12 @@ def main() -> int:
             notes += n
         elif wasm_path:
             errors.append(f"--wasm файл не найден: {wasm_path}")
+
+    if disasm_report:
+        mods = ", ".join(f"{m}:{v['instructions']}" for m, v in sorted(disasm_report.items()))
+        objs_total = sum(v["objects"] for v in disasm_report.values())
+        print(f"check_symbols: дизасм — {disasm_total} инструкций, {objs_total} объектов "
+              f"({mods}; платформа {args.platform})")
 
     if errors and not args.allow_missing_tools:
         for e in errors:
@@ -334,6 +424,7 @@ def main() -> int:
         "build_dir": str(bd),
         "ok": ok,
         "libs": report_libs,
+        "disasm": {"total_instructions": disasm_total, "modules": disasm_report},
         "violations": violations,
         "errors": errors,
         "notes": notes[:20],
@@ -351,7 +442,7 @@ def main() -> int:
             print(f"... ещё {len(violations) - 50} нарушений (см. --json-out)", file=sys.stderr)
         print(f"check_symbols: FAILED ({len(violations)} нарушений, платформа {args.platform})", file=sys.stderr)
         return 1
-    print(f"check_symbols: OK ({len(libs)} библиотек, платформа {args.platform})")
+    print(f"check_symbols: OK ({len(libs)} библиотек, {disasm_total} инструкций, платформа {args.platform})")
     return 0
 
 

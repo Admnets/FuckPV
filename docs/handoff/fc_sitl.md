@@ -2,10 +2,13 @@
 
 **Состояние:** реализован clean-room FC для web по ADR-021 за замороженным контрактом
 `include/mt_api/fc_sitl.h` (ABI v2) в `src/fc_sitl/fc_cleanroom.c` (задача T-003); канон
-осей/моторов FRD и микшер приведены к ADR-024 (задача T-006).
-Подключается сборкой: `-DMT_FC_BACKEND=cleanroom`. Бэкенд по умолчанию (`stub`) — прежняя
-заглушка `src/stubs/fc_stub.c` (не изменялась). `fc_version_string()` clean-room =
-`"fc_sitl 2.0 cleanroom (web)"`, `fc_abi_version()` = `FC_SITL_ABI_VERSION` (2).
+осей/моторов FRD и микшер приведены к ADR-024 (задача T-006). **Бэкенд по умолчанию —
+`cleanroom`** (`CMakeLists.txt`, `MT_FC_BACKEND=cleanroom`); `stub` (`src/stubs/fc_stub.c`,
+`-DMT_FC_BACKEND=stub`) — сохраняемая заглушка для сравнения/сборки без FC; desktop-бэкенд —
+`-DMT_FC_BACKEND=betaflight` (только Linux x86_64, T-005/T-008). `fc_version_string()`
+clean-room = `"fc_sitl 2.0 cleanroom (web)"`, `fc_abi_version()` = `FC_SITL_ABI_VERSION` (2).
+Актуальные сборки (T-010): default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
+`betaflight-desktop` CI — реальный цикл Betaflight 4.5.1 (T-008).
 
 **Канон осей/моторов FRD (ADR-024):**
 - порядок моторов: `0=FR, 1=RL, 2=FL, 3=RR`; позиции `FR(+a,+a), RL(-a,-a), FL(+a,-a),
@@ -37,8 +40,11 @@
   проверка `s->tick` против внутреннего счётчика: при рассинхронизации — безопасный
   детерминированный DISARM, сброс делителя/фильтров и блокировка повторного ARM до перевода
   AUX1 в low (гистерезис);
-- `fc_state_hash` — xxHash64 (`mt_xxh64`, seed 0) по канонической LE-раскладке (tick, режим,
-  флаги, фильтры/интеграторы, гиро-фильтр, микшер/dshot/rpm, OSD/BB/NaN-счётчики, RNG/bias IMU);
+- `fc_state_hash` — xxHash64 (`mt_xxh64`, seed 0) по канонической LE-раскладке. С T-010 (A-003)
+  общий с betaflight-фасадом префикс: `tick_cur`, `total_ticks`, `armed`, `was_armed`, `arm_lock`,
+  `flight_mode`, `status_flags`, `arming_flags`, `vbat`, `ibat`, `motor_cmd[4]`, `dshot[4]`,
+  `nan_count`, `osd_seq`, `bb_bytes_written`; далее остаточное состояние clean-room:
+  `loop_count`, фильтры/интеграторы/гиро-фильтр (biquad z1/z2), `motor_rpm[4]`, RNG/bias IMU.
   MSP/CLI-трафик и `osd.font_rev` (путь Configurator `MSP_OSD_CHAR_WRITE`) в хеш не входят;
 - санитизация входов: компоненты `gyro_rad_s`, `vbat_v`, `ibat_a` и RNG/bias-состояние IMU
   проверяются на конечность/денормали до попадания в фильтры и состояние; biquad при
@@ -88,8 +94,10 @@ rank 3), throttle-отклик, ограничение интегратора, �
 независимость от MSP), ресинхронизация тика, OSD/BB/MSP заглушки (включая исключение загрузки
 глифа из хеша), профили 2/4/8 кГц, NaN/Inf-входы с восстановлением и детерминизмом, внутренний
 IMU-шум, замер `fc_step` (бюджет ≤60 мкс). `preset_loader` проверяет канон `spin_dir` во всех
-3 пресетах и негативные кейсы (не ±1, вырожденная пара). Гейты: `ctest` 15/15 (stub и
-cleanroom), `check_deps` OK, `check_flags` OK, `check_symbols` OK. Замер:
+3 пресетах и негативные кейсы (не ±1, вырожденная пара). Гейты (T-010): `ctest` **19/19**
+(default cleanroom, включая `check_symbols_selftest`), `18/18` (stub); `check_deps` OK (14
+модулей); `check_flags` OK (20 файлов cleanroom / 19 stub, включая `src/render`); `check_symbols`
+OK (6 библиотек, включая `render_retro`; дизасм-счётчик и порог для x86/ARM/WASM). Замер:
 `docs/perf/fc_sitl.md` (~0.063 мкс/тик на 8к, бюджет 60).
 
 **Golden-примечание (T-006):** смена `spin_dir` в `mt_default_desc.c` на канон `{+1,+1,-1,-1}`
@@ -100,10 +108,19 @@ cleanroom), `check_deps` OK, `check_flags` OK, `check_symbols` OK. Замер:
 (final: hover `0x196bac32aa1fb0d7`, step `0xa5bf636c4c12a905`); `free_fall`/`terminal`/`crash`
 не менялись (нулевой вход).
 
+**Golden-примечание (T-010, A-003):** расширение `fc_state_hash` (`arm_lock`, `was_armed`,
+общий канонический префикс с betaflight) изменило хеши сценария `hover_fc` начиная с тика 0.
+Перегенерированы через default cleanroom `mt_sim --gen-replay ... --scenario hover_fc
+--ticks 480000 --hash-every 100` и повторный `--replay`: `tests/replays/hover_fc.mtreplay`
+(SHA-256 `9ba31a19517627a13cb8dcd69516b63950fcf8e9d9bc4a183d88ffe0be7ff658`, 38 528 Б) и
+`tests/determinism/golden/hover_fc.hashes` (4801 строка, platform=windows-gcc-local), новый
+финальный хеш **`0x84808355567409fc`**. Повторная генерация/прогон бит-в-бит совпадают;
+5 сценариев Stage 1 (`free_fall`/`hover`/`step`/`terminal`/`crash`) не изменились.
+
 **Интеграция с mt_sim (T-004, ADR-023):**
 - `mt_sim` по умолчанию собирается с `MT_FC_BACKEND=cleanroom`; в default-сборке
   зарегистрирован сценарий `hover_fc` (480 000 тиков = 60 с, `fc_step` 8 кГц) и ctest
-  `det_hover_fc` (`16/16`); stub-сборка — `15/15` без `hover_fc`.
+  `det_hover_fc` (T-010: `19/19`; с T-009 stub-сборка — `18/18` без `hover_fc`).
 - Адаптер `src/app/mt_sim_fc.c/.h`: `fc_config` (High 8k/8k, `FC_GYRO_IDEAL`,
   `FC_IMU_INTERNAL` — детерминированный шум от `master_seed`, `FC_OSD_MODE_NONE`,
   `bb.enabled=0`, CRSF 16ch, board из пресета); RC-ZOH `rc_us[16]` в порядке AETR:
@@ -132,14 +149,20 @@ cleanroom), `check_deps` OK, `check_flags` OK, `check_symbols` OK. Замер:
   `tests/replays/hover_fc.mtreplay`/`tests/determinism/golden/hover_fc.hashes` финальный хеш
   `0x9b70b5bed256498a` (см. `docs/perf/mt_sim.md`, `docs/handoff/mt_sim.md`).
 
-**Не реализовано / PENDING:**
-- WASM-сборка и `--wasm`-гейты — PENDING (в среде Emscripten 3.1.40, нет `wasm-objdump`;
-  проверка на Emscripten 7.0.5/Node 24.19.0 — на CI);
-- Linux/ARM64/MSVC — PENDING (CI).
+**Статус платформ (актуализировано T-010, A-004):**
+- WASM (Emscripten 7.0.5 + Node 24 + wabt `wasm-objdump`): собирается и проходит CI job
+  `wasm-node` (`ci.yml`), `ctest` 19/19 (T-010; ранее 18/18 с T-009), включая `det_hover_fc`
+  — WASM-гейт `hover_fc` подтверждён CI, не PENDING;
+- Linux x64, Linux ARM64 (кросс + QEMU), Windows MSVC (`cl`): зелёные job'ы `ci.yml`
+  (T-007), включая `det_hover_fc`, `check_deps/flags/symbols`; `windows-clang-cl` — всё ещё
+  опционально/PENDING;
+- desktop Betaflight 4.5.1 (`betaflight-desktop`, Linux x86_64): реальный цикл FC в `fc_step`
+  (T-008), см. раздел ниже; локальный Windows-хост без WSL/Linux betaflight не собирает
+  (`FATAL_ERROR` в CMake — намеренно).
 
-**Следующий шаг:** T-004 — ZOH-вход cleanroom FC и `hover_fc` 60 с интегрированы и
-перегенерированы на T-006 (см. `docs/handoff/mt_sim.md`); открыты WASM-гейты (`hover_fc`),
-Desktop Betaflight 4.5.1 host-HAL — T-005 (blocked до Linux CI/clang-cl).
+**Следующий шаг:** T-011 — desktop Betaflight срез 3 (vSPI + ICM42688P/BMI270, калибровка
+accel mapping), далее OSD/MAX7456, W25Q128/Blackbox, MSP/CLI/Configurator, `.bbl`; web и
+CI-матрица поддерживаются в зелёном состоянии, `hover_fc` golden перегенерирован в T-010.
 
 ---
 
@@ -181,17 +204,25 @@ workflow `.github/workflows/betaflight.yml`, job `betaflight-desktop`). Дефо
 
 ### Host-HAL (`src/fc_sitl/bf_host/`)
 - `bf_host_clock.c` — виртуальные часы от тика (`micros/millis/getCycleCounter` = `tick*125 мкс`,
-  `clockMicrosToCycles/clockCyclesToMicros`, `delay/delayMicroseconds` — no-op),
-  `SystemCoreClock = 500 МГц`, доступ к идентификатору сборки Betaflight (`targetName`,
+  `clockMicrosToCycles/clockCyclesToMicros` — тождественные 1-мкс псевдо-циклы, намеренно
+  задокументировано в T-010/A-006; `delay/delayMicroseconds` — no-op),
+  `SystemCoreClock = 500 МГц` оставлен **только для совместимости Betaflight** (не для
+  конверсии циклов), доступ к идентификатору сборки Betaflight (`targetName`,
   `shortGitRevision` из `build/version.o`).
 - `bf_host_pg.c` — границы секций PG (`__pg_registry_start/end`, `__pg_resetdata_start/end`)
   как алиасы пустых объектов: `PG_REGISTRY_SIZE == 0`, циклы `PG_FOREACH` не выполняются.
   Регистрация PG — при подключении периферии (T-008+).
-- `bf_libm_shim.c` — детерминированный pure-C `lrintf` (round-half-to-even, float32/int, без
-  libm), закрывает ссылки `imu.c/pid.c/mixer.c/sensors/gyro.c` на libm.
+- `bf_libm_shim.c` — детерминированный pure-C `lrintf` (round-half-to-even, float32/int32, без
+  libm), закрывает ссылки `imu.c/pid.c/mixer.c/sensors/gyro.c` на libm. С T-010/A-006 диапазон
+  ограничен `|x| <= 2147483520.0f` (наибольшее float32 ≤ INT32_MAX): приведение к `int32_t`
+  определено без UB на LLP64/LP64, вне диапазона/NaN → `0L`; также шим определяет `fmaxf/fminf`.
 - `prepare_betaflight.cmake` — копирование submodule в `bf-src` и применение патчей (`patch -p1`).
 
 ### Фасад (`src/fc_sitl/fc_betaflight.c`, за `include/mt_api/fc_sitl.h` ABI v2)
+> Историческое описание среза 1 (T-005): реальный цикл Betaflight подключён в T-008 — см.
+> раздел «срез 2» ниже; приведённый здесь `fc_state_hash`/поведение `fc_step` заменены в T-008
+> и T-010.
+
 Определены **все** символы контракта. `fc_version_string()` =
 `"fc_sitl 2.0 / Betaflight 4.5.1 (desktop host-HAL)"`, `fc_abi_version()` =
 `FC_SITL_ABI_VERSION` (2). `fc_validate_config` — те же проверки, что cleanroom (NULL,
@@ -245,8 +276,8 @@ RC-каналы, vbat/ibat, счётчики NaN/OSD/BB). MSP/CLI/Blackbox — �
   `__TARGET__="SITL"` проверено отдельно.
 - Дефолтная cleanroom/stub сборка и гейты не менялись (см. проверки CI/локально).
 
-### Не сделано / следующий шаг (T-008+)
-- Реальный цикл Betaflight в `fc_step`: патч `scheduler.c` (квант без busy-wait, выбор
+### Не сделано на момент T-005 / выполнено далее в T-008
+- **[выполнено в T-008]** Реальный цикл Betaflight в `fc_step`: патч `scheduler.c` (квант без busy-wait, выбор
   фоновой задачи), замена `sitl.c` (входы gyro/acc/rc, моторы, ADC, EEPROM-in-RAM), `main()`
   → `fc_step`, `target.h` с OSD/ADC/SPI/CMS/VCP/SERIALRX, полный SITL-набор 257 юнитов.
 - Виртуальная периферия: vSPI + ICM42688P/BMI270, MAX7456/MSP DP, W25Q128/flashfs/Blackbox,
@@ -329,11 +360,18 @@ sensors/gyro/acc → pid/mixer/rx → `tasksInit`), на каждом тике �
   пары по ADR-024 (стик → +roll, gyro+ → коррекция -roll); pitch-стик вверх → передняя пара
   (после инверсии PITCH: BF нативный высокий стик = нос вниз); yaw-стик вправо → FR+RL
   (`spin_dir {+1,+1,-1,-1}`), gyro-оси — отрицательная обратная связь.
-- **`fc_state_hash`:** xxHash64 по канонической LE-раскладке: tick/счётчики/режим/флаги/RC/
-  vbat/ibat/NaN/OSD/BB, контрактные motor_cmd/dshot + реальное состояние контура BF
-  (`bf_host_state`: armed, armingDisableFlags, flightModeFlags, gyroADCf (deg/s), rcCommand,
-  rcData, motor_pwm BF, mixer motor[], PID P/I/D/Sum, mixerThrottle, battery cv/ca, motor
-  protocol flags). MSP/CLI черновики и `osd.font_rev` в хеш не входят.
+- **`fc_state_hash`:** xxHash64 по канонической LE-раскладке. С T-010 (A-003) общий с
+  cleanroom префикс: `tick_cur`, `total_ticks`, `armed`, `was_armed` (armed предыдущего тика;
+  аналог cleanroom-флага), `arm_lock`, `flight_mode`, `status_flags`, `arming_flags`, `vbat`,
+  `ibat`, `motor_cmd[4]`, `dshot[4]`, `nan_count`, `osd_seq`, `bb_bytes_written`; далее
+  остаточное состояние betaflight-фасада: RC-каналы (`channel_count`, `rc_us[16]`,
+  `switch_state[16]`) + реальное состояние контура BF (`bf_host_state`: armed,
+  armingDisableFlags, flightModeFlags, gyroADCf (deg/s), rcCommand, rcData, motor_pwm BF,
+  mixer motor[], PID P/I/D/Sum, mixerThrottle, battery cv/ca, motor protocol flags).
+  Остаточные различия бэкендов намеренные и зафиксированы: cleanroom хеширует внутреннее
+  состояние PID/фильтров и RNG/bias IMU, betaflight — RC-входы и состояние реального цикла BF
+  (общий префикс совпадает по полям/порядку/LE-кодированию). MSP/CLI черновики и
+  `osd.font_rev` в хеш не входят.
 - **Детерминизм:** два независимых прогона 2×8000 тиков в одном процессе дают одинаковый
   `fc_state_hash` (soft-reset секций bf_data/bf_bss через `objcopy --rename-section` при
   сборке + GNU ld `__start_bf_data/__start_bf_bss`; MinGW local — PE section table fallback).
@@ -341,20 +379,24 @@ sensors/gyro/acc → pid/mixer/rx → `tasksInit`), на каждом тике �
 
 ### Тесты и гейты
 - `tests/unit/test_fc_sitl.c` (общие ABI/lifecycle) + расширенный
-  `tests/unit/test_fc_sitl_bf_smoke.c` (100 проверок): validate/ABI/version, allocator и
-  0 аллокаций в тике, ARM по AUX1 через реальные проверки BF, газ (dshot/motor_cmd > 0, рост
-  с газом), порядок моторов FR,RL,FL,RR и знаки осей roll/pitch/yaw (стики и гироскоп),
-  DISARM/рассинхрон тика + arm_lock, профили 2/4/8 кГц, детерминизм 2×8000, зависимость
-  хеша от состояния, заглушки MSP/CLI/BB/OSD.
-- Локально (Windows MinGW, reference): smoke 100/100 PASS, generic `fc_sitl` PASS,
+  `tests/unit/test_fc_sitl_bf_smoke.c` (126 проверок; 100 в T-008 + 26 в T-010/A-006:
+  lrintf half-to-even/отрицательные/границы int32 и конверсии виртуальных часов): validate/
+  ABI/version, allocator и 0 аллокаций в тике, ARM по AUX1 через реальные проверки BF, газ
+  (dshot/motor_cmd > 0, рост с газом), порядок моторов FR,RL,FL,RR и знаки осей roll/pitch/yaw
+  (стики и гироскоп), DISARM/рассинхрон тика + arm_lock, профили 2/4/8 кГц, детерминизм
+  2×8000, зависимость хеша от состояния, заглушки MSP/CLI/BB/OSD.
+- Локально (Windows MinGW, reference T-008): smoke 100/100 PASS, generic `fc_sitl` PASS,
   `check_deps` OK; `fc_step` 0.650 мкс/тик (armed, 8k) — вне бюджета C4 ≤60 мкс с запасом.
+  T-010 изменения betaflight-фасада/шима собраны/проверены в CI `betaflight-desktop`.
 - CI (`betaflight.yml`, Linux x86_64): configure/build/ctest/smoke/check_deps/check_flags/
-  check_symbols — см. статус PR.
+  check_symbols; с T-010 workflow также на `push: main`, жёсткая проверка SHA submodule
+  `77d01ba3b76a22909d5f09cb0628820141f95eaa`, actions закреплены на commit SHA; `src/render`
+  входит в `check_flags/check_symbols` (см. `docs/handoff/render_retro.md`).
 - Сузить `-w` до `-Wall -Wextra -Werror` для host-файлов (`fc_host.c`, `bf_host_clock.c`,
   `bf_libm_shim.c`) удалось; upstream BF-исходники остаются `-w` (много предупреждений
   upstream, зафиксировано).
 
-### Что осталось заглушкой / отложено (T-010+)
+### Что осталось заглушкой / отложено (T-011+)
 - vSPI + реальные драйверы ICM42688P/BMI270 (сейчас виртуальные SITL gyro/acc без регистров;
   `gyro_model` в конфиге не переключает драйвер); барометр/магнитометр/GPS/AHRS-режимы
   (angle/horizon) не проверялись; accel sign mapping по x/y не калиброван (identity).
@@ -363,3 +405,45 @@ sensors/gyro/acc → pid/mixer/rx → `tasksInit`), на каждом тике �
   EEPROM-персистентность (RAM-конфиг → сброс на reboot); DSM/ESC sensor/rcdriver отключены
   патчем target.h.
 - clang-cl/Windows host-HAL — отдельная задача (ADR-025); betaflight-сборка только Linux.
+
+---
+
+## T-010 — исправления AUDIT-005 (MINOR A-001…A-007, A-012; покрытие `src/render`)
+
+- **A-001 (check_symbols.py):** дизассемблерный скан считает распознанные инструкции по
+  модулям/платформе, печатает сводку (`check_symbols: дизасм — N инструкций, M объектов ...`) и
+  падает с ошибкой при 0 инструкций по модулю/платформе или отсутствии объектных файлов
+  (порог `MIN_DISASM_INSTRUCTIONS=1`); самотест `tests/tooling/test_check_symbols.py` (ctest
+  `check_symbols_selftest`, 40 проверок) покрывает реалистичные фрагменты `wasm-objdump -d`,
+  `objdump -d` x86_64/aarch64, FMA/double/SIMD/atomics и регрессию пустого парса.
+- **A-002 (check_symbols.py):** `LIBM_FORBIDDEN` расширен до полного набора C99 libm
+  (double/`f`/`l`-варианты: `lrintf`, `llrintf`, `lroundf`, `fmaf`, `copysignf`, `fminf`,
+  `fmaxf`, `nextafterf`, `remainderf`, `rintf`, …); символы, определённые внутри той же
+  статической библиотеки (`defined_symbols`), не считаются внешней libm-зависимостью — это
+  учитывает шим `lrintf/fmaxf/fminf` в `fc_sitl_bf`; самотест проверяет `lrintf`/`fmaf`/
+  `sqrtf`/double-символы и внутреннее определение.
+- **A-003 (fc_state_hash):** cleanroom-хеш включает `arm_lock`, `was_armed`, приведён к
+  общему LE-префиксу с betaflight-фасадом (см. выше); betaflight-хеш включает `arm_lock` и
+  `was_armed` (armed предыдущего тика), общий префикс и остаточные поля BF; перегенерированы
+  `hover_fc` replay/golden, новый финальный хеш `0x84808355567409fc`.
+- **A-004 (docs):** обновлены этот handoff, `docs/handoff/mt_sim.md`, `docs/handoff/render_retro.md`,
+  `README.md`, `docs/DEV_SETUP.md` (актуальные CI-статусы, счётчики ctest/гейтов, новый хеш).
+- **A-005 (licenses):** добавлены `LICENSES/GPL-3.0-or-later.txt` (канонический текст GNU GPL
+  v3 с gnu.org, SHA-256 `3972dc97…dfb36986`) и `LICENSES/MIT.txt`; обновлены
+  `LICENSES/README.md` и `SOURCE_OFFER.md` (URL репозитория, контакт — GitHub Issues).
+- **A-006 (host-HAL):** `lrintf`-шим ограничен `|x| <= 2147483520.0f` с расчётом в `int32_t`
+  (детерминированно, без UB); `bf_host_clock.c` документирует 1-мкс псевдо-циклы
+  (`SystemCoreClock=500 МГц` — только совместимость BF); smoke-тест покрывает lrintf
+  (half-to-even, отрицательные, границы, NaN) и конверсии часов.
+- **A-007 (CI):** `betaflight.yml` получил триггер `push: branches: [main]`, жёсткую проверку
+  SHA submodule (`rev-parse HEAD == 77d01ba…`, шаг падает при несовпадении), убран косметический
+  `git describe --tags || true`; actions в обоих workflow закреплены на commit SHA
+  (`checkout` v4.2.2, `setup-python` v5.6.0, `setup-node` v4.4.0, `upload-artifact` v4.6.2,
+  `setup-emsdk` v14, `msvc-dev-cmd` v1.13.0). Версия `choco install llvm` и major-обновления
+  actions (предупреждение Node 20) остаются открытыми — зафиксировано в отчёте T-010.
+- **A-012 (check_flags.py):** `gcc.exe`/`cc.exe` распознаются как `gcc` (локально Windows:
+  `{'gcc': 20}` вместо `{'unknown': 15}`).
+- **Покрытие `src/render` (D-11):** `check_flags.py` матчит `/src/render/` (заменил
+  `/src/render/ref/`), `check_symbols.py` включает `render_retro` в `DET_MODULES` и
+  `DISASM_MODULES`; локально проверяется `librender_retro.a` (5 объектов, 4505 инструкций) и
+  5 файлов render_retro в `check_flags`; нарушений нет.

@@ -190,15 +190,15 @@ box — точный OBB (обратный кватернион, slab), convex �
 - `tests/fixtures/mtlvl/example_level.mtlvl` — сгенерирован `tools/mtlvl_build.py compile`
   (11128 байт, `content_hash=0xe5294f8db7436ff4`, `source_hash=0xe60c85054bfe1557`).
 
-Проверено локально (Windows GCC 16.2.0, strict-FP):
-- default cleanroom: сборка OK, `ctest` **18/18 PASS** (`mtlvl_unit`, `mtool_mtlvl` + 16 прежних);
-- stub: сборка OK, `ctest` **17/17 PASS**;
-- `check_deps` OK (14 модулей, граф ацикличен); `check_flags` OK (15 файлов cleanroom / 14 stub);
-  `check_symbols --platform windows` OK (5 библиотек). Примечание: `scripts/check_flags.py` и
-  `scripts/check_symbols.py` отслеживают списки `src/core`, `src/fc_sitl`, `src/render/ref`;
-  `render_retro` собирается через `mt_add_deterministic_module` (те же строгие флаги), но в
-  списки сканеров не входит — расширение списков на `src/render` относится к зоне Dev-G и в
-  T-009 не выполнялось (рекомендация на следующий срез).
+Проверено локально (Windows GCC 16.2.0, strict-FP; T-009 + актуализация T-010):
+- default cleanroom: сборка OK, `ctest` **19/19 PASS** (`mtlvl_unit`, `mtool_mtlvl`,
+  `check_symbols_selftest` + 16 прежних);
+- stub: сборка OK, `ctest` **18/18 PASS**;
+- `check_deps` OK (14 модулей, граф ацикличен); `check_flags` OK (20 файлов cleanroom / 19 stub —
+  включая 5 файлов `src/render`); `check_symbols --platform windows` OK (6 библиотек, включая
+  `librender_retro.a`: 5 объектов, 4505 инструкций; дизасм-счётчик/порог A-001). С T-010
+  (покрытие D-11) `scripts/check_flags.py` матчит `/src/render/`, а `scripts/check_symbols.py`
+  включает `render_retro` в `DET_MODULES`/`DISASM_MODULES`; нарушений в `render_retro` нет.
 
 ## Что отложено (T-010+)
 
@@ -215,6 +215,7 @@ box — точный OBB (обратный кватернион, slab), convex �
 
 ## Следующий шаг
 
-T-010: GL-путь `render_retro` (контекст/шейдеры/upload уровня/кадр) + `rr_ref` CPU-рендер с
+GL-путь `render_retro` (контекст/шейдеры/upload уровня/кадр) + `rr_ref` CPU-рендер с
 golden-кадрами и загрузка реальных мешей/текстур/лайтмапов в `.mtlvl` (MESD/TEXD/LMPD),
-затем уровни `race_ring`/`bando` и валидатор в CI.
+затем уровни `race_ring`/`bando` и валидатор в CI (следующие срезы Stage 3; T-010 закрыл
+покрытие `src/render` гейтами и исправления AUDIT-005).

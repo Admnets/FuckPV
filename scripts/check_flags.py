@@ -2,7 +2,7 @@
 """check_flags.py — проверка фактических флагов компиляции детерминированных модулей.
 
 Читает compile_commands.json (CMake: CMAKE_EXPORT_COMPILE_COMMANDS=ON) и для каждого файла
-из src/core/, src/fc_sitl/, src/render/ref/ и bf-src/ (Betaflight) проверяет:
+из src/core/, src/fc_sitl/, src/render/ (render_retro и rr_ref) и bf-src/ (Betaflight) проверяет:
   * нет запрещённых флагов: -ffast-math, -Ofast, -march=native, -mfma, -mavx*, -msimd128,
     -mrelaxed-simd, /fp:fast, -flto, /GL, -funsafe-math-optimizations, -fassociative-math;
   * эффективный уровень оптимизации (последний -O* в командной строке) == -O2 (/O2);
@@ -29,7 +29,7 @@ FORBIDDEN_RE = re.compile(
     r"|-msimd128|-mrelaxed-simd|/fp:fast|-flto(?:=\S+)?|/GL)(?=\s|$)")
 OPT_RE = re.compile(r"(?<!\S)(-O[0-3sz]|/O[12dx])(?=\s|$)")
 DET_PATTERNS = ("/src/core/", "\\src\\core\\", "/src/fc_sitl/", "\\src\\fc_sitl\\",
-                "/src/render/ref/", "\\src\\render\\ref\\", "/bf-src/", "\\bf-src\\")
+                "/src/render/", "\\src\\render\\", "/bf-src/", "\\bf-src\\")
 
 
 def _utf8_stdio() -> None:
@@ -57,7 +57,7 @@ def compiler_kind(cmd: str) -> str:
         return "emcc"
     if "clang" in low:
         return "clang"
-    if "gcc" in low or re.search(r"(^|[\\/\s\"'])cc\"?\s", low):
+    if "gcc" in low or re.search(r"(^|[\\/\s\"'])(?:gcc|cc)(?:\.exe)?[\"']?\s", low):
         return "gcc"
     return "unknown"
 
