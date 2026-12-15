@@ -1,0 +1,52 @@
+diff --git a/src/main/build/atomic.h b/src/main/build/atomic.h
+--- a/src/main/build/atomic.h
++++ b/src/main/build/atomic.h
+@@ -22,7 +22,36 @@
+ 
+ #include <stdint.h>
+ 
+-#if !defined(UNIT_TEST)
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++/* fc_sitl host-HAL: single-thread virtual build, BASEPRI no-op */
++static inline uint8_t __get_BASEPRI(void)
++{
++    return 0;
++}
++
++static inline void __basepriRestoreMem(uint8_t *val)
++{
++    (void)val;
++}
++
++static inline uint8_t __basepriSetMemRetVal(uint8_t prio)
++{
++    (void)prio;
++    return 1;
++}
++
++static inline void __basepriRestore(uint8_t *val)
++{
++    (void)val;
++}
++
++static inline uint8_t __basepriSetRetVal(uint8_t prio)
++{
++    (void)prio;
++    return 1;
++}
++
++#elif !defined(UNIT_TEST)
+ // BASEPRI manipulation functions
+ // only set_BASEPRI is implemented in device library. It does always create memory barrier
+ // missing versions are implemented here
+@@ -41,7 +70,9 @@
+ 
+ #endif
+ 
+-#if defined(UNIT_TEST)
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++/* no-op BASEPRI: implementation выше */
++#elif defined(UNIT_TEST)
+ // atomic related functions for unittest.
+ 
+ extern uint8_t atomic_BASEPRI;

@@ -1,0 +1,1016 @@
+diff --git a/src/main/target/SITL/fc_vspi.c b/src/main/target/SITL/fc_vspi.c
+new file mode 100644
+--- /dev/null
++++ b/src/main/target/SITL/fc_vspi.c
+@@ -0,0 +1,1011 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* fc_vspi.c — виртуальная SPI-шина и регистровые модели ICM-42688P / BMI270
++ * для desktop host-HAL Betaflight 4.5.1 (T-011).
++ *
++ * Добавляется патч-сетом в bf-src (src/main/target/SITL/fc_vspi.c):
++ *  - реализация публичного SPI-API Betaflight (drivers/bus_spi.h) синхронно,
++ *    без DMA/прерываний: spiSequence() сразу разбирает сегменты и отдаёт
++ *    байты модели устройства; выбор устройства по шине (bus) и CS-пину;
++ *  - минимальные регистровые модели ICM-42688P (WHO_AM_I 0x47, банки 0..2,
++ *    PWR_MGMT0, GYRO/ACCEL_CONFIG0, data-регистры big-endian, burst) и
++ *    BMI270 (CHIP_ID 0x24, 16-битный протокол чтения с dummy-байтом,
++ *    CONFIG/INIT_DATA, data-регистры little-endian, burst);
++ *  - преобразование физических величин (BF sensor frame, rad/s и m/s^2) в
++ *    сырые counts по FSR/ODR из cfg->imu с детерминированным квантованием,
++ *    sample&hold, задержкой шины (fc_bus_params) и детерминированным шумом
++ *    для FC_IMU_INTERNAL (xorshift, без time/rand/malloc/libm в тике);
++ *  - заглушки IO/EXTI/spiPreinit для SITL без аппаратных пинов.
++ *
++ * Только float32 в горячем пути тика, без double, без malloc/time/rand.
++ */
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#include "platform.h"
++#include "common/axis.h"
++#include "common/utils.h"
++
++#include "drivers/bus.h"
++#include "drivers/bus_spi.h"
++#include "drivers/exti.h"
++#include "drivers/io.h"
++#include "drivers/io_impl.h"
++#include "drivers/accgyro/accgyro.h"
++#include "drivers/accgyro/accgyro_mpu.h"
++#include "drivers/accgyro/accgyro_spi_icm426xx.h"
++#include "drivers/accgyro/accgyro_spi_bmi270.h"
++
++#include "sensors/gyro.h"
++#include "sensors/acceleration.h"
++#include "sensors/sensors.h"
++
++#include "bf_host.h"
++
++extern float sqrtf(float);
++
++#define BF_VSPI_MAX_BUSES 6
++#define BF_VSPI_LAT_MAX   8
++#define BF_VSPI_MAX_BURST 64
++
++#define BF_CHIP_NONE      0u
++#define BF_CHIP_ICM42688P 1u
++#define BF_CHIP_BMI270    2u
++
++#define BF_DPS_TO_RAD 0.017453292519943295f
++#define BF_G_CONST    9.80665f
++
++typedef struct {
++    uint8_t  gyro_model;
++    uint8_t  imu_mode;
++    uint8_t  gyro_spi_bus;
++    uint8_t  ideal;
++    uint32_t gyro_spi_hz;
++    float    bus_latency_us;
++    float    bus_jitter_us;
++    uint32_t bus_drop_ppm;
++    float    gyro_fsr_dps;
++    float    accel_fsr_g;
++    uint32_t odr_hz;
++    uint64_t master_seed;
++    float    gyro_arw_dps_sqrthz;
++    float    gyro_bias0_dps;
++    float    gyro_temp_coeff_dps_per_c;
++    float    temperature_c;
++    float    accel_noise_density_mps2_sqrthz;
++} bf_vspi_cfg;
++
++typedef struct {
++    uint8_t  model;
++    uint8_t  present;
++    uint8_t  bus_index;
++    uint8_t  cs_tag;
++    IO_t     cs_pin;
++
++    uint8_t  bank;
++    uint8_t  icm_regs[3][128];
++    uint8_t  bmi_regs[128];
++    uint8_t  whoami_override;
++    uint8_t  last_whoami;
++    uint8_t  pwr_on;
++    uint32_t init_bytes;
++
++    uint8_t  read_mode;
++    uint8_t  reg_addr;
++    uint8_t  dummy_left;
++    uint8_t  init_mode;
++
++    int16_t  gyro_counts[XYZ_AXIS_COUNT];
++    int16_t  acc_counts[XYZ_AXIS_COUNT];
++
++    uint32_t odr_acc;
++    uint32_t drop_acc;
++
++    float    g_ring[XYZ_AXIS_COUNT][BF_VSPI_LAT_MAX];
++    float    a_ring[XYZ_AXIS_COUNT][BF_VSPI_LAT_MAX];
++    uint8_t  ring_pos;
++
++    uint32_t rng;
++    uint32_t tick;
++
++    uint32_t reg_reads;
++    uint32_t reg_writes;
++    uint32_t xfer_bytes;
++} bf_vspi_dev;
++
++/* --------------------------------------------------------------------- */
++/* Заглушки IO/EXTI (виртуальные пины без аппаратной части).             */
++/* --------------------------------------------------------------------- */
++
++ioRec_t ioRecs[1];
++static ioRec_t g_io_recs[8];
++
++IO_t IOGetByTag(ioTag_t tag) {
++    if (!tag) return IO_NONE;
++    return (IO_t)&g_io_recs[tag & 7u];
++}
++
++void IOInit(IO_t io, resourceOwner_e owner, uint8_t index) {
++    if (!io) return;
++    ioRec_t *rec = (ioRec_t *)io;
++    rec->gpio = NULL;
++    rec->pin = 0;
++    rec->owner = owner;
++    rec->index = index;
++}
++
++void IORelease(IO_t io) {
++    if (!io) return;
++    ((ioRec_t *)io)->owner = OWNER_FREE;
++}
++
++resourceOwner_e IOGetOwner(IO_t io) {
++    if (!io) return OWNER_FREE;
++    return ((ioRec_t *)io)->owner;
++}
++
++bool IOIsFreeOrPreinit(IO_t io) {
++    return io ? true : false;
++}
++
++void IOConfigGPIO(IO_t io, ioConfig_t cfg) {
++    UNUSED(io);
++    UNUSED(cfg);
++}
++
++bool IORead(IO_t io) {
++    UNUSED(io);
++    return false;
++}
++
++void IOWrite(IO_t io, bool value) {
++    UNUSED(io);
++    UNUSED(value);
++}
++
++void IOHi(IO_t io) {
++    if (io) ((ioRec_t *)io)->pin = 1u;
++}
++
++void IOLo(IO_t io) {
++    if (io) ((ioRec_t *)io)->pin = 0u;
++}
++
++void IOToggle(IO_t io) {
++    if (io) ((ioRec_t *)io)->pin ^= 1u;
++}
++
++void IOInitGlobal(void) {}
++
++GPIO_TypeDef *IO_GPIO(IO_t io) {
++    UNUSED(io);
++    return NULL;
++}
++
++uint16_t IO_Pin(IO_t io) {
++    UNUSED(io);
++    return 0;
++}
++
++uint32_t IO_EXTI_Line(IO_t io) {
++    UNUSED(io);
++    return 0;
++}
++
++ioRec_t *IO_Rec(IO_t io) {
++    return (ioRec_t *)io;
++}
++
++int IO_GPIOPortIdx(IO_t io) {
++    UNUSED(io);
++    return 0;
++}
++
++int IO_GPIOPinIdx(IO_t io) {
++    UNUSED(io);
++    return 0;
++}
++
++void EXTIInit(void) {}
++void EXTIHandlerInit(extiCallbackRec_t *cb, extiHandlerCallback *fn) {
++    if (cb) cb->fn = fn;
++}
++void EXTIConfig(IO_t io, extiCallbackRec_t *cb, int irqPriority, ioConfig_t config, extiTrigger_t trigger) {
++    UNUSED(io);
++    UNUSED(cb);
++    UNUSED(irqPriority);
++    UNUSED(config);
++    UNUSED(trigger);
++}
++void EXTIRelease(IO_t io) { UNUSED(io); }
++void EXTIEnable(IO_t io) { UNUSED(io); }
++void EXTIDisable(IO_t io) { UNUSED(io); }
++
++void spiPreinit(void) {}
++void spiPreinitRegister(ioTag_t iotag, uint8_t iocfg, uint8_t init) {
++    UNUSED(iotag);
++    UNUSED(iocfg);
++    UNUSED(init);
++}
++void spiPreinitByIO(IO_t io) { UNUSED(io); }
++void spiPreinitByTag(ioTag_t tag) { UNUSED(tag); }
++void spiPinConfigure(const struct spiPinConfig_s *pConfig) { UNUSED(pConfig); }
++
++/* --------------------------------------------------------------------- */
++/* Виртуальные SPI-шины и устройства.                                    */
++/* --------------------------------------------------------------------- */
++
++static bf_vspi_dev g_dev;
++static bf_vspi_cfg g_cfg;
++static busDevice_t g_vspi_bus[BF_VSPI_MAX_BUSES];
++
++static uint8_t g_spi_registered = 0;
++
++static SPI_TypeDef *bf_spi_synth_instance(uint32_t bus1) {
++    return (SPI_TypeDef *)(uintptr_t)bus1;
++}
++
++bool spiSetBusInstance(extDevice_t *dev, uint32_t device) {
++    if (!dev || device == 0u || device > BF_VSPI_MAX_BUSES) return false;
++    busDevice_t *bus = &g_vspi_bus[device - 1u];
++    dev->bus = bus;
++    dev->useDMA = false;
++    if (bus->busType == BUS_TYPE_SPI) {
++        bus->deviceCount++;
++        return true;
++    }
++    memset(bus, 0, sizeof(*bus));
++    bus->busType = BUS_TYPE_SPI;
++    bus->busType_u.spi.instance = bf_spi_synth_instance(device);
++    bus->useDMA = false;
++    bus->deviceCount = 1u;
++    return true;
++}
++
++SPIDevice spiDeviceByInstance(SPI_TypeDef *instance) {
++    if (!instance) return SPIINVALID;
++    uintptr_t v = (uintptr_t)instance;
++    if (v < 1u || v > BF_VSPI_MAX_BUSES) return SPIINVALID;
++    return (SPIDevice)(v - 1u);
++}
++
++SPI_TypeDef *spiInstanceByDevice(SPIDevice device) {
++    if ((int)device < 0 || (int)device >= BF_VSPI_MAX_BUSES) return NULL;
++    return bf_spi_synth_instance((uint32_t)device + 1u);
++}
++
++bool spiInit(SPIDevice device) {
++    return ((int)device >= 0 && (int)device < BF_VSPI_MAX_BUSES);
++}
++
++void spiInitBusDMA(void) {}
++
++uint16_t spiCalculateDivider(uint32_t freq) {
++    const uint32_t base = 48000000u; /* виртуальный SPI-клок шины */
++    if (freq == 0u) return 2u;
++    uint32_t clk = base / 2u;
++    uint16_t div = 2u;
++    while (clk > freq && div < 256u) {
++        div = (uint16_t)(div << 1);
++        clk >>= 1;
++    }
++    return div;
++}
++
++uint32_t spiCalculateClock(uint16_t spiClkDivisor) {
++    if (spiClkDivisor == 0u) spiClkDivisor = 2u;
++    return (48000000u / 2u) / spiClkDivisor;
++}
++
++void spiSetClkDivisor(const extDevice_t *dev, uint16_t divider) {
++    ((extDevice_t *)dev)->busType_u.spi.speed = divider;
++}
++
++void spiSetClkPhasePolarity(const extDevice_t *dev, bool leadingEdge) {
++    ((extDevice_t *)dev)->busType_u.spi.leadingEdge = leadingEdge;
++}
++
++void spiDmaEnable(const extDevice_t *dev, bool enable) {
++    ((extDevice_t *)dev)->useDMA = enable;
++}
++
++bool spiUseDMA(const extDevice_t *dev) {
++    UNUSED(dev);
++    return false;
++}
++
++bool spiUseSDO_DMA(const extDevice_t *dev) {
++    UNUSED(dev);
++    return false;
++}
++
++bool spiIsBusy(const extDevice_t *dev) {
++    UNUSED(dev);
++    return false;
++}
++
++void spiWait(const extDevice_t *dev) {
++    UNUSED(dev);
++}
++
++void spiRelease(const extDevice_t *dev) {
++    if (dev) IOHi(dev->busType_u.spi.csnPin);
++}
++
++void spiBusDeviceRegister(const extDevice_t *dev) {
++    UNUSED(dev);
++    g_spi_registered++;
++}
++
++uint8_t spiGetRegisteredDeviceCount(void) {
++    return g_spi_registered;
++}
++
++uint8_t spiGetExtDeviceCount(const extDevice_t *dev) {
++    return dev && dev->bus ? dev->bus->deviceCount : 0u;
++}
++
++void spiLinkSegments(const extDevice_t *dev, busSegment_t *firstSegment, busSegment_t *secondSegment) {
++    busSegment_t *endSegment;
++    for (endSegment = firstSegment; endSegment->len; endSegment++) {
++    }
++    endSegment->u.link.dev = dev;
++    endSegment->u.link.segments = secondSegment;
++}
++
++/* --------------------------------------------------------------------- */
++/* Регистровые модели чипов.                                             */
++/* --------------------------------------------------------------------- */
++
++static void bf_vspi_reset_chip(bf_vspi_dev *d) {
++    const uint8_t model = d->model;
++    const uint8_t who = d->whoami_override;
++    memset(d->icm_regs, 0, sizeof(d->icm_regs));
++    memset(d->bmi_regs, 0, sizeof(d->bmi_regs));
++    d->bank = 0u;
++    d->read_mode = 0u;
++    d->reg_addr = 0u;
++    d->dummy_left = 0u;
++    d->init_mode = 0u;
++    d->pwr_on = 0u;
++    d->init_bytes = 0u;
++    d->last_whoami = 0u;
++    memset(d->gyro_counts, 0, sizeof(d->gyro_counts));
++    memset(d->acc_counts, 0, sizeof(d->acc_counts));
++    d->odr_acc = 0u;
++    d->drop_acc = 0u;
++    d->ring_pos = 0u;
++    memset(d->g_ring, 0, sizeof(d->g_ring));
++    memset(d->a_ring, 0, sizeof(d->a_ring));
++    if (model == BF_CHIP_BMI270) {
++        d->bmi_regs[0x00] = who ? who : 0x24u; /* CHIP_ID */
++        d->bmi_regs[0x02] = 0x00u;             /* ERR_REG */
++        d->bmi_regs[0x03] = 0x01u;             /* STATUS: data ready */
++        d->bmi_regs[0x21] = 0x01u;             /* INTERNAL_STATUS: init ok */
++        d->bmi_regs[0x24] = 0x00u;             /* FIFO_LENGTH LSB */
++        d->bmi_regs[0x25] = 0x00u;             /* FIFO_LENGTH MSB */
++    } else {
++        d->icm_regs[0][0x75] = who ? who : 0x47u; /* WHO_AM_I */
++        d->icm_regs[0][0x64] = 0x10u;             /* INT_CONFIG1 default */
++        d->icm_regs[0][0x4D] = 0x00u;             /* INTF_CONFIG1 */
++        d->icm_regs[0][0x4E] = 0x00u;             /* PWR_MGMT0 */
++        d->icm_regs[0][0x4F] = 0x00u;             /* GYRO_CONFIG0 */
++        d->icm_regs[0][0x50] = 0x00u;             /* ACCEL_CONFIG0 */
++    }
++}
++
++static uint8_t icm426xx_read_byte(bf_vspi_dev *d, uint8_t reg) {
++    if (reg == 0x75u) {
++        uint8_t v = d->icm_regs[0][0x75];
++        d->last_whoami = v;
++        return v;
++    }
++    if (reg == 0x76u) return d->bank;
++    if (d->bank < 3u) return d->icm_regs[d->bank][reg];
++    return 0u;
++}
++
++static void icm426xx_write_byte(bf_vspi_dev *d, uint8_t reg, uint8_t val) {
++    if (reg == 0x76u) {
++        d->bank = (uint8_t)(val & 7u);
++        return;
++    }
++    if (d->bank >= 3u) return;
++    d->icm_regs[d->bank][reg] = val;
++    if (d->bank == 0u) {
++        if (reg == 0x4Eu) {
++            /* PWR_MGMT0: gyro+accel mode LN (0x0F) включает датчики */
++            d->pwr_on = ((val & 0x0Cu) != 0u && (val & 0x03u) != 0u) ? 1u : 0u;
++        }
++    }
++}
++
++static uint8_t bmi270_read_byte(bf_vspi_dev *d, uint8_t reg) {
++    if (reg == 0x00u) {
++        d->last_whoami = d->bmi_regs[0x00];
++    }
++    return d->bmi_regs[reg];
++}
++
++static void bmi270_write_byte(bf_vspi_dev *d, uint8_t reg, uint8_t val) {
++    if (reg == 0x7Eu && val == 0xB6u) {
++        /* soft reset: возврат регистров к дефолтам */
++        const uint8_t who = d->bmi_regs[0x00];
++        memset(d->bmi_regs, 0, sizeof(d->bmi_regs));
++        d->bmi_regs[0x00] = who;
++        d->bmi_regs[0x03] = 0x01u;
++        d->bmi_regs[0x21] = 0x01u;
++        d->pwr_on = 0u;
++        d->init_bytes = 0u;
++        return;
++    }
++    if (reg == 0x5Eu) {
++        d->init_bytes++;
++        return; /* INIT_DATA: 328-байтный конфиг принимается */
++    }
++    d->bmi_regs[reg] = val;
++    if (reg == 0x7Du) {
++        d->pwr_on = ((val & 0x0Eu) == 0x0Eu) ? 1u : 0u; /* PWR_CTRL: gyro+accel */
++    }
++}
++
++/* Один байт SPI-транзакции. first=1 — первый байт после опускания CS
++ * (адрес регистра; бит 0x80 — чтение). Возвращает байт от slave. */
++static uint8_t bf_vspi_transfer(bf_vspi_dev *d, uint8_t tx, bool first) {
++    d->xfer_bytes++;
++    if (d->model == BF_CHIP_BMI270) {
++        if (first) {
++            d->init_mode = 0u;
++            if (tx & 0x80u) {
++                d->read_mode = 1u;
++                d->reg_addr = (uint8_t)(tx & 0x7Fu);
++                d->dummy_left = 1u; /* BMI270: первый байт после адреса — dummy */
++                return 0x00u;
++            }
++            d->read_mode = 0u;
++            d->reg_addr = (uint8_t)(tx & 0x7Fu);
++            return 0x00u;
++        }
++        if (d->read_mode) {
++            if (d->dummy_left) {
++                d->dummy_left = 0u;
++                return 0x00u;
++            }
++            uint8_t addr = d->reg_addr;
++            d->reg_addr = (uint8_t)((d->reg_addr + 1u) & 0x7Fu);
++            d->reg_reads++;
++            return bmi270_read_byte(d, addr);
++        }
++        if (d->init_mode) {
++            d->init_bytes++;
++            return 0x00u;
++        }
++        if (d->reg_addr == 0x5Eu) {
++            d->init_mode = 1u;
++            d->init_bytes++;
++            return 0x00u;
++        }
++        {
++            uint8_t addr = d->reg_addr;
++            d->reg_addr = (uint8_t)((d->reg_addr + 1u) & 0x7Fu);
++            d->reg_writes++;
++            bmi270_write_byte(d, addr, tx);
++        }
++        return 0x00u;
++    }
++
++    /* ICM-42688P */
++    if (first) {
++        if (tx & 0x80u) {
++            d->read_mode = 1u;
++            d->reg_addr = (uint8_t)(tx & 0x7Fu);
++            return 0x00u;
++        }
++        d->read_mode = 0u;
++        d->reg_addr = (uint8_t)(tx & 0x7Fu);
++        return 0x00u;
++    }
++    if (d->read_mode) {
++        uint8_t addr = d->reg_addr;
++        d->reg_addr = (uint8_t)((d->reg_addr + 1u) & 0x7Fu);
++        d->reg_reads++;
++        return icm426xx_read_byte(d, addr);
++    }
++    {
++        uint8_t addr = d->reg_addr;
++        d->reg_addr = (uint8_t)((d->reg_addr + 1u) & 0x7Fu);
++        d->reg_writes++;
++        icm426xx_write_byte(d, addr, tx);
++    }
++    return 0x00u;
++}
++
++static bf_vspi_dev *bf_vspi_dev_for(const extDevice_t *dev) {
++    if (!dev || !dev->bus) return NULL;
++    if (!g_dev.present) return NULL;
++    if (dev->bus->busType != BUS_TYPE_SPI) return NULL;
++    if (dev->bus != &g_vspi_bus[g_dev.bus_index]) return NULL;
++    if (dev->busType_u.spi.csnPin != g_dev.cs_pin) return NULL;
++    return &g_dev;
++}
++
++void spiSequence(const extDevice_t *dev, busSegment_t *segments) {
++    bf_vspi_dev *d = bf_vspi_dev_for(dev);
++    if (!segments || !d) return;
++    bool first = true;
++    for (busSegment_t *seg = segments; seg && seg->len > 0; seg++) {
++        for (int i = 0; i < seg->len; i++) {
++            uint8_t tx = seg->u.buffers.txData ? seg->u.buffers.txData[i] : 0x00u;
++            uint8_t rx = bf_vspi_transfer(d, tx, first);
++            first = false;
++            if (seg->u.buffers.rxData) seg->u.buffers.rxData[i] = rx;
++        }
++        if (seg->negateCS) first = true;
++    }
++}
++
++void spiReadWriteBuf(const extDevice_t *dev, uint8_t *txData, uint8_t *rxData, int len) {
++    busSegment_t segments[2];
++    memset(segments, 0, sizeof(segments));
++    segments[0].u.buffers.txData = txData;
++    segments[0].u.buffers.rxData = rxData;
++    segments[0].len = len;
++    segments[0].negateCS = true;
++    spiSequence(dev, &segments[0]);
++}
++
++bool spiReadWriteBufRB(const extDevice_t *dev, uint8_t *txData, uint8_t *rxData, int length) {
++    if (spiIsBusy(dev)) return false;
++    spiReadWriteBuf(dev, txData, rxData, length);
++    return true;
++}
++
++uint8_t spiReadWrite(const extDevice_t *dev, uint8_t data) {
++    uint8_t retval = 0;
++    spiReadWriteBuf(dev, &data, &retval, 1);
++    return retval;
++}
++
++uint8_t spiReadWriteReg(const extDevice_t *dev, uint8_t reg, uint8_t data) {
++    uint8_t rx[2] = { 0, 0 };
++    uint8_t tx[2] = { reg, data };
++    spiReadWriteBuf(dev, tx, rx, 2);
++    return rx[1];
++}
++
++void spiWrite(const extDevice_t *dev, uint8_t data) {
++    busSegment_t seg;
++    memset(&seg, 0, sizeof(seg));
++    seg.u.buffers.txData = &data;
++    seg.len = 1;
++    seg.negateCS = true;
++    spiSequence(dev, &seg);
++}
++
++void spiWriteReg(const extDevice_t *dev, uint8_t reg, uint8_t data) {
++    busSegment_t segs[3];
++    memset(segs, 0, sizeof(segs));
++    segs[0].u.buffers.txData = &reg;
++    segs[0].len = 1;
++    segs[0].negateCS = false;
++    segs[1].u.buffers.txData = &data;
++    segs[1].len = 1;
++    segs[1].negateCS = true;
++    spiSequence(dev, &segs[0]);
++}
++
++bool spiWriteRegRB(const extDevice_t *dev, uint8_t reg, uint8_t data) {
++    if (spiIsBusy(dev)) return false;
++    spiWriteReg(dev, reg, data);
++    return true;
++}
++
++void spiReadRegBuf(const extDevice_t *dev, uint8_t reg, uint8_t *data, uint8_t length) {
++    busSegment_t segs[3];
++    memset(segs, 0, sizeof(segs));
++    segs[0].u.buffers.txData = &reg;
++    segs[0].len = 1;
++    segs[0].negateCS = false;
++    segs[1].u.buffers.rxData = data;
++    segs[1].len = (int)length;
++    segs[1].negateCS = true;
++    spiSequence(dev, &segs[0]);
++}
++
++bool spiReadRegBufRB(const extDevice_t *dev, uint8_t reg, uint8_t *data, uint8_t length) {
++    if (spiIsBusy(dev)) return false;
++    spiReadRegBuf(dev, reg, data, length);
++    return true;
++}
++
++bool spiReadRegMskBufRB(const extDevice_t *dev, uint8_t reg, uint8_t *data, uint8_t length) {
++    return spiReadRegBufRB(dev, (uint8_t)(reg | 0x80u), data, length);
++}
++
++void spiWriteRegBuf(const extDevice_t *dev, uint8_t reg, uint8_t *data, uint32_t length) {
++    busSegment_t segs[3];
++    memset(segs, 0, sizeof(segs));
++    segs[0].u.buffers.txData = &reg;
++    segs[0].len = 1;
++    segs[0].negateCS = false;
++    segs[1].u.buffers.txData = data;
++    segs[1].len = (int)length;
++    segs[1].negateCS = true;
++    spiSequence(dev, &segs[0]);
++}
++
++uint8_t spiReadReg(const extDevice_t *dev, uint8_t reg) {
++    uint8_t data = 0;
++    spiReadRegBuf(dev, reg, &data, 1);
++    return data;
++}
++
++uint8_t spiReadRegMsk(const extDevice_t *dev, uint8_t reg) {
++    return spiReadReg(dev, (uint8_t)(reg | 0x80u));
++}
++
++/* --------------------------------------------------------------------- */
++/* Модель датчика: физические величины -> counts -> регистры данных.     */
++/* --------------------------------------------------------------------- */
++
++static float bf_vspi_gyro_fsr_dps(void) {
++    if (g_cfg.gyro_fsr_dps > 0.0f) return g_cfg.gyro_fsr_dps;
++    if (g_dev.model == BF_CHIP_BMI270) {
++        static const float tbl[5] = { 2000.0f, 1000.0f, 500.0f, 250.0f, 125.0f };
++        uint8_t c = (uint8_t)(g_dev.bmi_regs[0x43] & 7u);
++        return c < 5u ? tbl[c] : 2000.0f;
++    } else {
++        static const float tbl[8] = { 2000.0f, 1000.0f, 500.0f, 250.0f,
++                                      125.0f, 62.5f, 31.25f, 15.625f };
++        uint8_t c = (uint8_t)((g_dev.icm_regs[0][0x4F] >> 5) & 7u);
++        return tbl[c];
++    }
++}
++
++static float bf_vspi_accel_fsr_g(void) {
++    if (g_cfg.accel_fsr_g > 0.0f) return g_cfg.accel_fsr_g;
++    if (g_dev.model == BF_CHIP_BMI270) {
++        static const float tbl[4] = { 2.0f, 4.0f, 8.0f, 16.0f };
++        uint8_t c = (uint8_t)(g_dev.bmi_regs[0x41] & 3u);
++        return tbl[c];
++    } else {
++        static const float tbl[8] = { 16.0f, 8.0f, 4.0f, 2.0f,
++                                      2.0f, 2.0f, 2.0f, 2.0f };
++        uint8_t c = (uint8_t)((g_dev.icm_regs[0][0x50] >> 5) & 7u);
++        return tbl[c];
++    }
++}
++
++static uint32_t bf_vspi_odr_hz(void) {
++    if (g_cfg.odr_hz >= 1000u) {
++        return g_cfg.odr_hz > 8000u ? 8000u : g_cfg.odr_hz;
++    }
++    if (g_dev.model == BF_CHIP_BMI270) {
++        uint8_t c = (uint8_t)(g_dev.bmi_regs[0x42] & 0x0Fu);
++        switch (c) {
++        case 0x06: return 25u;
++        case 0x07: return 50u;
++        case 0x08: return 100u;
++        case 0x09: return 200u;
++        case 0x0A: return 400u;
++        case 0x0B: return 800u;
++        case 0x0C: return 1600u;
++        case 0x0D: return 3200u;
++        default: return 8000u;
++        }
++    } else {
++        uint8_t c = (uint8_t)(g_dev.icm_regs[0][0x4F] & 0x0Fu);
++        switch (c) {
++        case 3: return 8000u;
++        case 4: return 4000u;
++        case 5: return 2000u;
++        case 6: return 1000u;
++        default: return 8000u;
++        }
++    }
++}
++
++static int16_t bf_round_i16(float x) {
++    if (!(x == x)) return 0;
++    if (x > 32767.0f) x = 32767.0f;
++    if (x < -32768.0f) x = -32768.0f;
++    float r = x >= 0.0f ? x + 0.5f : x - 0.5f;
++    int32_t v = (int32_t)r;
++    if (v > 32767) v = 32767;
++    if (v < -32768) v = -32768;
++    return (int16_t)v;
++}
++
++static void bf_vspi_put_u16be(uint8_t *p, int16_t v) {
++    uint16_t u = (uint16_t)v;
++    p[0] = (uint8_t)(u >> 8);
++    p[1] = (uint8_t)(u & 0xFFu);
++}
++
++static void bf_vspi_put_u16le(uint8_t *p, int16_t v) {
++    uint16_t u = (uint16_t)v;
++    p[0] = (uint8_t)(u & 0xFFu);
++    p[1] = (uint8_t)(u >> 8);
++}
++
++static void bf_vspi_store_data(const bf_vspi_dev *d) {
++    if (d->model == BF_CHIP_BMI270) {
++        bf_vspi_put_u16le(&g_dev.bmi_regs[0x0C], d->acc_counts[X]);
++        bf_vspi_put_u16le(&g_dev.bmi_regs[0x0E], d->acc_counts[Y]);
++        bf_vspi_put_u16le(&g_dev.bmi_regs[0x10], d->acc_counts[Z]);
++        bf_vspi_put_u16le(&g_dev.bmi_regs[0x12], d->gyro_counts[X]);
++        bf_vspi_put_u16le(&g_dev.bmi_regs[0x14], d->gyro_counts[Y]);
++        bf_vspi_put_u16le(&g_dev.bmi_regs[0x16], d->gyro_counts[Z]);
++    } else {
++        bf_vspi_put_u16be(&g_dev.icm_regs[0][0x1F], d->acc_counts[X]);
++        bf_vspi_put_u16be(&g_dev.icm_regs[0][0x21], d->acc_counts[Y]);
++        bf_vspi_put_u16be(&g_dev.icm_regs[0][0x23], d->acc_counts[Z]);
++        bf_vspi_put_u16be(&g_dev.icm_regs[0][0x25], d->gyro_counts[X]);
++        bf_vspi_put_u16be(&g_dev.icm_regs[0][0x27], d->gyro_counts[Y]);
++        bf_vspi_put_u16be(&g_dev.icm_regs[0][0x29], d->gyro_counts[Z]);
++    }
++}
++
++static float bf_vspi_rng_uniform(bf_vspi_dev *d) {
++    uint32_t s = d->rng;
++    if (s == 0u) s = 0x6D2B79F5u;
++    s ^= s << 13;
++    s ^= s >> 17;
++    s ^= s << 5;
++    d->rng = s;
++    return ((float)(s & 0x00FFFFFFu) / 8388607.5f) - 1.0f;
++}
++
++void bf_host_vspi_imu_update(const float gyro_rad_s[3], const float accel_m_s2[3]) {
++    bf_vspi_dev *d = &g_dev;
++    if (!d->present) return;
++    d->tick++;
++
++    float gv[3], av[3];
++    for (int i = 0; i < 3; i++) {
++        float a = gyro_rad_s ? gyro_rad_s[i] : 0.0f;
++        float b = accel_m_s2 ? accel_m_s2[i] : 0.0f;
++        if (!(a == a)) a = 0.0f;
++        if (!(b == b)) b = 0.0f;
++        gv[i] = a;
++        av[i] = b;
++    }
++
++    /* Детерминированный шум FC_IMU_INTERNAL для реальных чипов (не IDEAL). */
++    if (g_cfg.imu_mode == 1u && !g_cfg.ideal) {
++        const float odr = (float)bf_vspi_odr_hz();
++        const float sqrt_bw = sqrtf(odr * 0.5f);
++        const float gyro_sigma = g_cfg.gyro_arw_dps_sqrthz * sqrt_bw * BF_DPS_TO_RAD;
++        const float gbias = (g_cfg.gyro_bias0_dps +
++                             g_cfg.gyro_temp_coeff_dps_per_c *
++                             (g_cfg.temperature_c - 25.0f)) * BF_DPS_TO_RAD;
++        const float acc_sigma = g_cfg.accel_noise_density_mps2_sqrthz * sqrt_bw;
++        for (int i = 0; i < 3; i++) {
++            const float ng = gyro_sigma * bf_vspi_rng_uniform(d);
++            const float na = acc_sigma * bf_vspi_rng_uniform(d);
++            gv[i] += gbias + ng;
++            av[i] += na;
++        }
++    }
++
++    /* Задержка шины (fc_bus_params): детерминированные целые тики 125 мкс. */
++    int lat = 0;
++    if (g_cfg.bus_latency_us > 0.0f || g_cfg.bus_jitter_us > 0.0f) {
++        float j = 0.0f;
++        if (g_cfg.bus_jitter_us > 0.0f) {
++            uint32_t h = (d->tick * 2654435761u) >> 16;
++            j = (((float)(h & 0xFFFFu) / 32767.5f) - 1.0f) * g_cfg.bus_jitter_us;
++        }
++        float total = g_cfg.bus_latency_us + j;
++        if (total > 0.0f) {
++            lat = (int)(total / 125.0f + 0.5f);
++            if (lat >= BF_VSPI_LAT_MAX) lat = BF_VSPI_LAT_MAX - 1;
++        }
++    }
++    for (int i = 0; i < 3; i++) {
++        d->g_ring[i][d->ring_pos] = gv[i];
++        d->a_ring[i][d->ring_pos] = av[i];
++    }
++    uint8_t src = (uint8_t)((d->ring_pos + BF_VSPI_LAT_MAX - (uint8_t)lat) % BF_VSPI_LAT_MAX);
++    d->ring_pos = (uint8_t)((d->ring_pos + 1u) % BF_VSPI_LAT_MAX);
++    for (int i = 0; i < 3; i++) {
++        gv[i] = d->g_ring[i][src];
++        av[i] = d->a_ring[i][src];
++    }
++
++    /* Детерминированный пропуск выборок (drop_ppm). */
++    if (g_cfg.bus_drop_ppm > 0u) {
++        d->drop_acc += g_cfg.bus_drop_ppm;
++        if (d->drop_acc >= 1000000u) {
++            d->drop_acc -= 1000000u;
++            return; /* держим прошлые counts (sample&hold) */
++        }
++    }
++
++    /* ODR: обновляем сэмпл с частотой cfg->imu.odr_hz (сетка 8 кГц). */
++    const uint32_t odr = bf_vspi_odr_hz();
++    d->odr_acc += odr;
++    if (d->odr_acc < 8000u) return;
++    d->odr_acc -= 8000u;
++
++    const float gyro_scale = bf_vspi_gyro_fsr_dps() * BF_DPS_TO_RAD / 32768.0f;
++    const float acc_scale = bf_vspi_accel_fsr_g() * BF_G_CONST / 32768.0f;
++    for (int i = 0; i < 3; i++) {
++        d->gyro_counts[i] = bf_round_i16(gv[i] / gyro_scale);
++        d->acc_counts[i] = bf_round_i16(av[i] / acc_scale);
++    }
++    bf_vspi_store_data(d);
++}
++
++/* --------------------------------------------------------------------- */
++/* Конфигурация хоста, интроспекция и тестовые хуки.                     */
++/* --------------------------------------------------------------------- */
++
++int bf_host_vspi_configure(const bf_host_init_cfg *cfg) {
++    if (!cfg) return -1;
++    memset(&g_vspi_bus, 0, sizeof(g_vspi_bus));
++    memset(&g_dev, 0, sizeof(g_dev));
++    memset(&g_cfg, 0, sizeof(g_cfg));
++    g_spi_registered = 0u;
++
++    g_cfg.gyro_model = cfg->gyro_model;
++    g_cfg.imu_mode = cfg->imu_mode;
++    g_cfg.gyro_spi_bus = cfg->gyro_spi_bus;
++    g_cfg.ideal = (cfg->gyro_model == 0u) ? 1u : 0u;
++    g_cfg.gyro_spi_hz = cfg->gyro_spi_hz;
++    g_cfg.bus_latency_us = cfg->bus_latency_us;
++    g_cfg.bus_jitter_us = cfg->bus_jitter_us;
++    g_cfg.bus_drop_ppm = cfg->bus_drop_ppm;
++    g_cfg.gyro_fsr_dps = cfg->gyro_fsr_dps;
++    g_cfg.accel_fsr_g = cfg->accel_fsr_g;
++    g_cfg.odr_hz = cfg->odr_hz;
++    g_cfg.master_seed = cfg->master_seed;
++    g_cfg.gyro_arw_dps_sqrthz = cfg->gyro_arw_dps_sqrthz;
++    g_cfg.gyro_bias0_dps = cfg->gyro_bias0_dps;
++    g_cfg.gyro_temp_coeff_dps_per_c = cfg->gyro_temp_coeff_dps_per_c;
++    g_cfg.temperature_c = cfg->temperature_c;
++    g_cfg.accel_noise_density_mps2_sqrthz = cfg->accel_noise_density_mps2_sqrthz;
++
++    uint8_t bus = cfg->gyro_spi_bus;
++    if (bus < 1u || bus > BF_VSPI_MAX_BUSES) bus = 1u;
++    g_cfg.gyro_spi_bus = bus;
++
++    g_vspi_bus[bus - 1u].busType = BUS_TYPE_SPI;
++    g_vspi_bus[bus - 1u].busType_u.spi.instance = bf_spi_synth_instance(bus);
++    g_vspi_bus[bus - 1u].deviceCount = 1u;
++
++    g_dev.model = (cfg->gyro_model == 2u) ? BF_CHIP_BMI270 : BF_CHIP_ICM42688P;
++    g_dev.present = 1u;
++    g_dev.bus_index = (uint8_t)(bus - 1u);
++    g_dev.cs_tag = 1u;
++    g_dev.cs_pin = IOGetByTag(1u);
++    g_dev.whoami_override = 0u;
++    g_dev.rng = (uint32_t)(cfg->master_seed ^ (cfg->master_seed >> 32)) | 1u;
++    bf_vspi_reset_chip(&g_dev);
++    return 0;
++}
++
++void bf_host_imu_info_get(bf_host_imu_info *out) {
++    if (!out) return;
++    memset(out, 0, sizeof(*out));
++    out->chip_model = g_dev.model;
++    out->whoami = g_dev.last_whoami ? g_dev.last_whoami
++                                    : (g_dev.model == BF_CHIP_BMI270 ? g_dev.bmi_regs[0x00]
++                                                                     : g_dev.icm_regs[0][0x75]);
++    out->reg_bank = g_dev.bank;
++    out->init_status = g_dev.pwr_on;
++    out->reg_writes = g_dev.reg_writes;
++    out->reg_reads = g_dev.reg_reads;
++    out->xfer_bytes = g_dev.xfer_bytes;
++    out->init_bytes = g_dev.init_bytes;
++    for (int i = 0; i < 3; i++) {
++        out->last_gyro_counts[i] = g_dev.gyro_counts[i];
++        out->last_acc_counts[i] = g_dev.acc_counts[i];
++    }
++    out->gyro_hardware = (uint8_t)gyro.gyroSensor1.gyroDev.gyroHardware;
++    out->acc_hardware = (uint8_t)detectedSensors[SENSOR_INDEX_ACC];
++    out->detected_gyro = (uint8_t)gyro.gyroSensor1.gyroDev.mpuDetectionResult.sensor;
++}
++
++static void bf_vspi_make_test_dev(extDevice_t *dev) {
++    memset(dev, 0, sizeof(*dev));
++    dev->bus = &g_vspi_bus[g_dev.bus_index];
++    dev->busType_u.spi.csnPin = g_dev.cs_pin;
++    dev->useDMA = false;
++}
++
++int bf_host_vspi_write_reg(uint8_t reg, uint8_t value) {
++    if (!g_dev.present) return -1;
++    extDevice_t dev;
++    bf_vspi_make_test_dev(&dev);
++    spiWriteReg(&dev, reg, value);
++    return 0;
++}
++
++int bf_host_vspi_read_reg(uint8_t reg, uint8_t *out) {
++    if (!g_dev.present || !out) return -1;
++    extDevice_t dev;
++    bf_vspi_make_test_dev(&dev);
++    if (g_dev.model == BF_CHIP_BMI270) {
++        uint8_t data[2] = { 0, 0 };
++        if (!spiReadRegMskBufRB(&dev, reg, data, 2)) return -1;
++        *out = data[1];
++    } else {
++        *out = spiReadRegMsk(&dev, reg);
++    }
++    return 0;
++}
++
++int bf_host_vspi_read_burst(uint8_t reg, uint8_t *out, int len) {
++    if (!g_dev.present || !out || len <= 0 || len > BF_VSPI_MAX_BURST) return -1;
++    extDevice_t dev;
++    bf_vspi_make_test_dev(&dev);
++    if (g_dev.model == BF_CHIP_BMI270) {
++        uint8_t tmp[BF_VSPI_MAX_BURST + 1];
++        memset(tmp, 0, sizeof(tmp));
++        if (!spiReadRegMskBufRB(&dev, reg, tmp, (uint8_t)(len + 1))) return -1;
++        memcpy(out, &tmp[1], (size_t)len);
++    } else {
++        memset(out, 0, (size_t)len);
++        if (!spiReadRegMskBufRB(&dev, reg, out, (uint8_t)len)) return -1;
++    }
++    return 0;
++}
++
++int bf_host_vspi_write_burst(uint8_t reg, const uint8_t *data, int len) {
++    if (!g_dev.present || !data || len <= 0 || len > BF_VSPI_MAX_BURST) return -1;
++    extDevice_t dev;
++    bf_vspi_make_test_dev(&dev);
++    /* spiWriteRegBuf принимает не-const; копия в локальный буфер. */
++    uint8_t tmp[BF_VSPI_MAX_BURST];
++    memcpy(tmp, data, (size_t)len);
++    spiWriteRegBuf(&dev, reg, tmp, (uint32_t)len);
++    return 0;
++}
++
++void bf_host_vspi_set_bank(uint8_t bank) {
++    if (!g_dev.present || g_dev.model != BF_CHIP_ICM42688P) return;
++    extDevice_t dev;
++    bf_vspi_make_test_dev(&dev);
++    spiWriteReg(&dev, 0x76u, (uint8_t)(bank & 7u));
++}
++
++/* Тест detect/WHO_AM_I: запускает реальные upstream-функции detect на
++ * временно настроенном устройстве с заданной моделью и (опционально)
++ * подменённым WHO_AM_I/CHIP_ID. Возвращает 1, если датчик распознан. */
++int bf_host_vspi_test_detect(uint8_t chip_model, uint8_t whoami_override) {
++    bf_vspi_dev save_dev = g_dev;
++    bf_vspi_cfg save_cfg = g_cfg;
++    busDevice_t save_bus = g_vspi_bus[g_dev.bus_index < BF_VSPI_MAX_BUSES ? g_dev.bus_index : 0u];
++
++    uint8_t bus = (save_cfg.gyro_spi_bus >= 1u && save_cfg.gyro_spi_bus <= BF_VSPI_MAX_BUSES)
++                      ? save_cfg.gyro_spi_bus : 1u;
++    memset(&g_dev, 0, sizeof(g_dev));
++    memset(&g_vspi_bus, 0, sizeof(g_vspi_bus));
++    g_vspi_bus[bus - 1u].busType = BUS_TYPE_SPI;
++    g_vspi_bus[bus - 1u].busType_u.spi.instance = bf_spi_synth_instance(bus);
++    g_dev.model = (chip_model == 2u) ? BF_CHIP_BMI270 : BF_CHIP_ICM42688P;
++    g_dev.present = 1u;
++    g_dev.bus_index = (uint8_t)(bus - 1u);
++    g_dev.cs_tag = 1u;
++    g_dev.cs_pin = IOGetByTag(1u);
++    g_dev.whoami_override = whoami_override;
++    bf_vspi_reset_chip(&g_dev);
++
++    extDevice_t dev;
++    bf_vspi_make_test_dev(&dev);
++    int ok = 0;
++    if (g_dev.model == BF_CHIP_ICM42688P) {
++        uint8_t r = icm426xxSpiDetect(&dev);
++        ok = (r == ICM_42688P_SPI || r == ICM_42605_SPI) ? 1 : 0;
++    } else {
++        uint8_t r = bmi270Detect(&dev);
++        ok = (r == BMI_270_SPI) ? 1 : 0;
++    }
++
++    g_dev = save_dev;
++    g_cfg = save_cfg;
++    if (save_dev.bus_index < BF_VSPI_MAX_BUSES) g_vspi_bus[save_dev.bus_index] = save_bus;
++    return ok;
++}

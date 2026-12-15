@@ -1,0 +1,36 @@
+diff --git a/src/main/target/SITL/target.h b/src/main/target/SITL/target.h
+--- a/src/main/target/SITL/target.h
++++ b/src/main/target/SITL/target.h
+@@ -70,10 +70,14 @@
+ #define USE_VIRTUAL_LED
+ 
+ #define USE_ACC
+-#define USE_VIRTUAL_ACC
++/* T-011: реальные SPI-драйверы ICM42688P/BMI270 через vSPI вместо virtual */
++/* #define USE_VIRTUAL_ACC */
++#define USE_ACC_SPI_ICM42688P
+ 
+ #define USE_GYRO
+-#define USE_VIRTUAL_GYRO
++/* #define USE_VIRTUAL_GYRO */
++#define USE_GYRO_SPI_ICM42688P
++#define USE_ACCGYRO_BMI270
+ 
+ #define USE_MAG
+ #define USE_VIRTUAL_MAG
+@@ -152,7 +156,14 @@
+ #undef USE_RCDEVICE
+ #undef USE_CLI
+ #undef USE_GYRO_REGISTER_DUMP
+-#undef USE_SPI
++/* T-011: USE_SPI включает маршрутизацию bus.c на виртуальную SPI-шину */
++#define USE_SPI
++#ifndef SPI_IO_CS_CFG
++#define SPI_IO_CS_CFG 0
++#endif
++#ifndef SPI_IO_AF_CFG
++#define SPI_IO_AF_CFG 0
++#endif
+ 
+ #define TARGET_FLASH_SIZE 2048
+ 

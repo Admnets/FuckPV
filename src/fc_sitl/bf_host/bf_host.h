@@ -34,9 +34,32 @@ typedef struct {
     uint32_t loop_rate_hz;   /* 2000 / 4000 / 8000 (сетка fc_step 8 kHz) */
     uint8_t  motor_count;    /* ожидается 4 (quad X)                 */
     uint8_t  motor_pole_pairs;
+
+    /* T-011: vSPI + регистровые модели ICM42688P/BMI270. */
+    uint8_t  gyro_model;     /* fc_gyro_model: 0 ideal(ICM), 1 ICM, 2 BMI */
+    uint8_t  imu_mode;       /* fc_imu_mode */
+    uint8_t  gyro_spi_bus;   /* 1..6 (0 => 1)                       */
+    uint8_t  reserved0;
+    uint32_t gyro_spi_hz;    /* fc_bus_params.gyro_spi_hz           */
+    float    bus_latency_us;
+    float    bus_jitter_us;
+    uint32_t bus_drop_ppm;
+    uint64_t master_seed;
+    float    gyro_fsr_dps;
+    float    accel_fsr_g;
+    uint32_t odr_hz;
+    float    gyro_arw_dps_sqrthz;
+    float    gyro_bias0_dps;
+    float    gyro_temp_coeff_dps_per_c;
+    float    temperature_c;
+    float    accel_noise_density_mps2_sqrthz;
 } bf_host_init_cfg;
 
 int bf_host_init(const bf_host_init_cfg* cfg);
+
+/* vSPI/IMU host-модель (T-011). Реализация — в bf-src (fc_vspi.c). */
+int  bf_host_vspi_configure(const bf_host_init_cfg* cfg);
+void bf_host_vspi_imu_update(const float gyro_rad_s[3], const float accel_m_s2[3]);
 
 /* Принудительный DISARM (безопасный сброс при рассинхроне тика). */
 void bf_host_force_disarm(void);
@@ -75,9 +98,51 @@ typedef struct {
     int32_t  batt_current_ca;
     uint32_t motor_protocol_enabled;
     uint32_t motor_hw_enabled;
+
+    /* T-011: IMU/vSPI состояние (для тестов и хеша). */
+    uint8_t  gyro_hw;          /* gyroHardware_e                      */
+    uint8_t  acc_hw;           /* accelerationSensor_e                */
+    uint8_t  acc_updated;
+    uint8_t  reserved2;
+    int16_t  gyro_raw[3];      /* последние сырые counts (BF axes)    */
+    int16_t  acc_raw[3];
+    float    acc_adc[3];       /* фильтрованный accADC (counts)       */
+    float    acc_1g;
+    int16_t  attitude_roll;    /* decidegrees                         */
+    int16_t  attitude_pitch;
+    int16_t  attitude_yaw;
+    uint16_t reserved3;
 } bf_host_state;
 
 void bf_host_get_state(bf_host_state* st);
+
+/* T-011: интроспекция vSPI/IMU (модель чипа, WHO_AM_I, детект, метрики). */
+typedef struct {
+    uint8_t  chip_model;       /* 1=ICM42688P, 2=BMI270               */
+    uint8_t  gyro_hardware;    /* gyroHardware_e                      */
+    uint8_t  acc_hardware;     /* accelerationSensor_e                */
+    uint8_t  detected_gyro;    /* mpuSensor_e                         */
+    uint8_t  whoami;
+    uint8_t  reg_bank;
+    uint8_t  init_status;      /* pwr_on (1)                          */
+    uint8_t  reserved;
+    uint32_t reg_writes;
+    uint32_t reg_reads;
+    uint32_t xfer_bytes;
+    uint32_t init_bytes;
+    int16_t  last_gyro_counts[3];
+    int16_t  last_acc_counts[3];
+} bf_host_imu_info;
+
+void bf_host_imu_info_get(bf_host_imu_info* out);
+
+/* Тестовые хуки vSPI (только smoke/unit; вне тика). */
+int  bf_host_vspi_write_reg(uint8_t reg, uint8_t value);
+int  bf_host_vspi_read_reg(uint8_t reg, uint8_t* out);
+int  bf_host_vspi_read_burst(uint8_t reg, uint8_t* out, int len);
+int  bf_host_vspi_write_burst(uint8_t reg, const uint8_t* data, int len);
+void bf_host_vspi_set_bank(uint8_t bank);
+int  bf_host_vspi_test_detect(uint8_t chip_model, uint8_t whoami_override);
 
 /* Границы данных/метаданных BF (секции bf_data, bf_data_rl, bf_data_r,
  * bf_bss) для детерминированного soft-reset между прогонами: data-регионы

@@ -1,0 +1,27 @@
+diff --git a/src/main/drivers/nvic.h b/src/main/drivers/nvic.h
+--- a/src/main/drivers/nvic.h
++++ b/src/main/drivers/nvic.h
+@@ -20,6 +20,10 @@
+ 
+ #pragma once
+ 
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++/* fc_sitl host-HAL: приоритеты NVIC не используются, нужен только макрос */
++#define NVIC_PriorityGroup_2 0x500
++#endif
+ 
+ // can't use 0
+ #define NVIC_PRIO_MAX                      NVIC_BUILD_PRIORITY(0, 1)
+diff --git a/src/main/drivers/accgyro/accgyro_mpu.c b/src/main/drivers/accgyro/accgyro_mpu.c
+--- a/src/main/drivers/accgyro/accgyro_mpu.c
++++ b/src/main/drivers/accgyro/accgyro_mpu.c
+@@ -392,7 +392,9 @@
+ 
+     // Allow 100ms before attempting to access gyro's SPI bus
+     // Do this once here rather than in each detection routine to speed boot
++#ifndef FC_SITL_VIRTUAL_CLOCK
+     while (millis() < GYRO_SPI_STARTUP_MS);
++#endif
+ 
+     // Set a slow SPI clock that all potential devices can handle during gyro detection
+     spiSetClkDivisor(&gyro->dev, spiCalculateDivider(MPU_MAX_SPI_DETECT_CLK_HZ));

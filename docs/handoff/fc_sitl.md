@@ -397,14 +397,132 @@ sensors/gyro/acc → pid/mixer/rx → `tasksInit`), на каждом тике �
   upstream, зафиксировано).
 
 ### Что осталось заглушкой / отложено (T-011+)
-- vSPI + реальные драйверы ICM42688P/BMI270 (сейчас виртуальные SITL gyro/acc без регистров;
-  `gyro_model` в конфиге не переключает драйвер); барометр/магнитометр/GPS/AHRS-режимы
-  (angle/horizon) не проверялись; accel sign mapping по x/y не калиброван (identity).
+- ~~vSPI + реальные драйверы ICM42688P/BMI270~~ — **выполнено в T-011** (см. раздел ниже);
+  барометр/магнитометр/GPS/AHRS-режимы (angle/horizon) не проверялись.
 - OSD (MAX7456/MSP DP) — пустой кадр/шрифт-буфер; Blackbox/W25Q128 — пусто; MSP/CLI/
   Configurator `diff all` — заглушки; CRSF RX/DShot-телеметрия/RPM-фильтр — отложены;
   EEPROM-персистентность (RAM-конфиг → сброс на reboot); DSM/ESC sensor/rcdriver отключены
   патчем target.h.
 - clang-cl/Windows host-HAL — отдельная задача (ADR-025); betaflight-сборка только Linux.
+
+---
+
+## Desktop Betaflight 4.5.1 — срез 3: vSPI + ICM42688P/BMI270 (T-011)
+
+**Состояние:** данные gyro/acc для реального цикла Betaflight 4.5.1 в `fc_step` приходят из
+регистров виртуальных чипов ICM-42688P или BMI270 на виртуальной SPI-шине; драйверы Betaflight
+`accgyro_spi_icm426xx.c` / `accgyro_spi_bmi270.c` (через `accgyro_mpu.c`, `bus.c`) проходят
+реальный detect/init/read. Сборка и тесты — только `MT_FC_BACKEND=betaflight` (Linux x86_64,
+CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менялись.
+
+### Патч-сет (`src/fc_sitl/patches/`, дополнение к 0001–0007)
+- `0008-target-spi-imu.patch` — `target/SITL/target.h`: `USE_SPI` + `SPI_IO_CS_CFG/SPI_IO_AF_CFG=0`;
+  реальные драйверы `USE_GYRO_SPI_ICM42688P`, `USE_ACC_SPI_ICM42688P`, `USE_ACCGYRO_BMI270`;
+  `USE_VIRTUAL_GYRO`/`USE_VIRTUAL_ACC` отключены (virtual-путь больше не участвует).
+- `0009-atomic-virtual-clock.patch` — `build/atomic.h`: при `FC_SITL_VIRTUAL_CLOCK` BASEPRI —
+  no-op inline (single-thread host, `ATOMIC_BLOCK` компилируется без ARM-ассемблера).
+- `0010-nvic-spi-detect.patch` — `drivers/nvic.h` (`NVIC_PriorityGroup_2` для virtual-clock) и
+  `drivers/accgyro/accgyro_mpu.c` (пропуск 100-мс ожидания `millis()` перед SPI detect на
+  виртуальных часах, иначе вечный цикл при тике 0).
+- `0011-fc-vspi.patch` — новый файл `src/main/target/SITL/fc_vspi.c`: виртуальная SPI-шина
+  (все функции `drivers/bus_spi.h` синхронно, без DMA/прерываний), реестр устройств
+  (выбор по bus instance + CS-пину), модели ICM-42688P/BMI270, IO/EXTI/spiPreinit-заглушки,
+  тестовые хуки.
+- `0012-host-hal-vspi.patch` — `target/SITL/fc_host.c`: `gyroDeviceConfig(0)` = `BUS_TYPE_SPI`,
+  `spiBus=cfg.board.gyro_spi_bus` (1..6, 0→1), `csnTag=1`, `alignment=CW0_DEG`,
+  `customAlignment=CUSTOM_ALIGN_CW0_DEG`, `extiTag=NONE`; `gyroConfig.gyroCalibrationDuration=1`
+  (10 мс = 80 отсчётов на 8 кГц, чтобы ARM/2×8000 не блокировались калибровкой 1.25 с);
+  `bf_host_vspi_configure()` до `sensorsAutodetect()`; перед `scheduler()` — запись входов в
+  регистры (`bf_host_vspi_imu_update`), вместо `virtualGyroSet/virtualAccSet`;
+  `bf_host_state` дополнен `gyro_raw/acc_raw/acc_adc/acc_1g/attitude/gyro_hw/acc_hw`.
+
+### CMake (`MT_FC_BACKEND=betaflight`)
+В `fc_sitl_bf` добавлены реальные исходники 4.5.1: `accgyro_mpu.c`, `accgyro_spi_icm426xx.c`,
+`accgyro_spi_bmi270.c`, `bus.c`, `lib/main/BoschSensortec/BMI270-Sensor-API/bmi270_maximum_fifo.c`
+(328-байтный конфиг BMI270, BSD-3-Clause upstream, без изменений) + host-файл `fc_vspi.c`
+(`-Wall -Wextra -Werror`); include-путь BMI Sensor API добавлен в `fc_sitl_bf`. Новый тест
+`fc_sitl_bf_vspi` (`tests/unit/test_fc_sitl_bf_vspi.c`) регистрируется только при betaflight.
+
+### vSPI и модели чипов (`fc_vspi.c`)
+- Шина: `spiSetBusInstance` (1..6), синтетические `SPI_TypeDef*`, `spiCalculateDivider/Clock`
+  (виртуальный клок 48 МГц/2, power-of-two), `spiSequence` разбирает `busSegment_t[]` до
+  нулевого sentinel-сегмента; `negateCS` завершает транзакцию; `spiUseDMA=false` (драйверы
+  идут не-DMA путём); `spiReadReg/WriteReg/...` реализованы поверх `spiSequence` с семантикой
+  upstream `bus_spi.c` (Msk = `reg|0x80`). Устройство выбирается по `(bus instance, csnPin)`;
+  несовпадение CS/bus → шина возвращает 0x00 (detect не проходит).
+- ICM-42688P: `WHO_AM_I 0x75=0x47`; `REG_BANK_SEL 0x76` (банки 0..2); `PWR_MGMT0 0x4E`
+  (0x0F = LN); `GYRO_CONFIG0 0x4F`/`ACCEL_CONFIG0 0x50` (ODR/FSR хранятся/декодируются);
+  `GYRO_ACCEL_CONFIG0 0x52`; `INT_CONFIG/0/1/SOURCE0 0x14/0x63/0x64/0x65` (`INT_CONFIG1`
+  default 0x10, драйвер правит → 0x60); `INTF_CONFIG1 0x4D` (→0x40); bank1 `0x0C..0x0E`
+  (GYRO AAF), bank2 `0x03..0x05` (ACCEL AAF); данные: acc `0x1F..0x24`, gyro `0x25..0x2A`
+  (big-endian, burst чтение). Модель принимает записи реального `icm426xxGyroInit`.
+- BMI270: `CHIP_ID 0x00=0x24`, `ERR_REG 0x02=0`, `STATUS 0x03=0x01`, `INTERNAL_STATUS
+  0x21=0x01`, `FIFO_LENGTH 0x24/0x25=0`; `ACC_CONF 0x40`, `ACC_RANGE 0x41`, `GYRO_CONF 0x42`,
+  `GYRO_RANGE 0x43`, `INT1_IO_CTRL 0x53`, `INT_MAP_DATA 0x58`, `PWR_CONF 0x7C`, `PWR_CTRL
+  0x7D`, `CMD 0x7E` (0xB6 soft-reset, 0xB0 flush), `INIT_CTRL 0x59`, `INIT_DATA 0x5E`
+  (328-байтная запись конфигурации принимается и учитывается в `init_bytes`); данные: acc
+  `0x0C..0x11`, gyro `0x12..0x17` (little-endian, burst). Протокол чтения BMI — с dummy-байтом
+  после адреса (`spiReadRegMskBufRB` → data[1]); CS-тогглы `bmi270EnableSPI` безвредны.
+- Выбор модели: `FC_GYRO_IDEAL` → модель ICM-42688P в «идеальном» режиме (без шума, даже при
+  `FC_IMU_INTERNAL`), `FC_GYRO_ICM42688P` → ICM-42688P, `FC_GYRO_BMI270` → BMI270. Драйвер
+  определяется реальным detect по WHO_AM_I/CHIP_ID (порядок upstream: BMI→ICM); неверный ID
+  отвергается (проверено `bf_host_vspi_test_detect`).
+- Преобразование величин: физические значения в BF sensor frame (rad/s, m/s²) → сырые counts:
+  gyro `counts = round(rad_s · (180/π) / (fsr_dps/32768))` (×938.734 для 2000 dps);
+  accel `counts = round(m_s2 / (fsr_g·9.80665/32768))` (×208.837, 2048 LSB/g для 16 g).
+  FSR/ODR берутся из `cfg->imu` (`gyro_fsr_dps`, `accel_fsr_g`, `odr_hz`; 0 → из регистров
+  чипа). Квантование half-away-from-zero, насыщение ±32767. ODR на сетке 8 кГц: накопление
+  `odr_hz/8000` (8k — каждый тик, 4k — каждый 2-й, sample&hold между выборками). `fc_bus_params`:
+  `gyro_spi_hz` → делитель SPI; `latency_us`/`jitter_us` → детерминированная задержка целыми
+  тиками 125 мкс (кольцо на 8 тиков); `drop_ppm` → детерминированный пропуск выборки (hold).
+- Шум `FC_IMU_INTERNAL` (не IDEAL): детерминированный xorshift (seed из `master_seed`), СКО
+  ARW `gyro_arw_dps_sqrthz·sqrt(odr/2)`, смещение `gyro_bias0_dps + temp_coeff·(T−25)` и
+  акселерометр `accel_noise_density_mps2_sqrthz·sqrt(odr/2)`; без libm/time/rand/malloc в тике.
+  Вибрации/резонансы рамы и полный OU-процесс не реализованы (отложено).
+
+### Калибровка маппинга FRD → BF sensor frame (ADR-024 / imu_model §1.1)
+- Вход `fc_sensors` (FRD-семантика по ADR-024: gyro x=roll, y=pitch, z=yaw; accel в покое
+  `(0,0,+9.80665)`) переводится в BF sensor frame полями `board.sensor_rot_*` /
+  `sensor_sign_*`; если все поля нулевые — калиброванный default: `rot = I`,
+  **`sign_gyro = {+1,-1,-1}`, `sign_acc = {+1,-1,+1}`** (в T-008/D-10 accel был identity
+  `{+1,+1,+1}`, x/y не калиброваны — исправлено в T-011: Y акселерометра инвертируется,
+  чтобы совпадать с осями гироскопа BF). Alignment драйверов ICM/BMI — `CW0_DEG` (identity).
+- Проверено smoke/`fc_sitl_bf_vspi`: покой accel → регистры `(0,0,+2048 counts)` =
+  `+9.80665 m/s²` (`acc_1G=2048`), attitude roll/pitch ≈ 0; default gyro: FRD `+x → chip +x`,
+  `+y → chip -y`, `+z → chip -z`; статический крен вправо 30° → `attitude.roll ≈ +300` decig,
+  тангаж нос вверх 30° → `attitude.pitch ≈ -300` decig; кинематический крен `gyro x=+0.5 rad/s`
+  с согласованным accel отслеживается attitude; отклик моторов на стики/гироскоп по ADR-024
+  сохранён (smoke 126/126: ARM, газ, roll/pitch/yaw, gyro-обратная связь).
+- Важно для интеграции: `mt_sim_fc_default_config` (`src/app`, T-004) заполняет
+  `sensor_rot_* = I` и `sensor_sign_* = {1,1,1}` (ненулевые) — для betaflight-бэкенда это
+  identity-знаки без калибровки BF; сценарий `hover_fc` при betaflight не регистрируется
+  (CMake). Калибровка/передача нулевых или BF-знаков из `mt_app` — при подключении
+  betaflight-сценария в `mt_sim` (следующий срез).
+
+### Тесты и гейты (T-011)
+- `tests/unit/test_fc_sitl_bf_smoke.c` — без изменений, **126/126 PASS** на реальном пути
+  vSPI+драйверы (ранее virtual gyro/acc): ARM/DISARM, газ, порядок моторов, знаки осей,
+  профили 2/4/8k, детерминизм 2×8000, заглушки MSP/CLI/BB/OSD.
+- Новый `tests/unit/test_fc_sitl_bf_vspi.c` (`fc_sitl_bf_vspi`, **136 проверок**):
+  detect/WHO_AM_I ICM/BMI и отказ при неверном ID; выбор модели по `cfg.gyro_model`
+  (IDEAL→ICM); регистры, записанные реальными драйверами (ICM PWR_MGMT0/GYRO_CONFIG0/
+  ACCEL_CONFIG0/UI/INT/AAF bank1; BMI CONF/RANGE/PWR/INIT_DATA); запись/чтение регистров и
+  burst; масштаб/квантование/насыщение counts для ICM и BMI; ODR/sample&hold (4k);
+  детерминизм `FC_IMU_INTERNAL` (2 прогона, ICM и BMI) и отсутствие шума у `FC_GYRO_IDEAL`;
+  калибровка покоя/знаков/attitude/кинематической согласованности; отклик контура на BMI270
+  (ARM, газ, roll); детерминизм 2×2000 для ICM и BMI.
+- Локально (Windows MinGW GCC 16.2.0, reference-сборка bf-src + патчи 0001–0012): smoke
+  126/126, vSPI 136/136, 0 аллокаций в тике (smoke allocator), `fc_step` 0.690–0.695 мкс/тик
+  (armed 8k, 200k тиков; см. `docs/perf/fc_sitl.md`). Linux-сборка и гейты — CI
+  `betaflight-desktop`.
+
+### Отложено (T-012+)
+- OSD (MAX7456/MSP DP), W25Q128/flashfs/Blackbox `.bbl`, MSP/CLI/Configurator `diff all`,
+  CRSF RX, DShot/RPM-телеметрия, барометр/магнитометр/GPS, angle/horizon-режимы.
+- Полная вибрационная модель IMU (моторные гармоники, резонансы рамы, OU bias instability;
+  сейчас `FC_IMU_INTERNAL` — ARW+bias0+температурный дрейф+шум акселерометра).
+- FIFO-режим BMI270 (6.4 кГц) и альтернативные FSR/ODR-коды сверх типовых 2000 dps/16 g/8k.
+- Betaflight-сценарий `hover_fc` в `mt_sim` с калиброванным маппингом из `mt_app`.
 
 ---
 

@@ -114,7 +114,12 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/flight/mixer_init.c"
     "${MT_BF_SRC}/src/main/flight/failsafe.c"
     "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_virtual.c"
+    "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_mpu.c"
+    "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_spi_icm426xx.c"
+    "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_spi_bmi270.c"
     "${MT_BF_SRC}/src/main/drivers/accgyro/gyro_sync.c"
+    "${MT_BF_SRC}/src/main/drivers/bus.c"
+    "${MT_BF_SRC}/lib/main/BoschSensortec/BMI270-Sensor-API/bmi270_maximum_fifo.c"
     "${MT_BF_SRC}/src/main/drivers/adc.c"
     "${MT_BF_SRC}/src/main/drivers/motor.c"
     "${MT_BF_SRC}/src/main/drivers/serial.c"
@@ -146,11 +151,13 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
   # Файлы host-HAL: компилируются с -Wall -Wextra -Werror (upstream — -w).
   set(MT_BF_HOST_SOURCES
     "${MT_BF_SRC}/src/main/target/SITL/fc_host.c"
+    "${MT_BF_SRC}/src/main/target/SITL/fc_vspi.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_clock.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_libm_shim.c")
   add_library(fc_sitl_bf STATIC ${MT_BF_UPSTREAM_SOURCES} ${MT_BF_HOST_SOURCES})
   target_include_directories(fc_sitl_bf PRIVATE
     "${MT_BF_SRC}/src/main" "${MT_BF_SRC}/src/main/target/SITL"
+    "${MT_BF_SRC}/lib/main/BoschSensortec/BMI270-Sensor-API"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host")
   target_compile_definitions(fc_sitl_bf PRIVATE
     SIMULATOR_BUILD SITL TARGET_FLASH_SIZE=2048
@@ -299,6 +306,17 @@ if(MT_BUILD_TESTS)
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
     endif()
     add_test(NAME fc_sitl_bf_smoke COMMAND test_fc_sitl_bf_smoke)
+
+    add_executable(test_fc_sitl_bf_vspi tests/unit/test_fc_sitl_bf_vspi.c)
+    target_include_directories(test_fc_sitl_bf_vspi PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_fc_sitl_bf_vspi PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_vspi PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_vspi PRIVATE
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+    endif()
+    add_test(NAME fc_sitl_bf_vspi COMMAND test_fc_sitl_bf_vspi)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)

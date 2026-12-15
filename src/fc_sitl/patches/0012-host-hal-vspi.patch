@@ -1,0 +1,103 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -19,6 +19,7 @@
+ #include "platform.h"
+ 
+ #include "common/maths.h"
++#include "common/sensor_alignment.h"
+ #include "common/utils.h"
+ 
+ #include "build/version.h"
+@@ -51,6 +52,7 @@
+ #include "msp/msp.h"
+ #include "msp/msp_serial.h"
+ 
++#include "pg/gyrodev.h"
+ #include "pg/motor.h"
+ #include "pg/pg.h"
+ #include "pg/rx.h"
+@@ -86,13 +88,6 @@
+ 
+ int32_t fc_host_ibat_ca(void) {
+     return host_ibat_ca;
+-}
+-
+-static int16_t host_float_to_i16(float x) {
+-    if (!(x == x)) return 0;
+-    if (x > 32767.0f) x = 32767.0f;
+-    if (x < -32768.0f) x = -32768.0f;
+-    return (int16_t)(x >= 0.0f ? x + 0.5f : x - 0.5f);
+ }
+ 
+ static uint32_t host_float_to_clamp_u32(float x, float hi) {
+@@ -290,6 +285,25 @@
+         const uint8_t denom = (uint8_t)(8000u / lr);
+         pidConfigMutable()->pid_process_denom = denom;
+     }
++    /* T-011: виртуальный IMU без дрейфа — быстрая детерминированная
++     * калибровка гироскопа (10 мс = 80 отсчётов на 8 кГц), чтобы ARM и
++     * 2x8000-тиковые прогоны не блокировались ARMING_DISABLED_CALIBRATING. */
++    gyroConfigMutable()->gyroCalibrationDuration = 1;
++
++    /* T-011: гироскоп на виртуальной SPI-шине (CS-тег 1, alignment CW0_DEG). */
++    {
++        gyroDeviceConfig_t *gdc = gyroDeviceConfigMutable(0);
++        memset(gdc, 0, sizeof(*gdc));
++        gdc->index = 0;
++        gdc->busType = BUS_TYPE_SPI;
++        gdc->spiBus = (cfg->gyro_spi_bus >= 1u && cfg->gyro_spi_bus <= 6u)
++                          ? cfg->gyro_spi_bus : 1u;
++        gdc->csnTag = 1u;
++        gdc->extiTag = IO_TAG_NONE;
++        gdc->alignment = CW0_DEG;
++        gdc->customAlignment = CUSTOM_ALIGN_CW0_DEG;
++    }
++    if (bf_host_vspi_configure(cfg) != 0) return -1;
+ 
+     tasksInitData();
+ 
+@@ -338,20 +352,10 @@
+     for (uint8_t i = 0; i < n; i++) frame[i] = rc_us ? rc_us[i] : 1500u;
+     rxMspFrameReceive(frame, MAX_SUPPORTED_RC_CHANNEL_COUNT);
+ 
+-    /* Датчики: rad/s -> LSB (2000 dps, 16.384 LSB/dps); m/s^2 -> LSB
+-     * (acc_1G=256 на SIMULATOR_BUILD: 256 / 9.80665). */
+-    if (virtualGyroDev) {
+-        virtualGyroSet(virtualGyroDev,
+-                       host_float_to_i16(gyro_rad_s[0] * 938.73407f),
+-                       host_float_to_i16(gyro_rad_s[1] * 938.73407f),
+-                       host_float_to_i16(gyro_rad_s[2] * 938.73407f));
+-    }
+-    if (virtualAccDev) {
+-        virtualAccSet(virtualAccDev,
+-                      host_float_to_i16(accel_m_s2[0] * 26.104734f),
+-                      host_float_to_i16(accel_m_s2[1] * 26.104734f),
+-                      host_float_to_i16(accel_m_s2[2] * 26.104734f));
+-    }
++    /* T-011: значения gyro/accel в BF sensor frame (rad/s, m/s^2) пишутся
++     * в регистры выбранной модели чипа (ICM42688P/BMI270) на vSPI; драйвер
++     * Betaflight читает их из регистров через spiSequence. */
++    bf_host_vspi_imu_update(gyro_rad_s, accel_m_s2);
+ 
+     host_vbat_v = vbat_v;
+     host_ibat_a = ibat_a;
+@@ -386,6 +390,18 @@
+     st->batt_current_ca = getAmperage();
+     st->motor_protocol_enabled = isMotorProtocolEnabled() ? 1u : 0u;
+     st->motor_hw_enabled = motorIsEnabled() ? 1u : 0u;
++    st->gyro_hw = (uint8_t)gyro.gyroSensor1.gyroDev.gyroHardware;
++    st->acc_hw = (uint8_t)detectedSensors[SENSOR_INDEX_ACC];
++    st->acc_updated = acc.isAccelUpdatedAtLeastOnce ? 1u : 0u;
++    for (int i = 0; i < 3; i++) {
++        st->gyro_raw[i] = gyro.gyroSensor1.gyroDev.gyroADCRaw[i];
++        st->acc_raw[i] = acc.dev.ADCRaw[i];
++        st->acc_adc[i] = acc.accADC[i];
++    }
++    st->acc_1g = (float)acc.dev.acc_1G;
++    st->attitude_roll = (int16_t)attitude.values.roll;
++    st->attitude_pitch = (int16_t)attitude.values.pitch;
++    st->attitude_yaw = (int16_t)attitude.values.yaw;
+ }
+ 
+ /* --------------------------------------------------------------------- */

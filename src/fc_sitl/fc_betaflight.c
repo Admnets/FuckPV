@@ -12,7 +12,10 @@
  * Канон осей/моторов (ADR-024): fc_sensors.gyro_rad_s/accel_m_s2 — FRD;
  * fc_config.board.sensor_rot_* / sensor_sign_* переводят FRD→Betaflight sensor
  * frame (если все поля нулевые — откалиброванный default: rot=I,
- * sign_gyro={+1,-1,-1}, sign_acc={+1,+1,+1}). RC-каналы — AETR (0=roll,
+ * sign_gyro={+1,-1,-1}, sign_acc={+1,-1,+1}, см. T-011/imu_model §1.1:
+ * fc_sensors_accel в покое (0,0,+g); акс. Y инвертируется, чтобы соответствовать
+ * осям гироскопа BF; в T-008 default acc был identity, x/y не калиброваны).
+ * RC-каналы — AETR (0=roll,
  * 1=pitch, 2=throttle, 3=yaw, 4=AUX1 ARM); нативный Betaflight pitch-канал
  * инвертирован (высокий стик = нос вниз), поэтому фасад симметрично
  * инвертирует канал PITCH вокруг 1500 (семантика как ADR-024/cleanroom).
@@ -228,6 +231,22 @@ static int bf_boot(fc_ctx* c) {
     hc.loop_rate_hz = c->cfg.loop_rate_hz;
     hc.motor_count = 4u;
     hc.motor_pole_pairs = c->cfg.board.motor_pole_pairs;
+    hc.gyro_model = c->cfg.gyro_model;
+    hc.imu_mode = c->cfg.imu_mode;
+    hc.gyro_spi_bus = c->cfg.board.gyro_spi_bus;
+    hc.gyro_spi_hz = c->cfg.bus.gyro_spi_hz ? c->cfg.bus.gyro_spi_hz : 24000000u;
+    hc.bus_latency_us = c->cfg.bus.latency_us;
+    hc.bus_jitter_us = c->cfg.bus.jitter_us;
+    hc.bus_drop_ppm = c->cfg.bus.drop_ppm;
+    hc.master_seed = c->cfg.master_seed;
+    hc.gyro_fsr_dps = c->cfg.imu.gyro_fsr_dps;
+    hc.accel_fsr_g = c->cfg.imu.accel_fsr_g;
+    hc.odr_hz = c->cfg.imu.odr_hz;
+    hc.gyro_arw_dps_sqrthz = c->cfg.imu.gyro_arw_dps_sqrthz;
+    hc.gyro_bias0_dps = c->cfg.imu.gyro_bias0_dps;
+    hc.gyro_temp_coeff_dps_per_c = c->cfg.imu.temp_coeff_dps_per_c;
+    hc.temperature_c = c->cfg.imu.temperature_c;
+    hc.accel_noise_density_mps2_sqrthz = c->cfg.imu.accel_noise_density_mps2_sqrthz;
     if (bf_host_init(&hc) != 0) return -1;
     return 0;
 }
@@ -369,7 +388,7 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     ain[1] = bf_sanitize(c, s->accel_m_s2.y);
     ain[2] = bf_sanitize(c, s->accel_m_s2.z);
     static const float gyro_def_sign[3] = { 1.0f, -1.0f, -1.0f };
-    static const float acc_def_sign[3] = { 1.0f, 1.0f, 1.0f };
+    static const float acc_def_sign[3] = { 1.0f, -1.0f, 1.0f };
     bf_map_frame(c, gin, gbf, c->cfg.board.sensor_rot_gyro,
                  c->cfg.board.sensor_sign_gyro, gyro_def_sign);
     bf_map_frame(c, ain, abf, c->cfg.board.sensor_rot_acc,
@@ -578,7 +597,7 @@ static void hb_f32(bf_hbuf* b, float v) {
 
 uint64_t fc_state_hash(const fc_ctx* c) {
     if (!c) return 0u;
-    uint8_t buf[384];
+    uint8_t buf[640];
     bf_hbuf b;
     b.p = buf;
     b.n = 0u;
@@ -629,6 +648,30 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     hb_i32(&b, hs->batt_current_ca);
     hb_u32(&b, hs->motor_protocol_enabled);
     hb_u32(&b, hs->motor_hw_enabled);
+
+    /* T-011: состояние IMU/vSPI (детект, сырые counts, accADC, attitude, регистры). */
+    hb_u8(&b, hs->gyro_hw);
+    hb_u8(&b, hs->acc_hw);
+    hb_u8(&b, hs->acc_updated);
+    for (int i = 0; i < 3; i++) hb_i16(&b, hs->gyro_raw[i]);
+    for (int i = 0; i < 3; i++) hb_i16(&b, hs->acc_raw[i]);
+    for (int i = 0; i < 3; i++) hb_f32(&b, hs->acc_adc[i]);
+    hb_f32(&b, hs->acc_1g);
+    hb_i16(&b, hs->attitude_roll);
+    hb_i16(&b, hs->attitude_pitch);
+    hb_i16(&b, hs->attitude_yaw);
+    {
+        bf_host_imu_info info;
+        bf_host_imu_info_get(&info);
+        hb_u8(&b, info.chip_model);
+        hb_u8(&b, info.whoami);
+        hb_u8(&b, info.reg_bank);
+        hb_u8(&b, info.init_status);
+        hb_u32(&b, info.reg_writes);
+        hb_u32(&b, info.reg_reads);
+        hb_u32(&b, info.xfer_bytes);
+        hb_u32(&b, info.init_bytes);
+    }
 
     return mt_xxh64(buf, b.n, 0u);
 }
