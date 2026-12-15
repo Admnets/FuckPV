@@ -1,0 +1,26 @@
+diff --git a/src/main/target/SITL/target.h b/src/main/target/SITL/target.h
+index 6032570..1a75d91 100644
+--- a/src/main/target/SITL/target.h
++++ b/src/main/target/SITL/target.h
+@@ -29,8 +29,9 @@
+ 
+ #define TARGET_BOARD_IDENTIFIER "SITL"
+ 
+-#define SIMULATOR_MULTITHREAD
+-
++/* fc_sitl host-HAL (ADR-025): single-thread deterministic build, no pthread */
++/* SIMULATOR_MULTITHREAD intentionally not defined */
++#define FC_SITL_VIRTUAL_CLOCK
+ #define SYSTEM_HSE_MHZ 0
+ #define DEFAULT_CPU_OVERCLOCK 1
+ #define DMA_RAM
+@@ -45,8 +46,7 @@
+ 
+ // use simulatior's attitude directly
+ // disable this if wants to test AHRS algorithm
+-#undef USE_IMU_CALC
+-
++/* fc_sitl host-HAL: AHRS from gyro/accel (USE_IMU_CALC stays enabled) */
+ //#define SIMULATOR_ACC_SYNC
+ //#define SIMULATOR_GYRO_SYNC
+ //#define SIMULATOR_IMU_SYNC

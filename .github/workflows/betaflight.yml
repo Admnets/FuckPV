@@ -1,0 +1,60 @@
+name: betaflight-desktop
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  betaflight-desktop:
+    name: betaflight-desktop (Linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init Betaflight 4.5.1 submodule (pinned commit)
+        run: |
+          git submodule update --init --depth 1 third_party/betaflight \
+            || git submodule update --init third_party/betaflight
+          echo "betaflight submodule SHA: $(git -C third_party/betaflight rev-parse HEAD)"
+          git -C third_party/betaflight describe --tags || true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake gcc g++ binutils patch
+
+      - name: Configure (MT_FC_BACKEND=betaflight)
+        run: |
+          cmake -S . -B build/linux-bf -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc \
+            -DMT_FC_BACKEND=betaflight \
+            -DPython3_EXECUTABLE=$(which python3)
+
+      - name: Build (fc_sitl_bf + fc_sitl + mt_sim + tests)
+        run: cmake --build build/linux-bf -j4
+
+      - name: "Tests (ctest: unit + smoke + determinism)"
+        run: ctest --test-dir build/linux-bf --output-on-failure
+
+      - name: Smoke run (fc_sitl_bf_smoke)
+        run: ./build/linux-bf/test_fc_sitl_bf_smoke
+
+      - name: Gate check_deps (include graph)
+        run: python3 scripts/check_deps.py --root . --modules modules.json
+
+      - name: Gate check_flags (R2, compile_commands.json)
+        run: python3 scripts/check_flags.py --compile-commands build/linux-bf/compile_commands.json
+
+      - name: "Gate check_symbols (lambda: libm/threads/time/FMA)"
+        run: python3 scripts/check_symbols.py --build-dir build/linux-bf --platform linux

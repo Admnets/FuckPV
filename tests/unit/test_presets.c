@@ -543,7 +543,8 @@ static void test_negative(const char* text) {
                              "{\"format_version\":2,\"kind\":\"pt_drone\",\"name\":\"");
             memset(j + n, 'a', big);
             n += (int)big;
-            snprintf(j + n, 160u, "\",\"body\":{},\"powertrain\":{}}");
+            size_t remaining = (big + 160u) - (size_t)n;
+            snprintf(j + n, remaining, "\",\"body\":{},\"powertrain\":{}}");
             expect_fail("too long string", j, MT_ERR_INVALID, "string too long");
             free(j);
         }

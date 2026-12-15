@@ -140,3 +140,116 @@ cleanroom), `check_deps` OK, `check_flags` OK, `check_symbols` OK. Замер:
 **Следующий шаг:** T-004 — ZOH-вход cleanroom FC и `hover_fc` 60 с интегрированы и
 перегенерированы на T-006 (см. `docs/handoff/mt_sim.md`); открыты WASM-гейты (`hover_fc`),
 Desktop Betaflight 4.5.1 host-HAL — T-005 (blocked до Linux CI/clang-cl).
+
+---
+
+## Desktop Betaflight 4.5.1 — host-HAL и первый срез (T-005, ADR-025)
+
+**Состояние:** первый срез desktop-пути (сборка + host-HAL каркас + фасад) реализован в ветке
+`task/T-005-betaflight-host-hal`; собирается только на Linux x86_64 (CI `ubuntu-latest`,
+workflow `.github/workflows/betaflight.yml`, job `betaflight-desktop`). Дефолтная сборка
+(`cleanroom`) и `stub` не изменены; на других платформах `-DMT_FC_BACKEND=betaflight` даёт
+`FATAL_ERROR` с инструкцией (clang-cl/Windows — отдельная задача).
+
+### Submodule
+- `third_party/betaflight` — git submodule (`.gitmodules`), upstream
+  `https://github.com/betaflight/betaflight`, тег **4.5.1**, commit
+  **`77d01ba3b76a22909d5f09cb0628820141f95eaa`** (gitlink зафиксирован на нём).
+- Submodule не редактируется: CMake копирует его в `${CMAKE_BINARY_DIR}/bf-src` и применяет
+  патч-сет (без `.git*`).
+
+### Патч-сет (`src/fc_sitl/patches/`)
+- `0001-sitl-single-thread-virtual-clock.patch` — `src/main/target/SITL/target.h`:
+  - убран `#define SIMULATOR_MULTITHREAD` (отключает pthread в `imu.c`, `tasks.c`, `rc_modes.c`,
+    `accgyro*`; проверено: `accgyro_virtual.c` перестаёт ссылаться на `pthread_mutex_*`);
+  - добавлен маркер `#define FC_SITL_VIRTUAL_CLOCK` (виртуальные часы от тика);
+  - `#undef USE_IMU_CALC` заменён комментарием — AHRS считается из gyro/accel (как в §6.2/ADR-025).
+- Патчи 0002+ (scheduler quantum без busy-wait, замена `sitl.c` на host-HAL-входы/выходы,
+  мотор-девайс/DShot, `CONFIG_IN_FILE` → RAM-EEPROM, `systemReset`/soft-reboot, OSD/BB аксессоры,
+  vSPI/драйверы) **не входят в T-005**: в текущем срезе соответствующие файлы upstream
+  (`sitl.c`, `serial_tcp.c`, `udplink.c`, `dyad.c`) просто не компилируются (sockets/pthread не
+  тянутся). Патч-сет намеренно минимальный и честный; расширение — T-008+.
+
+### Что собирается (`fc_sitl_bf`, реальные исходники Betaflight 4.5.1)
+Статическая библиотека `fc_sitl_bf` из 16 файлов upstream (плюс host-HAL шимы):
+`common/{maths,filter,crc,printf,typeconversion}.c`, `build/{debug,version}.c`, `pg/pg.c`,
+`scheduler/scheduler.c`, `fc/{tasks,controlrate_profile}.c`,
+`drivers/accgyro/accgyro_virtual.c`, `flight/{imu,pid,mixer}.c`, `sensors/gyro.c`.
+Не компилируются: `sitl.c`, `serial_tcp.c`, `udplink.c`, `lib/main/dyad/dyad.c`, а также
+периферия/конфиг/OSD/BB/MSP/CLI (нет виртуальной периферии и PG-профиля — следующий этап).
+Это «компилируемое ядро этапа 1»; полный SITL-набор (257 юнитов по SPIKE-W1) — цель T-008+.
+
+### Host-HAL (`src/fc_sitl/bf_host/`)
+- `bf_host_clock.c` — виртуальные часы от тика (`micros/millis/getCycleCounter` = `tick*125 мкс`,
+  `clockMicrosToCycles/clockCyclesToMicros`, `delay/delayMicroseconds` — no-op),
+  `SystemCoreClock = 500 МГц`, доступ к идентификатору сборки Betaflight (`targetName`,
+  `shortGitRevision` из `build/version.o`).
+- `bf_host_pg.c` — границы секций PG (`__pg_registry_start/end`, `__pg_resetdata_start/end`)
+  как алиасы пустых объектов: `PG_REGISTRY_SIZE == 0`, циклы `PG_FOREACH` не выполняются.
+  Регистрация PG — при подключении периферии (T-008+).
+- `bf_libm_shim.c` — детерминированный pure-C `lrintf` (round-half-to-even, float32/int, без
+  libm), закрывает ссылки `imu.c/pid.c/mixer.c/sensors/gyro.c` на libm.
+- `prepare_betaflight.cmake` — копирование submodule в `bf-src` и применение патчей (`patch -p1`).
+
+### Фасад (`src/fc_sitl/fc_betaflight.c`, за `include/mt_api/fc_sitl.h` ABI v2)
+Определены **все** символы контракта. `fc_version_string()` =
+`"fc_sitl 2.0 / Betaflight 4.5.1 (desktop host-HAL)"`, `fc_abi_version()` =
+`FC_SITL_ABI_VERSION` (2). `fc_validate_config` — те же проверки, что cleanroom (NULL,
+`struct_size`, `abi_version`, `profile`, `loop_rate_hz`, `gyro_model`, `imu_mode`, `osd.mode`,
+`osd.framerate_hz`, размеры OSD, `bb.device`, `rx.proto`, `cell_count`, `motor_pole_pairs`).
+`fc_create` ссылается на `targetName`/`shortGitRevision` (доказывает линковку `version.o`
+Betaflight); `fc_step` **не запускает реальный цикл Betaflight** — периферия (vSPI/IMU/OSD/BB/MSP)
+ещё не подключена, поэтому выполняется безопасное детерминированное поведение: синхронизация
+тика (при рассинхроне — DISARM и блокировка ARM до AUX1 low), ARM/DISARM по AUX1 с
+гистерезисом 1700/1300 мкс, нулевые `motor_cmd`/`dshot`/`motor_rpm`, санитизация `vbat/ibat`,
+пустой OSD-кадр (если `osd.mode != NONE`), `0` аллокаций и никаких `time/rand/getenv/libm` в
+тике. `fc_state_hash` — xxHash64 по канонической LE-раскладке (tick, счётчики, режим/флаги,
+RC-каналы, vbat/ibat, счётчики NaN/OSD/BB). MSP/CLI/Blackbox — безопасные заглушки
+(`msp_*` → 0, `blackbox_size` → 0, `capacity = flash_kb*1024` при `bb.enabled`); OSD — пустой
+кадр + буфер шрифта 13824 Б + `fc_osd_upload_glyph`.
+
+### CMake (`-DMT_FC_BACKEND=betaflight`)
+- Проверка платформы: только Linux x86_64, иначе `FATAL_ERROR` с инструкцией; проверка наличия
+  submodule; configure-time подготовка `bf-src` + патчи.
+- `fc_sitl_bf` линкуется с `mt_deterministic` (строгие флаги R2: `-ffp-contract=off`,
+  `-fno-fast-math`, `-fno-unsafe-math-optimizations`, `-fno-associative-math`,
+  `-fno-reciprocal-math`, `-fno-finite-math-only`, `-fno-math-errno`, `-fno-strict-aliasing`,
+  `-fno-lto`, `-O2`, `-include mt_fp_strict.h`); без `-ffast-math/-Ofast/-flto/-lpthread/-lrt/
+  pg.ld`; `C_EXTENSIONS ON` (`gnu17` нужен upstream), предупреждения upstream подавлены `-w`
+  (не `-Werror`). Допустимые отличия от upstream Makefile: строгий FP вместо `-ffast-math/-Ofast`
+  (меняет поведение относительно прошивки, но не логику), без LTO/`-fuse-linker-plugin`,
+  без `-lpthread/-lrt/pg.ld/--cref`; suppression `-w` для upstream.
+- Фасад `fc_sitl` — через `mt_add_deterministic_module(fc_sitl DEPS core_math ...)` с
+  `-Wall -Wextra -Werror`; линкует `fc_sitl_bf`. `mt_sim` собирается (сценарии без FC
+  работают); `det_hover_fc` для betaflight не регистрируется (cleanroom-сценарий).
+- Тесты: общий `fc_sitl_unit` (общие ABI/lifecycle проверки) + новый `fc_sitl_bf_smoke`
+  (`tests/unit/test_fc_sitl_bf_smoke.c`: validate/create/reset/step 8000+8000 тиков/set_rc/
+  destroy дважды → одинаковый `fc_state_hash`, ARM/DISARM, безопасные заглушки, 0 аллокаций в
+  тике, ABI/version, без NaN/крашей).
+
+### Гейты и допустимые отклонения
+- `check_deps.py` — без изменений: `fc_sitl`/`bf_host` включают только allowed std (`stdint.h`,
+  `stddef.h`, `string.h`) и свои заголовки; submodule вне `src/` не сканируется.
+- `check_flags.py` — без изменений: все объекты `bf-src` и `src/fc_sitl` компилируются через
+  `mt_deterministic` (проверяются по `compile_commands.json`, паттерн `/bf-src/`).
+- `check_symbols.py` — без изменений: `libfc_sitl_bf.a` не имеет запрещённых undefined
+  (`sqrtf` разрешён; `lrintf` закрыт шимом; sockets/pthread/time/fopen отсутствуют);
+  `double` для `fc_sitl_bf` исключён из проверки самим скриптом (upstream имеет double в
+  CLI/GPS — известное отклонение, зафиксировано); FMA нет (строгий FP). `fc_sitl` (фасад) —
+  только float32, без libm/time/rand.
+
+### Локальные проверки (Windows, MinGW GCC 16.2.0)
+- Скомпилированы все 16 файлов Betaflight + 3 host-HAL шима (strict-флаги) и фасад
+  (`-Wall -Wextra -Werror`); архив `libfc_sitl_bf.a`; smoke `test_fc_sitl_bf_smoke` слинкован
+  и пройден: **77 проверок, 0 падений**, запрещённых undefined нет. CMake-экранирование
+  `__TARGET__="SITL"` проверено отдельно.
+- Дефолтная cleanroom/stub сборка и гейты не менялись (см. проверки CI/локально).
+
+### Не сделано / следующий шаг (T-008+)
+- Реальный цикл Betaflight в `fc_step`: патч `scheduler.c` (квант без busy-wait, выбор
+  фоновой задачи), замена `sitl.c` (входы gyro/acc/rc, моторы, ADC, EEPROM-in-RAM), `main()`
+  → `fc_step`, `target.h` с OSD/ADC/SPI/CMS/VCP/SERIALRX, полный SITL-набор 257 юнитов.
+- Виртуальная периферия: vSPI + ICM42688P/BMI270, MAX7456/MSP DP, W25Q128/flashfs/Blackbox,
+  MSP/CLI/Configurator, CRSF RX, RPM/DShot-телеметрия, hover 60 с на Betaflight.
+- clang-cl/Windows host-HAL — отдельная задача (ADR-025).
+- `fc_version_string()` при поднятии версии Betaflight обновлять синхронно с submodule.

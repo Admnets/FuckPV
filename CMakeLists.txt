@@ -45,8 +45,74 @@ if(MT_FC_BACKEND STREQUAL "stub")
 elseif(MT_FC_BACKEND STREQUAL "cleanroom")
   # Web clean-room FC (план B2-A, ADR-021) за тем же include/mt_api/fc_sitl.h.
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/fc_sitl/fc_cleanroom.c)
+elseif(MT_FC_BACKEND STREQUAL "betaflight")
+  # Desktop Betaflight 4.5.1 host-HAL (ADR-025, T-005). Первый срез:
+  # submodule -> bf-src + патч-сет -> fc_sitl_bf (реальные исходники) + фасад.
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
+     NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    message(FATAL_ERROR
+      "MT_FC_BACKEND=betaflight (T-005) поддерживается только на Linux x86_64 "
+      "(desktop host-HAL, ADR-025). Используйте Linux/WSL2 или "
+      "-DMT_FC_BACKEND=cleanroom; сборка под clang-cl/Windows — отдельная задача.")
+  endif()
+  set(MT_BF_SUBMODULE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/betaflight")
+  if(NOT EXISTS "${MT_BF_SUBMODULE}/src/main/target/SITL/target.h")
+    message(FATAL_ERROR
+      "Не найден submodule third_party/betaflight (тег 4.5.1). Выполните: "
+      "git submodule update --init --recursive")
+  endif()
+  set(MT_BF_SRC "${CMAKE_BINARY_DIR}/bf-src")
+  execute_process(
+    COMMAND ${CMAKE_COMMAND}
+      "-DBF_SUBMODULE_DIR=${MT_BF_SUBMODULE}"
+      "-DBF_SRC_DIR=${MT_BF_SRC}"
+      "-DBF_PATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/patches"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/prepare_betaflight.cmake"
+    RESULT_VARIABLE MT_BF_PREP_RC)
+  if(NOT MT_BF_PREP_RC EQUAL 0)
+    message(FATAL_ERROR "Подготовка bf-src и патч-сета не удалась (код ${MT_BF_PREP_RC})")
+  endif()
+
+  # Реальное ядро Betaflight 4.5.1 (single-thread, без sockets/pthread) +
+  # host-HAL шимы (виртуальные часы от тика, PG-границы, lrintf).
+  set(MT_BF_SOURCES
+    "${MT_BF_SRC}/src/main/common/maths.c"
+    "${MT_BF_SRC}/src/main/common/filter.c"
+    "${MT_BF_SRC}/src/main/common/crc.c"
+    "${MT_BF_SRC}/src/main/common/printf.c"
+    "${MT_BF_SRC}/src/main/common/typeconversion.c"
+    "${MT_BF_SRC}/src/main/build/debug.c"
+    "${MT_BF_SRC}/src/main/build/version.c"
+    "${MT_BF_SRC}/src/main/pg/pg.c"
+    "${MT_BF_SRC}/src/main/scheduler/scheduler.c"
+    "${MT_BF_SRC}/src/main/fc/tasks.c"
+    "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_virtual.c"
+    "${MT_BF_SRC}/src/main/flight/imu.c"
+    "${MT_BF_SRC}/src/main/flight/pid.c"
+    "${MT_BF_SRC}/src/main/flight/mixer.c"
+    "${MT_BF_SRC}/src/main/fc/controlrate_profile.c"
+    "${MT_BF_SRC}/src/main/sensors/gyro.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_clock.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_pg.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_libm_shim.c")
+  add_library(fc_sitl_bf STATIC ${MT_BF_SOURCES})
+  target_include_directories(fc_sitl_bf PRIVATE
+    "${MT_BF_SRC}/src/main" "${MT_BF_SRC}/src/main/target/SITL"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host")
+  target_compile_definitions(fc_sitl_bf PRIVATE
+    SIMULATOR_BUILD SITL TARGET_FLASH_SIZE=2048
+    __TARGET__="SITL" __REVISION__="4.5.1" __CONFIG_REVISION__="none")
+  target_link_libraries(fc_sitl_bf PUBLIC mt_deterministic)
+  target_compile_options(fc_sitl_bf PRIVATE -w)
+  set_target_properties(fc_sitl_bf PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS ON
+    INTERPROCEDURAL_OPTIMIZATION OFF POSITION_INDEPENDENT_CODE ON)
+
+  mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/fc_sitl/fc_betaflight.c)
+  target_include_directories(fc_sitl PRIVATE src/fc_sitl)
+  target_link_libraries(fc_sitl PUBLIC fc_sitl_bf)
 else()
-  message(FATAL_ERROR "MT_FC_BACKEND=betaflight требует submodule third_party/betaflight 4.5.1 (Stage 2, SPIKE-W1)")
+  message(FATAL_ERROR "Неизвестный MT_FC_BACKEND=${MT_FC_BACKEND} (ожидается cleanroom | stub | betaflight)")
 endif()
 
 add_executable(mt_sim
@@ -151,6 +217,18 @@ if(MT_BUILD_TESTS)
     target_compile_definitions(test_fc_sitl PRIVATE MT_FC_SITL_CLEANROOM=1)
   endif()
   add_test(NAME fc_sitl_unit COMMAND test_fc_sitl)
+
+  if(MT_FC_BACKEND STREQUAL "betaflight")
+    add_executable(test_fc_sitl_bf_smoke tests/unit/test_fc_sitl_bf_smoke.c)
+    target_link_libraries(test_fc_sitl_bf_smoke PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_smoke PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_smoke PRIVATE
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+    endif()
+    add_test(NAME fc_sitl_bf_smoke COMMAND test_fc_sitl_bf_smoke)
+  endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)
   target_include_directories(test_replay PRIVATE src/app src/core/math)
