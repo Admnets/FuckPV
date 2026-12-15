@@ -130,3 +130,37 @@ vbat/ibat, eRPM/температура ESC, `valid_mask` с `GYRO|ACCEL|VBAT|IBA
 OSD+BB), но здесь OSD/BB выключены, а добавлены поднятый MSP VCP, CRSF RX 250 Гц и
 RPM-фильтр; бюджет C4 соблюдён с запасом ~48×. CLI/MSP-обработка выполняется в фоновой
 задаче scheduler, а не в PID-контуре.
+
+---
+
+## Desktop Betaflight 4.5.1 (T-015, срез 6: полная модель IMU-шума/вибраций)
+
+**Дата:** 2026-12-16. **Окружение:** Windows 10 x64, MinGW GCC 16.2.0 `-O2` + strict-FP
+(`mt_deterministic`), локальная reference-сборка host-HAL (`bf-src` + патчи 0001–0018,
+включая `bf_imu_model.c`). Замер — `clock()/CLOCKS_PER_SEC`, N = 100 000 тиков после
+прогрева/ARM по AUX1, газ 1500, ICM42688P, `FC_IMU_INTERNAL`, полные параметры шума/вибраций
+из `cfg->imu`/`cfg->vib` (ARW 0.0028, BI 0.01 dps/τ=300 с, bias0 0.05, temp_coeff 0.002,
+scale 500 ppm, misalign 1 mrad, accel noise 70 µg/√Hz, accel bias/scale, AAF 258 Гц, UI 15,
+quantize/clamp=1; 4 мотора с гармониками 1.5/0.8/2.0 dps, 3 лопасти, imbalance 0.2, рама
+120/175/240 Гц Q=10 coupling 0.5, broadband 0.15 dps, accel vibration 1.5 м/с², rotor
+100..400 Гц), `motor_cmd=0.5`, eRPM 35000/42000/28000/49000, телеметрия ESC/температура,
+MSP/CRSF/DShot/RPM как в T-013, OSD/BB off.
+
+| Контур | Сценарий | Замер | Бюджет C4 | Статус |
+|---|---|---:|---:|---|
+| Betaflight 8k/8k, armed, INTERNAL IMU + вибрации/резонансы/шум | `fc_step`, 100 000 тиков, 2 прогона | 2,270 / 2,280 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Методика:** вокруг цикла `fc_step` с подготовленным `fc_sensors` (tick, покой accel +g,
+vbat/ibat, eRPM/температура ESC, `motor_cmd=0.5`, `valid_mask` с `GYRO|ACCEL|VBAT|IBAT|RPM|TEMP`).
+В тике к контуру T-013 добавляются: `bf_host_imu_set_drive`, полная модель
+`bf_host_imu_model_step` (OU bias, ARW/accel/broadband Гаусс, 4 мотора × 3 `mt_sin` с
+фиксированной фазой, 3 RBJ-резонанса, 6 AAF-биквадов, 3 UI-фильтра, quantize/clamp),
+сериализация состояния модели для `fc_state_hash`, захват статуса overflow. OSD/Blackbox
+выключены (их вклад — в разделе T-012). 0 аллокаций в тике (allocator-хук в
+`fc_sitl_bf_imu_noise`).
+
+**Результат:** оба прогона дали одинаковый `fc_state_hash = 3f6f2053f0378463`, `armed=1`,
+конечные выходы; прирост относительно T-013 (1,24–1,25 мкс/тик при IDEAL/EXTERNAL без
+вибраций) ≈1,0 мкс/тик — цена полной шумовой/вибрационной модели; бюджет C4 ≤60 мкс/тик
+соблюдён с запасом ~26×. Числа — на виртуализированной машине; при переносе на слабый CPU
+(2 ядра 2,4 ГГц) перемерять по `docs/DEV_SETUP.md`.

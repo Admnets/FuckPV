@@ -195,16 +195,18 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/target/SITL/fc_host.c"
     "${MT_BF_SRC}/src/main/target/SITL/fc_vspi.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_clock.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_libm_shim.c")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_libm_shim.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_imu_model.c")
   add_library(fc_sitl_bf STATIC ${MT_BF_UPSTREAM_SOURCES} ${MT_BF_HOST_SOURCES})
   target_include_directories(fc_sitl_bf PRIVATE
     "${MT_BF_SRC}/src/main" "${MT_BF_SRC}/src/main/target/SITL"
     "${MT_BF_SRC}/lib/main/BoschSensortec/BMI270-Sensor-API"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host")
   target_compile_definitions(fc_sitl_bf PRIVATE
     SIMULATOR_BUILD SITL TARGET_FLASH_SIZE=2048
     __TARGET__="SITL" __REVISION__="4.5.1" __CONFIG_REVISION__="none")
-  target_link_libraries(fc_sitl_bf PUBLIC mt_deterministic)
+  target_link_libraries(fc_sitl_bf PUBLIC mt_deterministic core_math)
   target_compile_options(fc_sitl_bf PRIVATE
     "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_compat.h")
   foreach(src IN LISTS MT_BF_UPSTREAM_SOURCES)
@@ -381,6 +383,17 @@ if(MT_BUILD_TESTS)
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
     endif()
     add_test(NAME fc_sitl_bf_msp COMMAND test_fc_sitl_bf_msp)
+
+    add_executable(test_fc_sitl_bf_imu_noise tests/unit/test_fc_sitl_bf_imu_noise.c)
+    target_include_directories(test_fc_sitl_bf_imu_noise PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_fc_sitl_bf_imu_noise PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_imu_noise PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_imu_noise PRIVATE
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+    endif()
+    add_test(NAME fc_sitl_bf_imu_noise COMMAND test_fc_sitl_bf_imu_noise)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)

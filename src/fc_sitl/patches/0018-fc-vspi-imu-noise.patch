@@ -1,0 +1,68 @@
+diff --git a/src/main/target/SITL/fc_vspi.c b/src/main/target/SITL/fc_vspi.c
+--- a/src/main/target/SITL/fc_vspi.c
++++ b/src/main/target/SITL/fc_vspi.c
+@@ -1073,16 +1073,6 @@
+     }
+ }
+ 
+-static float bf_vspi_rng_uniform(bf_vspi_dev *d) {
+-    uint32_t s = d->rng;
+-    if (s == 0u) s = 0x6D2B79F5u;
+-    s ^= s << 13;
+-    s ^= s >> 17;
+-    s ^= s << 5;
+-    d->rng = s;
+-    return ((float)(s & 0x00FFFFFFu) / 8388607.5f) - 1.0f;
+-}
+-
+ void bf_host_vspi_imu_update(const float gyro_rad_s[3], const float accel_m_s2[3]) {
+     bf_vspi_dev *d = &g_dev;
+     if (!d->present) return;
+@@ -1098,21 +1088,13 @@
+         av[i] = b;
+     }
+ 
+-    /* Детерминированный шум FC_IMU_INTERNAL для реальных чипов (не IDEAL). */
++    /* T-015: полная детерминированная модель шума/вибраций IMU
++     * (bf_imu_model.c): ARW, OU bias instability, turn-on bias/температура,
++     * scale/misalignment, гармоники моторов, резонансы рамы, broadband,
++     * AAF/UI, quantize/clamp. Только FC_IMU_INTERNAL на реальных чипах;
++     * FC_GYRO_IDEAL и FC_IMU_EXTERNAL — без шумовой модели. */
+     if (g_cfg.imu_mode == 1u && !g_cfg.ideal) {
+-        const float odr = (float)bf_vspi_odr_hz();
+-        const float sqrt_bw = sqrtf(odr * 0.5f);
+-        const float gyro_sigma = g_cfg.gyro_arw_dps_sqrthz * sqrt_bw * BF_DPS_TO_RAD;
+-        const float gbias = (g_cfg.gyro_bias0_dps +
+-                             g_cfg.gyro_temp_coeff_dps_per_c *
+-                             (g_cfg.temperature_c - 25.0f)) * BF_DPS_TO_RAD;
+-        const float acc_sigma = g_cfg.accel_noise_density_mps2_sqrthz * sqrt_bw;
+-        for (int i = 0; i < 3; i++) {
+-            const float ng = gyro_sigma * bf_vspi_rng_uniform(d);
+-            const float na = acc_sigma * bf_vspi_rng_uniform(d);
+-            gv[i] += gbias + ng;
+-            av[i] += na;
+-        }
++        bf_host_imu_model_step(gv, av);
+     }
+ 
+     /* Задержка шины (fc_bus_params): детерминированные целые тики 125 мкс. */
+@@ -1120,8 +1102,8 @@
+     if (g_cfg.bus_latency_us > 0.0f || g_cfg.bus_jitter_us > 0.0f) {
+         float j = 0.0f;
+         if (g_cfg.bus_jitter_us > 0.0f) {
+-            uint32_t h = (d->tick * 2654435761u) >> 16;
+-            j = (((float)(h & 0xFFFFu) / 32767.5f) - 1.0f) * g_cfg.bus_jitter_us;
++            /* T-015: джиттер шины из RNG-потока bus (seed = master_seed). */
++            j = bf_host_imu_bus_jitter(g_cfg.bus_jitter_us);
+         }
+         float total = g_cfg.bus_latency_us + j;
+         if (total > 0.0f) {
+@@ -1207,6 +1189,8 @@
+     g_dev.whoami_override = 0u;
+     g_dev.rng = (uint32_t)(cfg->master_seed ^ (cfg->master_seed >> 32)) | 1u;
+     bf_vspi_reset_chip(&g_dev);
++    /* T-015: конфигурация полной модели шума/вибраций из cfg->imu / cfg->vib. */
++    bf_host_imu_model_configure(cfg);
+ 
+     /* T-012: MAX7456 (OSD) по адресу (bus osd_spi_bus, CS tag 2). */
+     memset(&g_osd, 0, sizeof(g_osd));

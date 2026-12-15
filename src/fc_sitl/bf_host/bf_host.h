@@ -85,6 +85,29 @@ typedef struct {
     uint16_t rx_channel_count;
     uint16_t msp_rx_ring;        /* 0 -> default */
     uint16_t msp_tx_ring;        /* 0 -> default */
+
+    /* T-015: полная модель IMU-шума/вибраций (fc_imu_params/fc_vibration_params). */
+    float gyro_bias_instability_dps;
+    float gyro_bias_tau_s;
+    float gyro_scale_error_ppm;
+    float gyro_misalignment_mrad;
+    float accel_bias_mps2;
+    float accel_scale_error_ppm;
+    uint16_t aaf_cutoff_hz;
+    uint8_t  ui_filter_bw;
+    uint8_t  quantize;
+    uint8_t  clamp_enable;
+    uint8_t  reserved4;
+    float motor_harmonic_dps[4][3];
+    float blade_count[4];
+    float imbalance[4];
+    float frame_resonance_hz[3];
+    float frame_q[3];
+    float frame_coupling_dps;
+    float broadband_dps;
+    float accel_vibration_mps2;
+    float rotor_min_hz;
+    float rotor_max_hz;
 } bf_host_init_cfg;
 
 int bf_host_init(const bf_host_init_cfg* cfg);
@@ -92,6 +115,19 @@ int bf_host_init(const bf_host_init_cfg* cfg);
 /* vSPI/IMU host-модель (T-011). Реализация — в bf-src (fc_vspi.c). */
 int  bf_host_vspi_configure(const bf_host_init_cfg* cfg);
 void bf_host_vspi_imu_update(const float gyro_rad_s[3], const float accel_m_s2[3]);
+
+/* T-015: полная детерминированная модель шума/вибраций IMU
+ * (реализация — src/fc_sitl/bf_host/bf_imu_model.c, линкуется в fc_sitl_bf).
+ * Все параметры берутся из bf_host_init_cfg (cfg->imu / cfg->vib); потоки
+ * RNG выводятся из master_seed (xoshiro256** / SplitMix64 core_math). */
+void bf_host_imu_model_configure(const bf_host_init_cfg* cfg);
+void bf_host_imu_set_drive(const float motor_cmd[4], const float esc_erpm[4],
+                           uint8_t pole_pairs, float temperature_c,
+                           uint8_t temp_valid);
+void bf_host_imu_model_step(float gyro_rad_s[3], float accel_m_s2[3]);
+float bf_host_imu_bus_jitter(float jitter_us);
+uint32_t bf_host_imu_status(void);
+size_t bf_host_imu_model_state(uint8_t* out, size_t cap);
 
 /* Принудительный DISARM (безопасный сброс при рассинхроне тика). */
 void bf_host_force_disarm(void);

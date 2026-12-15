@@ -883,3 +883,118 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
   Windows используется reference-сборка; штатная betaflight-сборка и гейты — Linux CI.
 - `mt_sim_fc_default_config` не менялся: `msp.enabled=0`, CRSF/250, DShot/RPM off;
   cleanroom `hover_fc` golden `0x84808355567409FC` подтверждён локально (`det_hover_fc`).
+
+---
+
+## Desktop Betaflight 4.5.1 — срез 6: полная детерминированная модель IMU-шума и вибраций (T-015)
+
+**Состояние:** в desktop-бэкенде (`MT_FC_BACKEND=betaflight`) упрощённый шум D-13 заменён
+полной детерминированной моделью по `research/02_fc_sitl/imu_model.md`: параметры берутся из
+`cfg->imu` (`fc_imu_params`) и `cfg->vib` (`fc_vibration_params`). Модель реализована в
+host-файле `src/fc_sitl/bf_host/bf_imu_model.c` (линкуется в `fc_sitl_bf` с `core_math`) и
+подключена патчем `0018-fc-vspi-imu-noise.patch` к `fc_vspi.c`. Cleanroom
+(`fc_cleanroom.c`), `mt_sim_fc_default_config` и `hover_fc` golden `0x84808355567409FC` не
+менялись; `docs/STATUS.md`, журнал, ADR, `include/mt_api/*`, `research/*` не редактировались.
+
+### Реализованная модель (`bf_imu_model.c`)
+- **Режимы:** `FC_GYRO_IDEAL` — без шума/фильтров/вибраций даже при `FC_IMU_INTERNAL`;
+  `FC_IMU_EXTERNAL` — значения `fc_sensors` как есть (только квантование в int16-регистры/
+  насыщение + существующие шина/ODR); `FC_IMU_INTERNAL` на реальных чипах (ICM42688P/BMI270) —
+  истина из `fc_sensors` + полная шумовая модель.
+- **Гироскоп (порядок §5.5):** `M·x` (misalignment `I+E`, E_ij ~ N(0, mrad²), i≠j,
+  детерминированно от seed) → turn-on bias `gyro_bias0_dps` + температурный дрейф
+  `temp_coeff_dps_per_c·(T−25)` + OU bias instability (`gyro_bias_instability_dps`,
+  `gyro_bias_tau_s`, точная дискретизация `a=exp(−dt/τ)`, `b[n+1]=a·b[n]+σ·sqrt(1−a²)·ξ`) →
+  ARW белый шум `σ = gyro_arw_dps_sqrthz·sqrt(ODR/2)` (перевод в рад/с) → `v_rot` (гармоники) →
+  `v_frame` (резонансы) → broadband `vib.broadband_dps` → scale error `1+ppm·1e-6` →
+  AAF-биквад → UI-фильтр 1-го порядка → quantize/clamp.
+- **Вибрация моторов:** 4 мотора, частоты из `esc_erpm / (pole_pairs·60)` при ненулевом eRPM,
+  иначе из `motor_cmd` и `rotor_min_hz..rotor_max_hz`; фаза `uint32_t` (2π=2³²) с
+  `inc = round(f·2³²·dt)`; `ψ2/ψ3` фиксированы из RNG-потока на инстанс; амплитуды
+  `A1=h1(0.2+0.8cmd²)(1+0.5imb)`, `A2=h2(0.1+0.9cmd²)(1+imb)`, `A3=h3·cmd^1.5` по
+  `motor_harmonic_dps[4][3]`, `blade_count[4]`, `imbalance[4]`; остановленный мотор
+  (`cmd≤0`) вибрации не даёт. Сумма гармоник — фиксированный порядок (моторы 0..3, float32).
+- **Рама:** 3 моды RBJ bandpass (`frame_resonance_hz[3]`, `frame_q[3]`, constant 0 dB peak),
+  вход — сумма гармоник × `frame_coupling_dps`, состояния биквадов сохраняются и хешируются.
+- **Акселерометр:** `accel_noise_density_mps2_sqrthz` (белый шум, `sqrt(ODR/2)`),
+  `accel_bias_mps2`, `accel_scale_error_ppm`, `accel_vibration_mps2` (белый шум от моторов,
+  масштаб — средний `motor_cmd`), AAF (общие коэффициенты с гироскопом), quantize/clamp.
+  Покой `(0,0,+9.80665)` контрактного входа (или FRD `(0,0,−g)` при явных калиброванных
+  `sensor_sign_acc={+1,−1,−1}`) даёт `(0,0,+2048)` counts + шум.
+- **AAF/UI/ODR:** AAF — Butterworth 2-го порядка от `cfg->imu.aaf_cutoff_hz` (0 — выкл.,
+  clamp <3600 Гц); UI — 1-й порядок только для гироскопа, `fc = 0.25·ODR·(ui_filter_bw/15)`,
+  `ui_filter_bw=0` — выкл. Существующий ODR sample&hold (`cfg->imu.odr_hz` / регистры) и
+  шина (`cfg->bus.latency_us/jitter_us/drop_ppm`) сохранены; джиттер шины теперь берётся из
+  RNG-потока `bus` (seed = `master_seed`).
+- **Квантование/насыщение:** регистры всегда int16 (`round half away from zero`, LSB
+  `FSR/32768`); `quantize=1` дополнительно округляет физическую величину на сетку LSB
+  half-away-from-zero до регистра; `clamp_enable=1` ограничивает физическую величину ±FSR;
+  при `|x|>0.98·FSR` выставляется `FC_STATUS_GYRO_OVERFLOW` в `fc_outputs.status_flags`
+  (модель отдаёт статус через `bf_host_imu_status()`), значения остаются конечными/в пределах
+  int16-насыщения.
+- **RNG:** 7 потоков `mt_rng` (SplitMix64 + xoshiro256**) от `cfg->master_seed` с разными
+  stream id: ARW, bias instability, accel, vibration, misalignment, psi, bus. `rand()`/time/
+  malloc/getenv/libm в тике отсутствуют (тригонометрия/экспонента/округление — `core_math`
+  `mt_sin/mt_cos/mt_exp/mt_sqrt/mt_roundf`; `sqrtf` разрешён). Все операции только float32/int.
+- **Состояние в хеше:** при активной модели (`FC_IMU_INTERNAL` + реальный чип)
+  `fc_state_hash` дополняется сериализованным LE-состоянием модели (7 RNG-потоков, OU bias,
+  psi, фазы моторов, misalignment, состояния AAF/UI/резонансов, счётчики/статус, 416 Б через
+  `bf_host_imu_model_state()`); для IDEAL/EXTERNAL состояние не добавляется (0 Б), поэтому
+  MSP/CRSF/DShot-тесты без модели не меняют хеш.
+- **Прокидывание параметров:** `bf_host_init_cfg` расширен полями `fc_imu_params`/`fc_vib_params`
+  (заполняются в `fc_betaflight.c` из `cfg`); входы моторов/температура подаются на тик через
+  `bf_host_imu_set_drive()` (motor_cmd/esc_erpm — в контрактном порядке моторов FR,RL,FL,RR;
+  температура датчика при `FC_SENSOR_VALID_TEMP`, иначе `cfg->imu.temperature_c`).
+- **Упрощения/отложено (честно):** непрерывная часть считается на 8 кГц; скалярные
+  гармоники/резонанс добавляются одинаково по осям; UI-фильтр к акселерометру не применяется;
+  AAF общий для gyro/accel (одна `aaf_cutoff_hz`); FIFO BMI270 (6.4 кГц) не моделируется;
+  дополнительный anti-alias Butterworth перед децимацией при ODR<8 кГц и спектральные тесты
+  `imu_model §8` (FFT/Allan deviation) отложены; `blade_count` ограничен 0..64, Q≤50,
+  `f0<3600 Гц`; `quantize=0` всё равно квантует в int16 (формат регистра) — флаг управляет
+  дополнительным явным округлением физической величины; misalignment только для гироскопа
+  (в контракте нет поля для акселерометра).
+
+### Тесты и гейты (T-015)
+- Новый `tests/unit/test_fc_sitl_bf_imu_noise.c` (ctest `fc_sitl_bf_imu_noise`, только
+  betaflight, **109 проверок, 0 падений**): IDEAL без шума при ненулевых параметрах; нулевые
+  параметры INTERNAL → строго нулевой шум; EXTERNAL «как есть»; ARW RMS ≈0.179 dps
+  (ожидание 0.177); broadband растёт с параметром (отн. 4.93 при 5× параметре); accel
+  noise/bias/scale; gyro scale ppm и misalignment; OU bias меняется и ограничен; температурный
+  дрейф по знаку (cfg и VALID_TEMP датчика); гармоники моторов (off=0 / on rms 44 counts),
+  резонанс рамы (coupling>0: rms 44→120), accel vibration; детерминизм 2× (хеш и
+  последовательность регистров), разные seed → разные значения, RNG-состояние в хеше (даже при
+  нулевых параметрах); FSR-насыщение/overflow-флаг/NaN-санитизация; AAF (первый отсчёт 40 vs
+  steady 939) и UI-фильтр (898 → 939); FRD-покой с калиброванными signs; 0 аллокаций в тике.
+- Регрессия на локальной Windows reference-сборке (bf-src + патчи 0001–0018, MinGW GCC 16.2.0):
+  `fc_sitl_bf_smoke` **126/126**, `fc_sitl_bf_vspi` **136/136**, `fc_sitl_bf_osd_bb` **149/149**,
+  `fc_sitl_bf_msp` **120/120**, `fc_sitl_bf_imu_noise` **109/109** — все PASS.
+- Локально Windows cleanroom/stub: default `ctest` **19/19** PASS (вкл. `det_hover_fc`,
+  golden `0x84808355567409FC`), stub **18/18** PASS; `check_deps` OK (14 модулей);
+  `check_flags` OK (20/20 файлов); `check_symbols` OK (6 библиотек, 29349/27776 инструкций).
+  Для `libfc_sitl_bf.a` reference: `bad=0`; внешние undefined — libc/системные + `mt_*` из
+  `core_math` (`mt_sin/mt_cos/mt_exp/mt_sqrt/mt_roundf/mt_rng_*`), libm/time/rand/malloc нет;
+  дизасм `bf_imu_model.c.o` (2245 инструкций) — 0 нарушений FMA.
+- Перф (`docs/perf/fc_sitl.md`): `fc_step` armed 8k, ICM42688P, INTERNAL + полные вибрации/
+  шум, N=100000: **2,270/2,280 мкс/тик** (бюджет ≤60 мкс/тик, запас ~26×); хеш
+  `3f6f2053f0378463`.
+
+### Отклонения / открытые вопросы
+- Дефолтный маппинг `sensor_sign_acc={+1,−1,+1}` (T-011/D-13) рассчитан на контрактный вход
+  `fc_sensors.accel_m_s2` в покое `(0,0,+g)` (`include/mt_api/fc_sitl.h`); переход FRD
+  `(0,0,−g)` → `(0,0,+g)` выполняется явными `sensor_sign_acc={+1,−1,−1}` (проверено тестом).
+- Изменение `fc_state_hash` для betaflight-сценариев с `FC_IMU_INTERNAL`: добавлено состояние
+  модели; для cleanroom `hover_fc` golden не затронут. Fixed литералов хеша в betaflight-тестах
+  нет.
+- Спектральные тесты §8 (`Welch/FFT`, Allan deviation), проверка подавления RPM/dynamic notch,
+  anti-alias при ODR<8 кГц и FIFO BMI270 остаются на пост-T-015/пост-MVP (требуют отдельного
+  стенда/инструментов).
+- Патч `0018` изменяет только `fc_vspi.c` (подключение модели и джиттер шины); submodule не
+  редактировался; сборка/гейты Linux — CI `betaflight-desktop`.
+
+### Как воспроизвести
+```
+cmake -S . -B build/linux-bf -G Ninja -DMT_FC_BACKEND=betaflight
+cmake --build build/linux-bf
+ctest --test-dir build/linux-bf -R fc_sitl_bf_imu_noise --output-on-failure
+./build/linux-bf/test_fc_sitl_bf_imu_noise
+```

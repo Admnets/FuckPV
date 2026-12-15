@@ -259,6 +259,33 @@ static int bf_boot(fc_ctx* c) {
     hc.gyro_temp_coeff_dps_per_c = c->cfg.imu.temp_coeff_dps_per_c;
     hc.temperature_c = c->cfg.imu.temperature_c;
     hc.accel_noise_density_mps2_sqrthz = c->cfg.imu.accel_noise_density_mps2_sqrthz;
+    /* T-015: полная модель шума/вибраций из cfg->imu / cfg->vib. */
+    hc.gyro_bias_instability_dps = c->cfg.imu.gyro_bias_instability_dps;
+    hc.gyro_bias_tau_s = c->cfg.imu.gyro_bias_tau_s;
+    hc.gyro_scale_error_ppm = c->cfg.imu.gyro_scale_error_ppm;
+    hc.gyro_misalignment_mrad = c->cfg.imu.gyro_misalignment_mrad;
+    hc.accel_bias_mps2 = c->cfg.imu.accel_bias_mps2;
+    hc.accel_scale_error_ppm = c->cfg.imu.accel_scale_error_ppm;
+    hc.aaf_cutoff_hz = c->cfg.imu.aaf_cutoff_hz;
+    hc.ui_filter_bw = c->cfg.imu.ui_filter_bw;
+    hc.quantize = c->cfg.imu.quantize;
+    hc.clamp_enable = c->cfg.imu.clamp_enable;
+    for (int m = 0; m < 4; m++) {
+        for (int k = 0; k < 3; k++) {
+            hc.motor_harmonic_dps[m][k] = c->cfg.vib.motor_harmonic_dps[m][k];
+        }
+        hc.blade_count[m] = c->cfg.vib.blade_count[m];
+        hc.imbalance[m] = c->cfg.vib.imbalance[m];
+    }
+    for (int k = 0; k < 3; k++) {
+        hc.frame_resonance_hz[k] = c->cfg.vib.frame_resonance_hz[k];
+        hc.frame_q[k] = c->cfg.vib.frame_q[k];
+    }
+    hc.frame_coupling_dps = c->cfg.vib.frame_coupling_dps;
+    hc.broadband_dps = c->cfg.vib.broadband_dps;
+    hc.accel_vibration_mps2 = c->cfg.vib.accel_vibration_mps2;
+    hc.rotor_min_hz = c->cfg.vib.rotor_min_hz;
+    hc.rotor_max_hz = c->cfg.vib.rotor_max_hz;
     /* T-012: OSD MAX7456 и Blackbox/flash. */
     hc.osd_enabled = (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_MAX7456) ? 1u : 0u;
     hc.osd_video_ntsc = (c->cfg.osd.video_system == (uint8_t)FC_VIDEO_NTSC) ? 1u : 0u;
@@ -524,6 +551,21 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         esc_temp_bf[bf_to_contract[i]] = mt_flushf(s->esc_temp_c[i]);
     }
 
+    /* T-015: входы вибрационной модели — motor_cmd/erpm в контрактном порядке
+     * моторов (FR,RL,FL,RR), температура (sensor при VALID_TEMP, иначе cfg). */
+    {
+        float mcmd[4], erpm_c[4];
+        for (int i = 0; i < 4; i++) {
+            mcmd[i] = mt_is_finite(s->motor_cmd[i]) ? mt_flushf(s->motor_cmd[i]) : 0.0f;
+            erpm_c[i] = mt_is_finite(s->esc_erpm[i]) ? mt_flushf(s->esc_erpm[i]) : 0.0f;
+        }
+        const int temp_valid = ((s->valid_mask & FC_SENSOR_VALID_TEMP) != 0u) &&
+                               mt_is_finite(s->temperature_c);
+        const float temp_c = temp_valid ? s->temperature_c : c->cfg.imu.temperature_c;
+        bf_host_imu_set_drive(mcmd, erpm_c, c->cfg.board.motor_pole_pairs,
+                              temp_c, temp_valid ? 1u : 0u);
+    }
+
     const int bb_on = bf_bb_is_enabled(c);
     const uint32_t bb_before = bb_on ? bf_host_bb_offset() : 0u;
     bf_host_set_esc_telemetry(esc_erpm_bf, esc_temp_bf);
@@ -581,6 +623,9 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         st->status_flags |= FC_STATUS_REBOOT_REQUIRED;
     if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE && c->cfg.osd.los)
         st->status_flags |= FC_STATUS_OSD_LOS;
+    /* T-015: флаг переполнения гироскопа по 0.98*FSR модели IMU. */
+    if (bf_host_imu_status() & 1u)
+        st->status_flags |= FC_STATUS_GYRO_OVERFLOW;
     if (bb_on) {
         if (st->armed) st->status_flags |= FC_STATUS_BLACKBOX_ACTIVE;
         const uint32_t cap = (uint32_t)c->cfg.bb.flash_kb * 1024u;
@@ -754,7 +799,7 @@ static void hb_f32(bf_hbuf* b, float v) {
 
 uint64_t fc_state_hash(const fc_ctx* c) {
     if (!c) return 0u;
-    uint8_t buf[640];
+    uint8_t buf[1536];
     bf_hbuf b;
     b.p = buf;
     b.n = 0u;
@@ -840,6 +885,18 @@ uint64_t fc_state_hash(const fc_ctx* c) {
         hb_u32(&b, info.reg_reads);
         hb_u32(&b, info.xfer_bytes);
         hb_u32(&b, info.init_bytes);
+    }
+
+    /* T-015: состояние полной модели IMU-шума/вибраций (RNG-потоки, OU bias,
+     * фазы моторов, фильтры AAF/UI/резонансы, misalignment, статус). */
+    {
+        uint8_t ms[512];
+        const size_t mn = bf_host_imu_model_state(ms, sizeof(ms));
+        hb_u32(&b, (uint32_t)mn);
+        if (mn > 0u && b.n + mn <= sizeof(buf)) {
+            memcpy(&b.p[b.n], ms, mn);
+            b.n += mn;
+        }
     }
 
     return mt_xxh64(buf, b.n, 0u);
