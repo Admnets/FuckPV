@@ -262,3 +262,39 @@
 - decisions: ADR-025: submodule + патч-сет + host-HAL; T-005 = срез 1 (сборка/каркас/фасад/смоук), реальный цикл Betaflight и периферия — T-008+; default остаётся cleanroom
 - next: T-008: desktop-срез 2 — патчи 0002+, реальный цикл Betaflight (scheduler/PID/mixer), vSPI+ICM42688P/BMI270, детерминизм; затем OSD/BB/MSP/CLI/Configurator и AUDIT-005
 - refs: PR #7; commit 0463030; ADR-025; T-005; T-007
+
+## L-026 — 2026-12-16 — Зафиксированы принятые отклонения D-01…D-09; открыты T-008, T-009 и AUDIT-005
+- actor: orchestrator (current model, T3)
+- task: ревью отклонений последних задач (T-003…T-007), реестр D-01…D-09 в STATUS, постановка задач следующей волны
+- files: docs/STATUS.md
+- checks: документная сверка с кодом/логами CI → PASS (вкл. подтверждение D-01 по истории check_symbols.py); сборки не запускались (docs-only)
+- decisions: D-01…D-09 приняты (см. STATUS); D-05 — честный срез T-005, реальный цикл BF в T-008
+- next: AUDIT-005 (read-only), T-008 (Betaflight-цикл), T-009 (Stage 3 .mtlvl) — параллельно в отдельных worktree
+- refs: commit f1ffbde; AUDIT-005 A-008; T-008; T-009
+
+## L-027 — 2026-12-16 — AUDIT-005 (Stage 2, промежуточный): PASS WITH FINDINGS, BLOCKER/MAJOR нет
+- actor: independent auditor (T3, read-only)
+- task: независимый read-only аудит web-FC (T-003/T-004/T-006), CI (T-007), desktop-среза T-005 и отклонений D-01…D-09; проверка D-01 по истории git, прогон локальных сборок/тестов/гейтов, сверка CI-логов
+- files: docs/audit/AUDIT-005-stage2-interim.md
+- checks: локально Windows GCC: default ctest 16/16 PASS, stub 15/15 PASS, 6 сценариев run_determinism OK, check_deps/flags/symbols PASS; CI runs 49542767242 (4 jobs) и 49542767271 (betaflight) — подтверждены по логам; D-01 подтверждён: старый WASM regex был ложно-зелёным, исправлен в T-007
+- decisions: AUDIT-005: PASS WITH FINDINGS; MINOR A-001..A-008 (исправления — T-010), INFO A-009..A-012; Stage 2 как гейт не закрыт (нужны vSPI/IMU/OSD/BB/MSP/CLI/Configurator и повторный аудит)
+- next: T-010: исправление MINOR A-001..A-007/A-012 и покрытие src/render гейтами; T-011: vSPI/IMU и периферия Betaflight
+- refs: PR #8; commit adb5c78; AUDIT-005-stage2-interim.md
+
+## L-028 — 2026-12-16 — T-008: реальный цикл Betaflight 4.5.1 в fc_step 8 кГц (срез 2) — PR #10 слит
+- actor: orchestrator (current model, T3) + subagent Dev-C
+- task: постановка T-008 субагенту (патчи 0002–0007, fc_host.c, scheduler/PID/mixer, виртуальные SITL gyro/acc, маппинг BF↔контракт, fc_state_hash), ревью PR #10, проверка CI
+- files: src/fc_sitl/patches/0002..0007, src/fc_sitl/fc_betaflight.c, src/fc_sitl/bf_host/*, CMakeLists.txt, tests/unit/test_fc_sitl_bf_smoke.c, docs/handoff/fc_sitl.md, docs/perf/fc_sitl.md
+- checks: betaflight-desktop run 49600541697 success: ctest 16/16, smoke 100/100, check_deps OK (14), check_flags OK (76 файлов), check_symbols OK (6 библиотек, linux); ci run 49600541712 success (linux-x64, linux-arm64, wasm-node, windows-msvc); локально Windows cleanroom 16/16, stub 15/15; fc_step (betaflight фасад, armed 8k) 0.650 us/tick (бюджет 60)
+- decisions: патч-сет 0001–0007; мягкий сброс BF через objcopy-секции; виртуальные SITL gyro/acc без регистров vSPI (T-011); -w только для upstream; D-10
+- next: T-010 (MINOR аудита), T-011 (vSPI ICM42688P/BMI270 + калибровка accel), далее OSD/BB/MSP/CLI/Configurator
+- refs: PR #10; commit d60483b; ADR-025; T-008
+
+## L-029 — 2026-12-16 — T-009: Stage 3, срез 1 — компилятор и CPU-загрузчик .mtlvl (PR #9 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-D/Dev-H
+- task: постановка T-009, ревью PR #9 (tools/mtlvl_build.py, src/render CPU-загрузчик/валидатор без GL, тесты, фикстуры), merge main после T-008 (автослияние CMakeLists), проверка CI
+- files: tools/mtlvl_build.py, tools/mtlvl_hash.py, tools/mtlvl_schema.py, src/render/*, tests/unit/test_render_retro_level.c, tests/tooling/test_mtlvl_build.py, tests/fixtures/mtlvl/*, CMakeLists.txt, docs/handoff/render_retro.md
+- checks: ci run 49601926843 success (4 jobs, ctest 18/18); betaflight-desktop run 49601926826 success; локально Windows cleanroom 18/18, stub 17/17, check_deps/flags/symbols PASS; compile дважды байт-в-байт = фикстура (content_hash 0xe5294f8db7436ff4)
+- decisions: срез 1: grid-only, без ассетных секций; uuid=2×xxHash64; GL-путь — заглушки; check_flags/check_symbols пока не покрывают src/render (D-11) — в T-010
+- next: T-010: исправления аудита + покрытие src/render; T-011: vSPI/IMU; далее GL-рендерер/rr_ref/шейдеры/уровни
+- refs: PR #9; commit 97c220b; T-009

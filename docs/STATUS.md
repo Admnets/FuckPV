@@ -1,17 +1,18 @@
 ﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — web-часть закрыта: T-003 (clean-room FC),
-T-004 (ZOH-вход FC, `hover_fc` 60 с), T-006 (канон микшера/осей, ADR-024) слиты. CI-матрица
-активирована (T-007): Linux x64, Linux ARM64 (QEMU), WASM (Emscripten 7.0.5 + Node 24) и
-Windows MSVC — 16/16 и гейты зелёные, golden совпали на всех платформах (включая WASM `hover_fc`).
-Desktop Betaflight 4.5.1: T-005 — первый срез (submodule 4.5.1, патч-сет 0001, host-HAL каркас,
-фасад, сборка и smoke на Linux CI); реальный цикл Betaflight, виртуальная периферия
-(SPI/IMU/OSD/Blackbox/MSP/CLI/Configurator) — T-008+. Stage 2 **не закрыт** до полного desktop-пути
-и независимого аудита `AUDIT-005`. Stage 1 «Ядро симуляции» **закрыт** (локальные гейты PASS,
-`AUDIT-004-stage1` — PASS WITH FINDINGS, BLOCKER/MAJOR нет). Пресеты подключаются JSON-загрузчиком
-(T-002, PR #2).
+**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — в работе: web-часть закрыта (T-003/T-004/T-006),
+CI активирована (T-007, 4 платформы + desktop workflow). **T-008 слит**: реальный цикл Betaflight
+4.5.1 в `fc_step` 8 кГц (scheduler/PID/mixer/ARM/RC/MSP RX, патч-сет 0001–0007, виртуальные
+SITL gyro/acc; `betaflight-desktop` CI зелёный, ctest 16/16, smoke 100 проверок). **T-009 слит**
+(Stage 3, срез 1): детерминированный компилятор/валидатор `.mtlvl` (`tools/mtlvl_build.py`) и
+CPU-загрузчик/валидатор в `render_retro` без GL; default ctest 18/18 на 4 платформах.
+**AUDIT-005** (промежуточный, PR #8): PASS WITH FINDINGS, BLOCKER/MAJOR нет, MINOR A-001…A-008
+(исправления — T-010). Stage 2 **не закрыт**: остаются виртуальная периферия vSPI/IMU,
+OSD/MAX7456, W25Q128/Blackbox, MSP/CLI/Configurator `diff all`, `.bbl`, повторный аудит.
+Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` — PASS WITH FINDINGS). Пресеты —
+JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-025`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-029`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-004-stage1.md`,
 PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
@@ -90,6 +91,36 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
   `.github/workflows/betaflight.yml` (Linux x86_64) — success `49542767271`: ctest 16/16,
   `check_deps` OK, `check_flags` OK (34 файла), `check_symbols` OK (6 библиотек, linux);
   LICENSES/README и SOURCE_OFFER обновлены (GPL-3.0-or-later, submodule, патч-сет).
+- **T-008 (PR #10, merged `d60483b`)** — desktop Betaflight, срез 2: реальный цикл Betaflight
+  4.5.1 в `fc_step` 8 кГц. Патч-сет `src/fc_sitl/patches/0002…0007` (target.h control-slice,
+  PG-секции, serial host-HAL, scheduler virtual quantum, battery host injection, `fc_host.c`):
+  инициализация BF (BG-конфиг BOXARM на AUX1, QUADX, PID/mixer, sensorsAutodetect c виртуальными
+  SITL gyro/acc, MSP RX), реальный `scheduler()` с `taskGyroSample`/`taskFiltering`/`taskMainPidLoop`
+  (`processRcCommand` → `pidController` → `mixTable` → `writeMotors`), ARM/DISARM средствами BF,
+  маппинг моторов BF→контракт (`{1,2,3,0}`), FRD→BF через `board.sensor_rot/sign`, `fc_state_hash`
+  по контрактным выходам + реальному состоянию BF (PWM/mix/PID/RC/gyroADCf/armed). CI:
+  `betaflight-desktop` до `49600541697` success (ctest 16/16, smoke 100/100, check_deps OK,
+  check_flags OK 76 файлов, check_symbols OK 6 библиотек); `ci` run `49600541712` success (4 джоба).
+  Отклонения — D-10.
+- **T-009 (PR #9, merged `97c220b`)** — Stage 3, срез 1: формат `.mtlvl`. `tools/mtlvl_build.py`
+  (+`mtlvl_hash.py`, `mtlvl_schema.py`, stdlib): `validate`/`compile`/`info`/`check-source`,
+  канонический JSON, детерминированный `.mtlvl` (16 секций для grid-примера, 3 хеша + `source_hash`);
+  `src/render/` (модуль `render_retro`): CPU-загрузчик/валидатор без GL (`rr_level_load/free/info_get`,
+  `rr_level_raycast`, `rr_level_overlap_sphere`, `rr_last_error`, `rr_status_string`), GL-заглушки;
+  тесты `mtlvl_unit` + `mtool_mtlvl`, фикстуры `tests/fixtures/mtlvl/example_level.{json,mtlvl}`;
+  default ctest 18/18 (stub 17/17) на Windows GCC и в CI (`ci` run 49601926843: linux-x64, arm64,
+  wasm-node, windows-msvc; `betaflight-desktop` 49601926826). Отклонения — D-11.
+- **AUDIT-005 (PR #8, merged `adb5c78`)** — независимый read-only аудит Stage 2 (`docs/audit/
+  AUDIT-005-stage2-interim.md`, коммит `f1ffbde`): **PASS WITH FINDINGS**, BLOCKER/MAJOR нет;
+  подтверждены web-FC, CI-матрица, T-005-срез, D-01…D-09; MINOR A-001 (нет счётчика инструкций
+  WASM в check_symbols + ссылку в STATUS обновить), A-002 (неполный список libm), A-003 (cleanroom
+  hash без arm_lock/was_armed), A-004 (устаревшие handoff/README), A-005 (лицензионный пакет до
+  релиза), A-006 (единицы host-HAL/диапазон lrintf-шима), A-007 (betaflight workflow без push/SHA-
+  проверки, пиннинг actions), A-008 (отсутствует L-026 — сделано в L-026), INFO A-009…A-012.
+  Исправления — T-010.
+
+## Сделано на Stage 3
+- **T-009 (PR #9, merged `97c220b`)** — см. описание выше (`.mtlvl` компилятор + CPU-загрузчик).
 
 ## Принятые отклонения последних задач (ревью оркестратора)
 
@@ -104,16 +135,19 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | D-07 | T-003/T-004 | Замороженный `fc_config` не содержит PID-гейнов/частот фильтров (константы cleanroom), `fc_outputs.loop_rate_hz` трактуется в кГц, `sensor_rot_*` cleanroom не применяет (identity FRD), `accel` — `diag(1,1,-1)`, `hover_fc` — rate-режим без altitude hold (дрейф ±18 м), сценарий передаётся CLI (`.mtreplay` v2 сценарий не хранит) | Принято и задокументировано в handoff; расширение ABI (гейны в `fc_config`) — отдельный ADR при необходимости |
 | D-08 | T-004 | `T_HOVER=1256` мкс и ARM-задержка 2600 тиков (325 мс) подобраны под 5" пресет и `arm_time_ms=300`; первые ~0,33 с — свободное падение | Принято; параметры сценария зафиксированы в `docs/perf/mt_sim.md`; для других пресетов потребуется калибровка |
 | D-09 | T-003/T-006 | `fc_cleanroom` не реализует MSP/CLI/Blackbox/полный OSD/вибрации/акселерометр/AHRS/failsafe (ограничения web по ADR-021/B5) | Принято по продуктовому решению B2/B5; отразить в описании продукта при Stage 4 |
+| D-10 | T-008 | Betaflight-исходники остаются с `-w` (host-файлы — `-Wall -Wextra -Werror`); soft-reset BF через `objcopy`-переименование секций (GNU ld `__start_*`, PE-fallback); ARM BOXARM ≥1700 мкс без гистерезиса, RXLOSS-recovery ~0.5 с — реальное поведение BF; виртуальные SITL gyro/acc без регистров vSPI/ICM42688P/BMI270; `motor_rpm=0`, DShot-телеметрия отложена; accel x/y sign mapping не откалиброван (identity, Z+ в покое проверен); `motor_cmd=pwm/1000` armed, `dshot=0`/`round(cmd*2047)` | Принято для среза 2; vSPI/IMU/OSD/BB/MSP/CLI/Configurator — T-011+; сужение `-w` — по мере патчей; документировано в handoff |
+| D-11 | T-009 | `uuid` в `.mtlvl` = 2×xxHash64 вместо XXH3-128 (stdlib Python); `compile` поддержан только `geometry_mode=grid` (bsp → ошибка); ассетные секции MESD/TEXI/TEXD/LMPI/LMPD/BSPL/LEAF/PVSD не реализованы; TRIG/COLL convex-хвост `elem_size=0`; валидатор — подмножество V/G-проверок (V-05…V-21, G6/G8/G9 и др. отложены); `check_flags`/`check_symbols` пока не покрывают `src/render` (нужен листинг в скриптах); замороженный `render_retro.h` объявляет `rr_level_*` как `mt_status` при enum `rr_status` — возвращаются коды с приведением; GL-путь — заглушки `RR_ERR_GL/RR_ERR_STATE` | Принято для среза 1; дополнить в следующих задачах Stage 3; покрытие `src/render` гейтами — в T-010 |
 
 ## Гейты Stage 2 (FC SITL) — прогресс
 
 | Гейт | Статус | Детали |
 |---|---|---|
-| Web: clean-room FC + `hover_fc` 60 с детерминирован | PASS | T-003/T-004/T-006; ctest 16/16 на Windows GCC, Linux x64, Linux ARM64 (QEMU), WASM (Node), Windows MSVC |
-| `fc_step` 8 кГц / бюджет ≤60 мкс | PASS | cleanroom 0,063 мкс/тик; интегрированный тик `cp_step+fc_step` 2,21 мкс/тик |
+| Web: clean-room FC + `hover_fc` 60 с детерминирован | PASS | T-003/T-004/T-006; ctest 18/18 (с T-009) на Windows GCC, Linux x64, Linux ARM64 (QEMU), WASM (Node), Windows MSVC |
+| `fc_step` 8 кГц / бюджет ≤60 мкс | PASS | cleanroom 0,063 мкс/тик; betaflight фасад с реальным циклом (локальный reference, armed 8k) 0,650 мкс/тик; интегрированный тик `cp_step+fc_step` 2,21 мкс/тик |
 | Desktop Betaflight: сборка host-HAL на Linux CI | PASS (срез T-005) | `betaflight-desktop` job: `fc_sitl_bf` + фасад + `mt_sim`; smoke 77/77, check_* OK |
-| Desktop Betaflight: реальный цикл FC, vSPI/IMU, OSD, Blackbox, MSP/CLI, Configurator `diff all`, `.bbl` | TODO (T-008+) | требуются патчи 0002+, полный SITL-набор, виртуальная периферия |
-| Независимый аудит `AUDIT-005` | TODO | после завершения desktop-среза |
+| Desktop Betaflight: реальный цикл FC в `fc_step` | PASS (срез T-008) | `betaflight-desktop` run 49600541697: ctest 16/16, smoke 100/100, check_deps/flags(76)/symbols(6) OK; патчи 0001–0007 |
+| Desktop Betaflight: vSPI/IMU, OSD, Blackbox, MSP/CLI, Configurator `diff all`, `.bbl` | TODO (T-011+) | виртуальные SITL gyro/acc уже работают; регистровые vSPI-драйверы и периферия — следующие срезы |
+| Независимый аудит `AUDIT-005` | PASS WITH FINDINGS (промежуточный) | `AUDIT-005-stage2-interim.md`: BLOCKER/MAJOR нет; MINOR A-001…A-008 → T-010; повторный аудит после закрытия desktop-среза |
 
 ## Спайки
 
@@ -148,24 +182,27 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-005 | Desktop Betaflight 4.5.1 submodule + patch-set + host-HAL каркас и сборка на Linux CI (ADR-025); первый срез desktop-пути | Dev-C (`src/fc_sitl/`, `third_party/betaflight/`, `.github/workflows/betaflight.yml`) | done (срез 1) | PR #7 (merged `0463030`); ветка `task/T-005-betaflight-host-hal` |
 | T-006 | Фикс канона осей/моторов FRD (ADR-024): микшер и тесты `fc_cleanroom`, `spin_dir` в пресетах и `mt_default_desc.c` | Dev-C / данные пресетов | done | PR #5 (merged `9f9f21b`); ветка `task/T-006-fc-mixer-frd` |
 | T-007 | Активация CI-матрицы `ci/stage0.yml` → `.github/workflows/ci.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC), `wasm-objdump` в CI, зелёный прогон на PR; scope `workflow` есть | Dev-G (`ci/`, `.github/workflows/`, `scripts/`) | done | PR #6 (merged `ee961fc`); ветка `infra/T-007-ci-matrix` |
-| T-008 | Desktop Betaflight, срез 2: реальный цикл Betaflight в `fc_step` 8 кГц (host-HAL init/scheduler/PID/mixer, патчи 0002+), виртуальные сенсоры/RC→DShot, детерминизм, CI `betaflight-desktop`; vSPI/IMU — по возможности или следующим срезом | Dev-C | in-progress | ветка `task/T-008-betaflight-loop` |
-| T-009 | Stage 3, срез 1: формат `.mtlvl` — детерминированный компилятор JSON→`.mtlvl` (`tools/`) и CPU-загрузчик/валидатор уровня в `render_retro` без GL + unit-тесты | Dev-D/Dev-H (`src/render/`, `tools/`, `tests/`) | in-progress | ветка `task/T-009-mtlvl` |
-| AUDIT-005 | Независимый read-only аудит Stage 2 (web FC + CI + desktop-срез T-005), включая проверку отклонений последних задач | Аудитор T3 | in-progress | ветка `docs/audit-005-stage2` |
+| T-008 | Desktop Betaflight, срез 2: реальный цикл Betaflight в `fc_step` 8 кГц (host-HAL init/scheduler/PID/mixer, патчи 0002+), виртуальные сенсоры/RC→DShot, детерминизм, CI `betaflight-desktop`; vSPI/IMU — по возможности или следующим срезом | Dev-C | done | PR #10 (merged `d60483b`); ветка `task/T-008-betaflight-loop` |
+| T-009 | Stage 3, срез 1: формат `.mtlvl` — детерминированный компилятор JSON→`.mtlvl` (`tools/`) и CPU-загрузчик/валидатор уровня в `render_retro` без GL + unit-тесты | Dev-D/Dev-H (`src/render/`, `tools/`, `tests/`) | done | PR #9 (merged `97c220b`); ветка `task/T-009-mtlvl` |
+| AUDIT-005 | Независимый read-only аудит Stage 2 (web FC + CI + desktop-срез T-005), включая проверку отклонений последних задач | Аудитор T3 | done | PR #8 (merged `adb5c78`); `docs/audit/AUDIT-005-stage2-interim.md` |
+| T-010 | Исправления по AUDIT-005 (MINOR A-001…A-007, A-012): счётчик/порог инструкций и libm-список `check_symbols`, полнота `fc_state_hash` (cleanroom+betaflight) + перегенерация `hover_fc`, актуализация handoff/README, лицензионный пакет, host-HAL lrintf/часы, betaflight workflow push/SHA, `compiler_kind` gcc.exe, покрытие `src/render` гейтами | Dev-G/Dev-C | in-progress | ветка `fix/T-010-audit005-fixes` |
+| T-011 | Desktop Betaflight, срез 3: vSPI + ICM42688P/BMI270 (регистры/WHO_AM_I/ODR/FSR, gyro/acc detect), калибровка accel mapping, валидация в smoke/CI | Dev-C | todo | ветка `task/T-011-betaflight-vspi` |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
 - Web-часть (T-003/T-004/T-006) и CI (T-007) закрыты; WASM/Linux/ARM64/MSVC гейты зелёные.
 - **T-005 (срез 1) закрыта (PR #7):** submodule Betaflight 4.5.1, патч-сет 0001, host-HAL каркас,
   фасад `fc_betaflight.c`, сборка и smoke на Linux CI (`betaflight-desktop`). Реальный цикл
   Betaflight в `fc_step` ещё не запущен, виртуальной периферии нет — это T-008+.
-- **T-008 (in-progress):** desktop-срез 2 — реальный цикл Betaflight в `fc_step` 8 кГц
-  (host-HAL init/scheduler/PID/mixer, патчи 0002+), виртуальные сенсоры/RC→DShot, детерминизм,
-  зелёный `betaflight-desktop`; vSPI/IMU — в этом срезе или следующим (T-010+).
-- **T-009 (in-progress, Stage 3 параллельно):** формат `.mtlvl` — детерминированный компилятор
-  JSON→`.mtlvl` (`tools/`) + CPU-загрузчик/валидатор уровня в `render_retro` без GL + unit-тесты.
-- **AUDIT-005 (in-progress):** независимый read-only аудит Stage 2 (web FC, CI, desktop-срез
-  T-005) с проверкой отклонений D-01…D-09; результаты — задачи на исправление BLOCKER/MAJOR.
-- После T-008/аудита — закрытие Stage 2; далее OSD/MAX7456, W25Q128/flashfs/Blackbox,
-  MSP/CLI/Configurator, CRSF/DShot-телеметрия (Stage 2, T-010+), затем `rr_ref`/GPU-рендер Stage 3.
+- **T-008 (done, PR #10):** реальный цикл Betaflight 4.5.1 в `fc_step` 8 кГц — работает, CI зелёный.
+- **T-009 (done, PR #9):** Stage 3, `.mtlvl` компилятор + CPU-загрузчик/валидатор — работает, CI 4/4.
+- **AUDIT-005 (done, PR #8):** PASS WITH FINDINGS; MINOR A-001…A-008, INFO A-009…A-012.
+- **T-010 (следующая, in-progress):** исправления MINOR аудита (A-001/A-002/A-003/A-004/A-005/
+  A-006/A-007/A-012) и покрытие `src/render` гейтами; перегенерация `hover_fc` при изменении
+  `fc_state_hash`; зелёный CI.
+- **T-011 (следующая):** desktop Betaflight, срез 3 — vSPI + ICM42688P/BMI270, калибровка accel
+  mapping, smoke/CI; далее OSD/MAX7456, W25Q128/Blackbox, MSP/CLI/Configurator `diff all`, `.bbl`,
+  CRSF/DShot-телеметрия; повторный аудит и закрытие Stage 2; Stage 3 — GL-рендерер/`rr_ref`,
+  шейдеры, уровни `race_ring`/`bando`.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
