@@ -109,3 +109,21 @@
 - decisions: нет
 - next: WASM-проверка free_fall через emsdk (в процессе)
 - refs: AUDIT-002-stage0-recheck.md
+
+## L-009 — 2026-12-15 — Проверена работа Emscripten 7.0.5: WASM-цель собрана, free_fall совпал с Windows и golden
+- actor: orchestrator (medium/high)
+- task: исправить toolchain под Emscripten 7.0.5 (убрать -sPTHREADS=0), собрать WASM, прогнать ctest/check_flags/check_symbols, подготовить черновик CI ci/stage0.yml
+- files: cmake/toolchains/emscripten.cmake, CMakeLists.txt, scripts/run_determinism.py, ci/stage0.yml, docs/adr/ADR-019-emscripten-7-flags.md
+- checks: WASM ctest 5/5 PASS; free_fall 0xA7722B724A049FFC == Windows GCC PENDING->PASS; check_flags --wasm PASS; check_symbols wasm PASS; push workflow отклонён (нет scope workflow)
+- decisions: ADR-019: флаги Emscripten 7.0.5 для Stage 0; CI-матрица в ci/stage0.yml до получения scope workflow
+- next: Stage 1: ядро симуляции; параллельно активация CI и SPIKE-W1
+- refs: commit ffbeca2, 4db2e46; ADR-019
+
+## L-010 — 2026-12-15 — AUDIT-003: WASM подтверждён, готовность к разработке 100%
+- actor: independent auditor (T3, read-only)
+- task: проверка WASM-сборки, Emscripten 7.0.5, ADR-019 и готовности к Stage 1
+- files: docs/audit/AUDIT-003-readiness.md, docs/READINESS.md, docs/STATUS.md
+- checks: Windows ctest 5/5 PASS; WASM ctest 5/5 PASS; check_deps/flags/symbols PASS; Linux/ARM/MSVC CI → PENDING
+- decisions: PASS WITH FINDINGS; A-001 частично, A-002 open (Stage 2 gate), старт Stage 1 не заблокирован
+- next: Stage 1; AUDIT-004 после первых модулей/CI
+- refs: AUDIT-003-readiness.md

@@ -1,24 +1,25 @@
 # STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** 0 (Фундамент) — локально выполнен; гейт этапа **не закрыт** по AUDIT-001
-(нет подтверждения на 4 платформах, SPIKE-W1 не закрыт).
+**Дата:** 2026-12-15. **Этап:** Stage 0 завершён локально; **готовность к разработке — 100%**
+(`docs/READINESS.md`). Следующий шаг — Stage 1 «Ядро симуляции».
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (читать последние записи `L-*`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (читать последние `L-*`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
-`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-002-stage0-recheck.md`: локальные находки закрыты, гейт Stage 0 не закрыт).
+`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-003-readiness.md`,
+PASS WITH FINDINGS; готовность к Stage 1 100%).
 
 ## Гейты Stage 0
 
 | Гейт | Статус | Детали |
 |---|---|---|
-| Сборка `mt_sim` + тестов (Windows GCC 16.2.0, Ninja, strict-FP) | PASS | `build/local-gcc`, `mt_api` 16 заголовков |
-| `ctest` (det_math_gate, core_math_extra, replay_v1_v2, headers_compile, determinism_free_fall) | 5/5 PASS | 13 хешей det_math + vec/quat/RNG + replay v1/v2 |
-| `free_fall` replay hash log | PASS | финальный хеш `0xA7722B724A049FFC`, совпадает с `trajectories.json` Agent 04 (12/12) |
-| `check_deps.py` | PASS | 14 модулей (вкл. stubs), include-граф ацикличен |
-| `check_flags.py` | PASS | 3 детерминированных файла (gcc) |
-| `check_symbols.py` | PASS | 3 библиотеки, платформа windows |
-| Сборка Linux x86_64 / ARM64 / WASM / clang-cl | PENDING | нет тулчейнов в локальном окружении; CI-матрица `ci/ci_pipeline.yml` |
-| `.mtreplay` v2 writer/reader + CRC-32C | DONE | v1 reader реализован, не тестирован на реальном v1-файле |
+| Сборка/тесты Windows GCC 16.2.0 strict-FP | PASS | `ctest` 5/5 (деталь ниже); ctest-набор: `det_math_gate`, `core_math_extra`, `replay_v1_v2`, `headers_compile`, `determinism_free_fall` |
+| Сборка/тесты WASM Emscripten 7.0.5 + Node 24.19.0 | PASS | `ctest` 5/5; финальный хеш `0xA7722B724A049FFC` совпал с Windows GCC и golden; см. ADR-019 |
+| `free_fall` replay (81 хеш) vs `trajectories.json` Agent 04 | PASS | 12/12 контрольных тиков + final `0xA7722B724A049FFC` (Windows и WASM) |
+| `check_deps.py` | PASS | 14 модулей (вкл. `stubs`), include-граф ацикличен |
+| `check_flags.py` | PASS | Windows gcc: 3 файла; WASM emcc: 3 файла |
+| `check_symbols.py` | PASS | Windows: 3 библиотеки; WASM: 3 библиотеки (`llvm-nm`, `wasm-objdump`) |
+| Linux x86_64 / Linux ARM64 / Windows MSVC-clang-cl | PENDING (CI) | черновик `ci/stage0.yml` (4 job'а); активация в `.github/workflows/` требует scope `workflow` у токена |
+| `.mtreplay` v2 writer/reader + CRC, v1 reader | PASS | `tests/unit/test_replay.c` |
 
 ## Спайки
 
@@ -26,38 +27,22 @@
 |---|---|---|
 | SPIKE-G1 | DONE (частично) | RX 550: GL 4.6 compat, GL2.1, FBO/VAO/S3TC есть; замер сцены B — в Stage 3 |
 | SPIKE-W2 | DONE (частично) | Chromium 150: WebHID/Gamepad/WebGL1/WebGL2/AudioWorklet 48 кГц есть; rAF/латентность — в видимом табе |
-| SPIKE-W1 | BLOCKED | нет Emscripten/clang-cl/Linux; Betaflight 4.5.1 клонирован, `make TARGET=SITL` на MinGW падает (`system-id.mk:45`) |
+| SPIKE-W1 | OPEN (Stage 2 gate) | нужны Emscripten/clang-cl/Linux; Betaflight 4.5.1 клонирован, `make TARGET=SITL` на MinGW не поддерживается; план B2-A согласован |
 
-## Сделано (Stage 0)
-- `include/mt_api/` v1.0: 9 заголовков агентов сведены + 7 дописано; ADR-018.
-- `src/core/math/core_math.c` — полный `core_math` (det_math, vec/quat, RNG, кадры);
-- `src/core/math/mt_xxh64.c` — xxHash64, CRC-32C, LE-хелперы;
-- `src/stubs/cp_stub.c` — детерминированная физика свободного падения (60-байтовый pose-hash);
-- `src/stubs/fc_stub.c` — стаб FC (нулевой газ, пустой OSD);
-- `src/app/mt_replay.c/.h` + `mt_sim_main.c` — `.mtreplay` v2 (запись/чтение/валидация CRC),
-  v1-чтение, CLI `--headless --replay/--gen-replay/--out/--hash-every/--ticks`;
-- `tests/replays/free_fall.mtreplay`, `tests/determinism/golden/free_fall.hashes`,
-  `scripts/run_determinism.py`, `scripts/check_trajectories.py`;
-- `CMakeLists.txt`, `CMakePresets.json`, `cmake/DeterminismFlags.cmake`, `cmake/mt_fp_strict.h`,
-  `modules.json`, QA-скрипты и `ci/ci_pipeline.yml` (из Agent 08);
-- `tools/gen_c_vectors.py`, `tools/spike_g1_gl.c`, `tools/spike_w2.html`.
+## Открытые пункты (не блокируют старт Stage 1)
+1. Активировать CI-матрицу `ci/stage0.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC);
+   снять golden на `linux-gcc 13.x` (AUDIT-001 A-001/A-003/A-008).
+2. Закрыть SPIKE-W1 до Stage 2 (AUDIT-001 A-002); при провале — новый ADR по плану B2-A.
+3. Для референсов hover/step/crash — реальный вход ZOH после Stage 1–2 (AUDIT-001 A-004).
 
-## Следующие шаги (приоритет)
-1. **Подтвердить Stage 0 в CI**: linux-gcc, linux-arm64 (QEMU), wasm-release, windows-clangcl — сборка и
-   одинаковый `free_fall` хеш; снять golden на `linux-gcc 13.x` (сейчас — `windows-gcc-local`).
-   См. AUDIT-001 A-001/A-003/A-008.
-2. **SPIKE-W1** в среде с Emscripten 7.0.5 и clang-cl (или Linux/WSL): собрать Betaflight 4.5.1 SITL
-   без pthread; при провале — ADR-019 (план B2-A: web clean-room FC). См. AUDIT-001 A-002.
-   До Stage 1 также закрыть A-004, A-005, A-007 (см. `docs/audit/AUDIT-001-stage0.md`).
-3. **Stage 1 (ядро)**: `core_powertrain` (Dev-B), `core_body`/`core_physics` (Dev-A) вместо стабов,
-   пресеты 3"/5"/7" (3" cinewhoop класса Cinelog30), физические эталоны, 5 реплеев.
-4. **Stage 2**: `fc_sitl` Betaflight 4.5.1 + патч-сет.
-5. **Stage 3**: `render_retro`, шейдеры, `.mtlvl`, уровни `race_ring`/`bando`.
-6. **Stage 4**: камера/аналоговый канал, OSD, UI (меню → пресет → уровень → полёт → пауза), HID/геймпад/клавиатура.
-   **Без звука** (после MVP). **Гараж/гонка — после MVP.**
-7. **Stage 5–6**: WASM/контент, стабилизация, v0.1.
+## Следующий приоритет — Stage 1 «Ядро симуляции»
+- Dev-A: `core_body` + `core_physics` вместо стаба (детерминированная физика, аэро, BVH/CCD);
+- Dev-B: `core_powertrain` (BLDC, пропеллер, Bluejay ESC, батарея Thevenin);
+- пресеты 3"/5"/7": 3" cinewhoop класса Cinelog30 (4S), 5" freestyle (6S 1300), 7" long-range;
+- физические эталоны (hover/падение/маятник/терминальная скорость), 5 эталонных реплеев.
+- Параллельно: CI-активация, SPIKE-W1, `docs/perf/*`.
 
 ## Локальное окружение (для воспроизведения)
-Windows 10 x64; GCC 16.2.0 (w64devkit, `C:\Temp\w64devkit`); CMake 4.5.1 + Ninja 1.13.2 (pip);
-Python 3.15.2; GPU Radeon RX 550. Пути с кириллицей ломают binutils MinGW — проверки запускать
-через ASCII-путь (`C:\Temp\fpv` junction на корень репозитория).
+Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit`); Emscripten 7.0.5 (`C:\Temp\emsdk`, Node 24.19.0);
+CMake 4.5.1 + Ninja 1.13.2 (pip); Python 3.15.2; GPU Radeon RX 550. Пути с кириллицей ломают
+binutils MinGW/GCC — проверки запускать через ASCII-путь (`C:\Temp\fpv` junction на корень).
