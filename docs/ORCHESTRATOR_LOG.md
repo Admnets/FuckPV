@@ -190,3 +190,12 @@
 - decisions: нейминг: ветка <type>/<T-NNN>-<slug>, коммит Conventional Commits + Refs, PR [T-NNN] + шаблон; squash-merge оркестратором; human-review-session — новая read-only роль
 - next: Stage 2: SPIKE-W1 и FC SITL через субагентов по новому процессу
 - refs: L-016; commit 5720515 (Stage 1 pushed)
+
+## L-018 — 2026-12-15 — Приняты и слиты T-001 (SPIKE-W1, PR #1) и T-002 (JSON-пресеты, PR #2); принят ADR-021 (web clean-room FC)
+- actor: orchestrator (current model, T3)
+- task: код-ревью диффов веток, прогон гейтов на ветках, открытие PR #1/#2 через gh, squash-merge в main; ADR-021 по B2-A; обновление доски задач Stage 2 (T-003..T-005)
+- files: docs/spikes/SPIKE-W1.md, src/app/mt_preset.c/.h, tests/unit/test_presets.c, CMakeLists.txt, src/app/mt_sim_main.c, docs/adr/ADR-021-web-cleanroom-fc.md, docs/STATUS.md
+- checks: T-002 ctest 14/14 -> PASS (Windows GCC 16.2.0); check_deps OK (14); check_flags OK (14); check_symbols OK (5 библиотек); T-001 протокол проверен -> DONE с ограничениями; PR #1 merged c598f8c; PR #2 merged 0623cd2
+- decisions: ADR-021: web clean-room FC за fc_sitl.h (B2-A), desktop Betaflight SITL требует Linux/clang-cl; T-002 принят с наблюдением по полному газу 5-дюйм (T/W 3.22 vs оценка research) для пост-MVP калибровки
+- next: T-003: clean-room FC через субагента (ветка task/T-003-cleanroom-fc, PR), затем T-004 ZOH/hover 60 s
+- refs: PR #1; PR #2; ADR-021; L-017; c598f8c; 0623cd2
