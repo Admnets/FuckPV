@@ -14,7 +14,7 @@ endif()
 option(MT_BUILD_TESTS "Собирать тесты" ON)
 option(MT_WERROR "Предупреждения как ошибки" ON)
 option(MT_HEADLESS "Только headless-бинарь mt_sim" ON)
-set(MT_FC_BACKEND "stub" CACHE STRING "betaflight | cleanroom | stub")
+set(MT_FC_BACKEND "cleanroom" CACHE STRING "betaflight | cleanroom | stub")
 set_property(CACHE MT_FC_BACKEND PROPERTY STRINGS betaflight cleanroom stub)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -51,12 +51,16 @@ endif()
 
 add_executable(mt_sim
   src/app/mt_sim_main.c
+  src/app/mt_sim_fc.c
   src/app/mt_replay.c
   src/app/mt_default_desc.c
   src/app/mt_preset.c)
 target_include_directories(mt_sim PRIVATE src/app src/core/math)
 target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl)
 target_compile_definitions(mt_sim PRIVATE MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+if(MT_FC_BACKEND STREQUAL "cleanroom")
+  target_compile_definitions(mt_sim PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+endif()
 set_target_properties(mt_sim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(MT_WERROR)
   target_compile_options(mt_sim PRIVATE
@@ -195,6 +199,16 @@ if(MT_BUILD_TESTS)
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/det_${scen}"
               --scenario ${scen})
   endforeach()
+
+  if(MT_FC_BACKEND STREQUAL "cleanroom")
+    add_test(NAME det_hover_fc
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
+              --sim "$<TARGET_FILE:mt_sim>"
+              --replay "${CMAKE_SOURCE_DIR}/tests/replays/hover_fc.mtreplay"
+              --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/hover_fc.hashes"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/det_hover_fc"
+              --scenario hover_fc)
+  endif()
 endif()
 
 if(EMSCRIPTEN)

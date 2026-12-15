@@ -19,6 +19,7 @@
 #include "mt_replay.h"
 #include "mt_default_desc.h"
 #include "mt_preset.h"
+#include "mt_sim_fc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,13 +33,15 @@
 #define SCEN_KI_STEP    0.010f  /* шаг интегратора по -vy */
 #define SCEN_GAS_LO     48.0f
 #define SCEN_GAS_HI     2047.0f
+#define SCEN_HOVER_FC_THROTTLE_US 1256u  /* RC газ висения/компенсации просадки (T-004) */
 
 typedef enum {
     SC_FREE_FALL,
     SC_HOVER,
     SC_STEP,
     SC_TERMINAL,
-    SC_CRASH
+    SC_CRASH,
+    SC_HOVER_FC
 } scen_kind;
 
 typedef struct {
@@ -60,6 +63,7 @@ static uint64_t scen_default_ticks(uint8_t kind) {
         case SC_STEP:     return 32000u;   /* 4 с */
         case SC_TERMINAL: return 96000u;   /* 12 с */
         case SC_CRASH:    return 12000u;   /* 1.5 с */
+        case SC_HOVER_FC: return 480000u;  /* 60 с, hover_60s (determinism_spec §7) */
         case SC_FREE_FALL:
         default:          return 8000u;    /* 1 с (как было) */
     }
@@ -77,6 +81,9 @@ static scen_kind scen_parse(const char* name, scen_cfg* cfg) {
     }
     if (!strcmp(name, "terminal"))  return SC_TERMINAL;
     if (!strcmp(name, "crash"))     return SC_CRASH;
+#ifdef MT_FC_BACKEND_CLEANROOM
+    if (!strcmp(name, "hover_fc"))  return SC_HOVER_FC;
+#endif
     return (scen_kind)0xFFFFu; /* invalid */
 }
 
@@ -86,6 +93,7 @@ static const char* scen_name(uint8_t kind) {
         case SC_STEP:     return "step";
         case SC_TERMINAL: return "terminal";
         case SC_CRASH:    return "crash";
+        case SC_HOVER_FC: return "hover_fc";
         case SC_FREE_FALL:
         default:          return "free_fall";
     }
@@ -145,7 +153,11 @@ static void print_usage(void) {
            "  mt_sim --headless --gen-replay <file.mtreplay> [--ticks N] [--hash-every K]\n"
            "         [--seed S] [--config-hash H] [--level-hash H] [--scenario NAME]\n"
            "         [--preset <preset.json> | --preset-name <3|5|7>]\n"
+#ifdef MT_FC_BACKEND_CLEANROOM
+           "scenario: free_fall | hover | step | terminal | crash | hover_fc (default free_fall)\n");
+#else
            "scenario: free_fall | hover | step | terminal | crash (default free_fall)\n");
+#endif
 }
 
 static const char* preset_name_file(const char* name) {
@@ -154,6 +166,12 @@ static const char* preset_name_file(const char* name) {
     if (!strcmp(name, "5")) return "drone_5_freestyle.json";
     if (!strcmp(name, "7")) return "drone_7_longrange.json";
     return NULL;
+}
+
+static uint64_t sim_state_hash(const cp_world* w, const fc_ctx* fc) {
+    uint64_t cp_h = cp_state_hash(w);
+    if (!fc) return cp_h;
+    return mt_sim_fc_combined_hash(cp_h, fc_state_hash(fc));
 }
 
 static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
@@ -174,6 +192,25 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
     if (!w) return 1;
     cp_reset(w, &desc, rep ? rep->master_seed : 1u);
 
+    int use_fc = (kind == SC_HOVER_FC);
+    fc_ctx* fc = NULL;
+    if (use_fc) {
+        fc_config fcfg;
+        mt_sim_fc_default_config(&desc, desc.master_seed, &fcfg);
+        char ferr[128];
+        if (fc_validate_config(&fcfg, ferr, sizeof(ferr)) != 0) {
+            fprintf(stderr, "fc config error: %s\n", ferr);
+            cp_destroy(w);
+            return 1;
+        }
+        fc = fc_create(&fcfg, NULL);
+        if (!fc) {
+            fprintf(stderr, "fc_create failed\n");
+            cp_destroy(w);
+            return 1;
+        }
+    }
+
     scen_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.kind = kind;
@@ -189,7 +226,7 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
 
     if (n < MAX_HASHES) {
         hashes[n].tick = start;
-        hashes[n].hash = cp_state_hash(w);
+        hashes[n].hash = sim_state_hash(w, fc);
         hashes[n].nan = 0;
         n++;
     }
@@ -206,38 +243,63 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
     cp_state st;
     cp_get_state(w, &st);
 
+    fc_rc_input rc;
+    fc_outputs fcout;
+    memset(&rc, 0, sizeof(rc));
+    memset(&fcout, 0, sizeof(fcout));
+    uint8_t fc_have_out = 0u;
+    uint64_t fc_tick = 0u;
+
     for (uint64_t i = 1; i <= tick_count; i++) {
         uint64_t gtick = start + i;
-        if (rep) {
-            while (sample_idx + 1 < rep->sample_count) {
-                mt_replay_sample next;
-                mt_replay_sample_get(rep->samples_raw, sample_idx + 1, &next);
-                if (next.tick <= gtick) {
-                    sample_idx++;
-                    cur = next;
+        if (use_fc) {
+            /* Порядок тика MT (ADR-023, MASTER §5.1–5.2):
+             * RC-ZOH -> cp_step(ESC от FC(T-1)) -> сенсоры -> fc_step -> хеш. */
+            mt_sim_fc_fill_rc(fc_tick, (uint16_t)SCEN_HOVER_FC_THROTTLE_US, &rc);
+            fc_set_rc(fc, &rc);
+            memset(&in, 0, sizeof(in));
+            if (fc_have_out) {
+                for (int k = 0; k < 4; k++) in.dshot[k] = fcout.dshot[k];
+                in.dshot_valid = 0x0Fu;
+            }
+            cp_step(w, &in, &st);
+            fc_sensors fs;
+            mt_sim_fc_fill_sensors(&st, fc_tick, &fs);
+            fc_step(fc, &fs, &fcout);
+            fc_have_out = 1u;
+            fc_tick++;
+        } else {
+            if (rep) {
+                while (sample_idx + 1 < rep->sample_count) {
+                    mt_replay_sample next;
+                    mt_replay_sample_get(rep->samples_raw, sample_idx + 1, &next);
+                    if (next.tick <= gtick) {
+                        sample_idx++;
+                        cur = next;
+                        have_sample = 1;
+                    } else break;
+                }
+                if (!have_sample && sample_idx < rep->sample_count) {
+                    mt_replay_sample_get(rep->samples_raw, sample_idx, &cur);
                     have_sample = 1;
-                } else break;
+                }
             }
-            if (!have_sample && sample_idx < rep->sample_count) {
-                mt_replay_sample_get(rep->samples_raw, sample_idx, &cur);
-                have_sample = 1;
-            }
+            (void)have_sample;
+            (void)cur;
+            scen_fill_input(&cfg, gtick, &st, &run, &in);
+            cp_step(w, &in, &st);
         }
-        (void)have_sample;
-        (void)cur;
-        scen_fill_input(&cfg, gtick, &st, &run, &in);
-        cp_step(w, &in, &st);
         if (st.nan_count > 0) nan_total += (uint32_t)st.nan_count;
         if (hash_every && (i % hash_every == 0)) {
             if (n < MAX_HASHES) {
                 hashes[n].tick = gtick;
-                hashes[n].hash = cp_state_hash(w);
+                hashes[n].hash = sim_state_hash(w, fc);
                 hashes[n].nan = nan_total;
                 n++;
             }
         }
     }
-    *final_hash = cp_state_hash(w);
+    *final_hash = sim_state_hash(w, fc);
     *final_nan = nan_total;
     if (n == 0 || hashes[n - 1].tick != start + tick_count) {
         if (n < MAX_HASHES) {
@@ -248,6 +310,7 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
         }
     }
     *hash_count = n;
+    if (fc) fc_destroy(fc);
     cp_destroy(w);
     return 0;
 }
