@@ -244,3 +244,21 @@
 - decisions: ADR-023 (ZOH-порядок тика, sim_state_hash, default cleanroom); уточнение ADR-024 (hover/step golden перегенерированы в T-006); T-007 CI-активация поставлена
 - next: T-007: активация CI-матрицы (Linux/ARM64/WASM/MSVC), затем T-005 desktop Betaflight, AUDIT-005 и закрытие Stage 2; параллельно Stage 3
 - refs: PR #4; commit 1ddf23f; ADR-023; ADR-024; T-006 PR #5; L-022
+
+## L-024 — 2026-12-15 — T-007: CI-матрица активирована (Linux x64/ARM64, WASM, MSVC) — PR #6 слит
+- actor: orchestrator (current model, T3)
+- task: постановка T-007 субагенту (Dev-G) в отдельном worktree, ревью PR #6, проверка зелёного прогона на 4 платформах, squash-merge
+- files: .github/workflows/ci.yml, scripts/check_symbols.py, tests/unit/test_core_*.c, tests/unit/test_fc_sitl.c, tests/unit/test_presets.c, tests/unit/test_replay.c, docs/DEV_SETUP.md
+- checks: CI run 49541399770 (T-007) success: linux-x64 ctest 16/16, linux-arm64 QEMU 16/16, wasm-node Emscripten 7.0.5 Node 24 16/16, windows-msvc cl 16/16; check_deps/flags/symbols PASS на всех; golden совпали на всех платформах; локально Windows: cleanroom 16/16, stub 15/15
+- decisions: активирован ci.yml по ci/stage0.yml (не ci_pipeline.yml); фикс WASM-дизасма check_symbols.py; MT_EMULATED=1 только для ARM64 QEMU-бюджетов; wasm-objdump из пакета wabt Ubuntu (1.0.36)
+- next: T-005 (параллельно, PR #7) — merge main после T-007 и зелёный betaflight-desktop; затем T-008 desktop-срез 2
+- refs: PR #6; commit ee961fc; T-007
+
+## L-025 — 2026-12-15 — T-005: первый срез desktop Betaflight (submodule 4.5.1, патч-сет 0001, host-HAL, Linux CI) — PR #7 слит
+- actor: orchestrator (current model, T3)
+- task: ADR-025, постановка T-005 субагенту (Dev-C) в отдельном worktree, ревью PR #7 (submodule SHA 77d01ba, патч-сет, host-HAL, фасад, CMake betaflight, workflow betaflight.yml, лицензии), merge main после T-007, проверка обоих workflow, squash-merge
+- files: third_party/betaflight (submodule 4.5.1 @77d01ba), .gitmodules, src/fc_sitl/patches/0001-*.patch, src/fc_sitl/bf_host/*, src/fc_sitl/fc_betaflight.c, tests/unit/test_fc_sitl_bf_smoke.c, CMakeLists.txt, .github/workflows/betaflight.yml, LICENSES/README.md, SOURCE_OFFER.md, docs/handoff/fc_sitl.md, docs/adr/ADR-025-desktop-betaflight-hosthal.md
+- checks: betaflight-desktop run 49542767271 success (Linux x86_64): build fc_sitl_bf+fc_sitl+mt_sim, ctest 16/16, smoke 77/77, check_deps OK, check_flags OK (34 файла), check_symbols OK (6 библиотек); ci run 49542767242 success (4 jobs); локально Windows cleanroom 16/16; WASM-гейты теперь в CI
+- decisions: ADR-025: submodule + патч-сет + host-HAL; T-005 = срез 1 (сборка/каркас/фасад/смоук), реальный цикл Betaflight и периферия — T-008+; default остаётся cleanroom
+- next: T-008: desktop-срез 2 — патчи 0002+, реальный цикл Betaflight (scheduler/PID/mixer), vSPI+ICM42688P/BMI270, детерминизм; затем OSD/BB/MSP/CLI/Configurator и AUDIT-005
+- refs: PR #7; commit 0463030; ADR-025; T-005; T-007

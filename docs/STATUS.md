@@ -1,14 +1,17 @@
 ﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — web-часть закрыта: T-003 (clean-room FC) и
-T-004 (ZOH-вход FC, `hover_fc` 60 с) слиты, T-006 (канон микшера/осей, ADR-024) слит. Desktop
-Betaflight 4.5.1 host-HAL (T-005) — blocked до Linux CI/clang-cl; Stage 2 **не закрыт** до T-005
+**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — web-часть закрыта: T-003 (clean-room FC),
+T-004 (ZOH-вход FC, `hover_fc` 60 с), T-006 (канон микшера/осей, ADR-024) слиты. CI-матрица
+активирована (T-007): Linux x64, Linux ARM64 (QEMU), WASM (Emscripten 7.0.5 + Node 24) и
+Windows MSVC — 16/16 и гейты зелёные, golden совпали на всех платформах (включая WASM `hover_fc`).
+Desktop Betaflight 4.5.1: T-005 — первый срез (submodule 4.5.1, патч-сет 0001, host-HAL каркас,
+фасад, сборка и smoke на Linux CI); реальный цикл Betaflight, виртуальная периферия
+(SPI/IMU/OSD/Blackbox/MSP/CLI/Configurator) — T-008+. Stage 2 **не закрыт** до полного desktop-пути
 и независимого аудита `AUDIT-005`. Stage 1 «Ядро симуляции» **закрыт** (локальные гейты PASS,
-`AUDIT-004-stage1` — PASS WITH FINDINGS, BLOCKER/MAJOR нет). SPIKE-W1 закрыт с ограничениями:
-web — clean-room FC по плану B2-A (ADR-021), desktop Betaflight 4.5.1 SITL требует Linux/clang-cl
-(PENDING). Пресеты подключаются JSON-загрузчиком (T-002, PR #2).
+`AUDIT-004-stage1` — PASS WITH FINDINGS, BLOCKER/MAJOR нет). Пресеты подключаются JSON-загрузчиком
+(T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-023`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-025`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-004-stage1.md`,
 PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
@@ -19,13 +22,13 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 |---|---|---|
 | Сборка/тесты Windows GCC 16.2.0 strict-FP | PASS | `ctest` 13/13: `det_math_gate`, `core_math_extra`, `core_body_unit`, `core_powertrain_unit`, `core_physics_unit`, `core_physics_refs`, `replay_v1_v2`, `headers_compile`, `determinism_free_fall`, `det_hover`, `det_step`, `det_terminal`, `det_crash` |
 | Сборка/тесты WASM Emscripten 7.0.5 + Node 24.19.0 | PASS | `ctest` 13/13; все 5 сценариев совпали с golden, снятым на Windows |
-| 5 эталонных реплеев `determinism_gate` | PASS | `free_fall`, `hover`, `step`, `terminal`, `crash` (финальные хеши: `0x467187F2A9315499`, `0x430039C2A4DACA37`, `0x88BD99D00A818F97`, `0x827490F4ED74694C`, `0x13D35A801ADD297D`) |
+| 5 эталонных реплеев `determinism_gate` | PASS | `free_fall`, `hover`, `step`, `terminal`, `crash` (финальные хеши: `0x467187F2A9315499`, `0x196BAC32AA1FB0D7`*, `0xA5BF636C4C12A905`*, `0x827490F4ED74694C`, `0x13D35A801ADD297D`; * перегенерированы в T-006 после канона `spin_dir`, ADR-024) |
 | Физические эталоны (висение ±2 %, NaN-тест) | PASS | hover: тяга −0,047 % от mg, |vy|max 0,020 м/с; terminal −0,039 % от аналитики; crash 8,04 Дж > 6 Дж; NaN/стресс 50k — 0; см. `docs/perf/core_physics.md` |
 | Производительность (бюджет тика ≤25 мкс) | PASS | `cp_step` 2,24–2,69 мкс/тик (Windows; под нагрузкой до 3,76 по замеру аудитора), 2,45–2,51 (WASM); `cb_step` 0,95; `pt_step` 1,06–1,22 мкс/тик. Жёсткий бюджет C4 ≤25 мкс/тик соблюдён с запасом ≥6×; ориентир research 0,95–2,27 мкс/тик превышен незначительно (принято, AUDIT-004 A-002) |
 | `check_deps.py` | PASS | 14 модулей (вкл. `core_body`, `core_powertrain`, `core_physics`), граф ацикличен |
 | `check_flags.py` | PASS | Windows gcc: 14 файлов; WASM emcc: 14 файлов (`--wasm`) |
 | `check_symbols.py` | PASS (Windows и WASM) | Windows: 5 библиотек; WASM: 5 библиотек, дизассемблер-проверка с `wasm-objdump` (wabt `C:\Temp\wabt\wabt-1.0.42\bin`) — 0 нарушений (AUDIT-004 A-004) |
-| Linux x86_64 / Linux ARM64 / Windows MSVC-clang-cl | PENDING (CI) | черновик `ci/stage0.yml`; активация в `.github/workflows/` требует scope `workflow` |
+| Linux x86_64 / Linux ARM64 / WASM / Windows MSVC | PASS (CI, T-007) | `.github/workflows/ci.yml`: `linux-x64`, `linux-arm64` (QEMU), `wasm-node` (Emscripten 7.0.5, Node 24, wabt), `windows-msvc` (cl) — `ctest` 16/16 и гейты `check_deps/flags/symbols`; golden совпали на всех платформах (вкл. `det_hover_fc` на WASM/ARM64). `windows-clang-cl` — не активирован (опционально, PENDING) |
 | `core_math` golden 13/13 | PASS | без изменений с Stage 0 |
 | Независимый аудит Stage 1 | PASS WITH FINDINGS | `AUDIT-004-stage1.md` (T3, read-only): BLOCKER/MAJOR нет; MINOR A-001 (маппинг turbulence_sigma в ADR-020/комментарии), A-002 (трактовка перф-ориентира), A-003 (README Stage 0→1) исправлены; INFO A-004..A-010 учтены |
 
@@ -69,6 +72,34 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
   без крашей/respawn/NaN, финал `y=0,020 м`, `vy=-0,893 м/с`, наклон 4,24°, dshot 0…569,
   vbat 24,718 В; `cp_step+fc_step` 2,21 мкс/тик, прогон 60 с — 1,1 с (`docs/perf/mt_sim.md`).
   WASM-гейт `hover_fc` — PENDING (окружение).
+- **T-007 (PR #6, merged `ee961fc`)** — активирована CI-матрица `.github/workflows/ci.yml`:
+  `linux-x64`, `linux-arm64` (cross GCC + QEMU user), `wasm-node` (Emscripten 7.0.5 + Node 24 +
+  wabt `wasm-objdump`), `windows-msvc` (cl 14.52); `ctest` 16/16 и `check_deps`/`check_flags`/
+  `check_symbols` PASS, артефакты hash-логов; золеные совпали на всех платформах (включая
+  WASM `det_hover_fc`). Попутно исправлены Linux `-Werror` в тестах, WASM-дизасм в
+  `check_symbols.py` (был ложно-зелёным), ARM64 `fmov` GPR↔FPR, бюджеты под QEMU (`MT_EMULATED=1`).
+  Прогон: `49542767242` (на PR #7 после merge main) — success, все 4 джоба.
+- **T-005 (PR #7, merged `0463030`)** — первый срез desktop-пути (ADR-025): submodule
+  `third_party/betaflight` на теге 4.5.1 (`77d01ba3b76a22909d5f09cb0628820141f95eaa`); патч-сет
+  `src/fc_sitl/patches/0001-sitl-single-thread-virtual-clock.patch` (single-thread, без
+  `SIMULATOR_MULTITHREAD`, `FC_SITL_VIRTUAL_CLOCK`, `USE_IMU_CALC`); host-HAL `src/fc_sitl/bf_host/`
+  (виртуальные часы от тика, PG-границы, `lrintf`-шим), фасад `src/fc_sitl/fc_betaflight.c`
+  (все символы `fc_sitl.h`, безопасное детерминированное поведение; реальный цикл Betaflight не
+  запущен); CMake `-DMT_FC_BACKEND=betaflight` (только Linux x86_64, default остаётся `cleanroom`);
+  `fc_sitl_bf` из 16 реальных исходников Betaflight 4.5.1 + шимы; `test_fc_sitl_bf_smoke` (77 проверок);
+  `.github/workflows/betaflight.yml` (Linux x86_64) — success `49542767271`: ctest 16/16,
+  `check_deps` OK, `check_flags` OK (34 файла), `check_symbols` OK (6 библиотек, linux);
+  LICENSES/README и SOURCE_OFFER обновлены (GPL-3.0-or-later, submodule, патч-сет).
+
+## Гейты Stage 2 (FC SITL) — прогресс
+
+| Гейт | Статус | Детали |
+|---|---|---|
+| Web: clean-room FC + `hover_fc` 60 с детерминирован | PASS | T-003/T-004/T-006; ctest 16/16 на Windows GCC, Linux x64, Linux ARM64 (QEMU), WASM (Node), Windows MSVC |
+| `fc_step` 8 кГц / бюджет ≤60 мкс | PASS | cleanroom 0,063 мкс/тик; интегрированный тик `cp_step+fc_step` 2,21 мкс/тик |
+| Desktop Betaflight: сборка host-HAL на Linux CI | PASS (срез T-005) | `betaflight-desktop` job: `fc_sitl_bf` + фасад + `mt_sim`; smoke 77/77, check_* OK |
+| Desktop Betaflight: реальный цикл FC, vSPI/IMU, OSD, Blackbox, MSP/CLI, Configurator `diff all`, `.bbl` | TODO (T-008+) | требуются патчи 0002+, полный SITL-набор, виртуальная периферия |
+| Независимый аудит `AUDIT-005` | TODO | после завершения desktop-среза |
 
 ## Спайки
 
@@ -79,9 +110,9 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | SPIKE-W1 | DONE (T-001, PR #1) | Betaflight 4.5.1 SITL: 257/257 юнитов под Emscripten 7.0.5, линковка с shim 236 КБ, запуск падает на pthread_create; desktop Linux/clang-cl PENDING; принят план B2-A → `docs/adr/ADR-021-web-cleanroom-fc.md` |
 
 ## Открытые пункты (не блокируют Stage 1; закрыть до/в Stage 2)
-1. Активировать CI-матрицу `ci/stage0.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC);
-   снять golden на `linux-gcc 13.x` (AUDIT-001 A-001/A-003/A-008); добавить `wasm-objdump` (wabt) в CI.
-   Примечание: у токена `gh` теперь есть scope `workflow` — активацию можно выполнить.
+1. ~~Активировать CI-матрицу~~ — сделано (T-007, PR #6): Linux x64/ARM64 QEMU, WASM (`wasm-objdump`
+   wabt), Windows MSVC; golden совпали на всех платформах (AUDIT-001 A-001/A-003/A-008 закрыты по
+   существу; `windows-clang-cl` остаётся опционально/PENDING).
 3. ~~Закрыть SPIKE-W1~~ — закрыт (T-001, ADR-021): web clean-room FC; desktop Betaflight требует
    Linux/clang-cl (PENDING до появления носителя).
 4. Референсный `hover/step/crash` (Stage 1) остаются скриптовыми; FC-вход ZOH реализован в
@@ -100,21 +131,21 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | done | PR #2 (merged `0623cd2`), `src/app/mt_preset.c/.h`, `tests/unit/test_presets.c` |
 | T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | done | PR #3 (merged `8f3543b`); ветка `task/T-003-cleanroom-fc` |
 | T-004 | Интеграция реального ZOH-входа FC в `mt_sim` (ADR-023): сценарий `hover_fc` 60 с, `fc_step` 8 кГц, app-level `sim_state_hash` (`cp_state_hash` + `fc_state_hash`), goldens | Dev-C/Dev-I | done | PR #4 (merged `1ddf23f`); ветка `task/T-004-fc-zoh` |
-| T-005 | Desktop Betaflight 4.5.1 submodule + patch-set + host-HAL каркас и сборка на Linux CI (ADR-025); первый срез desktop-пути | Dev-C (`src/fc_sitl/`, `third_party/betaflight/`, `.github/workflows/betaflight.yml`) | in-progress | ветка `task/T-005-betaflight-host-hal` |
+| T-005 | Desktop Betaflight 4.5.1 submodule + patch-set + host-HAL каркас и сборка на Linux CI (ADR-025); первый срез desktop-пути | Dev-C (`src/fc_sitl/`, `third_party/betaflight/`, `.github/workflows/betaflight.yml`) | done (срез 1) | PR #7 (merged `0463030`); ветка `task/T-005-betaflight-host-hal` |
 | T-006 | Фикс канона осей/моторов FRD (ADR-024): микшер и тесты `fc_cleanroom`, `spin_dir` в пресетах и `mt_default_desc.c` | Dev-C / данные пресетов | done | PR #5 (merged `9f9f21b`); ветка `task/T-006-fc-mixer-frd` |
-| T-007 | Активация CI-матрицы `ci/stage0.yml` → `.github/workflows/ci.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC), `wasm-objdump` в CI, зелёный прогон на PR; scope `workflow` есть | Dev-G (`ci/`, `.github/workflows/`, `scripts/`) | in-progress | ветка `infra/T-007-ci-matrix` |
+| T-007 | Активация CI-матрицы `ci/stage0.yml` → `.github/workflows/ci.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC), `wasm-objdump` в CI, зелёный прогон на PR; scope `workflow` есть | Dev-G (`ci/`, `.github/workflows/`, `scripts/`) | done | PR #6 (merged `ee961fc`); ветка `infra/T-007-ci-matrix` |
+| T-008 | Desktop Betaflight, срез 2: патчи 0002+ (scheduler quantum, `sitl.c` host-HAL, RAM-EEPROM), реальный цикл Betaflight в `fc_step` 8 кГц (scheduler/PID/mixer), vSPI + ICM42688P/BMI270, проверка детерминизма; затем OSD/Blackbox/MSP/CLI/Configurator отдельными задачами | Dev-C | todo | ветка `task/T-008-...` (создаёт субагент) |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
-- T-003 закрыта (PR #3): clean-room FC для web реализован и принят; WASM-гейты — PENDING (окружение);
-- **T-006 закрыта (PR #5):** канон осей/моторов FRD (ADR-024) исправлен, `hover`/`step` golden
-  перегенерированы, stub/cleanroom ctest 15/15 PASS;
-- **T-004 закрыта (PR #4):** ZOH-вход clean-room FC в `mt_sim`, `hover_fc` 60 с, `sim_state_hash`;
-- **T-007 (следующая, можно ставить):** активация CI-матрицы (`ci/stage0.yml` →
-  `.github/workflows/`; scope `workflow` теперь есть) — разблокирует T-005, WASM-гейты `hover_fc`
-  и снятие golden на `linux-gcc 13.x`;
-- **T-005 (blocked):** desktop Betaflight host-HAL/PATCH-set — после появления Linux CI/clang-cl;
-- после T-005 — независимый аудит `AUDIT-005` и закрытие Stage 2; параллельно можно начинать
-  Stage 3 (render_retro, `.mtlvl`, уровни — отдельные задачи после планирования волны).
+- Web-часть (T-003/T-004/T-006) и CI (T-007) закрыты; WASM/Linux/ARM64/MSVC гейты зелёные.
+- **T-005 (срез 1) закрыта (PR #7):** submodule Betaflight 4.5.1, патч-сет 0001, host-HAL каркас,
+  фасад `fc_betaflight.c`, сборка и smoke на Linux CI (`betaflight-desktop`). Реальный цикл
+  Betaflight в `fc_step` ещё не запущен, виртуальной периферии нет — это T-008+.
+- **T-008 (следующая):** desktop-срез 2 — патчи 0002+ / полный SITL-набор / реальный цикл
+  Betaflight (scheduler/PID/mixer) + vSPI/ICM42688P/BMI270 + детерминизм; далее OSD/MAX7456,
+  W25Q128/flashfs/Blackbox, MSP/CLI/Configurator, CRSF/DShot-телеметрия.
+- После завершения desktop-среза — независимый аудит `AUDIT-005` и закрытие Stage 2; параллельно
+  можно начинать Stage 3 (render_retro, `.mtlvl`, уровни — отдельные задачи после планирования волны).
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
