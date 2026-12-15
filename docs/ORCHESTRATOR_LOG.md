@@ -352,3 +352,12 @@
 - decisions: RC-ZOH таймлайн [0;5200) AUX low/throttle low -> [5200;5800) ARM -> газ 1242; ICM42688P + FC_IMU_INTERNAL; патч 0019 yaw PID 20/20 в host-HAL (D-15); hover_bf только betaflight-сборка
 - next: AUDIT-006: повторный независимый аудит Stage 2 и формальное закрытие этапа; далее Stage 3 (GL/render_retro/rr_ref/уровни)
 - refs: PR #16; commit 6276f7e; T-014; D-15
+
+## L-036 — 2026-12-16 — AUDIT-006: финальный аудит Stage 2 — PASS WITH FINDINGS; Stage 2 ЗАКРЫТ (ADR-026)
+- actor: claim: independent auditor (T3, read-only) + orchestrator (current model, T3)
+- task: независимый read-only аудит Stage 2 (web FC, CI, desktop T-005…T-015, D-01…D-15, A-001…A-012 AUDIT-005), проверка exit-критериев §5; решение о закрытии этапа и фиксация carry-over (ADR-026)
+- files: docs/audit/AUDIT-006-stage2-final.md, docs/audit/README.md, docs/adr/ADR-026-stage2-closure-yaw-pid-carryover.md, docs/STATUS.md, README.md
+- checks: локально Windows GCC (аудитор): default cleanroom ctest 19/19 PASS, stub 18/18 PASS, check_deps/flags/symbols PASS, run_determinism 6/6 OK; по CI: ci 49646708404 (4 jobs, 19/19), betaflight-desktop 49646708318 (ctest 24/24, det_hover_bf PASS, check_flags 129, check_symbols 7/88333); AUDIT-005 A-001…A-008/A-012 закрыты T-010; BLOCKER/MAJOR нет
+- decisions: ADR-026: Stage 2 закрыт; yaw PID 20/20 в host-HAL (патч 0019) зафиксирован; carry-over T-016 (GUI e2e Configurator/BB Explorer, bench harness, доки), T-017 (Windows clang-cl), T-018 (MSP_DP, шрифт MAX7456, W25Q128 capacity, H Firmware date); протокольный e2e Configurator и виртуальный DShot-телеметрия приняты как достаточные для этапа
+- next: Stage 3: GL-ядро render_retro, ассетные секции .mtlvl + полный валидатор, rr_ref + golden, лайтмапы/PVS/LOD, уровни race_ring/bando, headless/llvmpipe/WebGL1 smoke; carry-over T-016…T-018 до Stage 4/6
+- refs: PR #17; commit 4211e76; AUDIT-006-stage2-final.md; ADR-026; L-034; L-035

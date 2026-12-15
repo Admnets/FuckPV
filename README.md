@@ -7,10 +7,13 @@
 ## Статус
 Stage 0 «Фундамент» и Stage 1 «Ядро симуляции» закрыты (`AUDIT-004-stage1` — PASS WITH FINDINGS;
 5 эталонных реплеев, Linux/ARM64/WASM/Windows MSVC CI — `docs/STATUS.md`).
-**Stage 2 «FC SITL» — в работе:** web-часть (clean-room FC, `hover_fc` 60 с) и CI-матрица
-(`ci.yml`: Linux x64/ARM64, WASM, Windows MSVC) зелёные; desktop-срез Betaflight 4.5.1
-(T-005 срез 1, T-008 срез 2 — реальный цикл FC в `fc_step`, `betaflight-desktop` CI) — работает;
-T-010 (исправления AUDIT-005) и T-011 (vSPI/IMU и периферия Betaflight) — в работе.
+**Stage 2 «FC SITL» — закрыт (2026-12-16, AUDIT-006 PASS WITH FINDINGS, ADR-026):** web —
+clean-room FC (`hover_fc` 60 с), CI-матрица (`ci.yml`: Linux x64/ARM64, WASM, Windows MSVC);
+desktop — Betaflight 4.5.1 на Linux x86_64: реальный цикл FC в `fc_step` 8 кГц, vSPI +
+ICM42688P/BMI270, OSD MAX7456, W25Q128/Blackbox `.bbl`, MSP/CLI (`diff all`), CRSF RX,
+eRPM/DShot-телеметрия, модель IMU-шума/вибраций, детерминированный `hover_bf` 60 с
+(`betaflight-desktop` CI). Carry-over (не блокирует гейт): ручной GUI e2e Configurator/Blackbox
+Explorer, Windows clang-cl, MSP DisplayPort/шрифт OSD — T-016…T-018.
 **Stage 3 — срез 1:** формат `.mtlvl` (компилятор `tools/mtlvl_build.py` + CPU-загрузчик в
 `render_retro`, тесты/golden) реализован; GL-рендерер, `rr_ref`, шейдеры и уровни — следующие срезы.
 Ограничения web (без Betaflight Configurator/MSP/CLI/Blackbox/полного OSD) перечислены в

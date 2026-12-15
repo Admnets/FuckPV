@@ -1,6 +1,8 @@
 ﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — в работе: web-часть закрыта (T-003/T-004/T-006),
+**Дата:** 2026-12-16. **Этап:** **Stage 2 «FC SITL» — ЗАКРЫТ** (2026-12-16; `AUDIT-006` PR #17,
+`4211e76`: PASS WITH FINDINGS, BLOCKER/MAJOR нет, заключение — Stage 2 может быть закрыт;
+`ADR-026`; carry-over T-016…T-018). Web-часть закрыта (T-003/T-004/T-006),
 CI активирована (T-007, 4 платформы + desktop workflow). **T-008 слит**: реальный цикл Betaflight
 4.5.1 в `fc_step` 8 кГц (scheduler/PID/mixer/ARM/RC/MSP RX, патч-сет 0001–0007, виртуальные
 SITL gyro/acc; `betaflight-desktop` CI зелёный, ctest 16/16, smoke 100 проверок). **T-009 слит**
@@ -31,14 +33,16 @@ bias instability, temp drift, scale/misalignment, моторные гармон�
 тиков, 8k/8k, ICM42688P + `FC_IMU_INTERNAL`, RC-ZOH таймлайн, T_HOVER=1242, golden
 `hover_bf.hashes`, финал `0xE722F95DAEBC40A8`; 60-с полёт без крашей/respawn/NaN, tilt 2,04°;
 `det_hover_bf` в betaflight-ctest 24/24; `cp_step+fc_step` 3,25 мкс/тик; патч 0019 — yaw PID
-20/20 в host-HAL). Функциональные гейты Stage 2 выполнены; **формальное закрытие — после
-`AUDIT-006`**. Windows clang-cl — пост-этапный backlog (D-03/D-13). Stage 1 «Ядро симуляции»
-**закрыт** (`AUDIT-004-stage1` — PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
+20/20 в host-HAL, `ADR-026`). **AUDIT-006** (PR #17, `4211e76`): PASS WITH FINDINGS,
+BLOCKER/MAJOR нет — **Stage 2 закрыт**; carry-over `ADR-026` (T-016 GUI e2e/bench/доки,
+T-017 Windows clang-cl, T-018 MSP DisplayPort/шрифт OSD/capacity `.bbl`). Windows clang-cl —
+пост-этапный backlog (D-03/D-13). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
+PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-030`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-036`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
-`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-004-stage1.md`,
-PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
+`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-006-stage2-final.md`,
+PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновлён).
 
 ## Гейты Stage 1 (ядро симуляции)
 
@@ -260,7 +264,7 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | D-14 | T-012/T-013 | OSD/BB/MSP-срез: `MSP_DP` — пустой кадр (MAX7456 — основной путь); шрифт OSD — детерминированные нули 13824 Б (проприетарный `.mcm` не встраивается, R-12); W25Q128 в модели всегда 16 МиБ (capacity/FULL следуют `flash_kb`, но flashfs видит 16 МиБ); Blackbox `H Firmware date` — upstream `__DATE__/__TIME__` (детерминирован в пределах сборки); `bb_log_number` — счётчик фронтов ARM; 64-битные host-фиксы upstream (`uintptr_t` callbackArg/callback, `flashPartitionFindByType`, `STATIC_DMA_DATA_AUTO=static`) в патче 0013; E2E «Configurator читает `diff all`» — протокольный тест MSP/CLI (реальный GUI Configurator не запускался); DShot-телеметрия — виртуальный ESC → GCR/CRC → RPM-фильтр, физический DShot bit-bang/DMA не моделируется; `gyroCalibrationDuration=50` (минимум CLI-диапазона 50..3000); `MSP_DATAFLASH_READ`, CRSF-телеметрия, MSP DP, барометр/магнитометр/GPS, angle/horizon, полная IMU-вибрация — отложены | Принято для срезов 4–5; полнота `diff all`/`.bbl`/OSD подтверждена тестами и CI; IMU-вибрация — T-015 |
 | D-15 | T-014/T-015 | T-015: модель IMU считается на 8 кГц (непрерывная часть), скалярные гармоники/резонанс одинаковы по осям, UI не применяется к акселерометру, AAF общий gyro/accel, FIFO BMI270 6.4 кГц и anti-alias при ODR<8 кГц не моделируются, спектральные стенды (FFT/Allan) отложены, `quantize=0` всё равно квантует в int16-регистр, misalignment только гироскоп; T-014: патч 0019 меняет yaw PID по умолчанию в host-HAL на `P=I=20` (дефолт BF 45/80 даёт bang-bang автоколебания из-за момента сопротивления пропеллеров в `core_physics`; другие оси и дефолты не тронуты), `T_HOVER=1242` мкс подобрано под 5"/Betaflight, горизонтальный дрейф ~100 м за 60 с — штатный rate-режим без position hold, golden `hover_bf` снят с `platform=windows-gcc-local`, платформо-независимость подтверждена зелёным `det_hover_bf` на Linux CI; `hover_bf` доступен только в betaflight-сборке (cleanroom/stub — `unknown scenario`) | Принято; yaw-тюнинг и границы модели IMU отразить в описании продукта/ADR при необходимости; спектральные тесты — пост-MVP |
 
-## Гейты Stage 2 (FC SITL) — прогресс
+## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
 | Гейт | Статус | Детали |
 |---|---|---|
@@ -272,7 +276,7 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | Desktop Betaflight: OSD MAX7456, W25Q128/Blackbox `.bbl`, MSP/CLI `diff all`, CRSF RX, eRPM/DShot-телеметрия | PASS (срезы T-012/T-013) | `betaflight-desktop` run 49637717460: ctest 22/22 (`fc_sitl_bf_msp` 120, osd_bb 149, vspi 136, smoke 126), check_flags 128, check_symbols 7/86172; `ci` run 49637717416 (4 джоба) |
 | Desktop Betaflight: hover-реплей 60 с детерминирован (`hover_bf`) | PASS (T-014) | `betaflight-desktop` run 49646708318: ctest 24/24 (`det_hover_bf`), финал `0xE722F95DAEBC40A8`; 60-с полёт без крашей/NaN, tilt 2,04°; `cp_step+fc_step` 3,25 мкс/тик |
 | Desktop Betaflight: IMU-шум/вибрации (T-015) | PASS | `bf_imu_model.c` (ARW, OU, гармоники, резонансы, broadband, accel), `fc_sitl_bf_imu_noise` 109 проверок; `fc_step` 2,28 мкс/тик |
-| Независимый аудит `AUDIT-006` и формальное закрытие Stage 2 | TODO (in-progress) | после аудита — итог `PASS/PASS WITH FINDINGS` и отметка о закрытии этапа |
+| Независимый аудит `AUDIT-006` и формальное закрытие Stage 2 | PASS WITH FINDINGS — **этап закрыт** | `docs/audit/AUDIT-006-stage2-final.md` (PR #17 `4211e76`): BLOCKER/MAJOR нет; MINOR A-001…A-006 → T-016…T-018/ADR-026; exit-критерии §5 выполнены |
 | Независимый аудит `AUDIT-005` | PASS WITH FINDINGS (промежуточный; MINOR закрыты T-010) | `AUDIT-005-stage2-interim.md`: BLOCKER/MAJOR нет; A-001…A-007/A-012 исправлены в T-010, A-008 — L-026; повторный аудит после закрытия desktop-среза |
 
 ## Спайки
@@ -317,7 +321,10 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-013 | Desktop Betaflight, срез 5: MSP/CLI/Configurator `diff all` (вход `fc_msp_rx/poll`), CRSF RX, eRPM/DShot-телеметрия | Dev-C | done | PR #14 (merged `e51f552`); ветка `task/T-013-betaflight-msp` |
 | T-014 | Desktop Betaflight, срез 6: сценарий `hover_bf` 60 с на Betaflight в `mt_sim` (ZOH 8 кГц, калиброванный маппинг, `sim_state_hash`, golden/ctest, perf) | Dev-C/Dev-I | done | PR #16 (merged `6276f7e`); ветка `task/T-014-betaflight-hover60` |
 | T-015 | IMU-шум/вибрации Betaflight по `imu_model.md`: ARW, bias instability OU, temperature, vibration harmonics/frame resonance/broadband из `cfg.imu/vib`, тесты и перф | Dev-C | done | PR #15 (merged `4829a25`); ветка `task/T-015-betaflight-imu-noise` |
-| AUDIT-006 | Повторный независимый аудит Stage 2 (desktop-путь T-011…T-015 + web/CI) и закрытие гейта | Аудитор T3 | in-progress | ветка `docs/audit-006-stage2` |
+| AUDIT-006 | Повторный независимый аудит Stage 2 (desktop-путь T-011…T-015 + web/CI) и закрытие гейта | Аудитор T3 | done | PR #17 (merged `4211e76`); `docs/audit/AUDIT-006-stage2-final.md`; ADR-026 |
+| T-016 | Carry-over AUDIT-006: ручной e2e GUI Betaflight Configurator (`diff all` через MSP/TCP bridge) и Blackbox Explorer (`.bbl`), сохранение betaflight perf-harness/лога, чистка оставшихся устаревших доков/комментариев (A-001/A-004/A-005) | Dev-C/Dev-G | todo (до Stage 4/6) | — |
+| T-017 | Windows clang-cl host-HAL (`MT_FC_BACKEND=betaflight` на Windows) (A-002) | Dev-C | todo (до релиза Windows-десктопа) | — |
+| T-018 | MSP DisplayPort (`FC_OSD_MODE_MSP_DP`), лицензионно чистый шрифт MAX7456 `.mcm` (R-12), W25Q128 capacity по `flash_kb`, детерминизм `H Firmware date` в `.bbl` (A-003) | Dev-C | todo (до Stage 4/6) | — |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
 - Web-часть (T-003/T-004/T-006) и CI (T-007) закрыты; WASM/Linux/ARM64/MSVC гейты зелёные.
@@ -337,11 +344,13 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
   `det_hover_bf` в CI; 60-с полёт без крашей/NaN.
 - **T-015 (done, PR #15 `4829a25`):** полная детерминированная модель IMU-шума/вибраций,
   `fc_sitl_bf_imu_noise` 109 проверок.
-- **AUDIT-006 (следующая, in-progress):** повторный независимый аудит Stage 2 (web + CI +
-  desktop T-005…T-015, отклонения D-01…D-15) и формальное закрытие этапа при отсутствии
-  BLOCKER/MAJOR; Windows clang-cl — пост-этапный backlog (D-03/D-13).
-- После закрытия Stage 2 — Stage 3: GL-рендерер/`rr_ref`, шейдеры, ассетные секции `.mtlvl`,
-  лайтмапы, уровни `race_ring`/`bando`.
+- **AUDIT-006 (done, PR #17 `4211e76`):** PASS WITH FINDINGS, BLOCKER/MAJOR нет; **Stage 2 закрыт**
+  (ADR-026); carry-over — T-016 (GUI e2e + harness + доки), T-017 (Windows clang-cl), T-018
+  (MSP DP/шрифт OSD/capacity .bbl) до Stage 4/6.
+- **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (шейдеры, upload, render_frame,
+  capture — сейчас GL-заглушки), ассетные секции `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и
+  полный валидатор, `rr_ref` + golden-кадры, лайтмапы/PVS/LOD, уровни `race_ring`/`bando`,
+  headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
