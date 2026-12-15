@@ -307,3 +307,12 @@
 - decisions: A-003: общий LE-префикс хеша бэкендов + arm_lock/was_armed, hover_fc перегенерирован; A-005: GPL-3.0/MIT тексты, SOURCE_OFFER с GitHub Issues; A-007: actions закреплены по SHA, push main, SHA submodule; D-12
 - next: T-011: desktop Betaflight срез 3 — vSPI + ICM42688P/BMI270, калибровка accel mapping; далее OSD/BB/MSP/CLI/Configurator, повторный аудит и закрытие Stage 2; Stage 3 — GL/rr_ref/уровни
 - refs: PR #11; commit ad78d57; AUDIT-005; T-010; L-026..L-029
+
+## L-031 — 2026-12-16 — T-011: vSPI + ICM42688P/BMI270 и калибровка IMU для desktop Betaflight (PR #12 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-C
+- task: постановка T-011 (vSPI/регистровые модели ICM42688P/BMI270, реальные драйверы BF, калибровка FRD→BF, тесты, перф), ревью PR #12, проверка CI, squash-merge
+- files: src/fc_sitl/patches/0008..0012, src/fc_sitl/bf_host/bf_host.h, src/fc_sitl/fc_betaflight.c, CMakeLists.txt, tests/unit/test_fc_sitl_bf_vspi.c, docs/handoff/fc_sitl.md, docs/perf/fc_sitl.md
+- checks: betaflight-desktop run 49612196271 success: ctest 20/20, smoke 126/126, fc_sitl_bf_vspi 136/136, check_deps OK (14), check_flags OK (87 файлов), check_symbols OK (7 библиотек, 52394 инструкции); ci run 49612196286 success (4 jobs, 19/19); локально Windows cleanroom 19/19, stub 18/18, check_* PASS; fc_step ref armed 8k: IDEAL 0.690 / ICM 0.695 / BMI270 0.690 us/tick (бюджет 60)
+- decisions: vSPI fc_vspi.c + модели регистров; USE_VIRTUAL_GYRO/ACC off; FC_GYRO_IDEAL=ICM42688P без шума; калибровка rot=I, gyro {+1,-1,-1}, accel {+1,-1,+1}; D-13 (gyroCalibrationDuration=1, упрощённый шум, sensor_sign mt_sim синхронизировать в T-012)
+- next: T-012: OSD MAX7456/MSP DP + W25Q128/flashfs/Blackbox .bbl + синхронизация sensor_sign для betaflight-сценария mt_sim; затем T-013 MSP/CLI/Configurator + CRSF/DShot, повторный аудит и закрытие Stage 2
+- refs: PR #12; commit d091c1c; T-011; D-13
