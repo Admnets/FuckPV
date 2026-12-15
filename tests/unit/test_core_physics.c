@@ -536,7 +536,14 @@ static void test_benchmark(void) {
            (double)st.pose.pos.y, (double)st.pose.vel.y, (double)st.vbat_v,
            (double)st.ibat_a, (double)st.rpm[0], (double)st.thrust_n[0],
            (int)st.nan_count);
-    CHECK(us_per_tick <= 25.0, "B1 budget <= 25 us/tick");
+    {
+        const char* emu = getenv("MT_EMULATED");
+        if (emu && emu[0] != '\0' && emu[0] != '0') {
+            printf("  B1 budget check skipped under emulation (MT_EMULATED)\n");
+        } else {
+            CHECK(us_per_tick <= 25.0, "B1 budget <= 25 us/tick");
+        }
+    }
     CHECK(st_finite(&st), "B1 bench final state finite");
     CHECK(st.nan_count == 0, "B1 bench nan_count=0");
     cp_destroy(w);

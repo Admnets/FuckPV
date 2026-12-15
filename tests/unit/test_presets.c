@@ -535,7 +535,7 @@ static void test_negative(const char* text) {
 
     {
         size_t big = 20000u;
-        char* j = (char*)malloc(big + 160u);
+        char* j = (char*)malloc(big + 512u);
         if (!j) {
             CHECK(0, "malloc long string");
         } else {

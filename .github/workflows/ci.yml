@@ -1,0 +1,196 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  EMSCRIPTEN_VERSION: "7.0.5"
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake gcc binutils
+      - name: Configure (default cleanroom)
+        run: |
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DPython3_EXECUTABLE="$(which python3)"
+      - name: Build
+        run: cmake --build build/linux
+      - name: Test
+        run: ctest --test-dir build/linux --output-on-failure
+      - name: Gates (deps / flags / symbols)
+        run: |
+          python3 scripts/check_deps.py --root . --modules modules.json
+          python3 scripts/check_flags.py --compile-commands build/linux/compile_commands.json
+          python3 scripts/check_symbols.py --build-dir build/linux --platform linux
+      - name: Upload determinism hash logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashes-linux-x64
+          path: |
+            build/linux/*.hashes
+            build/linux/det_*/*.hashes
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install cross deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-user
+      - name: Configure (cross aarch64)
+        run: |
+          cmake -S . -B build/arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux.cmake \
+            -DPython3_EXECUTABLE="$(which python3)"
+      - name: Build
+        run: cmake --build build/arm64
+      - name: Test (QEMU user-mode)
+        env:
+          QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
+          MT_RUN_PREFIX: qemu-aarch64 -L /usr/aarch64-linux-gnu
+          MT_EMULATED: "1"
+        run: ctest --test-dir build/arm64 --output-on-failure
+      - name: Gates (deps / flags / symbols)
+        run: |
+          python3 scripts/check_deps.py --root . --modules modules.json
+          python3 scripts/check_flags.py --compile-commands build/arm64/compile_commands.json
+          python3 scripts/check_symbols.py --build-dir build/arm64 --platform linux \
+            --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump
+      - name: Upload determinism hash logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashes-linux-arm64
+          path: |
+            build/arm64/*.hashes
+            build/arm64/det_*/*.hashes
+          if-no-files-found: warn
+          retention-days: 14
+
+  wasm-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Emscripten ${{ env.EMSCRIPTEN_VERSION }}
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "${{ env.EMSCRIPTEN_VERSION }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install wabt (wasm-objdump)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wabt
+      - name: Verify toolchain
+        run: |
+          emcc --version | head -n 1
+          node --version
+          wasm-objdump --version | head -n 1
+      - name: Configure (default cleanroom, Emscripten)
+        run: |
+          cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/emscripten.cmake \
+            -DPython3_EXECUTABLE="$(which python3)"
+      - name: Build
+        run: cmake --build build/wasm
+      - name: Test (Node)
+        run: ctest --test-dir build/wasm --output-on-failure
+      - name: Gates (deps / flags / symbols)
+        run: |
+          python3 scripts/check_deps.py --root . --modules modules.json
+          python3 scripts/check_flags.py --compile-commands build/wasm/compile_commands.json --wasm
+          python3 scripts/check_symbols.py --build-dir build/wasm --platform wasm \
+            --wasm build/wasm/mt_sim.wasm
+      - name: Upload determinism hash logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashes-wasm-node
+          path: |
+            build/wasm/*.hashes
+            build/wasm/det_*/*.hashes
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-msvc:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Ensure LLVM tools (llvm-nm / llvm-objdump) in PATH
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvm\llvm-objdump.exe")) {
+            choco install llvm --no-progress -y
+          }
+          if (Test-Path $llvm) {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvm
+          }
+          Get-Command cl.exe | Select-Object -ExpandProperty Source
+          if (Test-Path "$llvm\llvm-objdump.exe") { & "$llvm\llvm-objdump.exe" --version | Select-Object -First 1 }
+      - name: Configure (default cleanroom, MSVC)
+        shell: pwsh
+        run: cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl "-DCMAKE_C_FLAGS=/D_CRT_SECURE_NO_WARNINGS"
+      - name: Build
+        shell: bash
+        run: cmake --build build/win
+      - name: Test
+        shell: bash
+        run: ctest --test-dir build/win --output-on-failure
+      - name: Gates (deps / flags / symbols)
+        shell: bash
+        run: |
+          python scripts/check_deps.py --root . --modules modules.json
+          python scripts/check_flags.py --compile-commands build/win/compile_commands.json
+          python scripts/check_symbols.py --build-dir build/win --platform windows
+      - name: Upload determinism hash logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashes-windows-msvc
+          path: |
+            build/win/*.hashes
+            build/win/det_*/*.hashes
+          if-no-files-found: warn
+          retention-days: 14

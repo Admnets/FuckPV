@@ -862,7 +862,14 @@ static void test_benchmark(void) {
     double sec = (double)(t1 - t0) / (double)CLOCKS_PER_SEC;
     double us = sec * 1.0e6 / (double)N;
     printf("BENCH fc_step (8k, armed, pid): N=%d ticks in %.4f s -> %.3f us/tick\n", N, sec, us);
-    CHECK(us <= 60.0, "fc_step budget <= 60 us/tick");
+    {
+        const char* emu = getenv("MT_EMULATED");
+        if (emu && emu[0] != '\0' && emu[0] != '0') {
+            printf("  fc_step budget check skipped under emulation (MT_EMULATED)\n");
+        } else {
+            CHECK(us <= 60.0, "fc_step budget <= 60 us/tick");
+        }
+    }
     int finite = 1;
     for (int i = 0; i < 4; i++) if (!mt_is_finite(out.motor_cmd[i])) finite = 0;
     CHECK(finite, "bench output finite");
@@ -891,7 +898,14 @@ static void test_benchmark(void) {
         double us2 = sec2 * 1.0e6 / (double)N;
         printf("BENCH fc_step (%u Hz, armed, pid): N=%d ticks -> %.3f us/tick\n",
                (unsigned)rates[r], N, us2);
-        CHECK(us2 <= 60.0, "fc_step budget <= 60 us/tick (lower rate)");
+        {
+            const char* emu = getenv("MT_EMULATED");
+            if (emu && emu[0] != '\0' && emu[0] != '0') {
+                printf("  fc_step budget check skipped under emulation (MT_EMULATED)\n");
+            } else {
+                CHECK(us2 <= 60.0, "fc_step budget <= 60 us/tick (lower rate)");
+            }
+        }
         fc_destroy(cc);
     }
     fc_destroy(c);

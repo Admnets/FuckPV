@@ -139,5 +139,32 @@ Golden: `tests/determinism/golden/*.hashes`.
 - Если нужны desktop-путь Betaflight SITL (Stage 2, T-005) — понадобится Linux CI/WSL2 или
   clang-cl 18+; без них desktop-путь остаётся PENDING (см. `docs/adr/ADR-021-web-cleanroom-fc.md`,
   `docs/spikes/SPIKE-W1.md`).
-- CI-матрица подготовлена черновиком `ci/stage0.yml`; активация в `.github/workflows/` требует
-  scope `workflow` у токена (scope теперь есть — см. `docs/STATUS.md`, задача T-007).
+- CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
+  (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`; см. §10.
+
+## 10. CI (`.github/workflows/ci.yml`)
+
+Триггеры: `push` в `main`, `pull_request`, `workflow_dispatch`; права `contents: read`;
+concurrency по `github.ref` (новый push отменяет предыдущий прогон).
+
+| Джоб | Окружение | Что проверяет |
+|---|---|---|
+| `linux-x64` | ubuntu-latest, GCC, Python 3.12 | configure (Release/Ninja, default `MT_FC_BACKEND=cleanroom`) → build → `ctest` (16/16) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform linux` |
+| `linux-arm64` | ubuntu-latest, `gcc-aarch64-linux-gnu` + `qemu-user` | cross через `cmake/toolchains/aarch64-linux.cmake` → build → `ctest` под QEMU (`QEMU_LD_PREFIX` и `MT_RUN_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu"`) → `check_deps`, `check_flags`, `check_symbols --platform linux --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump` |
+| `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk@v14`), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest` под Node (16/16, включая `det_hover_fc` и `fc_sitl_unit`) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
+| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd@v1`, LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest` (16/16) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
+
+Каждый джоб выгружает hash-логи детерминизма (`build/<dir>/*.hashes`, `build/<dir>/det_*/*.hashes`)
+артефактом `hashes-<job>`. Локальный аналог — команды из §3–§6; для ARM64 дополнительно
+`qemu-aarch64` и `binutils-aarch64-linux-gnu`.
+
+Примечание (T-007): `scripts/check_symbols.py` исправлен — парсер `wasm-objdump -d` разбирает
+фактический формат строк (`<addr>: <bytes> | <mnemonic>`), поэтому WASM-дизассемблер-скан реально
+проверяет инструкции (SIMD/f64/atomics); для ARM64 `fmov` между GPR (`x/w`) и FPR (`d`) —
+побитовая передача, а не double-арифметика, и не считается нарушением. `tests/unit/test_replay.c` проверяет результаты
+`fread`/`fwrite` (нужно для `-Werror=unused-result` в glibc Linux), в `tests/unit/test_presets.c`
+увеличен буфер под длинную строку (нужно для `-Werror=stringop-overflow` в glibc Linux).
+Для ARM64 под QEMU в CI выставлен `MT_EMULATED=1`: тесты по-прежнему проверяют функциональность,
+детерминизм и хеши, но пропускают проверки бюджета времени (`us/tick`) — они не имеют смысла под
+эмуляцией (QEMU даёт ~1.1–1.2× накладных расходов и превышает 25/10 мкс/тик); нативный x64
+(Linux/Windows/WASM) бюджеты проверяет.

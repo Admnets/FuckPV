@@ -848,7 +848,14 @@ static void test_perf_empty_world(void) {
     double us_per_tick = secs * 1.0e6 / (double)N;
     printf("  PERF cb_step empty world: %d ticks in %.4f s = %.3f us/tick\n",
            N, secs, us_per_tick);
-    CHECK(us_per_tick > 0.0 && us_per_tick < 25.0, "PERF within 25 us budget");
+    {
+        const char* emu = getenv("MT_EMULATED");
+        if (emu && emu[0] != '\0' && emu[0] != '0') {
+            printf("  budget check skipped under emulation (MT_EMULATED)\n");
+        } else {
+            CHECK(us_per_tick > 0.0 && us_per_tick < 25.0, "PERF within 25 us budget");
+        }
+    }
     cb_destroy(w);
 }
 

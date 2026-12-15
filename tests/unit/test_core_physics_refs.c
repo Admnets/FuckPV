@@ -624,7 +624,14 @@ static void test_benchmark(void) {
     double us_h = sec_h * 1.0e6 / (double)N;
     printf("BENCH hover: N=%d ticks in %.4f s -> %.3f us/tick (final y=%.2f vy=%.3f nan=%d)\n",
            N, sec_h, us_h, (double)st.pose.pos.y, (double)st.pose.vel.y, (int)st.nan_count);
-    CHECK(us_h <= 25.0, "B1 hover budget <= 25 us/tick");
+    {
+        const char* emu = getenv("MT_EMULATED");
+        if (emu && emu[0] != '\0' && emu[0] != '0') {
+            printf("  B1 hover budget check skipped under emulation (MT_EMULATED)\n");
+        } else {
+            CHECK(us_h <= 25.0, "B1 hover budget <= 25 us/tick");
+        }
+    }
     CHECK(st_finite(&st) && st.nan_count == 0, "B1 hover bench state finite");
     cp_destroy(w);
 
@@ -644,7 +651,14 @@ static void test_benchmark(void) {
     double us_e = sec_e * 1.0e6 / (double)N;
     printf("BENCH empty: N=%d ticks in %.4f s -> %.3f us/tick (final y=%.1f vy=%.2f nan=%d)\n",
            N, sec_e, us_e, (double)st2.pose.pos.y, (double)st2.pose.vel.y, (int)st2.nan_count);
-    CHECK(us_e <= 25.0, "B2 empty budget <= 25 us/tick");
+    {
+        const char* emu = getenv("MT_EMULATED");
+        if (emu && emu[0] != '\0' && emu[0] != '0') {
+            printf("  B2 empty budget check skipped under emulation (MT_EMULATED)\n");
+        } else {
+            CHECK(us_e <= 25.0, "B2 empty budget <= 25 us/tick");
+        }
+    }
     CHECK(st_finite(&st2) && st2.nan_count == 0, "B2 empty bench state finite");
     cp_destroy(w2);
 }

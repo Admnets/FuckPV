@@ -30,8 +30,10 @@ static void write_v1(const char* path) {
     mt_put_u32le(smp + 40, 0x5u);
     FILE* f = fopen(path, "wb");
     if (!f) return;
-    fwrite(hdr, 1, 64, f);
-    fwrite(smp, 1, 48, f);
+    if (fwrite(hdr, 1, 64, f) != 64u || fwrite(smp, 1, 48, f) != 48u) {
+        fclose(f);
+        return;
+    }
     fclose(f);
 }
 
@@ -89,12 +91,15 @@ int main(int argc, char** argv) {
         long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
         uint8_t* buf = (uint8_t*)malloc((size_t)sz);
-        fread(buf, 1, (size_t)sz, f);
+        CHECK(fread(buf, 1, (size_t)sz, f) == (size_t)sz, "reread v2");
         fclose(f);
         buf[120] ^= 0xFFu;
         f = fopen(pbad, "wb");
-        fwrite(buf, 1, (size_t)sz, f);
-        fclose(f);
+        CHECK(f != NULL, "open corrupted v2");
+        if (f) {
+            CHECK(fwrite(buf, 1, (size_t)sz, f) == (size_t)sz, "write corrupted v2");
+            fclose(f);
+        }
         free(buf);
         mt_replay_t bad;
         CHECK(mt_replay_load(pbad, &bad, err, sizeof(err)) != 0, "v2 corrupted file rejected");
