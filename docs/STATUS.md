@@ -78,13 +78,14 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-001 | SPIKE-W1: Betaflight 4.5.1 SITL под Emscripten 7.0.5 без pthread (+ clang-cl, если доступен); протокол и план B2-A | Dev-C / docs/spikes | done | PR #1 (merged `c598f8c`), `docs/spikes/SPIKE-W1.md`, ADR-021 |
 | T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | done | PR #2 (merged `0623cd2`), `src/app/mt_preset.c/.h`, `tests/unit/test_presets.c` |
 | T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | done | PR #3 (merged `8f3543b`); ветка `task/T-003-cleanroom-fc` |
-| T-004 | Интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`: hover-реплей 60 с, `fc_step` 8 кГц, `cp_state_hash` с `fc_hash` | Dev-C/Dev-I | todo (следующая; можно ставить) | ветка `task/T-004-fc-zoh` (будет создана субагентом) |
+| T-004 | Интеграция реального ZOH-входа FC в `mt_sim` (ADR-023): сценарий `hover_fc` 60 с, `fc_step` 8 кГц, app-level `sim_state_hash` (`cp_state_hash` + `fc_state_hash`), goldens | Dev-C/Dev-I | in-progress (субагент; постановка после ADR-023) | ветка `task/T-004-fc-zoh` (создаёт субагент) |
 | T-005 | Desktop Betaflight 4.5.1 host-HAL / patch-set: подготовка к сборке на Linux CI/clang-cl (PENDING окружение) | Dev-C | todo (blocked) | — |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
 - T-003 закрыта (PR #3): clean-room FC для web реализован и принят; WASM-гейты — PENDING (окружение);
-- **T-004 (следующая задача):** интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`:
-  hover-реплей 60 с с `fc_step` 8 кГц и `fc_state_hash` в `cp_state_hash` (ветка `task/T-004-...`, PR);
+- **T-004 (in-progress):** интеграция реального ZOH-входа FC в `mt_sim` по ADR-023:
+  сценарий `hover_fc` 60 с (`fc_step` 8 кГц, `sim_state_hash = xxHash64(cp_state_hash, fc_state_hash)`),
+  дефолтный бэкенд сборки — `cleanroom` (ветка `task/T-004-fc-zoh`, PR);
 - T-005: desktop Betaflight host-HAL/PATCH-set, когда появится Linux CI или clang-cl;
 - параллельно: активация CI-матрицы (`ci/stage0.yml` → `.github/workflows/`, scope `workflow` теперь есть).
 
