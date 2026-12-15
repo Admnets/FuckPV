@@ -1,0 +1,25 @@
+{
+  "format_version": "1.0",
+  "generator": "gate",
+  "id": "levels/race_ring/meshes/gate_square_2m",
+  "seed": 1001,
+  "comment": "Стартовые ворота Race Ring: квадратная рама 2.0x2.0 м, баннер, табличка, стрелка, световые полосы, стойки. L0 = 78 tris (бюджет 120).",
+  "budget_tris_lod0": 120,
+  "params": {
+    "shape": "square",
+    "inner_size": { "width_m": 2.0, "height_m": 2.0 },
+    "frame": { "thickness_m": 0.09, "depth_m": 0.12 },
+    "feet": "poles",
+    "pole": { "radius_m": 0.04, "sides": 6, "length_m": 1.55 },
+    "banner": { "enabled": true, "width_ratio": 0.9, "height_m": 0.35 },
+    "number_plate": { "enabled": true, "width_m": 0.45, "height_m": 0.30 },
+    "arrow": { "enabled": true, "size_m": 0.30, "placement": "top" },
+    "lights": { "enabled": true, "strip_width_m": 0.04 },
+    "uv": { "tile_m": 1.0, "lightmap_density_lpm": 16, "pad_texels": 2 },
+    "vertex_color": { "ao_strength": 0.35 },
+    "lods": { "ratios": [1.0, 0.45, 0.16], "distances_m": [18.0, 45.0], "cull_distance_m": 120.0 }
+  },
+  "occluders": [
+    { "min": [-1.5, -3.2, -1.0], "max": [1.5, -2.65, 1.0] }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://multitool.local/schemas/core_powertrain/prop-preset-v2.json",
+  "format_version": 2,
+  "kind": "pt_prop",
+  "name": "Gemfan Hurricane 51466 V2 (5.1x4.6x3, PC)",
+  "notes": "D = 5.1\" = 0.12954 м, шаг 4.6\" = 0.11684 м, 3 лопасти, 4.1 г. C_T/C_P — полиномы по J, подогнаны под контрольную точку 6S/2306 1750 (1.40 кг, 35.0 А, 28 050 об/мин) и форму кривой; точность +-12-15% против стенда. J_T0 = 0.719, J_P0 = 0.759.",
+  "diameter_m": 0.12954,
+  "pitch_m": 0.11684,
+  "blades": 3,
+  "mass_kg": 0.0041,
+  "inertia_kgm2": 0.0000085,
+  "gyro_inertia_kgm2": 0.0000085,
+  "ct": [0.182, -0.1092, -0.2002, 0.0, 0.0],
+  "cp": [0.123, 0.0246, -0.2460, 0.0, 0.0],
+  "ct_reverse_scale": 0.65,
+  "cp_reverse_scale": 0.75,
+  "j_min": -0.6,
+  "j_max": 0.75,
+  "k_inplane": 0.35,
+  "k_incidence": 0.08,
+  "c_h": 0.10,
+  "expected": {
+    "ct_static": 0.182,
+    "cp_static": 0.123,
+    "thrust_kg_at_28200rpm": 1.41,
+    "shaft_power_w_at_28200rpm": 571,
+    "j_zero_thrust": 0.719,
+    "tip_speed_m_s_at_28200rpm": 191.2
+  }
+}

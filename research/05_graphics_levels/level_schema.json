@@ -1,0 +1,702 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://multitool.dev/schemas/mt_level-1.0.json",
+  "title": "MultiTool level source (format_version 1.0)",
+  "description": "Authoring schema for FPV simulator levels. Units: metres, seconds, radians (angles in degrees are suffixed _deg), kilograms. World is right-handed, Y-up, -Z is forward. All positions are world-space unless a field says 'local'. Compilation to .mtlvl is done by tools/mtlvl_build; runtime never parses this JSON.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format_version", "meta", "world", "static_geometry", "spawn_points", "race"],
+  "properties": {
+    "format_version": {
+      "type": "string",
+      "enum": ["1.0"],
+      "description": "Source schema version. Bumped on breaking changes; the compiler accepts the current major and the previous minor."
+    },
+    "meta": { "$ref": "#/$defs/meta" },
+    "world": { "$ref": "#/$defs/world" },
+    "static_geometry": { "$ref": "#/$defs/static_geometry" },
+    "props": { "type": "array", "items": { "$ref": "#/$defs/prop" }, "default": [] },
+    "gates": { "type": "array", "items": { "$ref": "#/$defs/gate" }, "default": [] },
+    "checkpoints": { "type": "array", "items": { "$ref": "#/$defs/checkpoint" }, "default": [] },
+    "spawn_points": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/spawn_point" } },
+    "triggers": { "type": "array", "items": { "$ref": "#/$defs/trigger" }, "default": [] },
+    "colliders": { "type": "array", "items": { "$ref": "#/$defs/collider" }, "default": [] },
+    "audio_emitters": { "type": "array", "items": { "$ref": "#/$defs/audio_emitter" }, "default": [] },
+    "race": { "$ref": "#/$defs/race" },
+    "nav": { "$ref": "#/$defs/nav" },
+    "editor_hints": { "$ref": "#/$defs/editor_hints" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "meta": { "properties": { "mode": { "const": "race" } }, "required": ["mode"] } }, "required": ["meta"] },
+      "then": {
+        "required": ["gates", "checkpoints"],
+        "properties": {
+          "gates": { "minItems": 2 },
+          "checkpoints": { "minItems": 2 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "world": { "properties": { "geometry_mode": { "const": "bsp" } }, "required": ["geometry_mode"] } }, "required": ["world"] },
+      "then": {
+        "properties": {
+          "world": {
+            "required": ["bsp"],
+            "properties": { "bsp": { "$ref": "#/$defs/bsp_params" } }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+      "description": "Stable identifier: lowercase ASCII, digits, '_', '.', '-'. Must be unique within its array; the compiler rejects duplicates."
+    },
+    "vec2": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "vec3": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+    "vec4": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+    "unit_vec3": {
+      "type": "array",
+      "items": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Unit vector. Validator checks |q| in [0.999, 1.001]; compiler normalises."
+    },
+    "quat": {
+      "type": "array",
+      "items": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "[x, y, z, w], w scalar, FRD->world convention. Validator checks norm in [0.999, 1.001]."
+    },
+    "color_linear": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0.0, "maximum": 16.0 },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Linear RGB, 0..1 nominal, values > 1 are overbright and are preserved for bloom-less emissive."
+    },
+    "resource_ref": {
+      "type": "string",
+      "pattern": "^(mesh|tex|mat|snd|prefab)://[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$",
+      "description": "Virtual path. mesh:// levels/race_01/meshes/track_a.mtmesh . Resolved by the VFS; ':' and '//' are mandatory so a missing scheme fails schema validation, not at runtime."
+    },
+    "aabb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max"],
+      "properties": {
+        "min": { "$ref": "#/$defs/vec3" },
+        "max": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position"],
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3", "description": "World position of the object origin, metres." },
+        "rotation": { "$ref": "#/$defs/quat", "description": "Local->world. Default identity." },
+        "scale": { "$ref": "#/$defs/vec3", "description": "Per-axis scale, default [1,1,1]. Negative scale is rejected (flipped winding)." }
+      }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "mode", "author", "license"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 96 },
+        "mode": { "enum": ["race", "freestyle", "training"] },
+        "author": { "type": "string", "maxLength": 96 },
+        "license": { "type": "string", "maxLength": 64, "description": "SPDX identifier or 'proprietary'. Assets must be procedurally generated or CC0; see report section Risks." },
+        "description": { "type": "string", "maxLength": 2000 },
+        "created": { "type": "string", "format": "date" },
+        "modified": { "type": "string", "format": "date" },
+        "difficulty": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 16, "uniqueItems": true },
+        "class": {
+          "enum": ["5inch_open", "5inch_spec", "5inch_freestyle", "3inch", "whoop"],
+          "description": "Drone class the level is tuned for; the validator uses the matching envelope from $defs/drone_class."
+        },
+        "thumbnail": { "$ref": "#/$defs/resource_ref" },
+        "preview_camera": { "$ref": "#/$defs/camera_pose" },
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lightmap_quality": { "enum": ["fast", "normal", "high"], "default": "normal" },
+            "bake_bounce": { "type": "integer", "minimum": 0, "maximum": 2, "default": 1 },
+            "detail_props": { "type": "boolean", "default": true },
+            "merge_static_props": { "type": "boolean", "default": true }
+          }
+        }
+      }
+    },
+    "drone_class": {
+      "description": "Documentation-only: validator constants per class. Not read from JSON.",
+      "type": "object",
+      "properties": {
+        "envelope_radius_m": { "type": "number" },
+        "prop_diameter_m": { "type": "number" }
+      }
+    },
+    "world": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bounds", "sky", "fog", "ambient", "lightmap"],
+      "properties": {
+        "bounds": {
+          "allOf": [{ "$ref": "#/$defs/aabb" }],
+          "description": "Playable AABB. Compiler rejects geometry outside bounds + 8 m margin. Used for grid/octree root and for the out-of-bounds reset trigger."
+        },
+        "geometry_mode": { "enum": ["grid", "bsp"], "default": "grid" },
+        "bsp": { "$ref": "#/$defs/bsp_params" },
+        "grid": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cell_size_m": { "type": "number", "minimum": 8, "maximum": 64, "default": 24 },
+            "pvs_mode": { "enum": ["none", "heightfield"], "default": "heightfield" },
+            "pvs_eye_height_m": { "type": "number", "minimum": 0.3, "maximum": 6.0, "default": 1.5 }
+          }
+        },
+        "sky": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["gradient", "cubemap"] },
+            "zenith_color": { "$ref": "#/$defs/color_linear" },
+            "horizon_color": { "$ref": "#/$defs/color_linear" },
+            "ground_color": { "$ref": "#/$defs/color_linear" },
+            "cubemap": { "$ref": "#/$defs/resource_ref" },
+            "sun": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["direction"],
+              "properties": {
+                "direction": { "$ref": "#/$defs/unit_vec3", "description": "Direction TO the sun (normalised), world space." },
+                "color": { "$ref": "#/$defs/color_linear" },
+                "intensity": { "type": "number", "minimum": 0, "maximum": 8, "default": 1.0 },
+                "angular_radius_deg": { "type": "number", "minimum": 0.1, "maximum": 10.0, "default": 0.6 },
+                "disc": { "type": "boolean", "default": true }
+              }
+            },
+            "clouds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "coverage": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.45 },
+                "scale": { "type": "number", "minimum": 0.1, "maximum": 20, "default": 1.0 },
+                "speed_m_s": { "type": "number", "minimum": 0, "maximum": 40, "default": 2.0 },
+                "height_m": { "type": "number", "minimum": 200, "maximum": 4000, "default": 900 }
+              }
+            },
+            "stars": { "type": "boolean", "default": false }
+          }
+        },
+        "fog": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "enum": ["none", "linear", "exp2"] },
+            "color": { "$ref": "#/$defs/color_linear" },
+            "start_m": { "type": "number", "minimum": 0, "default": 40 },
+            "end_m": { "type": "number", "minimum": 1, "default": 220, "description": "Also the hard draw distance: objects beyond end_m are culled, not just faded." },
+            "density": { "type": "number", "minimum": 0, "default": 0.008 },
+            "height_falloff": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.0, "description": "0 = uniform fog, 1 = full ground fog reaching fog ground height." },
+            "ground_z": { "type": "number", "default": 0 }
+          }
+        },
+        "ambient": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["color"],
+          "properties": {
+            "color": { "$ref": "#/$defs/color_linear", "description": "3-coefficient global ambient (constant term of SH L0). Cheap on GL2.1: one vec3 uniform." },
+            "intensity": { "type": "number", "minimum": 0, "maximum": 4, "default": 1.0 },
+            "cube_map": { "$ref": "#/$defs/resource_ref", "description": "Optional 16x16 or 32x32 sky probe for metal/canopy specular. Baked from sky + sun only, no local geometry." }
+          }
+        },
+        "wind_volumes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "shape", "direction", "speed_m_s"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "shape": { "enum": ["aabb", "sphere", "cylinder"] },
+              "aabb": { "$ref": "#/$defs/aabb" },
+              "center": { "$ref": "#/$defs/vec3" },
+              "radius_m": { "type": "number", "minimum": 0.1 },
+              "height_m": { "type": "number", "minimum": 0.1 },
+              "direction": { "$ref": "#/$defs/unit_vec3", "description": "Direction the wind blows TOWARD." },
+              "speed_m_s": { "type": "number", "minimum": 0, "maximum": 40 },
+              "gust_m_s": { "type": "number", "minimum": 0, "maximum": 20, "default": 0 },
+              "turbulence": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.1 },
+              "priority": { "type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Higher wins when volumes overlap." }
+            },
+            "allOf": [
+              { "if": { "properties": { "shape": { "const": "aabb" } } }, "then": { "required": ["aabb"] } },
+              { "if": { "properties": { "shape": { "const": "sphere" } } }, "then": { "required": ["center", "radius_m"] } },
+              { "if": { "properties": { "shape": { "const": "cylinder" } } }, "then": { "required": ["center", "radius_m", "height_m"] } }
+            ]
+          }
+        },
+        "lightmap": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["page_size", "format"],
+          "properties": {
+            "page_size": { "enum": [256, 512, 1024, 2048], "default": 512 },
+            "format": { "enum": ["rgb565", "dxt1", "rgba4444"], "default": "rgb565" },
+            "max_pages": { "type": "integer", "minimum": 1, "maximum": 16, "default": 8 },
+            "default_luxels_per_meter": { "type": "number", "minimum": 4, "maximum": 32, "default": 8 },
+            "overbright_scale": { "type": "number", "minimum": 1.0, "maximum": 4.0, "default": 2.0, "description": "Baked radiance is divided by this before storage and multiplied back in the shader. 2.0 gives one extra stop without float textures." },
+            "bounce": { "type": "integer", "minimum": 0, "maximum": 2, "default": 1 }
+          }
+        },
+        "detail_props": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "HL2-style procedural scatter baked at compile time into static instance batches. Never spawns at runtime.",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "max_instances": { "type": "integer", "minimum": 0, "maximum": 20000, "default": 4000 },
+            "cell_m": { "type": "number", "minimum": 1, "maximum": 32, "default": 6 },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["mesh", "density_per_m2"],
+                "properties": {
+                  "mesh": { "$ref": "#/$defs/resource_ref" },
+                  "density_per_m2": { "type": "number", "minimum": 0, "maximum": 4 },
+                  "scale_range": { "$ref": "#/$defs/vec2" },
+                  "material": { "$ref": "#/$defs/resource_ref" },
+                  "on_material": { "type": "string", "description": "Apply only to surfaces whose material id matches this prefix." },
+                  "max_slope_deg": { "type": "number", "minimum": 0, "maximum": 89, "default": 35 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "bsp_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_leaf_size_m": { "type": "number", "minimum": 1, "maximum": 32, "default": 8 },
+        "min_plane_thickness_m": { "type": "number", "minimum": 0.01, "maximum": 0.5, "default": 0.125 },
+        "pvs_compress": { "enum": ["rle", "none"], "default": "rle" },
+        "max_leafs": { "type": "integer", "minimum": 2, "maximum": 4096, "default": 2048 }
+      }
+    },
+    "material_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/resource_ref" },
+        "variant": { "type": "string", "maxLength": 32, "description": "Shader permutation key, e.g. 'masked', 'twosided', 'emissive'." },
+        "tint": { "$ref": "#/$defs/vec4" },
+        "uv_scale": { "$ref": "#/$defs/vec2" },
+        "uv_offset": { "$ref": "#/$defs/vec2" },
+        "alpha_ref": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "emissive": { "type": "number", "minimum": 0, "maximum": 8, "default": 0 }
+      }
+    },
+    "static_geometry": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "mesh", "material"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "mesh": { "$ref": "#/$defs/resource_ref" },
+          "material": { "$ref": "#/$defs/material_ref" },
+          "transform": { "$ref": "#/$defs/transform" },
+          "lightmap": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": { "enum": ["bake", "vertex", "flat"], "default": "bake" },
+              "luxels_per_meter": { "type": "number", "minimum": 2, "maximum": 32 },
+              "cast_shadow": { "type": "boolean", "default": true },
+              "receive_shadow": { "type": "boolean", "default": true }
+            }
+          },
+          "collision": { "enum": ["none", "mesh", "convex", "box"], "default": "mesh" },
+          "flags": {
+            "type": "array",
+            "items": { "enum": ["two_sided", "no_cull", "detail", "unlit", "emissive", "skybox", "alpha_test"] },
+            "uniqueItems": true,
+            "default": []
+          },
+          "lod": { "$ref": "#/$defs/lod" }
+        }
+      }
+    },
+    "lod": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "distances_m": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 1, "maximum": 1000 },
+          "minItems": 1,
+          "maxItems": 3,
+          "description": "Upper distance bound for L0 and L1. Levels beyond the last distance use the last mesh, then distance culling."
+        },
+        "meshes": { "type": "array", "items": { "$ref": "#/$defs/resource_ref" } },
+        "screen_min_px": { "type": "number", "minimum": 0, "default": 0, "description": "If the projected radius exceeds this, force L0 regardless of distance." },
+        "cull_distance_m": { "type": "number", "minimum": 1, "default": 250 }
+      }
+    },
+    "prop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "mesh", "material", "transform"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "mesh": { "$ref": "#/$defs/resource_ref" },
+        "material": { "$ref": "#/$defs/material_ref" },
+        "transform": { "$ref": "#/$defs/transform" },
+        "static": { "type": "boolean", "default": true, "description": "true => eligible for compile-time merge into a static batch; false => own draw call every frame." },
+        "shadow": { "enum": ["none", "blob", "projected"], "default": "blob" },
+        "lod": { "$ref": "#/$defs/lod" },
+        "collider": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": ["none", "box", "convex", "mesh"], "default": "box" },
+            "half_extents": { "$ref": "#/$defs/vec3" },
+            "offset": { "$ref": "#/$defs/vec3" }
+          }
+        },
+        "animation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["none", "flag", "rotor", "sway", "blink"] },
+            "amplitude_m": { "type": "number", "minimum": 0, "maximum": 2, "default": 0.05 },
+            "frequency_hz": { "type": "number", "minimum": 0, "maximum": 20, "default": 1.0 },
+            "axis": { "$ref": "#/$defs/unit_vec3" },
+            "rpm": { "type": "number", "minimum": 0, "maximum": 60000, "default": 0 }
+          }
+        }
+      }
+    },
+    "camera_pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "yaw_deg"],
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "yaw_deg": { "type": "number" },
+        "pitch_deg": { "type": "number", "minimum": -89, "maximum": 89, "default": 0 },
+        "roll_deg": { "type": "number", "minimum": -180, "maximum": 180, "default": 0 },
+        "fov_h_deg": { "type": "number", "minimum": 60, "maximum": 160, "default": 120 },
+        "cam_tilt_deg": { "type": "number", "minimum": 0, "maximum": 60, "default": 25 }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "transform", "inner_size", "pass_direction", "checkpoint"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["race", "freestyle", "start_finish"] },
+        "transform": {
+          "allOf": [{ "$ref": "#/$defs/transform" }],
+          "description": "Origin at the CENTRE of the opening, not at the frame top. Local +X = right, +Y = up, -Z = pass direction."
+        },
+        "inner_size": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width_m", "height_m"],
+          "properties": {
+            "width_m": { "type": "number", "minimum": 0.6, "maximum": 8.0, "default": 1.5 },
+            "height_m": { "type": "number", "minimum": 0.6, "maximum": 8.0, "default": 1.5 }
+          }
+        },
+        "frame": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "thickness_m": { "type": "number", "minimum": 0.02, "maximum": 0.6, "default": 0.08 },
+            "depth_m": { "type": "number", "minimum": 0.02, "maximum": 0.6, "default": 0.08 },
+            "material": { "$ref": "#/$defs/resource_ref" },
+            "feet": { "enum": ["none", "poles", "hanging"], "default": "poles" }
+          }
+        },
+        "pass_direction": {
+          "allOf": [{ "$ref": "#/$defs/unit_vec3" }],
+          "description": "MUST equal normalize(rotation * (0,0,-1)). Validator rejects dot < 0.999."
+        },
+        "corridor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "radius_m": { "type": "number", "minimum": 0.2, "maximum": 8.0, "description": "Free-flight tube radius. Default = max(0.45, 0.15 + inner_size.width_m/4)." },
+            "approach_m": { "type": "number", "minimum": 1, "maximum": 120, "default": 18 },
+            "exit_m": { "type": "number", "minimum": 1, "maximum": 120, "default": 12 }
+          }
+        },
+        "checkpoint": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Index into checkpoints[]. Pass advances CP counter only when its index equals next_cp."
+        },
+        "style": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "banner_text": { "type": "string", "maxLength": 16 },
+            "banner_texture": { "$ref": "#/$defs/resource_ref" },
+            "light_color": { "$ref": "#/$defs/color_linear" },
+            "light_mode": { "enum": ["solid", "pulse", "chase", "off"], "default": "pulse" },
+            "light_intensity": { "type": "number", "minimum": 0, "maximum": 8, "default": 2.0 },
+            "number": { "type": "integer", "minimum": 0, "maximum": 99 },
+            "arrow": { "type": "boolean", "default": true }
+          }
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "transform", "radius_m"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "gate_id": { "$ref": "#/$defs/id" },
+        "transform": { "$ref": "#/$defs/transform" },
+        "radius_m": { "type": "number", "minimum": 0.2, "maximum": 20, "description": "Sphere radius for a waypoint checkpoint; for gate checkpoints use inner_size/2." },
+        "kind": { "enum": ["gate", "waypoint"], "default": "gate" },
+        "direction": { "$ref": "#/$defs/unit_vec3" },
+        "angle_tolerance_deg": { "type": "number", "minimum": 0, "maximum": 179, "default": 80 }
+      }
+    },
+    "spawn_point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "transform", "kind"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "transform": { "$ref": "#/$defs/transform", "description": "position = drone origin at rest; -Z forward is the initial heading." },
+        "kind": { "enum": ["race", "freestyle", "respawn"] },
+        "drone_class": { "enum": ["5inch_open", "5inch_spec", "5inch_freestyle", "3inch", "whoop"] },
+        "altitude_agl_m": { "type": "number", "minimum": 0.5, "maximum": 30, "description": "If set, compiler raycasts down and overrides position.y = ground + altitude." },
+        "clearance_check": { "type": "boolean", "default": true }
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "shape", "action"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "shape": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "enum": ["box", "sphere", "convex"] },
+            "transform": { "$ref": "#/$defs/transform" },
+            "size": { "$ref": "#/$defs/vec3", "description": "Full extents for box." },
+            "radius_m": { "type": "number", "minimum": 0.05 },
+            "planes": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/vec4" },
+              "maxItems": 32,
+              "description": "Convex: ax+by+cz+d <= 0 inside."
+            }
+          }
+        },
+        "action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "enum": ["checkpoint", "finish", "reset", "audio", "teleport", "respawn", "message"] },
+            "checkpoint_index": { "type": "integer", "minimum": 0, "maximum": 255 },
+            "sound": { "$ref": "#/$defs/resource_ref" },
+            "gain_db": { "type": "number", "minimum": -60, "maximum": 12, "default": 0 },
+            "spawn_id": { "$ref": "#/$defs/id" },
+            "text": { "type": "string", "maxLength": 200 }
+          }
+        },
+        "once": { "type": "boolean", "default": false },
+        "cooldown_s": { "type": "number", "minimum": 0, "maximum": 300, "default": 0.5 },
+        "team_filter": { "type": "string", "maxLength": 16, "description": "Reserved for multiplayer; ignored in single player." }
+      }
+    },
+    "collider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "enum": ["box", "convex", "trimesh"] },
+        "transform": { "$ref": "#/$defs/transform" },
+        "half_extents": { "$ref": "#/$defs/vec3" },
+        "vertices": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/vec3" },
+          "minItems": 4,
+          "maxItems": 128,
+          "description": "Convex hull points, local space. Compiler builds planes and a BVH; hull must be closed (validator V-G03)."
+        },
+        "mesh": { "$ref": "#/$defs/resource_ref" },
+        "material": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "friction": { "type": "number", "minimum": 0, "maximum": 2, "default": 0.6 },
+            "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.2 },
+            "surface": { "enum": ["concrete", "metal", "wood", "dirt", "grass", "plastic", "glass", "carpet"], "default": "concrete" }
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": { "enum": ["solid", "one_way", "kill", "water", "no_drone"] },
+          "uniqueItems": true,
+          "default": ["solid"]
+        }
+      }
+    },
+    "audio_emitter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "position", "sound"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "position": { "$ref": "#/$defs/vec3" },
+        "sound": { "$ref": "#/$defs/resource_ref" },
+        "gain_db": { "type": "number", "minimum": -60, "maximum": 12, "default": 0 },
+        "radius_m": { "type": "number", "minimum": 0.5, "maximum": 400, "description": "Distance at which gain reaches -60 dB (linear rolloff)." },
+        "loop": { "type": "boolean", "default": true },
+        "pitch_jitter": { "type": "number", "minimum": 0, "maximum": 0.5, "default": 0 },
+        "cone": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "direction": { "$ref": "#/$defs/unit_vec3" },
+            "inner_deg": { "type": "number", "minimum": 0, "maximum": 180, "default": 60 },
+            "outer_deg": { "type": "number", "minimum": 0, "maximum": 180, "default": 120 },
+            "outer_gain_db": { "type": "number", "minimum": -60, "maximum": 0, "default": -12 }
+          }
+        }
+      }
+    },
+    "race": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "laps": { "type": "integer", "minimum": 1, "maximum": 99, "default": 3 },
+        "time_limit_s": { "type": "number", "minimum": 10, "maximum": 3600, "default": 180 },
+        "class": { "enum": ["5inch_open", "5inch_spec", "5inch_freestyle", "3inch", "whoop"] },
+        "require_gate_order": { "type": "boolean", "default": true },
+        "countdown_s": { "type": "number", "minimum": 0, "maximum": 10, "default": 3 },
+        "start_gate": { "$ref": "#/$defs/id" },
+        "finish_gate": { "$ref": "#/$defs/id" },
+        "respawn": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["last_checkpoint", "spawn", "none"], "default": "last_checkpoint" },
+            "delay_s": { "type": "number", "minimum": 0, "maximum": 10, "default": 1.5 },
+            "max_respawns": { "type": "integer", "minimum": 0, "maximum": 99, "default": 3 }
+          }
+        },
+        "penalties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "missed_gate_s": { "type": "number", "minimum": 0, "maximum": 60, "default": 5 },
+            "wrong_direction": { "enum": ["ignore", "reset_gate", "penalty"], "default": "ignore" }
+          }
+        },
+        "leaderboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "track_id": { "type": "string", "maxLength": 64 } }
+        }
+      }
+    },
+    "nav": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Waypoint graph for future AI racers. Not used by the renderer; compiled into .mtlvl NAV section.",
+      "properties": {
+        "agent_radius_m": { "type": "number", "minimum": 0.05, "maximum": 2.0, "default": 0.25 },
+        "max_climb_deg": { "type": "number", "minimum": 0, "maximum": 89, "default": 35 },
+        "nodes": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "position"],
+            "properties": {
+              "id": { "type": "integer", "minimum": 0, "maximum": 65535 },
+              "position": { "$ref": "#/$defs/vec3" },
+              "clearance_m": { "type": "number", "minimum": 0, "maximum": 20, "default": 0.5 },
+              "flags": { "type": "array", "items": { "enum": ["gate", "turn", "boost", "slow"] }, "uniqueItems": true }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 16384,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["a", "b"],
+            "properties": {
+              "a": { "type": "integer", "minimum": 0 },
+              "b": { "type": "integer", "minimum": 0 },
+              "speed_hint_m_s": { "type": "number", "minimum": 0, "maximum": 60 },
+              "bidirectional": { "type": "boolean", "default": true }
+            }
+          }
+        }
+      }
+    },
+    "editor_hints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grid_m": { "type": "number", "minimum": 0.01, "maximum": 10, "default": 1 },
+        "snap_m": { "type": "number", "minimum": 0, "maximum": 10, "default": 0.25 },
+        "notes": { "type": "string", "maxLength": 8000 },
+        "camera_bookmarks": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "pose"],
+            "properties": {
+              "name": { "type": "string", "maxLength": 40 },
+              "pose": { "$ref": "#/$defs/camera_pose" }
+            }
+          }
+        },
+        "hidden": { "type": "boolean", "default": false, "description": "Editor-only; stripped by the compiler, does not affect content_hash." }
+      }
+    }
+  }
+}

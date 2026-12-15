@@ -1,0 +1,33 @@
+{
+  "format_version": 1,
+  "kind": "hash_manifest",
+  "status": "reference_for_implementation",
+  "files": {
+    "det_math_vectors.json": {
+      "mt_sin": "0x6B013198BE870521",
+      "mt_cos": "0xDAA1795202036633",
+      "mt_tan": "0x555E447BDCA73CF6",
+      "mt_exp": "0x81226D7E82F3748C",
+      "mt_log": "0x6CF636A868BAA7F0",
+      "mt_log2": "0xD38F0F33E69105C1",
+      "mt_rsqrt": "0x5C200F724670AC61",
+      "mt_floorf": "0x85B4A267853F3171",
+      "mt_ceilf": "0x10F6F1C4101A2C4D",
+      "mt_roundf": "0x8D56737CC009B959",
+      "mt_rintf": "0x9136E6737E666938"
+    },
+    "det_math_atan2.json": {
+      "mt_atan2": "0x55E46B2C04603C63"
+    },
+    "det_math_pow.json": {
+      "mt_pow": "0x7E0F31FDA548A17E"
+    },
+    "trajectories.json": {
+      "free_fall_dt125us": "0xA7722B724A049FFC",
+      "free_fall_dt250us": "0xBA893F477E7CBEAB",
+      "vertical_drag_dt125us": "0x3D57563C0866EA46",
+      "quat_spin_slow": "0xF2DFE9B103C31DE8",
+      "quat_spin_fast": "0xF076FF02B0B3B9B0"
+    }
+  }
+}

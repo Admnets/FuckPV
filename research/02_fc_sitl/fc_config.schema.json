@@ -1,0 +1,747 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://multitool.local/schemas/fc_config.schema.json",
+  "title": "fc_sitl configuration",
+  "description": "Configuration of the isolated Betaflight 4.5.x SITL library (fc_sitl). All values are SI unless the field name says otherwise. Unknown fields are rejected so that a typo cannot silently fall back to a default.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "profile",
+    "loop_rate_hz",
+    "gyro_model",
+    "imu",
+    "vibration",
+    "bus",
+    "board",
+    "osd",
+    "blackbox",
+    "msp",
+    "rx"
+  ],
+  "properties": {
+    "format_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version. Increment on any breaking change."
+    },
+    "profile": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "high",
+      "description": "low = 2k/2k (fc_profile 0), medium = 4k/4k (1), high = 8k/8k (2)."
+    },
+    "loop_rate_hz": {
+      "type": "integer",
+      "enum": [
+        2000,
+        4000,
+        8000
+      ],
+      "default": 8000,
+      "description": "Betaflight control loop rate. Must be consistent with profile."
+    },
+    "gyro_model": {
+      "type": "string",
+      "enum": [
+        "ideal",
+        "icm42688p",
+        "bmi270"
+      ],
+      "default": "icm42688p"
+    },
+    "imu_mode": {
+      "type": "string",
+      "enum": [
+        "external",
+        "internal"
+      ],
+      "default": "internal",
+      "description": "internal: fc_sitl adds noise, vibration, bus latency and quantisation. external: the caller already supplied raw values."
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807,
+      "default": 1,
+      "description": "Master seed. All RNG streams are derived with SplitMix64(seed, stream_id)."
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gps": {
+          "type": "boolean",
+          "default": false
+        },
+        "baro": {
+          "type": "boolean",
+          "default": true
+        },
+        "mag": {
+          "type": "boolean",
+          "default": false
+        },
+        "rpm_filter": {
+          "type": "boolean",
+          "default": true
+        },
+        "dshot_telemetry": {
+          "type": "boolean",
+          "default": true
+        },
+        "cms": {
+          "type": "boolean",
+          "default": true
+        },
+        "beeper": {
+          "type": "boolean",
+          "default": true
+        },
+        "led": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "imu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "odr_hz",
+        "aaf_cutoff_hz"
+      ],
+      "properties": {
+        "gyro_arw_dps_sqrthz": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "default": 0.0028,
+          "description": "Gyro rate noise density, deg/s/sqrt(Hz), one-sided."
+        },
+        "gyro_bias_instability_dps": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "default": 0.01
+        },
+        "gyro_bias_tau_s": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 10000.0,
+          "default": 300.0
+        },
+        "gyro_bias0_dps": {
+          "type": "number",
+          "minimum": -5.0,
+          "maximum": 5.0,
+          "default": 0.05
+        },
+        "gyro_scale_error_ppm": {
+          "type": "number",
+          "minimum": -10000.0,
+          "maximum": 10000.0,
+          "default": 500.0
+        },
+        "gyro_misalignment_mrad": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 50.0,
+          "default": 1.0
+        },
+        "gyro_fsr_dps": {
+          "type": "number",
+          "enum": [
+            2000.0,
+            4000.0
+          ],
+          "default": 2000.0
+        },
+        "accel_noise_density_mps2_sqrthz": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "default": 0.000686
+        },
+        "accel_bias_mps2": {
+          "type": "number",
+          "minimum": -1.0,
+          "maximum": 1.0,
+          "default": 0.02
+        },
+        "accel_scale_error_ppm": {
+          "type": "number",
+          "minimum": -10000.0,
+          "maximum": 10000.0,
+          "default": 500.0
+        },
+        "accel_fsr_g": {
+          "type": "number",
+          "enum": [
+            8.0,
+            16.0,
+            32.0
+          ],
+          "default": 16.0
+        },
+        "temperature_c": {
+          "type": "number",
+          "minimum": -40.0,
+          "maximum": 125.0,
+          "default": 25.0
+        },
+        "temp_coeff_dps_per_c": {
+          "type": "number",
+          "minimum": -0.1,
+          "maximum": 0.1,
+          "default": 0.002
+        },
+        "odr_hz": {
+          "type": "integer",
+          "enum": [
+            1000,
+            2000,
+            3200,
+            4000,
+            8000
+          ],
+          "default": 8000,
+          "description": "BMI270 in register mode is limited to 3200 Hz."
+        },
+        "aaf_cutoff_hz": {
+          "type": "integer",
+          "enum": [
+            258,
+            536,
+            997,
+            1962
+          ],
+          "default": 258
+        },
+        "ui_filter_bw": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15,
+          "default": 15,
+          "description": "ICM42688P GYRO_UI_FILT_BW; 15 = low-latency."
+        },
+        "quantize": {
+          "type": "boolean",
+          "default": true
+        },
+        "clamp_enable": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "vibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "motor_harmonic_dps": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 200.0
+            }
+          },
+          "default": [
+            [
+              1.5,
+              0.8,
+              2.0
+            ],
+            [
+              1.5,
+              0.8,
+              2.0
+            ],
+            [
+              1.5,
+              0.8,
+              2.0
+            ],
+            [
+              1.5,
+              0.8,
+              2.0
+            ]
+          ]
+        },
+        "blade_count": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 2.0,
+            "maximum": 5.0
+          },
+          "default": [
+            3.0,
+            3.0,
+            3.0,
+            3.0
+          ]
+        },
+        "imbalance": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "default": [
+            0.15,
+            0.15,
+            0.15,
+            0.15
+          ]
+        },
+        "frame_resonance_hz": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 40.0,
+            "maximum": 400.0
+          },
+          "default": [
+            120.0,
+            175.0,
+            240.0
+          ]
+        },
+        "frame_q": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 2.0,
+            "maximum": 50.0
+          },
+          "default": [
+            12.0,
+            10.0,
+            8.0
+          ]
+        },
+        "frame_coupling_dps": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 50.0,
+          "default": 4.0
+        },
+        "broadband_dps": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 20.0,
+          "default": 0.15
+        },
+        "accel_vibration_mps2": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 200.0,
+          "default": 1.5
+        },
+        "rotor_min_hz": {
+          "type": "number",
+          "minimum": 10.0,
+          "maximum": 300.0,
+          "default": 60.0
+        },
+        "rotor_max_hz": {
+          "type": "number",
+          "minimum": 300.0,
+          "maximum": 800.0,
+          "default": 520.0
+        }
+      }
+    },
+    "bus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gyro_spi_hz": {
+          "type": "integer",
+          "minimum": 1000000,
+          "maximum": 50000000,
+          "default": 24000000
+        },
+        "osd_spi_hz": {
+          "type": "integer",
+          "minimum": 1000000,
+          "maximum": 20000000,
+          "default": 10000000
+        },
+        "flash_spi_hz": {
+          "type": "integer",
+          "minimum": 1000000,
+          "maximum": 50000000,
+          "default": 24000000
+        },
+        "latency_us": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 50.0,
+          "default": 2.5
+        },
+        "jitter_us": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 10.0,
+          "default": 0.3
+        },
+        "drop_ppm": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "default": 0
+        }
+      }
+    },
+    "board": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "cell_count"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 7,
+          "default": "SITL"
+        },
+        "craft_name": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 15,
+          "default": "MULTITOOL"
+        },
+        "cell_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "default": 6
+        },
+        "motor_pole_pairs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 14,
+          "default": 7,
+          "description": "Used only for the DShot eRPM telemetry bridge: eRPM = mechanical RPM * motor_pole_pairs."
+        },
+        "gyro_spi_bus": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "default": 1
+        },
+        "osd_spi_bus": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "default": 2
+        },
+        "flash_spi_bus": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "default": 3
+        },
+        "flash_size_mb": {
+          "type": "integer",
+          "enum": [
+            8,
+            16,
+            32
+          ],
+          "default": 16
+        },
+        "vbat_scale": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 255.0,
+          "default": 110.0
+        },
+        "amperage_scale": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 10000.0,
+          "default": 400.0
+        },
+        "sensor_rot_gyro": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "items": {
+            "type": "number",
+            "minimum": -1.0,
+            "maximum": 1.0
+          },
+          "default": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "description": "Row-major FRD -> Betaflight gyro frame. Calibrated by the AHRS test."
+        },
+        "sensor_rot_acc": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "items": {
+            "type": "number",
+            "minimum": -1.0,
+            "maximum": 1.0
+          },
+          "default": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "sensor_sign_gyro": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "enum": [
+              -1.0,
+              1.0
+            ]
+          },
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "sensor_sign_acc": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "enum": [
+              -1.0,
+              1.0
+            ]
+          },
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    "osd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "max7456",
+            "msp_dp",
+            "none"
+          ],
+          "default": "max7456"
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 53,
+          "default": 30
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 13,
+          "maximum": 20,
+          "default": 16
+        },
+        "video_system": {
+          "type": "string",
+          "enum": [
+            "pal",
+            "ntsc"
+          ],
+          "default": "pal"
+        },
+        "framerate_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 12
+        },
+        "invert": {
+          "type": "boolean",
+          "default": false
+        },
+        "black_level": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "default": 0
+        },
+        "white_level": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "default": 2
+        },
+        "los": {
+          "type": "boolean",
+          "default": false
+        },
+        "font_bank": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "default": 0
+        }
+      }
+    },
+    "blackbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "device": {
+          "type": "string",
+          "enum": [
+            "none",
+            "flash",
+            "serial"
+          ],
+          "default": "flash"
+        },
+        "sample_rate_div": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 1
+        },
+        "high_resolution": {
+          "type": "boolean",
+          "default": false
+        },
+        "flash_kb": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 32768,
+          "default": 16384
+        }
+      }
+    },
+    "msp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "rx_ring": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 65535,
+          "default": 4096
+        },
+        "tx_ring": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 65535,
+          "default": 8192
+        },
+        "api_major": {
+          "type": "integer",
+          "const": 1
+        },
+        "api_minor": {
+          "type": "integer",
+          "minimum": 44,
+          "maximum": 46,
+          "default": 46
+        }
+      }
+    },
+    "rx": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proto": {
+          "type": "string",
+          "enum": [
+            "crsf",
+            "msp",
+            "none"
+          ],
+          "default": "crsf"
+        },
+        "rate_hz": {
+          "type": "integer",
+          "enum": [
+            50,
+            100,
+            150,
+            250,
+            500
+          ],
+          "default": 250
+        },
+        "baud": {
+          "type": "integer",
+          "enum": [
+            115200,
+            400000,
+            420000,
+            921600
+          ],
+          "default": 420000
+        },
+        "channel_count": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 16,
+          "default": 16
+        }
+      }
+    }
+  }
+}

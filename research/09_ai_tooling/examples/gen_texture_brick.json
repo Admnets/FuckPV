@@ -1,0 +1,25 @@
+{
+  "format_version": "1.0",
+  "generator": "brick",
+  "id": "shared/brick_red",
+  "seed": 4201,
+  "size": [512, 512],
+  "tileable": true,
+  "mips": true,
+  "quantize": { "mode": "rgb565", "dither": "bayer4" },
+  "formats": ["png", "dxt1", "rgb565"],
+  "comment": "Красный кирпич running bond: 16 рядов x 4 кирпича на тайл 1.6 м (кирпич 400x100 мм), раствор 5 px, фаска 3 px.",
+  "params": {
+    "tile_m": 1.6,
+    "rows": 16,
+    "bricks_per_row": 4,
+    "bond": "running",
+    "mortar_px": 5,
+    "bevel_px": 3,
+    "colors": { "brick": [0.55, 0.21, 0.15], "brick_var": 0.08, "mortar": [0.62, 0.60, 0.56] },
+    "variation": 0.10,
+    "noise": { "octaves": 5, "frequency": 8, "gain": 0.5, "strength": 0.18 },
+    "stains": { "count": 6, "radius_px": 48, "strength": 0.22 },
+    "speckle": 0.04
+  }
+}

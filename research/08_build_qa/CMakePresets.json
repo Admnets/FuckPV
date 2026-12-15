@@ -1,0 +1,152 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MT_WERROR": "ON",
+        "MT_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows x64 / MSVC cl.exe (fc_sitl = stub)",
+      "description": "Контрольная сборка наших C17-модулей компилятором MSVC. Betaflight 4.5.1 cl.exe не собирает (GNU statement expressions) => MT_FC_BACKEND=stub. Запускать из 'x64 Native Tools Command Prompt' или после vcvars64.bat.",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "cl",
+        "MT_FC_BACKEND": "stub",
+        "MT_ENABLE_SDL": "ON",
+        "MT_ENABLE_VIEWER": "ON",
+        "MT_ENABLE_WASM": "OFF"
+      }
+    },
+    {
+      "name": "windows-clangcl",
+      "displayName": "Windows x64 / clang-cl (релизная сборка с Betaflight SITL)",
+      "description": "MSVC ABI/CRT/SDK, но clang-cl компилирует GNU-расширения Betaflight. Запускать после vcvars64.bat (нужны Windows SDK и ninja в PATH).",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "MT_FC_BACKEND": "betaflight",
+        "MT_ENABLE_SDL": "ON",
+        "MT_ENABLE_VIEWER": "ON",
+        "MT_ENABLE_WASM": "OFF"
+      }
+    },
+    {
+      "name": "linux-gcc",
+      "displayName": "Linux x86_64 / GCC 13+ (эталон golden-хешей)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "MT_FC_BACKEND": "betaflight",
+        "MT_ENABLE_SDL": "ON",
+        "MT_ENABLE_VIEWER": "ON",
+        "MT_ENABLE_WASM": "OFF"
+      }
+    },
+    {
+      "name": "linux-arm64",
+      "displayName": "Linux ARM64 / aarch64-linux-gnu-gcc (кросс + QEMU)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/aarch64-linux.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "MT_FC_BACKEND": "betaflight",
+        "MT_ENABLE_SDL": "ON",
+        "MT_ENABLE_VIEWER": "OFF",
+        "MT_ENABLE_WASM": "OFF",
+        "MT_USE_QEMU": "ON"
+      }
+    },
+    {
+      "name": "wasm-release",
+      "displayName": "WASM32 / Emscripten 7.0.5 Release",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MT_FC_BACKEND": "betaflight",
+        "MT_ENABLE_SDL": "ON",
+        "MT_ENABLE_VIEWER": "ON",
+        "MT_ENABLE_WASM": "ON",
+        "MT_WASM_ENV": "web"
+      }
+    },
+    {
+      "name": "wasm-debug",
+      "displayName": "WASM32 / Emscripten Debug (assertions, SAFE_HEAP)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "MT_FC_BACKEND": "betaflight",
+        "MT_ENABLE_SDL": "ON",
+        "MT_ENABLE_VIEWER": "ON",
+        "MT_ENABLE_WASM": "ON",
+        "MT_WASM_ENV": "web",
+        "MT_WASM_DEBUG": "ON"
+      }
+    },
+    {
+      "name": "headless",
+      "displayName": "Linux x86_64 headless (mt_sim, без SDL/GL/окна)",
+      "description": "Симуляция + fc_sitl + replay без рендера и окна. Для Windows: cmake --preset windows-clangcl -DMT_HEADLESS=ON.",
+      "inherits": "linux-gcc",
+      "binaryDir": "${sourceDir}/build/headless",
+      "cacheVariables": {
+        "MT_HEADLESS": "ON",
+        "MT_ENABLE_SDL": "OFF",
+        "MT_ENABLE_VIEWER": "OFF"
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "Linux x86_64 GCC / ASan+UBSan (RelWithDebInfo)",
+      "description": "AddressSanitizer + UndefinedBehaviorSanitizer, fail-fast. TSan — отдельный ручной прогон потоковых модулей (см. tests_strategy.md).",
+      "inherits": "linux-gcc",
+      "binaryDir": "${sourceDir}/build/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_FLAGS": "-g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-msvc", "configurePreset": "windows-msvc" },
+    { "name": "windows-clangcl", "configurePreset": "windows-clangcl" },
+    { "name": "linux-gcc", "configurePreset": "linux-gcc" },
+    { "name": "linux-arm64", "configurePreset": "linux-arm64" },
+    { "name": "wasm-release", "configurePreset": "wasm-release" },
+    { "name": "wasm-debug", "configurePreset": "wasm-debug" },
+    { "name": "headless", "configurePreset": "headless" },
+    { "name": "asan", "configurePreset": "asan" }
+  ],
+  "testPresets": [
+    { "name": "windows-msvc", "configurePreset": "windows-msvc", "output": { "outputOnFailure": true } },
+    { "name": "windows-clangcl", "configurePreset": "windows-clangcl", "output": { "outputOnFailure": true } },
+    { "name": "linux-gcc", "configurePreset": "linux-gcc", "output": { "outputOnFailure": true } },
+    { "name": "linux-arm64", "configurePreset": "linux-arm64", "output": { "outputOnFailure": true } },
+    { "name": "wasm-release", "configurePreset": "wasm-release", "output": { "outputOnFailure": true } },
+    { "name": "headless", "configurePreset": "headless", "output": { "outputOnFailure": true } },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    }
+  ]
+}

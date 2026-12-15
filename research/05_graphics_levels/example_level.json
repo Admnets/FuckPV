@@ -1,0 +1,2106 @@
+{
+  "format_version": "1.0",
+  "meta": {
+    "id": "ridge_loop",
+    "name": "Ridge Loop",
+    "mode": "race",
+    "author": "mt_levelgen",
+    "license": "CC0-1.0",
+    "description": "Six-gate technical loop on a wind-swept ridge: open terrain, three warehouse blocks inside the loop, one elevated gate on a wooden ramp, spectator stand and start gantry at the line.",
+    "created": "2026-12-14",
+    "modified": "2026-12-14",
+    "difficulty": 3,
+    "tags": [
+      "race",
+      "outdoor",
+      "6-gate",
+      "wind"
+    ],
+    "class": "5inch_open",
+    "thumbnail": "tex://levels/ridge_loop/thumb.png",
+    "preview_camera": {
+      "position": [
+        -38.0,
+        26.0,
+        74.0
+      ],
+      "yaw_deg": 232.0,
+      "pitch_deg": -16.0,
+      "roll_deg": 0.0,
+      "fov_h_deg": 90.0,
+      "cam_tilt_deg": 0.0
+    },
+    "build": {
+      "lightmap_quality": "normal",
+      "bake_bounce": 1,
+      "detail_props": true,
+      "merge_static_props": true
+    }
+  },
+  "world": {
+    "bounds": {
+      "min": [
+        -140.0,
+        -2.0,
+        -140.0
+      ],
+      "max": [
+        140.0,
+        80.0,
+        140.0
+      ]
+    },
+    "geometry_mode": "grid",
+    "grid": {
+      "cell_size_m": 24.0,
+      "pvs_mode": "heightfield",
+      "pvs_eye_height_m": 1.5
+    },
+    "sky": {
+      "kind": "gradient",
+      "zenith_color": [
+        0.1,
+        0.2,
+        0.42
+      ],
+      "horizon_color": [
+        0.62,
+        0.58,
+        0.5
+      ],
+      "ground_color": [
+        0.16,
+        0.14,
+        0.12
+      ],
+      "sun": {
+        "direction": [
+          -0.42,
+          0.72,
+          0.55
+        ],
+        "color": [
+          1.0,
+          0.92,
+          0.78
+        ],
+        "intensity": 2.2,
+        "angular_radius_deg": 0.8,
+        "disc": true
+      },
+      "clouds": {
+        "coverage": 0.42,
+        "scale": 1.3,
+        "speed_m_s": 3.0,
+        "height_m": 1100.0
+      },
+      "stars": false
+    },
+    "fog": {
+      "mode": "exp2",
+      "color": [
+        0.58,
+        0.56,
+        0.52
+      ],
+      "start_m": 60.0,
+      "end_m": 240.0,
+      "density": 0.0045,
+      "height_falloff": 0.35,
+      "ground_z": 0.0
+    },
+    "ambient": {
+      "color": [
+        0.24,
+        0.27,
+        0.33
+      ],
+      "intensity": 1.0,
+      "cube_map": "tex://shared/sky_probe_16.ktx"
+    },
+    "wind_volumes": [
+      {
+        "id": "wv_ridge",
+        "shape": "aabb",
+        "aabb": {
+          "min": [
+            -140.0,
+            8.0,
+            -140.0
+          ],
+          "max": [
+            140.0,
+            60.0,
+            140.0
+          ]
+        },
+        "direction": [
+          0.82,
+          0.0,
+          0.57
+        ],
+        "speed_m_s": 6.5,
+        "gust_m_s": 3.0,
+        "turbulence": 0.25,
+        "priority": 0
+      },
+      {
+        "id": "wv_gully",
+        "shape": "cylinder",
+        "center": [
+          40.0,
+          0.0,
+          -70.0
+        ],
+        "radius_m": 26.0,
+        "height_m": 14.0,
+        "direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "speed_m_s": 9.0,
+        "gust_m_s": 4.5,
+        "turbulence": 0.4,
+        "priority": 10
+      }
+    ],
+    "lightmap": {
+      "page_size": 512,
+      "format": "rgb565",
+      "max_pages": 8,
+      "default_luxels_per_meter": 8.0,
+      "overbright_scale": 2.0,
+      "bounce": 1
+    },
+    "detail_props": {
+      "enabled": true,
+      "max_instances": 3500,
+      "cell_m": 6.0,
+      "rules": [
+        {
+          "mesh": "mesh://shared/meshes/grass_tuft.mtmesh",
+          "density_per_m2": 0.35,
+          "scale_range": [
+            0.7,
+            1.3
+          ],
+          "material": "mat://shared/foliage_atlas",
+          "on_material": "mat://shared/terrain_dirt",
+          "max_slope_deg": 30.0
+        },
+        {
+          "mesh": "mesh://shared/meshes/rock_small.mtmesh",
+          "density_per_m2": 0.02,
+          "scale_range": [
+            0.5,
+            1.8
+          ],
+          "material": "mat://shared/prop_atlas",
+          "max_slope_deg": 45.0
+        }
+      ]
+    }
+  },
+  "static_geometry": [
+    {
+      "id": "sg_terrain",
+      "mesh": "mesh://levels/ridge_loop/meshes/terrain.mtmesh",
+      "material": {
+        "id": "mat://shared/terrain_dirt",
+        "variant": "lightmap",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 6.0,
+        "cast_shadow": false,
+        "receive_shadow": true
+      },
+      "collision": "mesh",
+      "flags": []
+    },
+    {
+      "id": "sg_race_surface",
+      "mesh": "mesh://levels/ridge_loop/meshes/track_ribbon.mtmesh",
+      "material": {
+        "id": "mat://shared/asphalt_worn",
+        "variant": "lightmap",
+        "uv_scale": [
+          0.5,
+          0.5
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.02,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 12.0
+      },
+      "collision": "mesh",
+      "flags": [
+        "detail"
+      ]
+    },
+    {
+      "id": "sg_warehouse_a",
+      "mesh": "mesh://levels/ridge_loop/meshes/warehouse_a.mtmesh",
+      "material": {
+        "id": "mat://shared/concrete_panel",
+        "variant": "lightmap"
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 8.0
+      },
+      "collision": "box",
+      "flags": [],
+      "lod": {
+        "distances_m": [
+          40.0,
+          110.0
+        ],
+        "meshes": [
+          "mesh://levels/ridge_loop/meshes/warehouse_a.mtmesh",
+          "mesh://levels/ridge_loop/meshes/warehouse_a_l1.mtmesh"
+        ],
+        "screen_min_px": 140.0,
+        "cull_distance_m": 260.0
+      }
+    },
+    {
+      "id": "sg_wall_north",
+      "mesh": "mesh://levels/ridge_loop/meshes/perimeter_wall.mtmesh",
+      "material": {
+        "id": "mat://shared/concrete_block",
+        "variant": "lightmap"
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          -96.0
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 4.0
+      },
+      "collision": "convex",
+      "flags": []
+    },
+    {
+      "id": "sg_gantry_frame",
+      "mesh": "mesh://shared/meshes/start_gantry.mtmesh",
+      "material": {
+        "id": "mat://shared/steel_painted",
+        "variant": "lightmap",
+        "tint": [
+          0.9,
+          0.9,
+          0.95,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -50.2295,
+          0.0,
+          29.0
+        ],
+        "rotation": [
+          0.0,
+          -0.8875,
+          0.0,
+          0.4608
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 16.0
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_rock_arch",
+      "mesh": "mesh://levels/ridge_loop/meshes/rock_arch.mtmesh",
+      "material": {
+        "id": "mat://shared/rock_cliff",
+        "variant": "lightmap"
+      },
+      "transform": {
+        "position": [
+          2.5826,
+          0.0,
+          73.9549
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 8.0
+      },
+      "collision": "mesh",
+      "flags": []
+    },
+    {
+      "id": "sg_spectator_stand",
+      "mesh": "mesh://levels/ridge_loop/meshes/spectator_stand.mtmesh",
+      "material": {
+        "id": "mat://shared/wood_planks",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          -32.2295,
+          0.0,
+          35.0
+        ]
+      },
+      "lightmap": {
+        "mode": "vertex"
+      },
+      "collision": "convex",
+      "flags": []
+    }
+  ],
+  "props": [
+    {
+      "id": "pr_flag_a",
+      "mesh": "mesh://shared/meshes/flag_2x1.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          -45.7295,
+          2.5,
+          32.0
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.12,
+        "frequency_hz": 1.4,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": "pr_flag_b",
+      "mesh": "mesh://shared/meshes/flag_2x1.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          -54.7295,
+          2.5,
+          32.0
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.12,
+        "frequency_hz": 1.4,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": "pr_tent_a",
+      "mesh": "mesh://shared/meshes/tent_3x3.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          -36.2295,
+          0.0,
+          43.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "pr_generator",
+      "mesh": "mesh://shared/meshes/generator_box.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          -39.2295,
+          0.0,
+          46.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "pr_light_tower_a",
+      "mesh": "mesh://shared/meshes/light_tower.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          36.2523,
+          0.0,
+          16.9047
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "pr_light_tower_b",
+      "mesh": "mesh://shared/meshes/light_tower.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          -11.388,
+          0.0,
+          -42.5007
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "pr_barrel_a",
+      "mesh": "mesh://shared/meshes/barrel.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          34.4397,
+          0.0,
+          16.0595
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "pr_barrel_b",
+      "mesh": "mesh://shared/meshes/barrel.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          35.7992,
+          0.0,
+          16.6934
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "pr_tower_crate",
+      "mesh": "mesh://shared/meshes/crate.mtmesh",
+      "material": {
+        "id": "mat://shared/prop_atlas",
+        "variant": "vertexlit"
+      },
+      "transform": {
+        "position": [
+          50.5589,
+          2.45,
+          -42.424
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "box",
+        "half_extents": [
+          0.4,
+          0.6,
+          0.4
+        ],
+        "offset": [
+          0.0,
+          0.6,
+          0.0
+        ]
+      }
+    }
+  ],
+  "gates": [
+    {
+      "id": "gate_00",
+      "kind": "start_finish",
+      "transform": {
+        "position": [
+          -50.2295,
+          2.6,
+          29.0
+        ],
+        "rotation": [
+          0.0,
+          -0.8875,
+          0.0,
+          0.4608
+        ]
+      },
+      "inner_size": {
+        "width_m": 2.0,
+        "height_m": 2.0
+      },
+      "frame": {
+        "thickness_m": 0.09,
+        "depth_m": 0.12,
+        "feet": "poles"
+      },
+      "pass_direction": [
+        0.8179,
+        0.0,
+        0.5754
+      ],
+      "corridor": {
+        "radius_m": 0.8,
+        "approach_m": 18.0,
+        "exit_m": 12.0
+      },
+      "checkpoint": 0,
+      "style": {
+        "number": 0,
+        "light_color": [
+          0.2,
+          1.6,
+          2.4
+        ],
+        "light_mode": "chase",
+        "light_intensity": 2.5,
+        "arrow": true,
+        "banner_text": "START"
+      }
+    },
+    {
+      "id": "gate_01",
+      "kind": "race",
+      "transform": {
+        "position": [
+          2.3034,
+          3.2,
+          65.9598
+        ],
+        "rotation": [
+          0.0,
+          -0.4006,
+          0.0,
+          0.9163
+        ]
+      },
+      "inner_size": {
+        "width_m": 1.5,
+        "height_m": 1.5
+      },
+      "frame": {
+        "thickness_m": 0.09,
+        "depth_m": 0.12,
+        "feet": "poles"
+      },
+      "pass_direction": [
+        0.7341,
+        0.0,
+        -0.679
+      ],
+      "corridor": {
+        "radius_m": 0.55,
+        "approach_m": 18.0,
+        "exit_m": 12.0
+      },
+      "checkpoint": 1,
+      "style": {
+        "number": 1,
+        "light_color": [
+          2.4,
+          0.9,
+          0.15
+        ],
+        "light_mode": "chase",
+        "light_intensity": 2.5,
+        "arrow": true
+      }
+    },
+    {
+      "id": "gate_02",
+      "kind": "race",
+      "transform": {
+        "position": [
+          48.9406,
+          2.2,
+          22.8214
+        ],
+        "rotation": [
+          0.0,
+          0.1276,
+          0.0,
+          0.9918
+        ]
+      },
+      "inner_size": {
+        "width_m": 1.5,
+        "height_m": 1.5
+      },
+      "frame": {
+        "thickness_m": 0.09,
+        "depth_m": 0.12,
+        "feet": "poles"
+      },
+      "pass_direction": [
+        -0.253,
+        0.0,
+        -0.9675
+      ],
+      "corridor": {
+        "radius_m": 0.55,
+        "approach_m": 18.0,
+        "exit_m": 12.0
+      },
+      "checkpoint": 2,
+      "style": {
+        "number": 2,
+        "light_color": [
+          2.4,
+          0.9,
+          0.15
+        ],
+        "light_mode": "chase",
+        "light_intensity": 2.5,
+        "arrow": true
+      }
+    },
+    {
+      "id": "gate_03",
+      "kind": "race",
+      "transform": {
+        "position": [
+          35.238,
+          5.0,
+          -29.5682
+        ],
+        "rotation": [
+          0.0,
+          0.5059,
+          0.0,
+          0.8626
+        ]
+      },
+      "inner_size": {
+        "width_m": 1.6,
+        "height_m": 1.6
+      },
+      "frame": {
+        "thickness_m": 0.09,
+        "depth_m": 0.12,
+        "feet": "none"
+      },
+      "pass_direction": [
+        -0.8728,
+        0.0,
+        -0.488
+      ],
+      "corridor": {
+        "radius_m": 0.6,
+        "approach_m": 18.0,
+        "exit_m": 12.0
+      },
+      "checkpoint": 3,
+      "style": {
+        "number": 3,
+        "light_color": [
+          2.4,
+          0.9,
+          0.15
+        ],
+        "light_mode": "chase",
+        "light_intensity": 2.5,
+        "arrow": true
+      }
+    },
+    {
+      "id": "gate_04",
+      "kind": "race",
+      "transform": {
+        "position": [
+          -15.5291,
+          2.4,
+          -57.9555
+        ],
+        "rotation": [
+          0.0,
+          0.9132,
+          0.0,
+          0.4076
+        ]
+      },
+      "inner_size": {
+        "width_m": 1.5,
+        "height_m": 1.5
+      },
+      "frame": {
+        "thickness_m": 0.09,
+        "depth_m": 0.12,
+        "feet": "poles"
+      },
+      "pass_direction": [
+        -0.7443,
+        0.0,
+        0.6678
+      ],
+      "corridor": {
+        "radius_m": 0.55,
+        "approach_m": 18.0,
+        "exit_m": 12.0
+      },
+      "checkpoint": 4,
+      "style": {
+        "number": 4,
+        "light_color": [
+          2.4,
+          0.9,
+          0.15
+        ],
+        "light_mode": "chase",
+        "light_intensity": 2.5,
+        "arrow": true
+      }
+    },
+    {
+      "id": "gate_05",
+      "kind": "race",
+      "transform": {
+        "position": [
+          -66.9669,
+          3.0,
+          -11.8081
+        ],
+        "rotation": [
+          0.0,
+          -0.9811,
+          0.0,
+          0.1934
+        ]
+      },
+      "inner_size": {
+        "width_m": 1.5,
+        "height_m": 1.5
+      },
+      "frame": {
+        "thickness_m": 0.09,
+        "depth_m": 0.12,
+        "feet": "poles"
+      },
+      "pass_direction": [
+        0.3795,
+        0.0,
+        0.9252
+      ],
+      "corridor": {
+        "radius_m": 0.55,
+        "approach_m": 18.0,
+        "exit_m": 12.0
+      },
+      "checkpoint": 5,
+      "style": {
+        "number": 5,
+        "light_color": [
+          2.4,
+          0.9,
+          0.15
+        ],
+        "light_mode": "chase",
+        "light_intensity": 2.5,
+        "arrow": true
+      }
+    }
+  ],
+  "checkpoints": [
+    {
+      "index": 0,
+      "gate_id": "gate_00",
+      "transform": {
+        "position": [
+          -50.2295,
+          2.6,
+          29.0
+        ],
+        "rotation": [
+          0.0,
+          -0.8875,
+          0.0,
+          0.4608
+        ]
+      },
+      "radius_m": 1.0,
+      "kind": "gate",
+      "direction": [
+        0.8179,
+        0.0,
+        0.5754
+      ],
+      "angle_tolerance_deg": 75.0
+    },
+    {
+      "index": 1,
+      "gate_id": "gate_01",
+      "transform": {
+        "position": [
+          2.3034,
+          3.2,
+          65.9598
+        ],
+        "rotation": [
+          0.0,
+          -0.4006,
+          0.0,
+          0.9163
+        ]
+      },
+      "radius_m": 0.75,
+      "kind": "gate",
+      "direction": [
+        0.7341,
+        0.0,
+        -0.679
+      ],
+      "angle_tolerance_deg": 75.0
+    },
+    {
+      "index": 2,
+      "gate_id": "gate_02",
+      "transform": {
+        "position": [
+          48.9406,
+          2.2,
+          22.8214
+        ],
+        "rotation": [
+          0.0,
+          0.1276,
+          0.0,
+          0.9918
+        ]
+      },
+      "radius_m": 0.75,
+      "kind": "gate",
+      "direction": [
+        -0.253,
+        0.0,
+        -0.9675
+      ],
+      "angle_tolerance_deg": 75.0
+    },
+    {
+      "index": 3,
+      "gate_id": "gate_03",
+      "transform": {
+        "position": [
+          35.238,
+          5.0,
+          -29.5682
+        ],
+        "rotation": [
+          0.0,
+          0.5059,
+          0.0,
+          0.8626
+        ]
+      },
+      "radius_m": 0.8,
+      "kind": "gate",
+      "direction": [
+        -0.8728,
+        0.0,
+        -0.488
+      ],
+      "angle_tolerance_deg": 75.0
+    },
+    {
+      "index": 4,
+      "gate_id": "gate_04",
+      "transform": {
+        "position": [
+          -15.5291,
+          2.4,
+          -57.9555
+        ],
+        "rotation": [
+          0.0,
+          0.9132,
+          0.0,
+          0.4076
+        ]
+      },
+      "radius_m": 0.75,
+      "kind": "gate",
+      "direction": [
+        -0.7443,
+        0.0,
+        0.6678
+      ],
+      "angle_tolerance_deg": 75.0
+    },
+    {
+      "index": 5,
+      "gate_id": "gate_05",
+      "transform": {
+        "position": [
+          -66.9669,
+          3.0,
+          -11.8081
+        ],
+        "rotation": [
+          0.0,
+          -0.9811,
+          0.0,
+          0.1934
+        ]
+      },
+      "radius_m": 0.75,
+      "kind": "gate",
+      "direction": [
+        0.3795,
+        0.0,
+        0.9252
+      ],
+      "angle_tolerance_deg": 75.0
+    }
+  ],
+  "spawn_points": [
+    {
+      "id": "sp_race_a",
+      "transform": {
+        "position": [
+          -63.3159,
+          1.2,
+          19.7936
+        ],
+        "rotation": [
+          0.0,
+          -0.8875,
+          0.0,
+          0.4608
+        ]
+      },
+      "kind": "race",
+      "drone_class": "5inch_open",
+      "altitude_agl_m": 1.2,
+      "clearance_check": true
+    },
+    {
+      "id": "sp_race_b",
+      "transform": {
+        "position": [
+          -60.8159,
+          1.2,
+          22.2936
+        ],
+        "rotation": [
+          0.0,
+          -0.8875,
+          0.0,
+          0.4608
+        ]
+      },
+      "kind": "race",
+      "drone_class": "5inch_open",
+      "altitude_agl_m": 1.2,
+      "clearance_check": true
+    },
+    {
+      "id": "sp_freestyle",
+      "transform": {
+        "position": [
+          0.0,
+          1.2,
+          22.0
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      },
+      "kind": "freestyle",
+      "drone_class": "5inch_freestyle",
+      "altitude_agl_m": 1.2,
+      "clearance_check": true
+    }
+  ],
+  "triggers": [
+    {
+      "id": "trg_cp_00",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            -50.2295,
+            2.6,
+            29.0
+          ],
+          "rotation": [
+            0.0,
+            -0.8875,
+            0.0,
+            0.4608
+          ]
+        },
+        "size": [
+          2.6,
+          2.6,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "checkpoint",
+        "checkpoint_index": 0
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_cp_01",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            2.3034,
+            3.2,
+            65.9598
+          ],
+          "rotation": [
+            0.0,
+            -0.4006,
+            0.0,
+            0.9163
+          ]
+        },
+        "size": [
+          2.1,
+          2.1,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "checkpoint",
+        "checkpoint_index": 1
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_cp_02",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            48.9406,
+            2.2,
+            22.8214
+          ],
+          "rotation": [
+            0.0,
+            0.1276,
+            0.0,
+            0.9918
+          ]
+        },
+        "size": [
+          2.1,
+          2.1,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "checkpoint",
+        "checkpoint_index": 2
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_cp_03",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            35.238,
+            5.0,
+            -29.5682
+          ],
+          "rotation": [
+            0.0,
+            0.5059,
+            0.0,
+            0.8626
+          ]
+        },
+        "size": [
+          2.2,
+          2.2,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "checkpoint",
+        "checkpoint_index": 3
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_cp_04",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            -15.5291,
+            2.4,
+            -57.9555
+          ],
+          "rotation": [
+            0.0,
+            0.9132,
+            0.0,
+            0.4076
+          ]
+        },
+        "size": [
+          2.1,
+          2.1,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "checkpoint",
+        "checkpoint_index": 4
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_cp_05",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            -66.9669,
+            3.0,
+            -11.8081
+          ],
+          "rotation": [
+            0.0,
+            -0.9811,
+            0.0,
+            0.1934
+          ]
+        },
+        "size": [
+          2.1,
+          2.1,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "checkpoint",
+        "checkpoint_index": 5
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_finish",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            -50.2295,
+            2.6,
+            29.0
+          ],
+          "rotation": [
+            0.0,
+            -0.8875,
+            0.0,
+            0.4608
+          ]
+        },
+        "size": [
+          2.6,
+          2.6,
+          1.2
+        ]
+      },
+      "action": {
+        "type": "finish"
+      },
+      "once": false,
+      "cooldown_s": 2.0
+    },
+    {
+      "id": "trg_reset_pit",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            0.0,
+            -6.0,
+            0.0
+          ]
+        },
+        "size": [
+          260.0,
+          8.0,
+          260.0
+        ]
+      },
+      "action": {
+        "type": "reset"
+      },
+      "once": false,
+      "cooldown_s": 1.0
+    },
+    {
+      "id": "trg_audio_crowd",
+      "shape": {
+        "type": "sphere",
+        "transform": {
+          "position": [
+            -32.2295,
+            2.0,
+            39.0
+          ]
+        },
+        "radius_m": 22.0
+      },
+      "action": {
+        "type": "audio",
+        "sound": "snd://shared/crowd_loop.ogg",
+        "gain_db": -6.0
+      },
+      "once": false,
+      "cooldown_s": 0.0
+    },
+    {
+      "id": "trg_msg_final_lap",
+      "shape": {
+        "type": "box",
+        "transform": {
+          "position": [
+            -50.2295,
+            2.6,
+            29.0
+          ],
+          "rotation": [
+            0.0,
+            -0.8875,
+            0.0,
+            0.4608
+          ]
+        },
+        "size": [
+          4.0,
+          4.0,
+          2.0
+        ]
+      },
+      "action": {
+        "type": "message",
+        "text": "FINAL LAP"
+      },
+      "once": false,
+      "cooldown_s": 30.0
+    }
+  ],
+  "colliders": [
+    {
+      "id": "col_ground",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          -0.5,
+          0.0
+        ]
+      },
+      "half_extents": [
+        132.0,
+        0.5,
+        132.0
+      ],
+      "material": {
+        "friction": 0.85,
+        "restitution": 0.1,
+        "surface": "dirt"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_start_gantry",
+      "type": "box",
+      "transform": {
+        "position": [
+          -50.2295,
+          6.2,
+          29.0
+        ],
+        "rotation": [
+          0.0,
+          -0.8875,
+          0.0,
+          0.4608
+        ]
+      },
+      "half_extents": [
+        2.6,
+        0.45,
+        0.35
+      ],
+      "material": {
+        "friction": 0.5,
+        "restitution": 0.15,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_warehouse_00",
+      "type": "box",
+      "transform": {
+        "position": [
+          11.0,
+          3.5,
+          19.0526
+        ],
+        "rotation": [
+          0.0,
+          0.3827,
+          0.0,
+          0.9239
+        ]
+      },
+      "half_extents": [
+        9.0,
+        3.5,
+        7.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.05,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_warehouse_01",
+      "type": "box",
+      "transform": {
+        "position": [
+          -19.9172,
+          4.0,
+          16.7125
+        ],
+        "rotation": [
+          0.0,
+          0.3827,
+          0.0,
+          0.9239
+        ]
+      },
+      "half_extents": [
+        11.0,
+        4.0,
+        8.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.05,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_warehouse_02",
+      "type": "box",
+      "transform": {
+        "position": [
+          27.5746,
+          5.0,
+          -4.8621
+        ],
+        "rotation": [
+          0.0,
+          0.3827,
+          0.0,
+          0.9239
+        ]
+      },
+      "half_extents": [
+        12.0,
+        5.0,
+        9.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.05,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_container_00",
+      "type": "box",
+      "transform": {
+        "position": [
+          -46.0,
+          1.3,
+          79.6743
+        ]
+      },
+      "half_extents": [
+        6.1,
+        1.3,
+        2.45
+      ],
+      "material": {
+        "friction": 0.55,
+        "restitution": 0.12,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_container_01",
+      "type": "box",
+      "transform": {
+        "position": [
+          22.7761,
+          2.6,
+          -85.0015
+        ]
+      },
+      "half_extents": [
+        6.1,
+        1.3,
+        2.45
+      ],
+      "material": {
+        "friction": 0.55,
+        "restitution": 0.12,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_container_02",
+      "type": "box",
+      "transform": {
+        "position": [
+          93.5567,
+          1.3,
+          16.4966
+        ]
+      },
+      "half_extents": [
+        6.1,
+        1.3,
+        2.45
+      ],
+      "material": {
+        "friction": 0.55,
+        "restitution": 0.12,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_ramp",
+      "type": "convex",
+      "transform": {
+        "position": [
+          50.5589,
+          0.0,
+          -42.424
+        ],
+        "rotation": [
+          0.0,
+          0.7071,
+          0.0,
+          0.7071
+        ]
+      },
+      "vertices": [
+        [
+          -4.0,
+          0.0,
+          -3.0
+        ],
+        [
+          4.0,
+          0.0,
+          -3.0
+        ],
+        [
+          4.0,
+          0.0,
+          3.0
+        ],
+        [
+          -4.0,
+          0.0,
+          3.0
+        ],
+        [
+          -4.0,
+          2.4,
+          3.0
+        ],
+        [
+          4.0,
+          2.4,
+          3.0
+        ],
+        [
+          -4.0,
+          2.4,
+          2.2
+        ],
+        [
+          4.0,
+          2.4,
+          2.2
+        ]
+      ],
+      "material": {
+        "friction": 0.9,
+        "restitution": 0.05,
+        "surface": "wood"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_rock_arch",
+      "type": "trimesh",
+      "transform": {
+        "position": [
+          2.5826,
+          0.0,
+          73.9549
+        ]
+      },
+      "mesh": "mesh://levels/ridge_loop/meshes/rock_arch.mtmesh",
+      "material": {
+        "friction": 0.8,
+        "restitution": 0.08,
+        "surface": "dirt"
+      },
+      "flags": [
+        "solid"
+      ]
+    }
+  ],
+  "audio_emitters": [
+    {
+      "id": "au_crowd",
+      "position": [
+        -32.2295,
+        2.0,
+        39.0
+      ],
+      "sound": "snd://shared/crowd_loop.ogg",
+      "gain_db": -4.0,
+      "radius_m": 45.0,
+      "loop": true
+    },
+    {
+      "id": "au_generator",
+      "position": [
+        -39.2295,
+        0.6,
+        46.0
+      ],
+      "sound": "snd://shared/generator_loop.ogg",
+      "gain_db": -10.0,
+      "radius_m": 18.0,
+      "loop": true,
+      "cone": {
+        "direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "inner_deg": 70.0,
+        "outer_deg": 140.0,
+        "outer_gain_db": -9.0
+      }
+    },
+    {
+      "id": "au_wind_ridge",
+      "position": [
+        0.0,
+        22.0,
+        -88.0
+      ],
+      "sound": "snd://shared/wind_ridge_loop.ogg",
+      "gain_db": -14.0,
+      "radius_m": 120.0,
+      "loop": true,
+      "pitch_jitter": 0.05
+    }
+  ],
+  "race": {
+    "laps": 3,
+    "time_limit_s": 210.0,
+    "class": "5inch_open",
+    "require_gate_order": true,
+    "countdown_s": 3.0,
+    "start_gate": "gate_00",
+    "finish_gate": "gate_00",
+    "respawn": {
+      "mode": "last_checkpoint",
+      "delay_s": 1.5,
+      "max_respawns": 3
+    },
+    "penalties": {
+      "missed_gate_s": 5.0,
+      "wrong_direction": "ignore"
+    },
+    "leaderboard": {
+      "track_id": "ridge_loop_v1"
+    }
+  },
+  "nav": {
+    "agent_radius_m": 0.25,
+    "max_climb_deg": 35.0,
+    "nodes": [
+      {
+        "id": 0,
+        "position": [
+          -57.5906,
+          2.6,
+          23.8214
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 1,
+        "position": [
+          -42.8684,
+          2.6,
+          34.1786
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 2,
+        "position": [
+          -4.3035,
+          3.2,
+          72.0708
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 3,
+        "position": [
+          8.9103,
+          3.2,
+          59.8488
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 4,
+        "position": [
+          51.2176,
+          2.2,
+          31.5289
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 5,
+        "position": [
+          46.6636,
+          2.2,
+          14.1139
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 6,
+        "position": [
+          43.0932,
+          5.0,
+          -25.1762
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 7,
+        "position": [
+          27.3828,
+          5.0,
+          -33.9602
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 8,
+        "position": [
+          -8.8304,
+          2.4,
+          -63.9657
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 9,
+        "position": [
+          -22.2278,
+          2.4,
+          -51.9453
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 10,
+        "position": [
+          -70.3824,
+          3.0,
+          -20.1349
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      },
+      {
+        "id": 11,
+        "position": [
+          -63.5514,
+          3.0,
+          -3.4813
+        ],
+        "clearance_m": 0.8,
+        "flags": [
+          "gate"
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "a": 0,
+        "b": 1,
+        "speed_hint_m_s": 14.0,
+        "bidirectional": false
+      },
+      {
+        "a": 1,
+        "b": 2,
+        "speed_hint_m_s": 18.0,
+        "bidirectional": false
+      },
+      {
+        "a": 2,
+        "b": 3,
+        "speed_hint_m_s": 14.0,
+        "bidirectional": false
+      },
+      {
+        "a": 3,
+        "b": 4,
+        "speed_hint_m_s": 18.0,
+        "bidirectional": false
+      },
+      {
+        "a": 4,
+        "b": 5,
+        "speed_hint_m_s": 14.0,
+        "bidirectional": false
+      },
+      {
+        "a": 5,
+        "b": 6,
+        "speed_hint_m_s": 18.0,
+        "bidirectional": false
+      },
+      {
+        "a": 6,
+        "b": 7,
+        "speed_hint_m_s": 14.0,
+        "bidirectional": false
+      },
+      {
+        "a": 7,
+        "b": 8,
+        "speed_hint_m_s": 18.0,
+        "bidirectional": false
+      },
+      {
+        "a": 8,
+        "b": 9,
+        "speed_hint_m_s": 14.0,
+        "bidirectional": false
+      },
+      {
+        "a": 9,
+        "b": 10,
+        "speed_hint_m_s": 18.0,
+        "bidirectional": false
+      },
+      {
+        "a": 10,
+        "b": 11,
+        "speed_hint_m_s": 14.0,
+        "bidirectional": false
+      },
+      {
+        "a": 11,
+        "b": 0,
+        "speed_hint_m_s": 18.0,
+        "bidirectional": false
+      }
+    ]
+  },
+  "editor_hints": {
+    "grid_m": 1.0,
+    "snap_m": 0.25,
+    "notes": "Racing line is counter-clockwise seen from above (+X to +Z). Gate 03 sits at 5 m on the ramp; keep approach clear for 18 m.",
+    "camera_bookmarks": [
+      {
+        "name": "start",
+        "pose": {
+          "position": [
+            -30.0,
+            3.0,
+            30.0
+          ],
+          "yaw_deg": 210.0,
+          "pitch_deg": -4.0,
+          "fov_h_deg": 120.0,
+          "cam_tilt_deg": 25.0
+        }
+      },
+      {
+        "name": "ramp",
+        "pose": {
+          "position": [
+            -20.0,
+            18.0,
+            -48.0
+          ],
+          "yaw_deg": 300.0,
+          "pitch_deg": -22.0,
+          "fov_h_deg": 90.0,
+          "cam_tilt_deg": 0.0
+        }
+      }
+    ],
+    "hidden": false
+  }
+}

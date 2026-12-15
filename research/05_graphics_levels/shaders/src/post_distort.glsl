@@ -1,0 +1,64 @@
+﻿// shaders/src/post_distort.glsl
+// rr_post_distort — fullscreen pass A of 2. FPV lens + chromatic aberration + vignette.
+//
+// Reads the scene RT (RGBA8) and writes the "video" RT. 3 scene fetches +
+// 1 LUT fetch, no loops, no derivatives.
+//
+// The radial mapping is inverted through a 256x1 R8 LUT built once at rr_init
+// (Newton on r_d = r_u(1 + k1 r_u^2 + k2 r_u^4)). Doing the forward map in the
+// shader would produce pincushion instead of barrel — a classic mistake.
+//
+// Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
+// Uniform budget: VS 0 vec4, FS 2 vec4 + 2 samplers. Varyings: 1.
+
+attribute vec2 a_pos;
+
+varying vec2 v_uv;
+
+void main() {
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+    v_uv = a_pos * 0.5 + 0.5;
+}
+
+//#stage fragment
+// ---------------------------------------------------------------------------
+
+#ifdef MT_WEBGL
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+#endif
+
+uniform sampler2D u_scene;
+uniform sampler2D u_lens_lut;  // r_distorted -> r_undistorted, normalised 0..1
+uniform vec4 u_lens;    // x: chromatic offset, y: vignette, z: rmax, w: unused
+uniform vec4 u_aspect;  // x: aspect (w/h), y: unused, z: border softness, w: unused
+
+varying vec2 v_uv;
+
+void main() {
+    // Aspect-corrected, radius normalised so the screen corner is at r = 1.
+    vec2 p = (v_uv - 0.5) * vec2(u_aspect.x, 1.0);
+    float rmax = u_lens.z;
+    vec2 n = p / rmax;
+    float rd = length(n);
+
+    float ru = texture2D(u_lens_lut, vec2(rd, 0.5)).r;
+    vec2 dir = n / max(rd, 0.0001);
+    vec2 uv = 0.5 + (dir * ru) * rmax / vec2(u_aspect.x, 1.0);
+
+    // Radial chromatic aberration: R outward, B inward.
+    vec2 d = (uv - 0.5) * u_lens.x;
+    float r = texture2D(u_scene, uv + d).r;
+    float g = texture2D(u_scene, uv).g;
+    float b = texture2D(u_scene, uv - d).b;
+
+    // Vignette + hard border falloff for pixels pushed outside the source.
+    vec2 e = abs(v_uv - 0.5) * 2.0;
+    float border = 1.0 - smoothstep(0.985, 1.0, max(e.x, e.y));
+    float v = (1.0 - u_lens.y * rd * rd) * border;
+
+    gl_FragColor = vec4(vec3(r, g, b) * v, 1.0);
+}

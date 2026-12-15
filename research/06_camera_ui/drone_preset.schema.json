@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://multitool.local/schemas/ui_layer/drone-preset-v1.json",
+  "title": "MultiTool FPV — Drone Preset",
+  "description": "Пресет сборки дрона для экрана GARAGE (ui_layer, Agent 06B). Хранит только строковые id деталей из каталога assets/garage/*.json; численные характеристики (масса, KV, R, L, C_T/C_P, ёмкость, C-rate) берутся из каталога, собранного из пресетов core_powertrain (Agent 03). Валидируется в CI двумя шагами: (1) JSON Schema, (2) существование всех id в каталоге + ui_garage_eval без ERROR. Соответствует C-структуре ui_drone_preset (mt_api/ui_layer.h).",
+  "type": "object",
+  "required": [
+    "format_version",
+    "kind",
+    "id",
+    "name",
+    "frame",
+    "motor",
+    "prop",
+    "battery",
+    "esc",
+    "camera",
+    "vtx",
+    "antenna"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri",
+      "description": "Необязательная ссылка на эту схему (не сохраняется в бинарную структуру)."
+    },
+    "format_version": {
+      "const": 1,
+      "description": "Версия формата пресета. При несовместимом изменении увеличивается на 1."
+    },
+    "kind": {
+      "const": "drone_preset"
+    },
+    "id": {
+      "$ref": "#/$defs/partId",
+      "description": "Уникальный идентификатор пресета (латиница, цифры, _, -, .)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "description": "Отображаемое имя (UTF-8, до 47 байт + NUL = UI_PART_NAME_CAP)."
+    },
+    "frame": { "$ref": "#/$defs/partRef", "description": "id рамы в каталоге." },
+    "motor": { "$ref": "#/$defs/partRef", "description": "id мотора (ставится 4 шт.)." },
+    "prop": { "$ref": "#/$defs/partRef", "description": "id пропеллера (ставится 4 шт.)." },
+    "battery": { "$ref": "#/$defs/partRef", "description": "id аккумуляторной сборки." },
+    "esc": { "$ref": "#/$defs/partRef", "description": "id ESC (4-в-1 или один ESC)." },
+    "camera": { "$ref": "#/$defs/partRef", "description": "id FPV-камеры." },
+    "vtx": { "$ref": "#/$defs/partRef", "description": "id видеопередатчика." },
+    "antenna": { "$ref": "#/$defs/partRef", "description": "id антенны VTX." },
+    "level_hint": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "level_id, для которого пресет рекомендован; 0 = любой уровень."
+    },
+    "flags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["builtin", "user"]
+      },
+      "default": ["user"],
+      "description": "Происхождение пресета: builtin — поставляется с игрой, user — создан игроком (не перезаписывается обновлением)."
+    },
+    "comment": {
+      "type": "string",
+      "maxLength": 160,
+      "description": "Необязательная заметка автора пресета (не отображается в игре)."
+    }
+  },
+  "$defs": {
+    "partId": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 32,
+      "pattern": "^[a-z0-9][a-z0-9_.-]{1,31}$"
+    },
+    "partRef": {
+      "$ref": "#/$defs/partId"
+    }
+  },
+  "examples": [
+    {
+      "format_version": 1,
+      "kind": "drone_preset",
+      "id": "freestyle_5_6s_51466",
+      "name": "5\" Freestyle 6S / 2306 1750KV / 51466 / 1300",
+      "frame": "apex_5_truex",
+      "motor": "motor_2306_1750",
+      "prop": "prop_51466",
+      "battery": "battery_lipo_6s_1300",
+      "esc": "esc_45a_6s",
+      "camera": "cam_caddx_ratel2",
+      "vtx": "vtx_500mw",
+      "antenna": "ant_lollipop_rhcp",
+      "level_hint": 0,
+      "flags": ["builtin"],
+      "comment": "Эталон 5\" 6S freestyle: AUW 534 г, T/W 11.3, hover 30 %, 8.8/3.0 мин (см. garage_model.md §3); 2 warning: C-rate margin и загрузка мотора 784/700 Вт."
+    }
+  ]
+}

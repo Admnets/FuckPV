@@ -1,0 +1,107 @@
+{
+  "$schema": "urn:fuckpv:schema:input_profile:v1",
+  "format_version": 1,
+  "profile": {
+    "name": "EdgeTX/ELRS USB Joystick Classic (8 axes, 24 buttons)",
+    "description": "Пульт в режиме USB Joystick (HID), Classic layout: кнопки 1..24 (каналы 9..32) в байтах 0..2, восемь осей uint16 0..2047 (каналы 1..8) в байтах 3..18, report_id=0, 19 байт. Проверено по EdgeTX radio/src/usb_joystick.cpp (HID_JOYSTICK_ClassicReportDesc).",
+    "backend": "auto",
+    "match": {
+      "vendor_id": 0,
+      "product_id": 0,
+      "usage_page": 1,
+      "usage": 5,
+      "report_id": 0,
+      "report_size": 19
+    },
+    "report": {
+      "report_id": 0,
+      "report_size": 19,
+      "prefer_descriptor": true,
+      "layout_override": {
+        "button_offset": 0,
+        "button_count": 24,
+        "axes": [
+          { "usage": 48, "bit_offset": 24,  "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 49, "bit_offset": 40,  "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 50, "bit_offset": 56,  "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 51, "bit_offset": 72,  "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 52, "bit_offset": 88,  "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 53, "bit_offset": 104, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 54, "bit_offset": 120, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 },
+          { "usage": 55, "bit_offset": 136, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0 }
+        ]
+      }
+    },
+    "poll_hz": 1000,
+    "channel_map": "AETR",
+    "channel_count": 8,
+    "switch_count": 3,
+    "failsafe_timeout_ms": 50,
+    "failsafe_hold_aux": true,
+    "failsafe_throttle": 0,
+    "channels": [
+      {
+        "channel": 0, "role": "roll", "src_axis": 0,
+        "min": 0, "center": 1024, "max": 2047,
+        "invert": false, "deadband": 0.01, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 1, "role": "pitch", "src_axis": 1,
+        "min": 0, "center": 1024, "max": 2047,
+        "invert": false, "deadband": 0.01, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 2, "role": "throttle", "src_axis": 2,
+        "min": 0, "center": 1024, "max": 2047,
+        "invert": false, "deadband": 0.0, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 3, "role": "yaw", "src_axis": 3,
+        "min": 0, "center": 1024, "max": 2047,
+        "invert": false, "deadband": 0.02, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 4, "role": "aux1", "src_axis": -1,
+        "min": 0, "center": 0, "max": 0,
+        "invert": false, "deadband": 0.0, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 5, "role": "aux2", "src_axis": -1,
+        "min": 0, "center": 0, "max": 0,
+        "invert": false, "deadband": 0.0, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 6, "role": "aux3", "src_axis": -1,
+        "min": 0, "center": 0, "max": 0,
+        "invert": false, "deadband": 0.0, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      },
+      {
+        "channel": 7, "role": "aux4", "src_axis": 7,
+        "min": 0, "center": 1024, "max": 2047,
+        "invert": false, "deadband": 0.05, "expo": 0.0, "rate": 1.0, "trim": 0.0
+      }
+    ],
+    "switches": [
+      {
+        "name": "arm", "source": "axis", "index": 4, "positions": 2,
+        "threshold_milli": [-350, 350], "aux_channel": 0, "flags": 0
+      },
+      {
+        "name": "mode", "source": "axis", "index": 5, "positions": 3,
+        "threshold_milli": [-330, 330], "aux_channel": 1, "flags": 0
+      },
+      {
+        "name": "beeper", "source": "axis", "index": 6, "positions": 2,
+        "threshold_milli": [-350, 350], "aux_channel": 2, "flags": 0
+      }
+    ],
+    "notes": [
+      "Оси 4..6 (каналы 5..7 пульта: Ry, Rz, Slider) назначаются в миксере пульта на тумблеры ARM / MODE (3-поз.) / BEEPER; в Classic-режиме EdgeTX они приходят как 16-бит оси -1024..+1024 -> 0..2047.",
+      "Кнопки 1..24 (каналы 9..32, порог > 0) можно назначить на свитчи вместо осей: source='button', index=0..23, positions=2.",
+      "Канал 8 (Dial) оставлен как aux4 (ручка), при необходимости отключить src_axis=-1.",
+      "expo/rate по умолчанию нейтральны (0/1), чтобы не дублировать rates Betaflight; кривые профиля нужны для UI и клавиатурного фолбэка.",
+      "VID/PID не заданы (0 = wildcard): у пультов EdgeTX они зависят от MCU (STM32 и др.), поэтому профиль подбирается по usage_page=1, usage=5 (Game Pad), report_size=19 и сигнатуре раскладки.",
+      "После смены пульта/прошивки выполнить калибровку: hid_calibration_begin -> update (стики по кругу) -> capture_center -> finish."
+    ]
+  }
+}

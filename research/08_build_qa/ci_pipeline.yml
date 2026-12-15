@@ -1,0 +1,462 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 2 * * *"        # nightly: WebGL1 render в headless Chromium (Playwright)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  EMSCRIPTEN_VERSION: "7.0.5"
+  SCENARIOS: "free_fall hover_10s step_roll_5s crash_fall_10s race_60s"
+
+jobs:
+  # ---------------------------------------------------------------------------------------
+  # 1. LINT: форматирование, синтаксис Python, валидность JSON, запрещённые флаги в CMake
+  # ---------------------------------------------------------------------------------------
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install clang-format 18
+        run: sudo apt-get update && sudo apt-get install -y clang-format-18
+      - name: clang-format (LLVM, 100 cols)
+        run: |
+          files=$(git ls-files 'src/**/*.c' 'src/**/*.h' 'include/**/*.h' 'tests/**/*.c' 'tools/**/*.c' | grep -v '^third_party/' || true)
+          if [ -n "$files" ]; then
+            clang-format-18 --dry-run --Werror $files
+          fi
+      - name: Python syntax
+        run: python -m py_compile scripts/*.py ci/*.py tools/mmake/*.py tools/ci/*.py
+      - name: JSON manifests valid
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          for p in ["CMakePresets.json", "modules.json", "schemas/level.schema.json",
+                    "schemas/replay.schema.json", "tests/det_math/hashes.json"]:
+              f = pathlib.Path(p)
+              if f.exists():
+                  json.loads(f.read_text(encoding="utf-8"))
+                  print("json ok:", p)
+          PY
+      - name: No forbidden fast-math flags in build files
+        run: |
+          if grep -RnE -- '-ffast-math|-Ofast|-march=native|/fp:fast|-mfma' CMakeLists.txt cmake/ CMakePresets.json | grep -v 'FORBIDDEN\|FATAL_ERROR\|MATCHES\|description' ; then
+            echo "Найден запрещённый флаг (R2)"; exit 1
+          fi
+      - name: SPDX license headers
+        run: |
+          missing=0
+          for f in $(git ls-files 'src/**/*.c' 'src/**/*.h' | grep -v '^src/fc_sitl/betaflight/'); do
+            head -n 5 "$f" | grep -q "SPDX-License-Identifier" || { echo "нет SPDX: $f"; missing=1; }
+          done
+          exit $missing
+
+  # ---------------------------------------------------------------------------------------
+  # 2. DEPENDENCY GATE: DAG модулей, запрещённые include/рёбра (C8)
+  # ---------------------------------------------------------------------------------------
+  check_deps:
+    needs: [lint]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: check_deps.py (include-graph)
+        run: python ci/check_deps.py --root . --modules modules.json --json-out check_deps.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: check_deps, path: check_deps.json, retention-days: 7 }
+
+  # ---------------------------------------------------------------------------------------
+  # 3. BUILD + UNIT + DET_MATH + REPLAYS + SYMBOLS (matrix по платформам)
+  # ---------------------------------------------------------------------------------------
+  build:
+    name: build-${{ matrix.name }}
+    needs: [check_deps]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-clangcl
+            replays: true
+            os: windows-2022
+            preset: windows-clangcl
+            platform: windows
+            exe: ".exe"
+            run_prefix: ""
+            sim: "build/windows-clangcl/mt_sim.exe"
+          - name: windows-msvc
+            replays: false   # fc_sitl=stub: в det_math_gate участвует, реплеи CFG не сравниваются
+            os: windows-2022
+            preset: windows-msvc
+            platform: windows
+            exe: ".exe"
+            run_prefix: ""
+            sim: "build/windows-msvc/mt_sim.exe"
+          - name: linux-gcc
+            replays: true
+            os: ubuntu-24.04
+            preset: linux-gcc
+            platform: linux
+            exe: ""
+            run_prefix: ""
+            sim: "build/linux-gcc/mt_sim"
+          - name: linux-arm64
+            replays: true
+            os: ubuntu-24.04
+            preset: linux-arm64
+            platform: linux
+            exe: ""
+            run_prefix: "qemu-aarch64 -L /usr/aarch64-linux-gnu"
+            sim: "build/linux-arm64/mt_sim"
+          - name: wasm-release
+            replays: true
+            os: ubuntu-24.04
+            preset: wasm-release
+            platform: wasm
+            exe: ""
+            run_prefix: "node"
+            sim: "build/wasm-release/mt_sim.js"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+
+      - name: "Windows: MSVC env + LLVM (clang-cl, llvm-nm, llvm-objdump)"
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with: { arch: x64 }
+      - name: "Windows: add LLVM to PATH"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: "Linux ARM64: cross toolchain + QEMU"
+        if: matrix.name == 'linux-arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user-static
+          echo "QEMU_LD_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
+
+      - name: "WASM: Emscripten ${{ env.EMSCRIPTEN_VERSION }} + Node 22"
+        if: matrix.name == 'wasm-release'
+        uses: mymindstorm/setup-emsdk@v14
+        with: { version: "7.0.5" }
+      - uses: actions/setup-node@v4
+        if: matrix.name == 'wasm-release'
+        with: { node-version: "22" }
+
+      - name: Configure
+        run: cmake --preset "${PRESET}"
+        env:
+          PRESET: ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build --preset "${PRESET}" -j 4
+        env:
+          PRESET: ${{ matrix.preset }}
+
+      - name: "check_flags: фактические флаги compile_commands.json (R2)"
+        run: |
+          mkdir -p artifacts
+          python scripts/check_flags.py \
+            --compile-commands "build/${PRESET}/compile_commands.json" \
+            --json-out "artifacts/flags_${NAME}.json"
+        env:
+          PRESET: ${{ matrix.preset }}
+          NAME: ${{ matrix.name }}
+
+      - name: Unit tests (ctest; для ARM64/WASM эмулятор задан в toolchain)
+        run: ctest --preset "${PRESET}" --output-on-failure
+        env:
+          PRESET: ${{ matrix.preset }}
+          NAME: ${{ matrix.name }}
+
+      - name: "det_math golden: генерация хешей платформы"
+        run: |
+          mkdir -p artifacts
+          if [ "${NAME}" = "wasm-release" ]; then
+            node build/wasm-release/tests/test_det_math.js \
+              --vectors tests/det_math --out "artifacts/det_math_${NAME}.json"
+          else
+            ${{ matrix.run_prefix }} "build/${PRESET}/tests/test_det_math${{ matrix.exe }}" \
+              --vectors tests/det_math --out "artifacts/det_math_${NAME}.json"
+          fi
+        env:
+          PRESET: ${{ matrix.preset }}
+          NAME: ${{ matrix.name }}
+
+      - name: "Determinism: прогон эталонных реплеев (hash каждые 100 тиков)"
+        if: matrix.replays
+        run: |
+          mkdir -p artifacts
+          for s in ${SCENARIOS}; do
+            echo "::group::replay ${s}"
+            if [ "${NAME}" = "wasm-release" ]; then
+              node build/wasm-release/mt_sim.js --headless \
+                --replay "tests/replays/${s}.mtreplay" --hash-every 100 \
+                --out "artifacts/${s}.${NAME}.hashes"
+            else
+              ${{ matrix.run_prefix }} "build/${PRESET}/mt_sim${{ matrix.exe }}" --headless \
+                --replay "tests/replays/${s}.mtreplay" --hash-every 100 \
+                --out "artifacts/${s}.${NAME}.hashes"
+            fi
+            echo "::endgroup::"
+          done
+        env:
+          PRESET: ${{ matrix.preset }}
+          NAME: ${{ matrix.name }}
+
+      - name: "Symbols scan: libm/потоки/FMA/double/SIMD (C2)"
+        run: |
+          if [ "${PLATFORM}" = "wasm" ]; then
+            python scripts/check_symbols.py --build-dir "build/${PRESET}" --platform wasm \
+              --wasm build/wasm-release/mt_app.wasm \
+              --json-out "artifacts/symbols_${NAME}.json"
+          else
+            python scripts/check_symbols.py --build-dir "build/${PRESET}" --platform "${PLATFORM}" \
+              --json-out "artifacts/symbols_${NAME}.json"
+          fi
+        env:
+          PRESET: ${{ matrix.preset }}
+          NAME: ${{ matrix.name }}
+          PLATFORM: ${{ matrix.platform }}
+
+      - name: Stage package (cmake --install -> out/package/<name>)
+        run: |
+          cmake --install "build/${PRESET}" --prefix "out/package/${NAME}"
+          if [ "${NAME}" = "wasm-release" ]; then
+            mkdir -p "out/package/${NAME}"
+            cp -f build/wasm-release/mt_app.html build/wasm-release/mt_app.js \
+                  build/wasm-release/mt_app.wasm "out/package/${NAME}/" 2>/dev/null || true
+            cp -f build/wasm-release/mt_sim.js build/wasm-release/mt_sim.wasm \
+                  "out/package/${NAME}/" 2>/dev/null || true
+            if [ -d assets/baked/web ]; then
+              mkdir -p "out/package/${NAME}/assets"
+              cp -r assets/baked/web/. "out/package/${NAME}/assets/"
+            fi
+          fi
+          find "out/package/${NAME}" -maxdepth 2 -type f | head -40
+        env:
+          PRESET: ${{ matrix.preset }}
+          NAME: ${{ matrix.name }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-${{ matrix.name }}
+          path: artifacts/
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: package-${{ matrix.name }}
+          path: out/package/${{ matrix.name }}
+          retention-days: 3
+
+  # ---------------------------------------------------------------------------------------
+  # 4. DET_MATH GOLDEN GATE: 18 хешей Agent 04 совпали на всех платформах
+  # ---------------------------------------------------------------------------------------
+  det_math_gate:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: qa-*, path: artifacts }
+      - name: "det_math: сравнение хешей платформ с эталоном"
+        run: |
+          ARGS=()
+          for f in artifacts/qa-*/det_math_*.json; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f" .json); name=${base#det_math_}
+            ARGS+=(--out "${name}=${f}")
+          done
+          echo "Найдено логов: $(( ${#ARGS[@]} / 2 ))"
+          python scripts/detmath_compare.py --golden tests/det_math/hashes.json \
+            "${ARGS[@]}" --json-out detmath_report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: detmath-report, path: detmath_report.json, retention-days: 7 }
+
+  # ---------------------------------------------------------------------------------------
+  # 5. DETERMINISM REPLAY GATE: 5 сценариев × все платформы vs golden (побитово)
+  # ---------------------------------------------------------------------------------------
+  determinism_gate:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: qa-*, path: artifacts }
+      - name: "hashes_compare: все сценарии против golden"
+        run: |
+          set +e
+          fail=0
+          for s in ${SCENARIOS}; do
+            ARGS=()
+            for f in artifacts/qa-*/*."${s}".*.hashes; do
+              [ -e "$f" ] || continue
+              base=$(basename "$f" .hashes); plat=${base#${s}.}
+              ARGS+=(--log "${plat}=${f}")
+            done
+            echo "=== ${s}: $(( ${#ARGS[@]} / 2 )) платформ ==="
+            python scripts/hashes_compare.py --golden "tests/determinism/golden/${s}.hashes" \
+              "${ARGS[@]}" --json-out "determinism_${s}.json" || fail=1
+          done
+          exit $fail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: determinism-report
+          path: |
+            determinism_*.json
+            artifacts/qa-*/*.hashes
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------------------
+  # 6. LEVEL VALIDATE + level determinism + rr_ref golden (SSIM >= 0.98) + llvmpipe smoke
+  # ---------------------------------------------------------------------------------------
+  levels:
+    needs: [determinism_gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Mesa llvmpipe + Xvfb для GL-smoke
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dri libglx-mesa0 xvfb
+      - name: Configure + build (linux-gcc)
+        run: |
+          cmake --preset linux-gcc
+          cmake --build --preset linux-gcc -j 4
+      - name: level validate + level determinism + rr_ref golden
+        run: ctest --preset linux-gcc -L "level|render_ref" --output-on-failure
+      - name: GPU smoke на llvmpipe (обязателен для desktop)
+        run: xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ctest --preset linux-gcc -L gl_smoke --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: levels-report
+          path: |
+            build/linux-gcc/Testing/
+            tests/golden/**/diff*.png
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------------------
+  # 7. SIZE GATE: дистрибутив < 100 МиБ (C6), подбюджеты по категориям
+  # ---------------------------------------------------------------------------------------
+  size_gate:
+    needs: [levels]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: package-*, path: packages }
+      - name: size_report по каждому пакету
+        run: |
+          mkdir -p size_reports
+          fail=0
+          for d in packages/package-*; do
+            [ -d "$d" ] || continue
+            label=$(basename "$d"); label=${label#package-}
+            echo "=== package ${label} ==="
+            python scripts/size_report.py --root "$d" --label "${label}" \
+              --max-mib 100 --json-out "size_reports/size_${label}.json" || fail=1
+          done
+          exit $fail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: size-reports, path: size_reports/, retention-days: 7 }
+
+  # ---------------------------------------------------------------------------------------
+  # 8. NIGHTLY RENDER: Emscripten + Playwright/Chromium (WebGL1, SwiftShader), SSIM >= 0.95
+  #    Не блокирует merge; отчёт и скриншоты — артефактом.
+  # ---------------------------------------------------------------------------------------
+  nightly_render:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: mymindstorm/setup-emsdk@v14
+        with: { version: "7.0.5" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Install Playwright Chromium
+        run: |
+          npm ci --prefix tests/e2e
+          npx --prefix tests/e2e playwright install --with-deps chromium
+      - name: Build wasm-release
+        run: |
+          cmake --preset wasm-release
+          cmake --build --preset wasm-release -j 4
+      - name: Stage web + serve
+        run: |
+          mkdir -p out/web
+          cp -f build/wasm-release/mt_app.html build/wasm-release/mt_app.js \
+                build/wasm-release/mt_app.wasm out/web/ 2>/dev/null || true
+          cp -r levels out/web/levels 2>/dev/null || true
+          cp -r presets out/web/presets 2>/dev/null || true
+          if [ -d assets/baked/web ]; then mkdir -p out/web/assets && cp -r assets/baked/web/. out/web/assets/; fi
+          python -m http.server 8080 --directory out/web > /tmp/http.log 2>&1 &
+          sleep 1
+      - name: WebGL1 render golden (Playwright, SSIM >= 0.95)
+        run: |
+          node tests/e2e/webgl_render.mjs --url http://127.0.0.1:8080/mt_app.html \
+            --golden tests/golden/webgl --out artifacts/webgl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: nightly-webgl, path: artifacts/webgl, retention-days: 14, if-no-files-found: warn }
+
+  # ---------------------------------------------------------------------------------------
+  # 9. ИТОГОВЫЙ GATE (единственный required check в branch protection)
+  # ---------------------------------------------------------------------------------------
+  gate:
+    if: always()
+    needs: [lint, check_deps, build, det_math_gate, determinism_gate, levels, size_gate]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Все блокирующие этапы успешны
+        run: |
+          for r in "${{ needs.lint.result }}" "${{ needs.check_deps.result }}" \
+                   "${{ needs.build.result }}" "${{ needs.det_math_gate.result }}" \
+                   "${{ needs.determinism_gate.result }}" "${{ needs.levels.result }}" \
+                   "${{ needs.size_gate.result }}"; do
+            if [ "$r" != "success" ]; then echo "GATE FAILED: $r"; exit 1; fi
+          done
+          echo "ci gate: OK"
