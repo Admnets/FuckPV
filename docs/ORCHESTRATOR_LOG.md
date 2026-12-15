@@ -316,3 +316,21 @@
 - decisions: vSPI fc_vspi.c + модели регистров; USE_VIRTUAL_GYRO/ACC off; FC_GYRO_IDEAL=ICM42688P без шума; калибровка rot=I, gyro {+1,-1,-1}, accel {+1,-1,+1}; D-13 (gyroCalibrationDuration=1, упрощённый шум, sensor_sign mt_sim синхронизировать в T-012)
 - next: T-012: OSD MAX7456/MSP DP + W25Q128/flashfs/Blackbox .bbl + синхронизация sensor_sign для betaflight-сценария mt_sim; затем T-013 MSP/CLI/Configurator + CRSF/DShot, повторный аудит и закрытие Stage 2
 - refs: PR #12; commit d091c1c; T-011; D-13
+
+## L-032 — 2026-12-16 — T-012: OSD MAX7456 и Blackbox/W25Q128 (.bbl) в desktop Betaflight (PR #13 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-C
+- task: постановка T-012, ревью PR #13 (OSD MAX7456 на vSPI, W25Q128/flashfs/Blackbox, sensor_sign sync), проверка CI, squash-merge
+- files: src/fc_sitl/patches/0013..0015, src/fc_sitl/fc_betaflight.c, src/fc_sitl/bf_host/bf_host.h, src/app/mt_sim_fc.c, CMakeLists.txt, tests/unit/test_fc_sitl_bf_osd_bb.c, docs/handoff/fc_sitl.md, docs/perf/fc_sitl.md
+- checks: betaflight-desktop run 49624622935 success: ctest 21/21, smoke 126/126, check_deps OK, check_flags OK (110), check_symbols OK (7 библиотек, 67288); ci run 49624622833 success (4 jobs, 19/19); локально Windows cleanroom 19/19, stub 18/18; hover_fc golden 0x84808355567409fc без изменений
+- decisions: MAX7456 основной OSD-путь, MSP_DP пустой кадр; шрифт-заглушка (R-12); .bbl реальный BF 4.5.1; D-14
+- next: T-013: MSP/CLI/Configurator diff all, CRSF RX, eRPM/DShot-телеметрия
+- refs: PR #13; commit ecd5a85; T-012; D-14
+
+## L-033 — 2026-12-16 — T-013: MSP/CLI (diff all), CRSF RX, eRPM/DShot-телеметрия (PR #14 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-C
+- task: постановка T-013, ревью PR #14 (MSP/CLI/Configurator-протокол, CRSF RX, DShot/GCR/RPM-фильтр, fc_msp_*), проверка CI, squash-merge
+- files: src/fc_sitl/patches/0016..0017, src/fc_sitl/fc_betaflight.c, src/fc_sitl/bf_host/*, CMakeLists.txt, tests/unit/test_fc_sitl_bf_msp.c, docs/handoff/fc_sitl.md, docs/perf/fc_sitl.md
+- checks: betaflight-desktop run 49637717460 success: ctest 22/22, smoke 126/126, fc_sitl_bf_msp 120/120, check_deps OK (14), check_flags OK (128), check_symbols OK (7 библиотек, 86172 инструкции); ci run 49637717416 success (4 jobs, 19/19); локально Windows cleanroom 19/19, stub 18/18; fc_step 1.24-1.25 us/tick (armed 8k, MSP/CRSF/DShot/RPM)
+- decisions: MSP/CLI реальные msp.c/cli.c/settings.c, diff all 1313 Б; CRSF RX UART2 420000; DShot телеметрия через виртуальный ESC/GCR + RPM-фильтр; Configurator e2e — протокольный тест (D-14)
+- next: T-014: desktop Betaflight hover 60 с в mt_sim; T-015: IMU-шум/вибрации; затем AUDIT-006 и закрытие Stage 2
+- refs: PR #14; commit e51f552; T-013; D-14
