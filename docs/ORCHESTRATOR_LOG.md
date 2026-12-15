@@ -217,3 +217,12 @@
 - decisions: ADR-022: название продукта FuckPV; API/ABI и технические идентификаторы не переименованы
 - next: T-003: clean-room FC (субагент, ветка task/T-003-cleanroom-fc, PR)
 - refs: ADR-022; L-019
+
+## L-021 — 2026-12-15 — Stage 2: T-003 clean-room FC (web) принят и слит (PR #3)
+- actor: orchestrator (current model, T3)
+- task: постановка T-003 субагенту Dev-C, код-ревью PR #3 (замечание: NaN во входе/состоянии biquad, destroy без free, font_rev в хеше), возврат на доработку, повторные гейты, squash-merge; обновление STATUS/handoff
+- files: src/fc_sitl/fc_cleanroom.c, tests/unit/test_fc_sitl.c, CMakeLists.txt, docs/perf/fc_sitl.md, docs/handoff/fc_sitl.md, docs/STATUS.md
+- checks: stub build+ctest 15/15 PASS; cleanroom build+ctest 15/15 PASS; test_fc_sitl checks=227 fails=0 PASS; check_deps OK (14 модулей); check_flags OK (14/15 файлов); check_symbols OK (5 библиотек); WASM/--wasm PENDING (Emscripten 3.1.40, нет wasm-objdump); fc_step 0.065 us/tick (бюджет 60)
+- decisions: нет (в рамках ADR-021); открытые вопросы: фиксированные PID-гейны/частоты фильтров в константах, loop_rate_hz трактуется в кГц
+- next: T-004: ZOH-вход FC в mt_sim/core_physics, hover 60 с, fc_hash в cp_state_hash; параллельно CI-матрица (scope workflow есть)
+- refs: PR #3; commit 8f3543b; ADR-021; AUDIT-004

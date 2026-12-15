@@ -1,11 +1,12 @@
 ﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — начат. Stage 1 «Ядро симуляции» **закрыт**
+**Дата:** 2026-12-15. **Этап:** Stage 2 «FC SITL» — в работе: T-003 (clean-room FC для web)
+принята и слита (PR #3), следующий шаг — T-004. Stage 1 «Ядро симуляции» **закрыт**
 (локальные гейты PASS, `AUDIT-004-stage1` — PASS WITH FINDINGS, BLOCKER/MAJOR нет).
 SPIKE-W1 закрыт с ограничениями: web — clean-room FC по плану B2-A (ADR-021), desktop Betaflight
 4.5.1 SITL требует Linux/clang-cl (PENDING). Пресеты подключаются JSON-загрузчиком (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-012..L-016`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-021`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-004-stage1.md`,
 PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
@@ -36,6 +37,20 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 - пресеты `presets/drone_{3_cinewhoop,5_freestyle,7_longrange}.json` (JSON валиден; загрузчик — далее);
 - `docs/perf/{core_body,core_powertrain,core_physics}.md`, handoff-файлы модулей обновлены.
 
+## Сделано на Stage 2
+- **T-003 (PR #3, merged `8f3543b`)** — clean-room FC для web (ADR-021) в `src/fc_sitl/fc_cleanroom.c`:
+  rate PID + feedforward + фильтры (biquad LPF гироскопа, PT1 LPF D-терма), ARM/DISARM по AUX1
+  (гистерезис), газ/idle, микшер quad X, `dshot`/`motor_rpm`, детерминированный `fc_step` 8 кГц
+  с делителем 2/4/8 кГц, `fc_state_hash` (xxHash64, MSP/Configurator исключён), санитизация
+  NaN/Inf входов; MSP/CLI/Blackbox/OSD — безопасные заглушки по ограничениям web.
+  Сборка: `-DMT_FC_BACKEND=cleanroom` (по умолчанию `stub`); тест `fc_sitl_unit`
+  (`tests/unit/test_fc_sitl.c`, 227 проверок на cleanroom).
+  Гейты: stub и cleanroom `ctest` 15/15 PASS; `check_deps` OK (14 модулей); `check_flags` OK
+  (14/15 файлов); `check_symbols` OK (5 библиотек); `fc_step` 0,065 мкс/тик (бюджет 60, см.
+  `docs/perf/fc_sitl.md`). WASM/`--wasm`-гейты — PENDING (окружение).
+  Открытые вопросы T-003: PID-гейны/частоты фильтров фиксированы константами (в `fc_config` нет
+  полей — только через отдельный ADR); `fc_outputs.loop_rate_hz` трактуется в кГц (тип uint8_t).
+
 ## Спайки
 
 | Спайк | Статус | Итог |
@@ -47,6 +62,7 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 ## Открытые пункты (не блокируют Stage 1; закрыть до/в Stage 2)
 1. Активировать CI-матрицу `ci/stage0.yml` (Linux x64, Linux ARM64 QEMU, WASM, Windows MSVC);
    снять golden на `linux-gcc 13.x` (AUDIT-001 A-001/A-003/A-008); добавить `wasm-objdump` (wabt) в CI.
+   Примечание: у токена `gh` теперь есть scope `workflow` — активацию можно выполнить.
 3. ~~Закрыть SPIKE-W1~~ — закрыт (T-001, ADR-021): web clean-room FC; desktop Betaflight требует
    Linux/clang-cl (PENDING до появления носителя).
 4. Для референсных реплеев hover/step/crash — реальный вход ZOH от FC после Stage 2 (T-004).
@@ -61,26 +77,26 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 |---|---|---|---|---|
 | T-001 | SPIKE-W1: Betaflight 4.5.1 SITL под Emscripten 7.0.5 без pthread (+ clang-cl, если доступен); протокол и план B2-A | Dev-C / docs/spikes | done | PR #1 (merged `c598f8c`), `docs/spikes/SPIKE-W1.md`, ADR-021 |
 | T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | done | PR #2 (merged `0623cd2`), `src/app/mt_preset.c/.h`, `tests/unit/test_presets.c` |
-| T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | todo (не начата; прерванный запуск субагента код/ветку не создал) | ветка `task/T-003-cleanroom-fc` (будет создана субагентом) |
-| T-004 | Интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`: hover-реплей 60 с, `fc_step` 8 кГц, `cp_state_hash` с `fc_hash` | Dev-C/Dev-I | todo | — |
+| T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | done | PR #3 (merged `8f3543b`); ветка `task/T-003-cleanroom-fc` |
+| T-004 | Интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`: hover-реплей 60 с, `fc_step` 8 кГц, `cp_state_hash` с `fc_hash` | Dev-C/Dev-I | todo (следующая; можно ставить) | ветка `task/T-004-fc-zoh` (будет создана субагентом) |
 | T-005 | Desktop Betaflight 4.5.1 host-HAL / patch-set: подготовка к сборке на Linux CI/clang-cl (PENDING окружение) | Dev-C | todo (blocked) | — |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
-- T-003: clean-room FC для web (ADR-021) — реализация через субагента, ветка/PR по §15;
-- после T-003 — T-004: hover-реплей 60 с с реальным ZOH-входом FC и `fc_state_hash` в `cp_state_hash`;
+- T-003 закрыта (PR #3): clean-room FC для web реализован и принят; WASM-гейты — PENDING (окружение);
+- **T-004 (следующая задача):** интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`:
+  hover-реплей 60 с с `fc_step` 8 кГц и `fc_state_hash` в `cp_state_hash` (ветка `task/T-004-...`, PR);
 - T-005: desktop Betaflight host-HAL/PATCH-set, когда появится Linux CI или clang-cl;
-- параллельно: активация CI-матрицы (`ci/stage0.yml` → `.github/workflows/`, нужен scope `workflow`).
+- параллельно: активация CI-матрицы (`ci/stage0.yml` → `.github/workflows/`, scope `workflow` теперь есть).
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
-Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit\bin`, там же cmake 4.5.1/ninja 1.13.2);
-Emscripten 7.0.5 (`C:\Temp\emsdk\upstream\emscripten`, Node 24.19.0); Python 3.15.2;
-`wasm-objdump` (wabt 1.0.42) — `C:\Temp\wabt\wabt-1.0.42\bin`; клон Betaflight 4.5.1 —
-`C:\Temp\bf-4.5.1` (вне репозитория).
-`git` и `gh` не в PATH: `C:\Program Files\Git\cmd\git.exe`, `C:\Program Files\GitHub CLI\gh.exe`
-(gh авторизован как `kotik-1337`, scopes: `gist`, `read:org`, `repo`; scope `workflow` отсутствует —
-поэтому `.github/workflows/` не активируется).
-Пути с кириллицей ломают binutils MinGW/GCC — сборка/гейты запускаются через ASCII-путь:
-источник `C:\Temp\fpv` (junction), сборки `C:\Temp\fpv-build-final`, `C:\Temp\fpv-build-final-wasm`,
-`C:\Temp\fpv-build-main`. Локально остались слитые ветки `spike/W1-betaflight-wasm` и
-`task/T-002-preset-loader` (PR #1/#2 merged; можно удалить).
+Текущая машина (состояние на 2026-12-15, T-003): Windows x64; GCC 16.2.0 — `C:\ProgramData\mingw64\mingw64\bin`
+(в PATH), CMake 4.5.0, Ninja 1.13.2, Python 3.12.4 — в PATH; Node 22.17.0; Emscripten 3.1.40 —
+`C:\Users\Kot\AppData\Local\emsdk\upstream\emscripten` (не 7.0.5; `wasm-objdump`/`clang-format`
+отсутствуют, поэтому WASM/`--wasm`-гейты и формат-проверка PENDING).
+`git` и `gh` — в PATH (`C:\Program Files\Git\cmd\git.exe`, `C:\Program Files\GitHub CLI\gh.exe`);
+gh авторизован как `kotik-1337`, scopes: `gist`, `read:org`, `repo`, `workflow`.
+Пути с кириллицей ломают binutils MinGW/GCC — сборка/гейты запускаются через ASCII-джункцию:
+источник `C:\Temp\fpv` → `C:\Users\Kot\Documents\MultiTool\FuckPV` (создать при необходимости:
+`New-Item -ItemType Junction -Path C:\Temp\fpv -Target <repo>`); сборки — `C:\Temp\fpv-build-*`
+(baseline main: `C:\Temp\fpv-build-main`). Слитые ветки T-001..T-003 удалены.
