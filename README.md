@@ -10,7 +10,9 @@ Stage 0 «Фундамент» и Stage 1 «Ядро симуляции» — р
 Следующий этап — Stage 2 «FC SITL».
 
 ## Быстрый старт (локально, Windows/GCC)
-Нужны CMake 3.28+, Ninja, GCC (C17, strict-FP), Python 3.11+.
+Полная инструкция по развёртыванию (новая машина, Linux, WASM, git/gh, гейты, окружение) —
+**`docs/DEV_SETUP.md`**. Кратко нужны CMake 3.28+, Ninja, GCC (C17, strict-FP), Python 3.11+;
+на Windows — ASCII-путь к репозиторию и сборке (кириллица ломает binutils).
 ```powershell
 cmake -S . -B build/local-gcc -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc
 cmake --build build/local-gcc

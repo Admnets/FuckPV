@@ -61,7 +61,7 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 |---|---|---|---|---|
 | T-001 | SPIKE-W1: Betaflight 4.5.1 SITL под Emscripten 7.0.5 без pthread (+ clang-cl, если доступен); протокол и план B2-A | Dev-C / docs/spikes | done | PR #1 (merged `c598f8c`), `docs/spikes/SPIKE-W1.md`, ADR-021 |
 | T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | done | PR #2 (merged `0623cd2`), `src/app/mt_preset.c/.h`, `tests/unit/test_presets.c` |
-| T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | in-progress | ветка `task/T-003-cleanroom-fc` (субагент, PR) |
+| T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | todo (не начата; прерванный запуск субагента код/ветку не создал) | ветка `task/T-003-cleanroom-fc` (будет создана субагентом) |
 | T-004 | Интеграция реального ZOH-входа FC в `mt_sim`/`core_physics`: hover-реплей 60 с, `fc_step` 8 кГц, `cp_state_hash` с `fc_hash` | Dev-C/Dev-I | todo | — |
 | T-005 | Desktop Betaflight 4.5.1 host-HAL / patch-set: подготовка к сборке на Linux CI/clang-cl (PENDING окружение) | Dev-C | todo (blocked) | — |
 
@@ -72,8 +72,15 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 - параллельно: активация CI-матрицы (`ci/stage0.yml` → `.github/workflows/`, нужен scope `workflow`).
 
 ## Локальное окружение (для воспроизведения)
-Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit\bin`, там же cmake/ninja); Emscripten 7.0.5
-(`C:\Temp\emsdk\upstream\emscripten`, Node 24.19.0); CMake 4.5.1 + Ninja 1.13.2; Python 3.15.2.
+Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
+Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit\bin`, там же cmake 4.5.1/ninja 1.13.2);
+Emscripten 7.0.5 (`C:\Temp\emsdk\upstream\emscripten`, Node 24.19.0); Python 3.15.2;
+`wasm-objdump` (wabt 1.0.42) — `C:\Temp\wabt\wabt-1.0.42\bin`; клон Betaflight 4.5.1 —
+`C:\Temp\bf-4.5.1` (вне репозитория).
+`git` и `gh` не в PATH: `C:\Program Files\Git\cmd\git.exe`, `C:\Program Files\GitHub CLI\gh.exe`
+(gh авторизован как `kotik-1337`, scopes: `gist`, `read:org`, `repo`; scope `workflow` отсутствует —
+поэтому `.github/workflows/` не активируется).
 Пути с кириллицей ломают binutils MinGW/GCC — сборка/гейты запускаются через ASCII-путь:
-источник `C:\Temp\fpv` (junction), сборки `C:\Temp\fpv-build-final` и
-`C:\Temp\fpv-build-final-wasm`.
+источник `C:\Temp\fpv` (junction), сборки `C:\Temp\fpv-build-final`, `C:\Temp\fpv-build-final-wasm`,
+`C:\Temp\fpv-build-main`. Локально остались слитые ветки `spike/W1-betaflight-wasm` и
+`task/T-002-preset-loader` (PR #1/#2 merged; можно удалить).

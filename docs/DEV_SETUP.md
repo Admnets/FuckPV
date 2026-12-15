@@ -1,0 +1,137 @@
+# DEV_SETUP.md — развёртывание разработки на новой машине
+
+**Назначение:** минимально достаточная инструкция, чтобы начать разработку MultiTool FPV
+на другом компьютере (Windows или Linux) и пройти те же гейты, что и текущая машина.
+Продуктовые и процессные правила — `AGENTS.md`, `docs/ORCHESTRATOR.md` (§15 git-процесс),
+`docs/PRODUCT_DECISIONS.md`, регламент ревью с product-owner — `human-review.md`.
+
+## 1. Что нужно установить
+
+| Инструмент | Версия (проверенная) | Назначение |
+|---|---|---|
+| Git | 2.x | ветки/коммиты/PR; на Windows путь `C:\Program Files\Git\cmd\git.exe` (может отсутствовать в PATH) |
+| GitHub CLI `gh` | 2.x | открытие PR, слияние; на Windows `C:\Program Files\GitHub CLI\gh.exe` (может отсутствовать в PATH) |
+| Компилятор C17 | GCC 13+ (проверено GCC 16.2.0 в w64devkit на Windows; Linux gcc 13) | сборка модулей и тестов; strict-FP флаги задаёт CMake (`cmake/DeterminismFlags.cmake`) |
+| CMake | ≥3.28 (проверено 4.5.1) | конфигурация |
+| Ninja | 1.13.2 | генератор сборки |
+| Python | ≥3.11 (проверено 3.15.2 / 3.13.3) | скрипты гейтов и генерация векторов |
+| Emscripten | 7.0.5 + Node 24.19.0 (`--preset` WASM-цели) | сборка WASM и `ctest` под Node |
+| wabt | 1.0.42 (`wasm-objdump.exe`) | `check_symbols.py --platform wasm` (дизассемблер) |
+| clang-format | LLVM, стиль `.clang-format` (100 колонок) | форматирование; необязательно для сборки |
+| Опционально: clang-cl 18+ / Linux CI или WSL2 | — | нужды desktop-ветки Betaflight SITL (Stage 2, PENDING) |
+| Опционально: исходники Betaflight 4.5.1 | тег `4.5.1` | SPIKE-W1 / будущий desktop host-HAL (в репозиторий не входит) |
+
+**Важно (Windows):** пути с кириллицей ломают `objdump`/binutils MinGW/GCC. Клонируй репозиторий
+в **ASCII-путь**, например `C:\dev\FuckPV`, и собирай в ASCII-каталоге (например `C:\dev\build`).
+Junction `C:\Temp\fpv → C:\dev\FuckPV` допустим как обходной путь, но проще сразу ASCII-путь.
+На Linux кириллица проблемы не создаёт.
+
+## 2. Клонирование и настройка git / gh
+
+```powershell
+& "C:\Program Files\Git\cmd\git.exe" clone https://github.com/kotik-1337/FuckPV.git C:\dev\FuckPV
+cd C:\dev\FuckPV
+& "C:\Program Files\Git\cmd\git.exe" config user.name "MultiTool Orchestrator"
+& "C:\Program Files\Git\cmd\git.exe" config user.email "orchestrator@multitool.local"
+```
+
+Авторизация `gh`:
+```powershell
+& "C:\Program Files\GitHub CLI\gh.exe" auth login
+& "C:\Program Files\GitHub CLI\gh.exe" auth status
+```
+Нужны scopes `repo` (PR/merge) и `read:org`; для активации `.github/workflows/` нужен scope
+`workflow` (у текущего токена его нет — см. `docs/STATUS.md`, открытый пункт CI).
+
+> `git` и `gh` в локальной среде могут отсутствовать в `PATH` — вызывай по полному пути
+> или добавь их каталоги в `PATH`.
+
+## 3. Сборка и тесты (Windows, GCC)
+
+```powershell
+$env:Path = "C:\Temp\w64devkit\bin;" + $env:Path   # каталог с gcc / cmake / ninja (у тебя свой путь)
+cmake -S . -B C:\dev\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc
+cmake --build C:\dev\build-win
+ctest --test-dir C:\dev\build-win --output-on-failure
+```
+Ожидается (на момент Stage 1 + T-002): `14/14` PASS; после T-003 — `15/15`.
+Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `stub`; `betaflight` пока
+`FATAL_ERROR`), `MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
+
+## 4. Гейты (обязательны перед PR)
+
+```powershell
+python scripts/check_deps.py
+python scripts/check_flags.py --compile-commands C:\dev\build-win\compile_commands.json
+python scripts/check_symbols.py --build-dir C:\dev\build-win --platform windows
+```
+Успех: `check_deps: OK (14 модулей, граф ацикличен)`, `check_flags: OK (14 детерминированных файлов)`,
+`check_symbols: OK (5 библиотек, платформа windows)`.
+Для WASM: `check_flags.py ... --wasm` и `check_symbols.py --build-dir ... --platform wasm`
+(нужен `llvm-nm` из Emscripten и `wasm-objdump` из wabt).
+
+## 5. Сборка WASM (Emscripten 7.0.5 + Node 24.19.0)
+
+```powershell
+$env:Path = "C:\Temp\w64devkit\bin;C:\Temp\emsdk\upstream\emscripten;C:\Temp\emsdk\upstream\bin;C:\Temp\emsdk\node\24.19.0_64bit;C:\Temp\emsdk\python\3.13.3_64bit;" + $env:Path
+$env:EMSDK = "C:\Temp\emsdk"
+cmake -S . -B C:\dev\build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/emscripten.cmake
+cmake --build C:\dev\build-wasm
+ctest --test-dir C:\dev\build-wasm --output-on-failure
+```
+Тесты `.js` запускаются через Node (`cmake/toolchains/emscripten.cmake` ищет `node` в PATH);
+`scripts/run_determinism.py` сам запускает `.js` через `node` (или `MT_RUN_PREFIX`, например QEMU).
+Ожидается `14/14` (после T-003 — `15/15`), хеши реплеев совпадают с golden Windows.
+
+## 6. Сборка и гейты Linux x86_64 (Ubuntu 20.04+)
+
+```bash
+sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build git python3
+cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc
+cmake --build build/linux
+ctest --test-dir build/linux --output-on-failure
+python3 scripts/check_deps.py
+python3 scripts/check_flags.py --compile-commands build/linux/compile_commands.json
+python3 scripts/check_symbols.py --build-dir build/linux --platform linux
+```
+Кросс-ARM64 (опционально): `cmake/toolchains/aarch64-linux.cmake`, запуск тестов через
+`qemu-aarch64` и `MT_RUN_PREFIX` (см. `ci/stage0.yml`).
+
+## 7. Полезные команды симулятора
+
+```powershell
+# реплей сценария и hash-лог
+C:\dev\build-win\mt_sim.exe --headless --replay tests/replays/hover.mtreplay --scenario hover --out hover.hashes --platform windows
+# генерация реплея сценария
+C:\dev\build-win\mt_sim.exe --headless --gen-replay tests/replays/hover.mtreplay --scenario hover --ticks 80000 --hash-every 100
+# выбор пресета дрона (JSON)
+C:\dev\build-win\mt_sim.exe --headless --replay tests/replays/free_fall.mtreplay --preset-name 5
+```
+Сценарии: `free_fall | hover | step | terminal | crash`; пресеты — `presets/drone_*.json`
+(`--preset <file>` или `--preset-name <3|5|7>`).
+
+## 8. Правила репозитория (кратко)
+
+- `research/` — архив, **не редактируется**; `include/mt_api/` — замороженный контракт,
+  изменения только через ADR и инкремент `MT_API_VERSION` (только оркестратор).
+- Ветки/коммиты/PR/ревью — `docs/ORCHESTRATOR.md` §15: ветка `<type>/<T-NNN>-<slug>`,
+  коммит Conventional Commits + `Refs: T-NNN`, PR `[T-NNN] <итог>`; субагент не сливает PR и
+  не пушит в `main`.
+- Оркестратор обязан вызывать субагентов для разработки и не пишет код сам (если пользователь
+  явно не потребовал срочно решить задачу).
+- Не коммитить бинарники, `build/`, секреты и временные файлы (`.gitignore` уже покрывает `build/`).
+- Human-Review Session: запуск с чистым контекстом — «прочитай `human-review.md` и следуй роли».
+
+## 9. Что ещё нужно знать на второй машине
+
+- Локальные каталоги текущей машины (`C:\Temp\emsdk`, `C:\Temp\w64devkit`, `C:\Temp\wabt`,
+  `C:\Temp\bf-4.5.1`) не входят в репозиторий — их нужно установить/склонировать по версиям
+  из §1; пути в скриптах и CMake на них не завязаны.
+- Секреты/токены в репозиторий не пишутся: авторизация `gh`/git — через `gh auth login` и
+  credential storage машины.
+- Если нужны desktop-путь Betaflight SITL (Stage 2, T-005) — понадобится Linux CI/WSL2 или
+  clang-cl 18+; без них desktop-путь остаётся PENDING (см. `docs/adr/ADR-021-web-cleanroom-fc.md`,
+  `docs/spikes/SPIKE-W1.md`).
+- CI-матрица подготовлена черновиком `ci/stage0.yml`; активация в `.github/workflows/` требует
+  scope `workflow` у токена (см. `docs/STATUS.md`).

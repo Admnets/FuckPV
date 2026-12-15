@@ -8,7 +8,8 @@ clang-cl); для web принять план B2-A (ADR-021, clean-room FC пр�
 ## 1. Окружение (фактическое)
 
 - Windows 10 x64; GCC 16.2.0 / MinGW (`C:\Temp\w64devkit\bin`); CMake 4.5.1 + Ninja 1.13.2;
-  Python 3.15.2; git `C:\Program Files\Git\cmd\git.exe` (сеть/push работают); `gh` отсутствует.
+  Python 3.15.2; git `C:\Program Files\Git\cmd\git.exe` (сеть/push работают); `gh` не был в PATH
+  (фактически установлен: `C:\Program Files\GitHub CLI\gh.exe`, авторизован; см. `docs/DEV_SETUP.md`).
 - Emscripten **7.0.5** (`emcc` — `C:\Temp\emsdk\upstream\emscripten\emcc.exe`, коммит
   `8a4769663e53a3b44b1da03809cb079b45e032a4`), Node эмсдк **24.19.0_64bit**; в системном PATH
   также Node 26.13.1 (для запуска SITL использован Node 24.19.0).
