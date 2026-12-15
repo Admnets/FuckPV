@@ -1,0 +1,172 @@
+diff --git a/src/main/target/SITL/target.h b/src/main/target/SITL/target.h
+--- a/src/main/target/SITL/target.h
++++ b/src/main/target/SITL/target.h
+@@ -42,8 +42,7 @@
+ 
+ #define DMA_DATA_ZERO_INIT
+ #define DMA_DATA
+-#define STATIC_DMA_DATA_AUTO
+-
++#define STATIC_DMA_DATA_AUTO        static
+ // use simulatior's attitude directly
+ // disable this if wants to test AHRS algorithm
+ /* fc_sitl host-HAL: AHRS from gyro/accel (USE_IMU_CALC stays enabled) */
+@@ -112,7 +111,9 @@
+ #undef USE_TELEMETRY_LTM
+ #undef USE_ADC
+ #undef USE_VCP
+-#undef USE_OSD
++/* T-012: OSD (MAX7456 через vSPI), flashfs/Blackbox (W25Q128 через vSPI). */
++#define USE_OSD
++#define USE_MAX7456
+ #undef USE_RX_PPM
+ #undef USE_RX_PWM
+ #undef USE_SERIALRX
+@@ -164,6 +165,12 @@
+ #ifndef SPI_IO_AF_CFG
+ #define SPI_IO_AF_CFG 0
+ #endif
++/* T-012: W25Q128 на vSPI (драйвер flash_m25p16 по JEDEC 0xEF4018) + flashfs/Blackbox. */
++#define USE_FLASH_CHIP
++#define USE_FLASH_SPI
++#define USE_FLASH_M25P16
++#define USE_FLASHFS
++#define USE_BLACKBOX
+ 
+ #define TARGET_FLASH_SIZE 2048
+ 
+diff --git a/src/main/drivers/flash.c b/src/main/drivers/flash.c
+--- a/src/main/drivers/flash.c
++++ b/src/main/drivers/flash.c
+@@ -291,7 +291,7 @@
+     }
+ 
+     // Set the callback argument when calling back to this driver for DMA completion
+-    dev->callbackArg = (uint32_t)&flashDevice;
++    dev->callbackArg = (uintptr_t)&flashDevice;
+ 
+     IOInit(dev->busType_u.spi.csnPin, OWNER_FLASH_CS, 0);
+     IOConfigGPIO(dev->busType_u.spi.csnPin, SPI_IO_CS_CFG);
+@@ -556,7 +556,7 @@
+ #endif
+ }
+ 
+-flashPartition_t *flashPartitionFindByType(uint8_t type)
++flashPartition_t *flashPartitionFindByType(flashPartitionType_e type)
+ {
+     for (int index = 0; index < FLASH_MAX_PARTITIONS; index++) {
+         flashPartition_t *candidate = &flashPartitionTable.partitions[index];
+diff --git a/src/main/drivers/bus.h b/src/main/drivers/bus.h
+--- a/src/main/drivers/bus.h
++++ b/src/main/drivers/bus.h
+@@ -109,7 +109,7 @@
+     // Per device buffer reference if needed
+     uint8_t *txBuf, *rxBuf;
+     // Connected devices on the same bus may support different speeds
+-    uint32_t callbackArg;
++    uintptr_t callbackArg;
+ } extDevice_t;
+ 
+ /* Each SPI access may comprise multiple parts, for example, wait/write enable/write/data each of which
+@@ -135,7 +135,7 @@
+     } u;
+     int len;
+     bool negateCS; // Should CS be negated at the end of this segment
+-    busStatus_e (*callback)(uint32_t arg);
++    busStatus_e (*callback)(uintptr_t arg);
+ } busSegment_t;
+ 
+ #ifdef TARGET_BUS_INIT
+diff --git a/src/main/drivers/flash_m25p16.c b/src/main/drivers/flash_m25p16.c
+--- a/src/main/drivers/flash_m25p16.c
++++ b/src/main/drivers/flash_m25p16.c
+@@ -284,7 +284,7 @@
+ 
+ // Called in ISR context
+ // A write enable has just been issued
+-busStatus_e m25p16_callbackWriteEnable(uint32_t arg)
++busStatus_e m25p16_callbackWriteEnable(uintptr_t arg)
+ {
+     flashDevice_t *fdevice = (flashDevice_t *)arg;
+ 
+@@ -296,7 +296,7 @@
+ 
+ // Called in ISR context
+ // Write operation has just completed
+-busStatus_e m25p16_callbackWriteComplete(uint32_t arg)
++busStatus_e m25p16_callbackWriteComplete(uintptr_t arg)
+ {
+     flashDevice_t *fdevice = (flashDevice_t *)arg;
+ 
+@@ -312,7 +312,7 @@
+ 
+ // Called in ISR context
+ // Check if the status was busy and if so repeat the poll
+-busStatus_e m25p16_callbackReady(uint32_t arg)
++busStatus_e m25p16_callbackReady(uintptr_t arg)
+ {
+     flashDevice_t *fdevice = (flashDevice_t *)arg;
+     extDevice_t *dev = fdevice->io.handle.dev;
+diff --git a/src/main/drivers/max7456.c b/src/main/drivers/max7456.c
+--- a/src/main/drivers/max7456.c
++++ b/src/main/drivers/max7456.c
+@@ -613,7 +613,7 @@
+ }
+ 
+ // Called in ISR context
+-busStatus_e max7456_callbackReady(uint32_t arg)
++busStatus_e max7456_callbackReady(uintptr_t arg)
+ {
+     UNUSED(arg);
+ 
+diff --git a/src/main/drivers/accgyro/accgyro_mpu.c b/src/main/drivers/accgyro/accgyro_mpu.c
+--- a/src/main/drivers/accgyro/accgyro_mpu.c
++++ b/src/main/drivers/accgyro/accgyro_mpu.c
+@@ -119,7 +119,7 @@
+ #ifdef USE_SPI_GYRO
+ // Called in ISR context
+ // Gyro read has just completed
+-busStatus_e mpuIntCallback(uint32_t arg)
++busStatus_e mpuIntCallback(uintptr_t arg)
+ {
+     gyroDev_t *gyro = (gyroDev_t *)arg;
+     int32_t gyroDmaDuration = cmpTimeCycles(getCycleCounter(), gyro->gyroLastEXTI);
+@@ -276,7 +276,7 @@
+         gyro->gyroDmaMaxDuration = 5;
+         if (gyro->detectedEXTI > GYRO_EXTI_DETECT_THRESHOLD) {
+             if (spiUseDMA(&gyro->dev)) {
+-                gyro->dev.callbackArg = (uint32_t)gyro;
++                gyro->dev.callbackArg = (uintptr_t)gyro;
+                 gyro->dev.txBuf[0] = gyro->accDataReg | 0x80;
+                 gyro->segments[0].len = gyro->gyroDataReg - gyro->accDataReg + sizeof(uint8_t) + 3 * sizeof(int16_t);
+                 gyro->segments[0].callback = mpuIntCallback;
+diff --git a/src/main/drivers/accgyro/accgyro_mpu.h b/src/main/drivers/accgyro/accgyro_mpu.h
+--- a/src/main/drivers/accgyro/accgyro_mpu.h
++++ b/src/main/drivers/accgyro/accgyro_mpu.h
+@@ -232,4 +232,4 @@
+ bool mpuAccRead(struct accDev_s *acc);
+ bool mpuAccReadSPI(struct accDev_s *acc);
+ 
+-busStatus_e mpuIntCallback(uint32_t arg);
++busStatus_e mpuIntCallback(uintptr_t arg);
+diff --git a/src/main/drivers/accgyro/accgyro_spi_bmi270.c b/src/main/drivers/accgyro/accgyro_spi_bmi270.c
+--- a/src/main/drivers/accgyro/accgyro_spi_bmi270.c
++++ b/src/main/drivers/accgyro/accgyro_spi_bmi270.c
+@@ -278,7 +278,7 @@
+  */
+ // Called in ISR context
+ // Gyro read has just completed
+-busStatus_e bmi270Intcallback(uint32_t arg)
++busStatus_e bmi270Intcallback(uintptr_t arg)
+ {
+     gyroDev_t *gyro = (gyroDev_t *)arg;
+     int32_t gyroDmaDuration = cmpTimeCycles(getCycleCounter(), gyro->gyroLastEXTI);
+@@ -390,7 +390,7 @@
+         // Using DMA for gyro access upsets the scheduler on the F4
+         if (gyro->detectedEXTI > GYRO_EXTI_DETECT_THRESHOLD) {
+             if (spiUseDMA(dev)) {
+-                dev->callbackArg = (uint32_t)gyro;
++                dev->callbackArg = (uintptr_t)gyro;
+                 dev->txBuf[0] = BMI270_REG_ACC_DATA_X_LSB | 0x80;
+                 gyro->segments[0].len = 14;
+                 gyro->segments[0].callback = bmi270Intcallback;

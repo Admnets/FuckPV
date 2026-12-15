@@ -1,0 +1,258 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -22,6 +22,8 @@
+ #include "common/sensor_alignment.h"
+ #include "common/utils.h"
+ 
++#include "blackbox/blackbox.h"
++
+ #include "build/version.h"
+ 
+ #include "config/config.h"
+@@ -31,10 +33,16 @@
+ #include "drivers/accgyro/accgyro.h"
+ #include "drivers/accgyro/accgyro_virtual.h"
+ #include "drivers/dshot.h"
++#include "drivers/flash.h"
++#include "drivers/max7456.h"
+ #include "drivers/motor.h"
++#include "drivers/osd.h"
+ #include "drivers/pwm_output.h"
+ #include "drivers/serial.h"
+ #include "drivers/serial_uart.h"
++
++#include "io/displayport_max7456.h"
++#include "io/flashfs.h"
+ 
+ #include "fc/core.h"
+ #include "fc/rc.h"
+@@ -52,11 +60,18 @@
+ #include "msp/msp.h"
+ #include "msp/msp_serial.h"
+ 
++#include "osd/osd.h"
++#include "osd/osd_elements.h"
++
++#include "pg/displayport_profiles.h"
++#include "pg/flash.h"
+ #include "pg/gyrodev.h"
++#include "pg/max7456.h"
+ #include "pg/motor.h"
+ #include "pg/pg.h"
+ #include "pg/rx.h"
+ #include "pg/scheduler.h"
++#include "pg/vcd.h"
+ 
+ #include "rx/rx.h"
+ #include "rx/msp.h"
+@@ -224,6 +239,18 @@
+ void mspFcProcessReply(mspPacket_t *reply) {
+     UNUSED(reply);
+ }
++
++void mspSerialAllocatePorts(void) {
++}
++
++void mspSerialReleasePortIfAllocated(serialPort_t *serialPort) {
++    UNUSED(serialPort);
++}
++
++/* T-012: таблица имён для blackbox-заголовка (upstream cli/settings.c не в сборке). */
++const char * const lookupTableMixerType[] = {
++    "LEGACY", "LINEAR", "DYNAMIC", "EZLANDING",
++};
+ 
+ serialPort_t *uartOpen(UARTDevice_e device, serialReceiveCallbackPtr rxCallback, void *rxCallbackData, uint32_t baudRate, portMode_e mode, portOptions_e options) {
+     UNUSED(device);
+@@ -303,6 +330,68 @@
+         gdc->alignment = CW0_DEG;
+         gdc->customAlignment = CUSTOM_ALIGN_CW0_DEG;
+     }
++
++    /* T-012: OSD (MAX7456 на vSPI, CS tag 2, bus osd_spi_bus). */
++    {
++#ifdef USE_MAX7456
++        max7456Config_t *m = max7456ConfigMutable();
++        memset(m, 0, sizeof(*m));
++        m->clockConfig = MAX7456_CLOCK_CONFIG_NOMINAL;
++        m->csTag = 2u;
++        m->spiDevice = (cfg->osd_spi_bus >= 1u && cfg->osd_spi_bus <= 6u) ? cfg->osd_spi_bus : 2u;
++        m->preInitOPU = false;
++        vcdProfileMutable()->video_system = cfg->osd_video_ntsc ? VIDEO_SYSTEM_NTSC : VIDEO_SYSTEM_PAL;
++        vcdProfileMutable()->h_offset = 0;
++        vcdProfileMutable()->v_offset = 0;
++        displayPortProfileMax7456Mutable()->invert = cfg->osd_invert ? true : false;
++        displayPortProfileMax7456Mutable()->blackBrightness = cfg->osd_black_level > 3u ? 3u : cfg->osd_black_level;
++        displayPortProfileMax7456Mutable()->whiteBrightness = cfg->osd_white_level > 3u ? 3u : cfg->osd_white_level;
++        osdConfigMutable()->displayPortDevice = OSD_DISPLAYPORT_DEVICE_MAX7456;
++        osdConfigMutable()->framerate_hz = (cfg->osd_framerate_hz >= 1u && cfg->osd_framerate_hz <= 60u)
++                                               ? cfg->osd_framerate_hz : 12u;
++#ifdef USE_OSD
++        if (cfg->osd_enabled) {
++            featureConfigMutable()->enabledFeatures |= FEATURE_OSD;
++            uint16_t profileFlags = 0u;
++            for (unsigned i = 1; i <= OSD_PROFILE_COUNT; i++) profileFlags |= OSD_PROFILE_FLAG(i);
++            osdElementConfigMutable()->item_pos[OSD_FLYMODE] =
++                (uint16_t)(OSD_POS(1, 1) | profileFlags);
++            osdElementConfigMutable()->item_pos[OSD_MAIN_BATT_VOLTAGE] =
++                (uint16_t)(OSD_POS(1, 2) | profileFlags);
++            osdElementConfigMutable()->item_pos[OSD_ITEM_TIMER_1] =
++                (uint16_t)(OSD_POS(1, 3) | profileFlags);
++            osdElementConfigMutable()->item_pos[OSD_RSSI_VALUE] =
++                (uint16_t)(OSD_POS(1, 4) | profileFlags);
++        } else {
++            featureConfigMutable()->enabledFeatures &= ~(uint32_t)FEATURE_OSD;
++        }
++#endif
++#endif
++    }
++
++    /* T-012: W25Q128 (CS tag 3, bus flash_spi_bus) + blackboxConfig. */
++    {
++        flashConfig_t *f = flashConfigMutable();
++        memset(f, 0, sizeof(*f));
++        f->csTag = 3u;
++        f->spiDevice = (cfg->flash_spi_bus >= 1u && cfg->flash_spi_bus <= 6u) ? cfg->flash_spi_bus : 3u;
++        f->quadSpiDevice = 0u;
++        f->octoSpiDevice = 0u;
++        blackboxConfig_t *bb = blackboxConfigMutable();
++        bb->fields_disabled_mask = 0u;
++        bb->device = (cfg->bb_enabled && cfg->bb_device == 1u) ? BLACKBOX_DEVICE_FLASH : BLACKBOX_DEVICE_NONE;
++        bb->mode = BLACKBOX_MODE_NORMAL;
++        {
++            const uint8_t div = cfg->bb_sample_rate_div;
++            if (div <= 1u) bb->sample_rate = BLACKBOX_RATE_ONE;
++            else if (div <= 2u) bb->sample_rate = BLACKBOX_RATE_HALF;
++            else if (div <= 4u) bb->sample_rate = BLACKBOX_RATE_QUARTER;
++            else if (div <= 8u) bb->sample_rate = BLACKBOX_RATE_8TH;
++            else bb->sample_rate = BLACKBOX_RATE_16TH;
++        }
++        bb->high_resolution = cfg->bb_high_resolution ? 1u : 0u;
++    }
++
+     if (bf_host_vspi_configure(cfg) != 0) return -1;
+ 
+     tasksInitData();
+@@ -328,6 +417,30 @@
+     failsafeInit();
+     rxInit();
+     motorEnable();
++
++    /* T-012: flashfs/Blackbox (W25Q128) и OSD (MAX7456) до tasksInit(). */
++#ifdef USE_FLASHFS
++    if (cfg->bb_enabled && cfg->bb_device == 1u) {
++        if (flashInit(flashConfig())) {
++            flashfsInit();
++        }
++    }
++#endif
++#ifdef USE_BLACKBOX
++    blackboxInit();
++#endif
++#ifdef USE_OSD
++    if (cfg->osd_enabled) {
++        displayPort_t *osdDp = NULL;
++#ifdef USE_MAX7456
++        if (max7456DisplayPortInit(vcdProfile(), &osdDp) || osdDp) {
++            osdInit(osdDp, OSD_DISPLAYPORT_DEVICE_MAX7456);
++        }
++#else
++        (void)osdDp;
++#endif
++    }
++#endif
+     tasksInit();
+ 
+     return 0;
+@@ -402,6 +515,90 @@
+     st->attitude_roll = (int16_t)attitude.values.roll;
+     st->attitude_pitch = (int16_t)attitude.values.pitch;
+     st->attitude_yaw = (int16_t)attitude.values.yaw;
++}
++
++/* --------------------------------------------------------------------- */
++/* T-012: Blackbox (flashfs) и OSD (MAX7456) — хост-доступ.               */
++/* --------------------------------------------------------------------- */
++
++uint32_t bf_host_bb_offset(void) {
++#ifdef USE_FLASHFS
++    if (flashfsIsSupported()) {
++        return flashfsGetOffset();
++    }
++#endif
++    return 0u;
++}
++
++uint32_t bf_host_bb_read_abs(uint32_t offset, uint8_t *out, uint32_t len) {
++#ifdef USE_FLASHFS
++    if (!flashfsIsSupported() || !out || len == 0u) return 0u;
++    if (offset >= flashfsGetSize()) return 0u;
++    if (len > flashfsGetSize() - offset) len = flashfsGetSize() - offset;
++    const int r = flashfsReadAbs(offset, out, len);
++    return r > 0 ? (uint32_t)r : 0u;
++#else
++    UNUSED(offset);
++    UNUSED(out);
++    UNUSED(len);
++    return 0u;
++#endif
++}
++
++void bf_host_bb_erase(void) {
++#ifdef USE_FLASHFS
++    if (!flashfsIsSupported()) return;
++    flashfsEraseCompletely();
++    flashfsInit();
++#endif
++#ifdef USE_BLACKBOX
++    blackboxInit();
++#endif
++}
++
++void bf_host_bb_reinit(void) {
++#ifdef USE_FLASHFS
++    flashfsInit();
++#endif
++#ifdef USE_BLACKBOX
++    blackboxInit();
++#endif
++}
++
++int bf_host_osd_upload_glyph(uint8_t addr, const uint8_t glyph[54]) {
++#ifdef USE_MAX7456
++    if (!max7456IsDeviceDetected()) return -1;
++    return max7456WriteNvm(addr, glyph) ? 0 : -1;
++#else
++    UNUSED(addr);
++    UNUSED(glyph);
++    return -1;
++#endif
++}
++
++int bf_host_osd_is_detected(void) {
++#ifdef USE_MAX7456
++    return max7456IsDeviceDetected() ? 1 : 0;
++#else
++    return 0;
++#endif
++}
++
++void bf_host_osd_invert_cfg(uint8_t invert) {
++#ifdef USE_MAX7456
++    max7456Invert(invert ? true : false);
++#else
++    UNUSED(invert);
++#endif
++}
++
++void bf_host_osd_brightness_cfg(uint8_t black, uint8_t white) {
++#ifdef USE_MAX7456
++    max7456Brightness(black, white);
++#else
++    UNUSED(black);
++    UNUSED(white);
++#endif
+ }
+ 
+ /* --------------------------------------------------------------------- */

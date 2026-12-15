@@ -93,6 +93,8 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/common/bitarray.c"
     "${MT_BF_SRC}/src/main/common/sensor_alignment.c"
     "${MT_BF_SRC}/src/main/common/streambuf.c"
+    "${MT_BF_SRC}/src/main/common/encoding.c"
+    "${MT_BF_SRC}/src/main/common/time.c"
     "${MT_BF_SRC}/src/main/build/debug.c"
     "${MT_BF_SRC}/src/main/build/version.c"
     "${MT_BF_SRC}/src/main/config/config.c"
@@ -113,6 +115,8 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/flight/mixer.c"
     "${MT_BF_SRC}/src/main/flight/mixer_init.c"
     "${MT_BF_SRC}/src/main/flight/failsafe.c"
+    "${MT_BF_SRC}/src/main/flight/position.c"
+    "${MT_BF_SRC}/src/main/fc/board_info.c"
     "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_virtual.c"
     "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_mpu.c"
     "${MT_BF_SRC}/src/main/drivers/accgyro/accgyro_spi_icm426xx.c"
@@ -123,12 +127,31 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/drivers/adc.c"
     "${MT_BF_SRC}/src/main/drivers/motor.c"
     "${MT_BF_SRC}/src/main/drivers/serial.c"
+    "${MT_BF_SRC}/src/main/drivers/display.c"
+    "${MT_BF_SRC}/src/main/drivers/display_canvas.c"
+    "${MT_BF_SRC}/src/main/drivers/max7456.c"
+    "${MT_BF_SRC}/src/main/io/displayport_max7456.c"
+    "${MT_BF_SRC}/src/main/osd/osd.c"
+    "${MT_BF_SRC}/src/main/osd/osd_elements.c"
+    "${MT_BF_SRC}/src/main/osd/osd_warnings.c"
+    "${MT_BF_SRC}/src/main/drivers/flash.c"
+    "${MT_BF_SRC}/src/main/drivers/flash_m25p16.c"
+    "${MT_BF_SRC}/src/main/drivers/flash_w25m.c"
+    "${MT_BF_SRC}/src/main/io/flashfs.c"
+    "${MT_BF_SRC}/src/main/blackbox/blackbox.c"
+    "${MT_BF_SRC}/src/main/blackbox/blackbox_encoding.c"
+    "${MT_BF_SRC}/src/main/blackbox/blackbox_io.c"
     "${MT_BF_SRC}/src/main/io/beeper.c"
     "${MT_BF_SRC}/src/main/io/serial.c"
     "${MT_BF_SRC}/src/main/io/statusindicator.c"
     "${MT_BF_SRC}/src/main/io/piniobox.c"
     "${MT_BF_SRC}/src/main/msp/msp_box.c"
     "${MT_BF_SRC}/src/main/pg/pg.c"
+    "${MT_BF_SRC}/src/main/pg/board.c"
+    "${MT_BF_SRC}/src/main/pg/max7456.c"
+    "${MT_BF_SRC}/src/main/pg/flash.c"
+    "${MT_BF_SRC}/src/main/pg/vcd.c"
+    "${MT_BF_SRC}/src/main/pg/displayport_profiles.c"
     "${MT_BF_SRC}/src/main/pg/gyrodev.c"
     "${MT_BF_SRC}/src/main/pg/rx.c"
     "${MT_BF_SRC}/src/main/pg/motor.c"
@@ -317,6 +340,17 @@ if(MT_BUILD_TESTS)
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
     endif()
     add_test(NAME fc_sitl_bf_vspi COMMAND test_fc_sitl_bf_vspi)
+
+    add_executable(test_fc_sitl_bf_osd_bb tests/unit/test_fc_sitl_bf_osd_bb.c)
+    target_include_directories(test_fc_sitl_bf_osd_bb PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_fc_sitl_bf_osd_bb PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_osd_bb PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_osd_bb PRIVATE
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+    endif()
+    add_test(NAME fc_sitl_bf_osd_bb COMMAND test_fc_sitl_bf_osd_bb)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)

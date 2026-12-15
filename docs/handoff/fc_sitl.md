@@ -565,3 +565,148 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
   `/src/render/ref/`), `check_symbols.py` включает `render_retro` в `DET_MODULES` и
   `DISASM_MODULES`; локально проверяется `librender_retro.a` (5 объектов, 4505 инструкций) и
   5 файлов render_retro в `check_flags`; нарушений нет.
+
+---
+
+## Desktop Betaflight 4.5.1 — срез 4: OSD MAX7456 и Blackbox/W25Q128 (T-012)
+
+**Состояние:** в реальном цикле Betaflight 4.5.1 (`MT_FC_BACKEND=betaflight`, Linux CI
+`betaflight-desktop`) включены OSD (MAX7456 через vSPI, реальный `osd.c`/`osd_elements.c`/
+`displayport_max7456.c`/`max7456.c`) и Blackbox (`blackbox.c`/`blackbox_io.c`/`flashfs.c`/
+`flash_m25p16.c`/`flash.c` на виртуальном W25Q128). Патч-сет дополнен `0013…0015`; новый тест
+`fc_sitl_bf_osd_bb` (149 проверок). Дефолтная `cleanroom`/`stub`-сборка не менялась; в
+`mt_sim_fc_default_config` синхронизированы `sensor_sign_*` для betaflight-пути (cleanroom их не
+применяет — `hover_fc` golden не изменился).
+
+### Патч-сет (`src/fc_sitl/patches/`, дополнение к 0001–0012)
+- `0013-target-osd-flash-host64.patch`:
+  - `target/SITL/target.h`: `USE_OSD`, `USE_MAX7456`, `USE_FLASH_CHIP`, `USE_FLASH_SPI`,
+    `USE_FLASH_M25P16`, `USE_FLASHFS`, `USE_BLACKBOX`; `STATIC_DMA_DATA_AUTO` = `static`
+    (в SITL было пусто — ломало статические инициализаторы `flash_m25p16.c`/`max7456.c`).
+  - 64-битная host-совместимость upstream: `bus.h` — `extDevice_t.callbackArg` и
+    `busSegment_t.callback` переведены на `uintptr_t` (на MCU указатели 32-битные; на x86_64
+    `(uint32_t)&flashDevice` обрезал адрес → SIGSEGV в `m25p16_callbackReady`); сигнатуры
+    callback в `flash_m25p16.c`, `max7456.c`, `accgyro_mpu.c/h`, `accgyro_spi_bmi270.c`;
+    касты `(uintptr_t)` в `flash.c`, `accgyro_mpu.c`, `accgyro_spi_bmi270.c`; `flash.c`
+    `flashPartitionFindByType(flashPartitionType_e)` (на ARM `-fshort-enums` делал тип
+    совместимым с `uint8_t`, на x86 — нет).
+- `0014-fc-vspi-max7456-w25q128.patch` — расширение `fc_vspi.c`: реестр устройств
+  IMU (CS tag 1) / MAX7456 (CS tag 2) / W25Q128 (CS tag 3) по `(bus, csnPin)`; синхронный
+  `spiSequence` с вызовом сегментных callback'ов (`bus->curSegment` выставляется на время
+  вызова, `BUS_BUSY` повторяется с ограничением); `spiWrite` получил sentinel-сегмент;
+  `spiUseSDO_DMA` = true для MAX7456 (крупные порции `max7456DrawScreen`).
+  - **MAX7456**: `OSDM=0x1B` (детект), `VM0` (reset/self-clear, OSD enable, PAL/NTSC),
+    `VM1/HOS/VOS/OSDBL/RB0..15`, `DMM` (auto-inc, CLEAR_DISPLAY, invert), `DMAH/DMAL/DMDI`
+    (VRAM 480 байт, `0xFF` = END_STRING), `CMM=0xA0/CMAH/CMAL/CMDI` (NVM 256×54, shadow RAM
+    глифа), `CMAL[6]` (CA8) читается 0 → тип MAX7456 (256 глифов), `STAT` (read-адрес
+    `0xA0` = `0x80|0x20`: PAL/NTSC/LOS, NVR busy=0), 16-битный протокол «адрес-данные»
+    подряд при CS low.
+  - **W25Q128**: 16 МиБ, JEDEC `0xEF4018`, `0x9F` RDID, `0x05` status (WIP=0), `0x06`/`0x04`
+    WEL, `0x02` page program (256 Б, заворот в странице, `mem &= data` как NOR), `0x03` read,
+    `0x20` erase 4 КБ, `0xD8` block erase 64 КБ (команда `m25p16`, геометрия 256×64 КБ),
+    `0xC7` chip erase (всё в 0xFF). Буфер флеша — `g_flash_mem[16 MiB]` в `bf_bss`, при
+    каждом `bf_host_vspi_configure` инициализируется 0xFF (детерминизм между прогонами).
+  - Хуки: `bf_host_osd_info_get` (снимок VRAM/статуса), `bf_host_vspi_osd_read/write_reg`,
+    `read_burst`, `read_nvm`, `bf_host_flash_raw_cmd/cmd2/size_bytes`.
+- `0015-host-hal-osd-blackbox.patch` — `fc_host.c`: PG-настройка до `readEEPROM()`
+  (`max7456Config`: CS 2, `spiDevice=osd_spi_bus`, `vcdProfile`: PAL/NTSC, offset 0;
+  `displayPortProfileMax7456`: invert/black/white brightness; `osdConfig.displayPortDevice =
+  MAX7456`, `framerate_hz`; `featureConfig` FEATURE_OSD; видимые элементы OSD профилей 1..N:
+  `OSD_FLYMODE` (1,1), `OSD_MAIN_BATT_VOLTAGE` (1,2), `OSD_ITEM_TIMER_1` (1,3),
+  `OSD_RSSI_VALUE` (1,4); `flashConfig`: CS 3, `spiDevice=flash_spi_bus`; `blackboxConfig`:
+  `device=FLASH` при `bb.enabled && device==FLASH`, `sample_rate=log2(sample_rate_div)`
+  (0..4), `high_resolution`, `mode=NORMAL`). Порядок инициализации как в `fc/init.c`:
+  после sensors/pid/mixer/imu/failsafe/rx/motorEnable и **до** `tasksInit()` —
+  `flashInit()` + `flashfsInit()` (при `bb.enabled`), `blackboxInit()`,
+  `max7456DisplayPortInit()` + `osdInit(dp, MAX7456)` (при `osd.mode=MAX7456`).
+  Хост-функции Blackbox/OSD: `bf_host_bb_offset` (`flashfsGetOffset`), `bf_host_bb_read_abs`
+  (`flashfsReadAbs`), `bf_host_bb_erase` (`flashfsEraseCompletely`+`flashfsInit`+
+  `blackboxInit`), `bf_host_bb_reinit`; `bf_host_osd_upload_glyph` → реальный
+  `max7456WriteNvm()` (буфер + NVM MAX7456), `bf_host_osd_is_detected`, `invert/brightness`.
+  Дополнительно подключены upstream-исходники: `common/{encoding,time}.c`,
+  `flight/position.c`, `fc/board_info.c`, `pg/{board,max7456,flash,vcd,displayport_profiles}.c`,
+  `drivers/{display,display_canvas,max7456,flash,flash_m25p16,flash_w25m}.c`,
+  `io/{displayport_max7456,flashfs}.c`, `osd/{osd,osd_elements,osd_warnings}.c`,
+  `blackbox/{blackbox,blackbox_encoding,blackbox_io}.c`; заглушки в `fc_host.c`:
+  `mspSerialAllocatePorts/ReleasePortIfAllocated`, таблица `lookupTableMixerType`.
+
+### Фасад (`src/fc_sitl/fc_betaflight.c`)
+- **OSD (`fc_osd_frame`):** при `osd.mode=MAX7456` в `fc_step` берётся VRAM виртуального
+  MAX7456 (`bf_host_osd_info_get`: 30×16 = 480 байт для PAL; для NTSC `rows=13`, хвост
+  заполняется `0x20`), `attr=0` (атрибутов у MAX7456 нет), `mode=MAX7456`, `cols=30`,
+  `rows=16/13`, `flags`: `PAL` (не NTSC), `LOS` (из `osd.los`/STAT), `INVERT` (DMM/конфиг),
+  `HD` не выставляется; `seq` инкрементируется при изменении символов/флагов и при смене
+  `blink_phase` (2 Гц: `tick/4000`); `out.osd` и `fc_osd_get` указывают на кадр `fc_ctx`;
+  при `FC_OSD_MODE_NONE` — `fc_osd_get/fc_osd_font` = NULL, `out.osd=NULL`, `osd_seq=0`.
+- **MSP DisplayPort (`FC_OSD_MODE_MSP_DP`):** путь MSP DP не реализован в T-012 —
+  возвращается корректный пустой кадр 30×16 (`mode=MSP_DP`, `ch/attr=0`, `seq` меняется
+  на 2 Гц blink), шрифт-буфер 13824 Б; `displayport_msp.c`/MSP-мост — T-013. Задокументировано.
+- **Шрифт:** `fc_osd_font` возвращает детерминированный буфер 13824 Б (256×54) **из нулей**
+  (заглушка; проприетарный `.mcm` MAX7456 не встраивается — лицензия R-12, см. ADR-005/D-12);
+  `fc_osd_upload_glyph` копирует глиф в буфер, пишет его в NVM виртуального MAX7456 через
+  реальный `max7456WriteNvm`, инкрементирует `font_rev` (в `fc_state_hash` не входит).
+- **Blackbox:** `fc_blackbox_read` — последовательное чтение с `bb_read_pos` (0 в конце);
+  `fc_blackbox_seek` — относительно партиции (0 при успехе, ошибка при `addr > capacity`);
+  `fc_blackbox_size` = `flashfsGetOffset()` (при `bb.enabled && device==FLASH`, иначе 0);
+  `fc_blackbox_capacity` = `bb.flash_kb*1024` при `bb.enabled` иначе 0 (как в контракте);
+  `fc_blackbox_flash_offset` = 0 (FLASHFS-партиция с сектора 0); `fc_blackbox_erase` —
+  `flashfsEraseCompletely`+`flashfsInit`+`blackboxInit`, сброс позиции/счётчиков.
+  В `fc_step`: `out.bb_chunk` — указатель на буфер `fc_ctx` с новыми байтами за этот тик
+  (≤512, через `flashfsReadAbs`, который синхронно сбрасывает буфер flashfs) или NULL/0;
+  `out.bb_len`; `out.bb_bytes_written` = текущий offset; `out.bb_log_number` — номер лога
+  (считается по фронтам ARM, сбрасывается erase; при erase/новом ARM — новый `.bbl`);
+  `status_flags`: `BLACKBOX_ACTIVE` при armed (device FLASH), `BLACKBOX_FULL` при
+  `bb_bytes_written >= flash_kb*1024`.
+- **Формат `.bbl`:** настоящий Betaflight 4.5.1 Blackbox (`blackbox.c`/`blackbox_io.c`):
+  `H Product:Blackbox flight data recorder by Nicholas Sherlock`, `H Data version:2`,
+  заголовки полей `H Field I name:/signed:/predictor:/encoding:`, `H Field P predictor:/
+  encoding:`, `H Field S name:/...`, `H Firmware type:Cleanflight`,
+  `H Firmware revision:Betaflight 4.5.1 (4.5.1) SITL`, `H looptime:125`, `H P ratio:...`,
+  далее бинарные I/P/S-кадры. `H Firmware date` — compile-time `__DATE__/__TIME__`
+  upstream (статическая строка, не runtime time; в пределах одной сборки детерминирована).
+- `fc_state_hash`: существующие поля `osd_seq` и `bb_bytes_written` теперь реально меняются
+  (OSD/BB), раскладка hash не менялась; `fc_osd_get`/`fc_blackbox_*` вне тика не аллоцируют.
+- `mt_sim_fc_default_config` (T-004): `sensor_sign_gyro={+1,-1,-1}`,
+  `sensor_sign_acc={+1,-1,+1}` (синхронизация T-011), `sensor_rot_*` = identity; cleanroom
+  эти поля не применяет → `hover_fc` golden `0x84808355567409FC` не изменился
+  (`det_hover_fc` PASS локально).
+
+### Тесты и гейты (T-012)
+- `tests/unit/test_fc_sitl_bf_osd_bb.c` (`fc_sitl_bf_osd_bb`, только betaflight, 149 проверок):
+  - OSD NONE (NULL-кадр/шрифт, seq 0); MAX7456 базово (кадр 30×16, PAL, шрифт 13824/нули,
+    upload glyph → буфер + NVM MAX7456, `font_rev`); регистры MAX7456 через vSPI
+    (OSDM=0x1B, STAT PAL/NTSC/LOS, CMAL CA8=0, RB0 read/write, VRAM через
+    DMAH/DMAL/DMDI/DMM+END_STRING, soft reset VM0); LOS/NTSC(13 строк)/MSP_DP (пустой кадр,
+    seq/blink); живой рендер (arm+20 с полёта: `AIR` в строке 1, цифры батареи в строке 2,
+    `:` таймера в строке 3, ненулевые символы, seq меняется, без NaN);
+  - W25Q128 vSPI: JEDEC EF4018, status, write enable/page program/read, 64 КБ block erase
+    (0xD8), 4 КБ sector erase (0x20), chip erase (0xC7);
+  - Blackbox: capacity/size/flash_offset/seek-границы, arm+полёт → `bb_chunk`/`bb_len`/
+    `bb_bytes_written`/`bb_log_number=1`, BLACKBOX_ACTIVE, disarm/flush, чтение `.bbl`
+    (заголовок/поля I/P/S/прошивка/looptime/P ratio, `bb_chunk` совпадает с .bbl по смещению),
+    seek/read/tail/end, `stats.bb_bytes`, erase (size 0, flash 0xFF);
+  - детерминизм: 2× прогона OSD MAX7456+BB (arm+30k тиков+disarm) → одинаковые
+    `fc_state_hash`, байты `.bbl` и OSD-кадр; 0 аллокаций в тике (OSD+BB).
+- Регрессия: `fc_sitl_bf_smoke` 126/126, `fc_sitl_bf_vspi` 136/136 на локальной Windows
+  reference-сборке (bf-src + патчи 0001–0015, MinGW GCC 16.2.0); new test 149/149, 0.4 с.
+- Локально Windows (cleanroom/stub): default `ctest` **19/19** PASS (вкл. `det_hover_fc`),
+  stub **18/18** PASS; `check_deps` OK (14 модулей), `check_flags` OK (20 файлов),
+  `check_symbols` OK (6 библиотек, 29349 инструкций). Для `libfc_sitl_bf.a` (reference):
+  0 запрещённых undefined-символов (только libc mem*/str*/toupper и `_popcountdi2`);
+  Linux-сборка/гейты — CI `betaflight-desktop`.
+- Перф: `fc_step` armed 8k (N=100k, локальная reference): OSD MAX7456 без BB — 1.09 мкс/тик,
+  BB (div4, high_res) без OSD — 0.95, OSD+BB — 1.29 мкс/тик (бюджет C4 ≤60).
+
+### Отклонения / что осталось
+- MSP DisplayPort (`FC_OSD_MODE_MSP_DP`) — пустой кадр; MSP/CLI/Configurator `diff all`,
+  `MSP_DATAFLASH_READ` — T-013 (MSP-мост не реализован, заглушки сохранены).
+- Шрифт MAX7456 — нулевая заглушка 13824 Б (проприетарный `.mcm` не встраивается, R-12);
+  реальные глифы — через `fc_osd_upload_glyph`/Configurator (T-013) или CC0-шрифт до релиза.
+- Геометрия виртуального W25Q128 фиксирована 16 МиБ (JEDEC `0xEF4018`, 256×64 КБ);
+  `fc_blackbox_capacity`/`BLACKBOX_FULL` следуют `bb.flash_kb`, но BF `flashfs` видит
+  партицию 16 МиБ (при `flash_kb < 16384` capacity/флаг FULL консервативнее реального лога).
+- `H Firmware date` в `.bbl` — compile-time `__DATE__/__TIME__` upstream; байты `.bbl`
+  детерминированы в пределах сборки, но различаются между сборками/платформами.
+- `bb_log_number` — счётчик фронтов ARM (логов на флеше), сбрасывается `fc_blackbox_erase`.
+- CRSF RX, DShot/RPM-телеметрия (`motor_rpm=0`), полная вибрационная модель IMU,
+  барометр/магнитометр/GPS, angle/horizon — не входили в T-012 (T-013/далее).

@@ -69,10 +69,15 @@ void mt_sim_fc_default_config(const cp_desc* desc, uint64_t master_seed, fc_conf
     out->board.amperage_scale = 400.0f;
     fc_set_identity_rot(out->board.sensor_rot_gyro);
     fc_set_identity_rot(out->board.sensor_rot_acc);
-    for (int i = 0; i < 3; i++) {
-        out->board.sensor_sign_gyro[i] = 1.0f;
-        out->board.sensor_sign_acc[i] = 1.0f;
-    }
+    /* T-012 (синхронизация с T-011): калиброванный FRD -> Betaflight sensor frame
+     * для desktop-пути: gyro {+1,-1,-1}, acc {+1,-1,+1}. Cleanroom эти поля не
+     * применяет (identity FRD), поэтому hover_fc golden не меняется. */
+    out->board.sensor_sign_gyro[0] = 1.0f;
+    out->board.sensor_sign_gyro[1] = -1.0f;
+    out->board.sensor_sign_gyro[2] = -1.0f;
+    out->board.sensor_sign_acc[0] = 1.0f;
+    out->board.sensor_sign_acc[1] = -1.0f;
+    out->board.sensor_sign_acc[2] = 1.0f;
 
     out->osd.mode = (uint8_t)FC_OSD_MODE_NONE;
     out->osd.cols = (uint8_t)FC_OSD_COLS;

@@ -1,0 +1,589 @@
+diff --git a/src/main/target/SITL/fc_vspi.c b/src/main/target/SITL/fc_vspi.c
+--- a/src/main/target/SITL/fc_vspi.c
++++ b/src/main/target/SITL/fc_vspi.c
+@@ -236,11 +236,77 @@
+ /* Виртуальные SPI-шины и устройства.                                    */
+ /* --------------------------------------------------------------------- */
+ 
++#define BF_FLASH_SIZE (16u * 1024u * 1024u)   /* W25Q128: 16 MiB */
++#define BF_OSD_VRAM_SIZE 480u
++#define BF_OSD_NVM_SIZE (256u * 54u)
++
++typedef struct {
++    uint8_t  present;
++    uint8_t  detected;
++    uint8_t  video_ntsc;
++    uint8_t  los;
++    uint8_t  bus_index;
++    uint8_t  cs_tag;
++    IO_t     cs_pin;
++    uint8_t  regs[0x100];
++    uint8_t  dma_addr_lo;
++    uint16_t dma_addr;
++    uint8_t  auto_inc;
++    uint8_t  char_addr;
++    uint8_t  char_byte;
++    uint8_t  tx_read;
++    uint8_t  tx_expect_addr;
++    uint8_t  tx_reg;
++    uint8_t  device_type;
++    uint8_t  vram[BF_OSD_VRAM_SIZE];
++    uint8_t  nvm[BF_OSD_NVM_SIZE];
++    uint8_t  nvm_shadow[54];
++    uint32_t reg_reads;
++    uint32_t reg_writes;
++    uint32_t xfer_bytes;
++} bf_max7456_model;
++
++typedef struct {
++    uint8_t  present;
++    uint8_t  bus_index;
++    uint8_t  cs_tag;
++    IO_t     cs_pin;
++    uint8_t  cmd;
++    uint8_t  phase;        /* 0=cmd, 1=addr, 2=data */
++    uint8_t  addr_left;
++    uint8_t  id_index;
++    uint32_t addr;
++    uint32_t data_addr;
++    uint32_t page_addr;
++    uint8_t  write_enable;
++    uint32_t page_programs;
++    uint32_t sector_erases;
++    uint32_t bulk_erases;
++    uint32_t xfer_bytes;
++} bf_w25q128_model;
++
+ static bf_vspi_dev g_dev;
+ static bf_vspi_cfg g_cfg;
++static bf_max7456_model g_osd;
++static bf_w25q128_model g_flash;
++static uint8_t g_flash_mem[BF_FLASH_SIZE];
+ static busDevice_t g_vspi_bus[BF_VSPI_MAX_BUSES];
+ 
+ static uint8_t g_spi_registered = 0;
++
++static SPI_TypeDef *bf_spi_synth_instance(uint32_t bus1);
++
++static void bf_vspi_init_bus_slot(uint8_t bus1) {
++    if (bus1 < 1u || bus1 > BF_VSPI_MAX_BUSES) return;
++    busDevice_t *bus = &g_vspi_bus[bus1 - 1u];
++    if (bus->busType != BUS_TYPE_SPI) {
++        memset(bus, 0, sizeof(*bus));
++        bus->busType = BUS_TYPE_SPI;
++        bus->busType_u.spi.instance = bf_spi_synth_instance(bus1);
++        bus->useDMA = false;
++    }
++    bus->deviceCount++;
++}
+ 
+ static SPI_TypeDef *bf_spi_synth_instance(uint32_t bus1) {
+     return (SPI_TypeDef *)(uintptr_t)bus1;
+@@ -315,9 +381,12 @@
+     return false;
+ }
+ 
++static int bf_vspi_match(const extDevice_t *dev);
++
+ bool spiUseSDO_DMA(const extDevice_t *dev) {
+-    UNUSED(dev);
+-    return false;
++    /* T-012: синхронная виртуальная шина — MAX7456 может отдавать кадр
++     * крупными порциями (MAX_BYTES2SEND), как при DMA. */
++    return bf_vspi_match(dev) == 3 ? true : false;
+ }
+ 
+ bool spiIsBusy(const extDevice_t *dev) {
+@@ -352,6 +421,287 @@
+     }
+     endSegment->u.link.dev = dev;
+     endSegment->u.link.segments = secondSegment;
++}
++
++/* --------------------------------------------------------------------- */
++/* T-012: модели MAX7456 (OSD) и W25Q128 (флеш) на vSPI.                  */
++/* --------------------------------------------------------------------- */
++
++static void max7456_reset(bf_max7456_model *d) {
++    memset(d->regs, 0, sizeof(d->regs));
++    d->regs[0x0C] = 0x1B; /* OSDM read-only */
++    d->dma_addr = 0u;
++    d->auto_inc = 0u;
++    d->char_addr = 0u;
++    d->char_byte = 0u;
++    d->tx_read = 0u;
++    d->tx_expect_addr = 1u;
++    d->tx_reg = 0u;
++    memset(d->vram, 0x20, sizeof(d->vram));
++    memset(d->nvm_shadow, 0, sizeof(d->nvm_shadow));
++}
++
++static uint8_t max7456_read_reg(bf_max7456_model *d, uint8_t reg) {
++    d->reg_reads++;
++    switch (reg) {
++    case 0x0Cu:
++        d->detected = 1u;
++        return 0x1Bu;
++    case 0x20u: { /* STAT: read-адрес 0xA0 = 0x80 | 0x20 (bit7 = read) */
++        uint8_t st = 0u;
++        if (!d->video_ntsc) st |= 0x01u;
++        if (d->video_ntsc) st |= 0x02u;
++        if (d->los) st |= 0x04u;
++        return st;
++    }
++    case 0x0Au:
++        return (uint8_t)(d->regs[0x0A] & 0x3Fu); /* MAX7456: CA[8] отсутствует */
++    default:
++        return d->regs[reg];
++    }
++}
++
++static void max7456_write_reg(bf_max7456_model *d, uint8_t reg, uint8_t val) {
++    switch (reg) {
++    case 0x00u: /* VM0 */
++        if (val & 0x02u) { /* MAX7456_RESET: soft reset, бит сам сбрасывается */
++            max7456_reset(d);
++            d->regs[0x00] = 0u;
++        } else {
++            d->regs[0x00] = val;
++        }
++        break;
++    case 0x04u: /* DMM */
++        d->regs[0x04] = val;
++        if (val & 0x04u) { /* CLEAR_DISPLAY */
++            memset(d->vram, 0x20, sizeof(d->vram));
++            d->regs[0x04] = (uint8_t)(val & ~0x04u);
++        }
++        d->auto_inc = (d->regs[0x04] & 0x01u) ? 1u : 0u;
++        break;
++    case 0x05u: /* DMAH */
++        d->regs[0x05] = val;
++        d->dma_addr = (uint16_t)((d->dma_addr & 0x00FFu) | ((uint16_t)(val & 0x01u) << 8));
++        break;
++    case 0x06u: /* DMAL */
++        d->regs[0x06] = val;
++        d->dma_addr = (uint16_t)((d->dma_addr & 0x0100u) | val);
++        break;
++    case 0x07u: /* DMDI */
++        if (val == 0xFFu) {
++            d->auto_inc = 0u;
++            d->regs[0x04] &= (uint8_t)~0x01u;
++            break;
++        }
++        if (d->dma_addr < BF_OSD_VRAM_SIZE) d->vram[d->dma_addr] = val;
++        if (d->auto_inc) d->dma_addr = (uint16_t)((d->dma_addr + 1u) % BF_OSD_VRAM_SIZE);
++        break;
++    case 0x08u: /* CMM */
++        d->regs[0x08] = val;
++        if (val == 0xA0u) { /* WRITE_NVR: shadow RAM -> NVM глифа */
++            memcpy(&d->nvm[(size_t)d->char_addr * 54u], d->nvm_shadow, 54u);
++        }
++        break;
++    case 0x09u: /* CMAH */
++        d->regs[0x09] = val;
++        d->char_addr = val;
++        break;
++    case 0x0Au: /* CMAL */
++        d->regs[0x0A] = (uint8_t)(val & 0x3Fu);
++        d->char_byte = (uint8_t)(val & 0x3Fu);
++        break;
++    case 0x0Bu: /* CMDI */
++        d->regs[0x0B] = val;
++        if (d->char_byte < 54u) d->nvm_shadow[d->char_byte] = val;
++        break;
++    case 0x0Cu: /* OSDM read-only */
++    case 0x20u: /* STAT read-only */
++        break;
++    default:
++        d->regs[reg] = val;
++        break;
++    }
++}
++
++static uint8_t max7456_transfer(bf_max7456_model *d, uint8_t tx, bool first) {
++    d->xfer_bytes++;
++    if (first) {
++        d->tx_read = 0u;
++        d->tx_expect_addr = 1u;
++        d->tx_reg = 0u;
++        if (tx == 0xFFu) return 0x00u; /* END_STRING */
++    }
++    if (d->tx_expect_addr) {
++        d->tx_reg = (uint8_t)(tx & 0x7Fu);
++        d->tx_read = (tx & 0x80u) ? 1u : 0u;
++        d->tx_expect_addr = 0u;
++        return 0x00u;
++    }
++    if (d->tx_read) {
++        uint8_t v = max7456_read_reg(d, d->tx_reg);
++        d->tx_reg = (uint8_t)((d->tx_reg + 1u) & 0xFFu);
++        return v;
++    }
++    d->reg_writes++;
++    max7456_write_reg(d, d->tx_reg, tx);
++    d->tx_expect_addr = 1u; /* 16-битный протокол MAX7456: следующая пара — адрес */
++    return 0x00u;
++}
++
++static void w25q128_reset(bf_w25q128_model *d) {
++    d->cmd = 0u;
++    d->phase = 0u;
++    d->addr_left = 0u;
++    d->id_index = 0u;
++    d->addr = 0u;
++    d->data_addr = 0u;
++    d->page_addr = 0u;
++    d->write_enable = 0u;
++}
++
++static uint8_t w25q128_transfer(bf_w25q128_model *d, uint8_t tx, bool first) {
++    d->xfer_bytes++;
++    if (first) {
++        d->cmd = tx;
++        d->id_index = 0u;
++        d->addr = 0u;
++        d->addr_left = 0u;
++        switch (tx) {
++        case 0x9Fu: /* RDID */
++        case 0x05u: /* READ STATUS */
++        case 0x06u: /* WRITE ENABLE */
++        case 0x04u: /* WRITE DISABLE */
++            d->phase = 2u;
++            if (tx == 0x06u) d->write_enable = 1u;
++            if (tx == 0x04u) d->write_enable = 0u;
++            break;
++        case 0xC7u: /* CHIP ERASE */
++            memset(g_flash_mem, 0xFF, sizeof(g_flash_mem));
++            d->bulk_erases++;
++            d->phase = 2u;
++            break;
++        case 0x02u: /* PAGE PROGRAM */
++        case 0x03u: /* READ */
++        case 0x20u: /* 4KB SECTOR ERASE */
++        case 0xD8u: /* 64KB BLOCK ERASE (m25p16 sector) */
++            d->phase = 1u;
++            d->addr_left = 3u;
++            break;
++        default:
++            d->phase = 2u;
++            break;
++        }
++        return 0x00u;
++    }
++    if (d->phase == 1u) {
++        d->addr = (d->addr << 8) | (uint32_t)tx;
++        if (--d->addr_left == 0u) {
++            d->addr &= (BF_FLASH_SIZE - 1u);
++            if (d->cmd == 0x20u) {
++                uint32_t base = d->addr & ~0xFFFu;
++                memset(&g_flash_mem[base], 0xFF, 4096u);
++                d->sector_erases++;
++                d->phase = 2u;
++            } else if (d->cmd == 0xD8u) {
++                uint32_t base = d->addr & ~0xFFFFu;
++                memset(&g_flash_mem[base], 0xFF, 65536u);
++                d->sector_erases++;
++                d->phase = 2u;
++            } else if (d->cmd == 0x02u) {
++                d->page_addr = d->addr;
++                d->phase = 2u;
++            } else if (d->cmd == 0x03u) {
++                d->data_addr = d->addr;
++                d->phase = 2u;
++            }
++        }
++        return 0x00u;
++    }
++    switch (d->cmd) {
++    case 0x9Fu: {
++        static const uint8_t id[4] = { 0xEFu, 0x40u, 0x18u, 0x00u };
++        uint8_t v = id[d->id_index < 3u ? d->id_index : 3u];
++        if (d->id_index < 4u) d->id_index++;
++        return v;
++    }
++    case 0x05u:
++        return 0x00u; /* WIP=0 */
++    case 0x06u:
++    case 0x04u:
++    case 0xC7u:
++    case 0x20u:
++    case 0xD8u:
++        return 0x00u;
++    case 0x02u: /* page program: биты только сбрасываются, адрес заворачивается в странице */
++        g_flash_mem[d->page_addr] &= tx;
++        d->page_addr = (d->page_addr & ~0xFFu) | ((d->page_addr + 1u) & 0xFFu);
++        d->page_programs++;
++        return 0x00u;
++    case 0x03u: {
++        uint8_t v = g_flash_mem[d->data_addr];
++        d->data_addr = (d->data_addr + 1u) & (BF_FLASH_SIZE - 1u);
++        return v;
++    }
++    default:
++        return 0x00u;
++    }
++}
++
++/* Тип устройства vSPI для extDevice_t: 0=нет, 1=IMU, 3=MAX7456, 4=W25Q128. */
++static int bf_vspi_match(const extDevice_t *dev) {
++    if (!dev || !dev->bus || dev->bus->busType != BUS_TYPE_SPI) return 0;
++    if (g_dev.present && dev->bus == &g_vspi_bus[g_dev.bus_index] &&
++        dev->busType_u.spi.csnPin == g_dev.cs_pin) {
++        return 1;
++    }
++    if (g_osd.present && dev->bus == &g_vspi_bus[g_osd.bus_index] &&
++        dev->busType_u.spi.csnPin == g_osd.cs_pin) {
++        return 3;
++    }
++    if (g_flash.present && dev->bus == &g_vspi_bus[g_flash.bus_index] &&
++        dev->busType_u.spi.csnPin == g_flash.cs_pin) {
++        return 4;
++    }
++    return 0;
++}
++
++static uint8_t bf_vspi_imu_transfer(bf_vspi_dev *d, uint8_t tx, bool first);
++
++void spiSequence(const extDevice_t *dev, busSegment_t *segments) {
++    if (!segments) return;
++    const int kind = bf_vspi_match(dev);
++    if (!kind) return;
++    busDevice_t *bus = dev->bus;
++    bool first = true;
++    for (busSegment_t *seg = segments; seg && seg->len > 0; seg++) {
++        uint32_t guard = 0u;
++        for (;;) {
++            for (int i = 0; i < seg->len; i++) {
++                uint8_t tx = seg->u.buffers.txData ? seg->u.buffers.txData[i] : 0x00u;
++                uint8_t rx;
++                if (kind == 1) {
++                    rx = bf_vspi_imu_transfer(&g_dev, tx, first);
++                } else if (kind == 3) {
++                    rx = max7456_transfer(&g_osd, tx, first);
++                } else {
++                    rx = w25q128_transfer(&g_flash, tx, first);
++                }
++                first = false;
++                if (seg->u.buffers.rxData) seg->u.buffers.rxData[i] = rx;
++            }
++            if (seg->negateCS) first = true;
++            bus->curSegment = seg;
++            busStatus_e st = BUS_READY;
++            if (seg->callback) {
++                st = seg->callback(dev->callbackArg);
++            }
++            bus->curSegment = NULL;
++            if (st == BUS_BUSY && ++guard < 1024u) {
++                continue; /* повтор сегмента (виртуальные модели всегда готовы) */
++            }
++            break;
++        }
++    }
+ }
+ 
+ /* --------------------------------------------------------------------- */
+@@ -452,7 +802,7 @@
+ 
+ /* Один байт SPI-транзакции. first=1 — первый байт после опускания CS
+  * (адрес регистра; бит 0x80 — чтение). Возвращает байт от slave. */
+-static uint8_t bf_vspi_transfer(bf_vspi_dev *d, uint8_t tx, bool first) {
++static uint8_t bf_vspi_imu_transfer(bf_vspi_dev *d, uint8_t tx, bool first) {
+     d->xfer_bytes++;
+     if (d->model == BF_CHIP_BMI270) {
+         if (first) {
+@@ -521,30 +871,6 @@
+     return 0x00u;
+ }
+ 
+-static bf_vspi_dev *bf_vspi_dev_for(const extDevice_t *dev) {
+-    if (!dev || !dev->bus) return NULL;
+-    if (!g_dev.present) return NULL;
+-    if (dev->bus->busType != BUS_TYPE_SPI) return NULL;
+-    if (dev->bus != &g_vspi_bus[g_dev.bus_index]) return NULL;
+-    if (dev->busType_u.spi.csnPin != g_dev.cs_pin) return NULL;
+-    return &g_dev;
+-}
+-
+-void spiSequence(const extDevice_t *dev, busSegment_t *segments) {
+-    bf_vspi_dev *d = bf_vspi_dev_for(dev);
+-    if (!segments || !d) return;
+-    bool first = true;
+-    for (busSegment_t *seg = segments; seg && seg->len > 0; seg++) {
+-        for (int i = 0; i < seg->len; i++) {
+-            uint8_t tx = seg->u.buffers.txData ? seg->u.buffers.txData[i] : 0x00u;
+-            uint8_t rx = bf_vspi_transfer(d, tx, first);
+-            first = false;
+-            if (seg->u.buffers.rxData) seg->u.buffers.rxData[i] = rx;
+-        }
+-        if (seg->negateCS) first = true;
+-    }
+-}
+-
+ void spiReadWriteBuf(const extDevice_t *dev, uint8_t *txData, uint8_t *rxData, int len) {
+     busSegment_t segments[2];
+     memset(segments, 0, sizeof(segments));
+@@ -575,12 +901,12 @@
+ }
+ 
+ void spiWrite(const extDevice_t *dev, uint8_t data) {
+-    busSegment_t seg;
+-    memset(&seg, 0, sizeof(seg));
+-    seg.u.buffers.txData = &data;
+-    seg.len = 1;
+-    seg.negateCS = true;
+-    spiSequence(dev, &seg);
++    busSegment_t segs[2];
++    memset(segs, 0, sizeof(segs));
++    segs[0].u.buffers.txData = &data;
++    segs[0].len = 1;
++    segs[0].negateCS = true;
++    spiSequence(dev, &segs[0]);
+ }
+ 
+ void spiWriteReg(const extDevice_t *dev, uint8_t reg, uint8_t data) {
+@@ -871,9 +1197,7 @@
+     if (bus < 1u || bus > BF_VSPI_MAX_BUSES) bus = 1u;
+     g_cfg.gyro_spi_bus = bus;
+ 
+-    g_vspi_bus[bus - 1u].busType = BUS_TYPE_SPI;
+-    g_vspi_bus[bus - 1u].busType_u.spi.instance = bf_spi_synth_instance(bus);
+-    g_vspi_bus[bus - 1u].deviceCount = 1u;
++    bf_vspi_init_bus_slot(bus);
+ 
+     g_dev.model = (cfg->gyro_model == 2u) ? BF_CHIP_BMI270 : BF_CHIP_ICM42688P;
+     g_dev.present = 1u;
+@@ -883,6 +1207,37 @@
+     g_dev.whoami_override = 0u;
+     g_dev.rng = (uint32_t)(cfg->master_seed ^ (cfg->master_seed >> 32)) | 1u;
+     bf_vspi_reset_chip(&g_dev);
++
++    /* T-012: MAX7456 (OSD) по адресу (bus osd_spi_bus, CS tag 2). */
++    memset(&g_osd, 0, sizeof(g_osd));
++    if (cfg->osd_enabled) {
++        uint8_t obus = cfg->osd_spi_bus;
++        if (obus < 1u || obus > BF_VSPI_MAX_BUSES) obus = 2u;
++        bf_vspi_init_bus_slot(obus);
++        g_osd.present = 1u;
++        g_osd.bus_index = (uint8_t)(obus - 1u);
++        g_osd.cs_tag = 2u;
++        g_osd.cs_pin = IOGetByTag(2u);
++        g_osd.video_ntsc = cfg->osd_video_ntsc ? 1u : 0u;
++        g_osd.los = cfg->osd_los ? 1u : 0u;
++        g_osd.device_type = 0u;
++        max7456_reset(&g_osd);
++        memset(g_osd.nvm, 0, sizeof(g_osd.nvm));
++    }
++
++    /* T-012: W25Q128 (Blackbox/flashfs) по адресу (bus flash_spi_bus, CS tag 3). */
++    memset(&g_flash, 0, sizeof(g_flash));
++    if (cfg->bb_enabled && cfg->bb_device == 1u) {
++        uint8_t fbus = cfg->flash_spi_bus;
++        if (fbus < 1u || fbus > BF_VSPI_MAX_BUSES) fbus = 3u;
++        bf_vspi_init_bus_slot(fbus);
++        g_flash.present = 1u;
++        g_flash.bus_index = (uint8_t)(fbus - 1u);
++        g_flash.cs_tag = 3u;
++        g_flash.cs_pin = IOGetByTag(3u);
++        w25q128_reset(&g_flash);
++        memset(g_flash_mem, 0xFF, sizeof(g_flash_mem));
++    }
+     return 0;
+ }
+ 
+@@ -908,6 +1263,96 @@
+     out->detected_gyro = (uint8_t)gyro.gyroSensor1.gyroDev.mpuDetectionResult.sensor;
+ }
+ 
++/* T-012: снимок MAX7456 для фасада (VRAM 480 байт, статус/флаги). */
++void bf_host_osd_info_get(bf_host_osd_info *out) {
++    if (!out) return;
++    memset(out, 0, sizeof(*out));
++    out->present = g_osd.present;
++    out->detected = g_osd.detected;
++    out->video_pal = g_osd.present && !g_osd.video_ntsc ? 1u : 0u;
++    out->video_ntsc = g_osd.video_ntsc;
++    out->los = g_osd.los;
++    out->invert = (g_osd.regs[0x04] & 0x08u) ? 1u : 0u;
++    out->rows = g_osd.video_ntsc ? 13u : 16u;
++    out->device_type = g_osd.device_type;
++    out->vm0 = g_osd.regs[0x00];
++    out->vm1 = g_osd.regs[0x01];
++    out->dmm = g_osd.regs[0x04];
++    out->osdm = 0x1B;
++    out->reg_reads = g_osd.reg_reads;
++    out->reg_writes = g_osd.reg_writes;
++    out->xfer_bytes = g_osd.xfer_bytes;
++    memcpy(out->vram, g_osd.vram, sizeof(out->vram));
++}
++
++static void bf_vspi_make_named_dev(extDevice_t *dev, uint8_t bus_index, IO_t cs_pin) {
++    memset(dev, 0, sizeof(*dev));
++    if (bus_index >= BF_VSPI_MAX_BUSES) bus_index = 0u;
++    dev->bus = &g_vspi_bus[bus_index];
++    dev->busType_u.spi.csnPin = cs_pin;
++    dev->useDMA = false;
++}
++
++int bf_host_vspi_osd_read_reg(uint8_t reg, uint8_t *out) {
++    if (!g_osd.present || !out) return -1;
++    extDevice_t dev;
++    bf_vspi_make_named_dev(&dev, g_osd.bus_index, g_osd.cs_pin);
++    *out = spiReadRegMsk(&dev, reg);
++    return 0;
++}
++
++int bf_host_vspi_osd_write_reg(uint8_t reg, uint8_t value) {
++    if (!g_osd.present) return -1;
++    extDevice_t dev;
++    bf_vspi_make_named_dev(&dev, g_osd.bus_index, g_osd.cs_pin);
++    spiWriteReg(&dev, reg, value);
++    return 0;
++}
++
++int bf_host_vspi_osd_read_burst(uint8_t reg, uint8_t *out, int len) {
++    if (!g_osd.present || !out || len <= 0 || len > 64) return -1;
++    extDevice_t dev;
++    bf_vspi_make_named_dev(&dev, g_osd.bus_index, g_osd.cs_pin);
++    spiReadRegBuf(&dev, (uint8_t)(reg | 0x80u), out, (uint8_t)len);
++    return 0;
++}
++
++int bf_host_vspi_osd_read_nvm(uint8_t addr, uint8_t out[54]) {
++    if (!g_osd.present || !out) return -1;
++    memcpy(out, &g_osd.nvm[(size_t)addr * 54u], 54u);
++    return 0;
++}
++
++int bf_host_flash_raw_cmd(const uint8_t *tx, uint8_t *rx, int len) {
++    if (!g_flash.present || !tx || len <= 0) return -1;
++    extDevice_t dev;
++    bf_vspi_make_named_dev(&dev, g_flash.bus_index, g_flash.cs_pin);
++    spiReadWriteBuf(&dev, (uint8_t *)(uintptr_t)tx, rx, len);
++    return 0;
++}
++
++int bf_host_flash_raw_cmd2(const uint8_t *tx1, int len1,
++                           const uint8_t *tx2, uint8_t *rx2, int len2) {
++    if (!g_flash.present || !tx1 || len1 <= 0 || len2 <= 0) return -1;
++    extDevice_t dev;
++    bf_vspi_make_named_dev(&dev, g_flash.bus_index, g_flash.cs_pin);
++    busSegment_t segs[3];
++    memset(segs, 0, sizeof(segs));
++    segs[0].u.buffers.txData = (uint8_t *)(uintptr_t)tx1;
++    segs[0].len = len1;
++    segs[0].negateCS = false;
++    segs[1].u.buffers.txData = (uint8_t *)(uintptr_t)tx2;
++    segs[1].u.buffers.rxData = rx2;
++    segs[1].len = len2;
++    segs[1].negateCS = true;
++    spiSequence(&dev, &segs[0]);
++    return 0;
++}
++
++uint32_t bf_host_flash_size_bytes(void) {
++    return BF_FLASH_SIZE;
++}
++
+ static void bf_vspi_make_test_dev(extDevice_t *dev) {
+     memset(dev, 0, sizeof(*dev));
+     dev->bus = &g_vspi_bus[g_dev.bus_index];

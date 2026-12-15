@@ -53,6 +53,28 @@ typedef struct {
     float    gyro_temp_coeff_dps_per_c;
     float    temperature_c;
     float    accel_noise_density_mps2_sqrthz;
+
+    /* T-012: OSD (MAX7456 на vSPI). */
+    uint8_t  osd_enabled;        /* osd.mode == MAX7456 (реальный OSD-путь) */
+    uint8_t  osd_video_ntsc;     /* 1 = NTSC, 0 = PAL */
+    uint8_t  osd_los;            /* simulate loss-of-signal */
+    uint8_t  osd_invert;         /* инверсия пикселей */
+    uint8_t  osd_black_level;    /* 0..3 */
+    uint8_t  osd_white_level;    /* 0..3 */
+    uint8_t  osd_framerate_hz;   /* 1..60 */
+    uint8_t  osd_spi_bus;        /* 1..6 */
+    uint8_t  reserved1[3];
+    uint32_t osd_spi_hz;
+
+    /* T-012: Blackbox / W25Q128 на vSPI. */
+    uint8_t  bb_enabled;         /* bb.enabled && device == FLASH */
+    uint8_t  bb_device;          /* fc_bb_device */
+    uint8_t  bb_sample_rate_div; /* 1..16 */
+    uint8_t  bb_high_resolution;
+    uint8_t  flash_spi_bus;      /* 1..6 */
+    uint8_t  reserved2[3];
+    uint32_t flash_spi_hz;
+    uint32_t flash_kb;
 } bf_host_init_cfg;
 
 int bf_host_init(const bf_host_init_cfg* cfg);
@@ -135,6 +157,48 @@ typedef struct {
 } bf_host_imu_info;
 
 void bf_host_imu_info_get(bf_host_imu_info* out);
+
+/* T-012: снимок виртуального MAX7456 (VRAM 480 байт PAL, статус/флаги). */
+typedef struct {
+    uint8_t  present;
+    uint8_t  detected;
+    uint8_t  video_pal;
+    uint8_t  video_ntsc;
+    uint8_t  los;
+    uint8_t  invert;
+    uint8_t  rows;               /* 16 (PAL) / 13 (NTSC) */
+    uint8_t  device_type;        /* 0 = MAX7456, 1 = AT7456 */
+    uint8_t  vm0;
+    uint8_t  vm1;
+    uint8_t  dmm;
+    uint8_t  osdm;
+    uint32_t reg_reads;
+    uint32_t reg_writes;
+    uint32_t xfer_bytes;
+    uint8_t  vram[480];          /* PAL-раскладка 30x16 (для NTSC первые 390) */
+} bf_host_osd_info;
+
+void bf_host_osd_info_get(bf_host_osd_info* out);
+
+/* T-012: тестовые хуки vSPI для MAX7456/W25Q128 (вне тика). */
+int  bf_host_vspi_osd_read_reg(uint8_t reg, uint8_t* out);
+int  bf_host_vspi_osd_write_reg(uint8_t reg, uint8_t value);
+int  bf_host_vspi_osd_read_burst(uint8_t reg, uint8_t* out, int len);
+int  bf_host_vspi_osd_read_nvm(uint8_t addr, uint8_t out[54]);
+int  bf_host_flash_raw_cmd(const uint8_t* tx, uint8_t* rx, int len);
+int  bf_host_flash_raw_cmd2(const uint8_t* tx1, int len1,
+                            const uint8_t* tx2, uint8_t* rx2, int len2);
+uint32_t bf_host_flash_size_bytes(void);
+
+/* T-012: Blackbox (flashfs/blackbox BF-слой) и OSD-font через драйвер. */
+uint32_t bf_host_bb_offset(void);
+uint32_t bf_host_bb_read_abs(uint32_t offset, uint8_t* out, uint32_t len);
+void     bf_host_bb_erase(void);
+void     bf_host_bb_reinit(void);
+int      bf_host_osd_upload_glyph(uint8_t addr, const uint8_t glyph[54]);
+int      bf_host_osd_is_detected(void);
+void     bf_host_osd_invert_cfg(uint8_t invert);
+void     bf_host_osd_brightness_cfg(uint8_t black, uint8_t white);
 
 /* Тестовые хуки vSPI (только smoke/unit; вне тика). */
 int  bf_host_vspi_write_reg(uint8_t reg, uint8_t value);
