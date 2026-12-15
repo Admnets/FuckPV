@@ -49,9 +49,11 @@ endif()
 add_executable(mt_sim
   src/app/mt_sim_main.c
   src/app/mt_replay.c
-  src/app/mt_default_desc.c)
+  src/app/mt_default_desc.c
+  src/app/mt_preset.c)
 target_include_directories(mt_sim PRIVATE src/app src/core/math)
 target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl)
+target_compile_definitions(mt_sim PRIVATE MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 set_target_properties(mt_sim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(MT_WERROR)
   target_compile_options(mt_sim PRIVATE
@@ -144,6 +146,23 @@ if(MT_BUILD_TESTS)
   target_include_directories(test_headers PRIVATE include)
   add_test(NAME headers_compile COMMAND test_headers)
 
+  add_executable(test_presets tests/unit/test_presets.c
+    src/app/mt_preset.c src/app/mt_default_desc.c)
+  target_include_directories(test_presets PRIVATE src/app src/core/math)
+  target_link_libraries(test_presets PRIVATE core_physics core_body core_powertrain core_math)
+  set_target_properties(test_presets PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_presets PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME preset_loader
+    COMMAND test_presets
+            "presets/drone_3_cinewhoop.json"
+            "presets/drone_5_freestyle.json"
+            "presets/drone_7_longrange.json")
+  set_tests_properties(preset_loader PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
   add_test(NAME determinism_free_fall
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
             --sim "$<TARGET_FILE:mt_sim>"
@@ -164,7 +183,7 @@ endif()
 
 if(EMSCRIPTEN)
   set(MT_WASM_NODE_FLAGS -sENVIRONMENT=node -sEXIT_RUNTIME=1)
-  foreach(tgt mt_sim test_replay)
+  foreach(tgt mt_sim test_replay test_presets)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS}
       -sFILESYSTEM=1 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456

@@ -1,7 +1,8 @@
 /* mt_sim_main.c — headless-симулятор Stage 1: реплей .mtreplay v2, hash-лог, генерация
  * эталонных реплеев по детерминированным сценариям (free_fall/hover/step/terminal/crash).
  * Линкуется core_math + core_physics (реальный фасад) + fc_sitl(stub).
- * Дефолтный cp_desc — пресет 5" freestyle (mt_default_desc) до появления загрузчика пресетов.
+ * cp_desc: по умолчанию — захардкоженный пресет 5" freestyle (mt_default_desc);
+ * с --preset <file> или --preset-name <3|5|7> — JSON-пресет через mt_preset (T-002).
  *
  * Сценарии детерминированы (без time/rand): вход ESC формируется по сценарию и состоянию,
  * а не из реплей-семплов. Входы на каждом тике:
@@ -17,6 +18,7 @@
 #include "mt_xxh64.h"
 #include "mt_replay.h"
 #include "mt_default_desc.h"
+#include "mt_preset.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -139,16 +141,27 @@ static void print_usage(void) {
     printf("usage:\n"
            "  mt_sim --headless --replay <file.mtreplay> [--ticks N] [--hash-every K]\n"
            "         [--out hashes.txt] [--platform LABEL] [--scenario NAME] [--allow-nan]\n"
+           "         [--preset <preset.json> | --preset-name <3|5|7>]\n"
            "  mt_sim --headless --gen-replay <file.mtreplay> [--ticks N] [--hash-every K]\n"
            "         [--seed S] [--config-hash H] [--level-hash H] [--scenario NAME]\n"
+           "         [--preset <preset.json> | --preset-name <3|5|7>]\n"
            "scenario: free_fall | hover | step | terminal | crash (default free_fall)\n");
+}
+
+static const char* preset_name_file(const char* name) {
+    if (!name) return NULL;
+    if (!strcmp(name, "3")) return "drone_3_cinewhoop.json";
+    if (!strcmp(name, "5")) return "drone_5_freestyle.json";
+    if (!strcmp(name, "7")) return "drone_7_longrange.json";
+    return NULL;
 }
 
 static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
                    uint32_t hash_every, hash_rec* hashes, size_t* hash_count,
-                   uint64_t* final_hash, uint64_t* final_nan) {
+                   uint64_t* final_hash, uint64_t* final_nan, const cp_desc* preset) {
     cp_desc desc;
-    mt_default_desc(&desc);
+    if (preset) desc = *preset;
+    else mt_default_desc(&desc);
     if (kind == SC_CRASH) {
         /* Площадка близко к спавну: контакт/удар за ~0.5 с. -1.5 м, чтобы энергия
          * удара (≈8 Дж) превысила crash_energy_j=6 Дж; auto_respawn=0, чтобы флаг
@@ -277,6 +290,9 @@ int main(int argc, char** argv) {
     uint64_t seed = 1u;
     uint64_t config_hash = 0u, level_hash = 0u;
     int allow_nan = 0;
+    const char* preset_path = NULL;
+    const char* preset_name = NULL;
+    char preset_buf[1024];
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless")) headless = 1;
@@ -285,6 +301,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
         else if (!strcmp(argv[i], "--platform") && i + 1 < argc) platform = argv[++i];
         else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) scenario = argv[++i];
+        else if (!strcmp(argv[i], "--preset") && i + 1 < argc) preset_path = argv[++i];
+        else if (!strcmp(argv[i], "--preset-name") && i + 1 < argc) preset_name = argv[++i];
         else if (!strcmp(argv[i], "--ticks") && i + 1 < argc) ticks_override = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--hash-every") && i + 1 < argc) hash_every_override = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = strtoull(argv[++i], NULL, 0);
@@ -304,6 +322,42 @@ int main(int argc, char** argv) {
         print_usage();
         return 2;
     }
+
+    if (preset_name) {
+        const char* fn = preset_name_file(preset_name);
+        if (!fn) {
+            fprintf(stderr, "unknown preset name: %s (use 3|5|7)\n", preset_name);
+            print_usage();
+            return 2;
+        }
+        int found = 0;
+        const char* dirs[2] = { "presets", MT_PRESETS_DIR };
+        for (int d = 0; d < 2 && !found; d++) {
+            int w = snprintf(preset_buf, sizeof(preset_buf), "%s/%s", dirs[d], fn);
+            if (w <= 0 || (size_t)w >= sizeof(preset_buf)) continue;
+            FILE* tf = fopen(preset_buf, "rb");
+            if (tf) {
+                fclose(tf);
+                preset_path = preset_buf;
+                found = 1;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "preset file not found for --preset-name %s\n", preset_name);
+            return 3;
+        }
+    }
+    cp_desc preset_desc;
+    int have_preset = 0;
+    if (preset_path) {
+        char perr[256];
+        if (mt_preset_load_file(preset_path, &preset_desc, perr, sizeof(perr)) != MT_OK) {
+            fprintf(stderr, "preset error (%s): %s\n", preset_path, perr);
+            return 3;
+        }
+        have_preset = 1;
+    }
+    const cp_desc* preset_ptr = have_preset ? &preset_desc : NULL;
 
     mt_fp_env_init();
     hash_rec* hashes = (hash_rec*)malloc(sizeof(hash_rec) * MAX_HASHES);
@@ -327,7 +381,7 @@ int main(int argc, char** argv) {
         size_t hn = 0;
         uint64_t final_hash = 0, final_nan = 0;
         if (run_sim((uint8_t)kind, &rep, rep.tick_count, rep.hash_every, hashes, &hn,
-                    &final_hash, &final_nan)) {
+                    &final_hash, &final_nan, preset_ptr)) {
             free(hashes); return 1;
         }
         uint64_t* manifest = (uint64_t*)malloc(sizeof(uint64_t) * hn);
@@ -363,12 +417,15 @@ int main(int argc, char** argv) {
     }
     size_t hn = 0;
     uint64_t final_hash = 0, final_nan = 0;
-    if (run_sim((uint8_t)kind, &rep, ticks, every, hashes, &hn, &final_hash, &final_nan)) {
+    if (run_sim((uint8_t)kind, &rep, ticks, every, hashes, &hn, &final_hash, &final_nan,
+                preset_ptr)) {
         mt_replay_free(&rep); free(hashes); return 1;
     }
     if (rep.version == MT_REPLAY_VERSION_V1) rep.tick_count = ticks;
     int mismatch = 0;
-    if (rep.manifest_count) {
+    if (rep.manifest_count && have_preset) {
+        fprintf(stderr, "note: --preset override active; replay manifest check skipped\n");
+    } else if (rep.manifest_count) {
         if (rep.manifest_count != (uint64_t)hn) {
             fprintf(stderr, "manifest count mismatch: replay=%llu computed=%zu\n",
                     (unsigned long long)rep.manifest_count, hn);
