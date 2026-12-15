@@ -3,6 +3,8 @@
 Сравнивает все строки данных и метаданные кроме platform (по determinism_qa.md §4).
 """
 import argparse
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -38,7 +40,9 @@ def main() -> int:
     wd = Path(a.workdir)
     wd.mkdir(parents=True, exist_ok=True)
     out = wd / "free_fall.hashes"
-    cmd = [a.sim, "--headless", "--replay", a.replay, "--out", str(out), "--platform", a.platform]
+    runner = shlex.split(os.environ.get("MT_RUN_PREFIX", ""))
+    sim_cmd = [a.sim] if not a.sim.endswith(".js") else ["node", a.sim]
+    cmd = runner + sim_cmd + ["--headless", "--replay", a.replay, "--out", str(out), "--platform", a.platform]
     r = subprocess.run(cmd)
     if r.returncode != 0:
         print("mt_sim failed with code", r.returncode)

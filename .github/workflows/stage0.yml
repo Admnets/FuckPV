@@ -1,0 +1,119 @@
+name: stage0
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake gcc binutils
+      - name: Configure
+        run: cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DPython3_EXECUTABLE=$(which python3)
+      - name: Build
+        run: cmake --build build/linux
+      - name: Test
+        run: ctest --test-dir build/linux --output-on-failure
+      - name: Gates
+        run: |
+          python3 scripts/check_deps.py --root . --modules modules.json
+          python3 scripts/check_flags.py --compile-commands build/linux/compile_commands.json
+          python3 scripts/check_symbols.py --build-dir build/linux --platform linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: free_fall-linux-x64
+          path: build/linux/free_fall.hashes
+
+  linux-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Install cross deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake gcc-aarch64-linux-gnu qemu-user
+      - name: Configure
+        run: cmake -S . -B build/arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux.cmake \
+          -DPython3_EXECUTABLE=$(which python3)
+      - name: Build
+        run: cmake --build build/arm64
+      - name: Test (QEMU)
+        env:
+          QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
+          MT_RUN_PREFIX: qemu-aarch64 -L /usr/aarch64-linux-gnu
+        run: ctest --test-dir build/arm64 --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: free_fall-linux-arm64
+          path: build/arm64/free_fall.hashes
+
+  wasm-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Install Emscripten 7.0.5
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          cd ~/emsdk
+          ./emsdk install 7.0.5
+          ./emsdk activate 7.0.5
+      - name: Configure
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/emscripten.cmake \
+            -DPython3_EXECUTABLE=$(which python3)
+      - name: Build
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          cmake --build build/wasm
+      - name: Test (Node)
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          ctest --test-dir build/wasm --output-on-failure
+      - name: Flags gate
+        run: |
+          source ~/emsdk/emsdk_env.sh
+          python3 scripts/check_flags.py --compile-commands build/wasm/compile_commands.json --wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: free_fall-wasm
+          path: build/wasm/free_fall.hashes
+
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DPython3_EXECUTABLE="$(which python)"
+      - name: Build
+        shell: bash
+        run: cmake --build build/win
+      - name: Test
+        shell: bash
+        run: ctest --test-dir build/win --output-on-failure
+      - name: Gates
+        shell: bash
+        run: |
+          python scripts/check_deps.py --root . --modules modules.json
+          python scripts/check_flags.py --compile-commands build/win/compile_commands.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: free_fall-windows-msvc
+          path: build/win/free_fall.hashes

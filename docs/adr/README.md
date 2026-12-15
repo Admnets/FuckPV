@@ -2,3 +2,4 @@
 
 - ADR-01…ADR-17 — в `research/00_MASTER_ARCHITECTURE.md` §2 (архив исследования).
 - [ADR-018 — Сведение mt_api v1.0 из заголовков агентов (Stage 0)](ADR-018-api-consolidation.md)
+- [ADR-019 — Флаги Emscripten 7.0.5 и WASM-цель mt_sim (Stage 0)](ADR-019-emscripten-7-flags.md)

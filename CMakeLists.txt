@@ -95,3 +95,16 @@ if(MT_BUILD_TESTS)
             --golden "${CMAKE_SOURCE_DIR}/tests/determinism/golden/free_fall.hashes"
             --workdir "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
+
+if(EMSCRIPTEN)
+  set(MT_WASM_NODE_FLAGS -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+  foreach(tgt mt_sim test_replay)
+    target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS}
+      -sFILESYSTEM=1 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1
+      -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456
+      -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
+  endforeach()
+  foreach(tgt test_detmath test_core_math_extra test_headers)
+    target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
+  endforeach()
+endif()

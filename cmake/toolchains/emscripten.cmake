@@ -24,11 +24,9 @@ set(CMAKE_C_FLAGS_RELEASE_INIT "-O2 -DNDEBUG")
 # Линкер: без pthread, память растёт от 64 МиБ до 256 МиБ (wasm32), стек 1 МиБ.
 # FILESYSTEM и ENVIRONMENT задаются на конкретную цель: mt_app (web, FS=0) и mt_sim (node, FS=1).
 set(MT_WASM_COMMON_LINK_FLAGS
-  "-sWASM=1 -sPTHREADS=0 -sMALLOC=emmalloc -sSTACK_SIZE=1048576 \
-   -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456 -sALLOW_MEMORY_GROWTH=1 \
-   -sABORTING_MALLOC=0 -sMIN_WEBGL_VERSION=1 -sMAX_WEBGL_VERSION=2 -sFULL_ES2=1 \
-   -sASSERTIONS=0 -sGL_ENABLE_GET_PROC_ADDRESS=0 \
-   -sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','callMain','FS','HEAPU8','HEAPF32','HEAP32']")
+  "-sWASM=1 -sMALLOC=emmalloc -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456 -sALLOW_MEMORY_GROWTH=1 -sABORTING_MALLOC=0 -sASSERTIONS=0")
+# Примечание: в Emscripten 7.0.5 -sPTHREADS=0 отклоняется как internal setting; однопоточность
+# задаётся отсутствием -pthread (см. ADR-019).
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${MT_WASM_COMMON_LINK_FLAGS}")
 set(CMAKE_C_FLAGS_RELWITHDEBINFO_INIT "-O2 -g -DNDEBUG")
 
