@@ -22,10 +22,18 @@ Default ctest 19/19 (stub 18/18); CI 4 платформы + betaflight — зе�
 протокол (`diff all` 1313 Б, API 1.46), CRSF RX (UART2 420000, 16×11 бит + CRC8), eRPM/DShot-
 телеметрия через GCR/CRC + RPM-фильтр (`motor_rpm = eRPM/pole_pairs`), `fc_sitl_bf_msp` 120
 проверок; `betaflight-desktop` ctest 22/22, check_flags 128, check_symbols 7 библиотек/86172
-инструкции; `fc_step` 1,24–1,25 мкс/тик. Stage 2 **не закрыт**: остаются desktop-сценарий
-`hover_fc` 60 с на Betaflight (T-014), IMU-шум/вибрации (T-015), повторный аудит `AUDIT-006`;
-Windows clang-cl — пост-этапный backlog (D-03/D-13). Stage 1 «Ядро симуляции» **закрыт**
-(`AUDIT-004-stage1` — PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
+инструкции; `fc_step` 1,24–1,25 мкс/тик. **T-015 слит** (PR #15, `4829a25`): полная
+детерминированная модель IMU-шума/вибраций Betaflight (`bf_imu_model.c`, патч 0018: ARW, OU
+bias instability, temp drift, scale/misalignment, моторные гармоники 1x/2x/blade-pass,
+3 резонанса рамы, broadband, accel noise/vibration, AAF/UI, квантование; 7 RNG-потоков;
+`fc_sitl_bf_imu_noise` 109 проверок; `fc_step` 2,27–2,28 мкс/тик). **T-014 слит** (PR #16,
+`6276f7e`): детерминированный 60-с сценарий `hover_bf` на Betaflight в `mt_sim` (480 000
+тиков, 8k/8k, ICM42688P + `FC_IMU_INTERNAL`, RC-ZOH таймлайн, T_HOVER=1242, golden
+`hover_bf.hashes`, финал `0xE722F95DAEBC40A8`; 60-с полёт без крашей/respawn/NaN, tilt 2,04°;
+`det_hover_bf` в betaflight-ctest 24/24; `cp_step+fc_step` 3,25 мкс/тик; патч 0019 — yaw PID
+20/20 в host-HAL). Функциональные гейты Stage 2 выполнены; **формальное закрытие — после
+`AUDIT-006`**. Windows clang-cl — пост-этапный backlog (D-03/D-13). Stage 1 «Ядро симуляции»
+**закрыт** (`AUDIT-004-stage1` — PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
 **Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-030`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
@@ -117,6 +125,37 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
   `betaflight-desktop` до `49600541697` success (ctest 16/16, smoke 100/100, check_deps OK,
   check_flags OK 76 файлов, check_symbols OK 6 библиотек); `ci` run `49600541712` success (4 джоба).
   Отклонения — D-10.
+- **T-015 (PR #15, merged `4829a25`)** — desktop Betaflight, полная детерминированная модель
+  IMU-шума/вибраций: `src/fc_sitl/bf_host/bf_imu_model.c` (631 строка) + патч
+  `0018-fc-vspi-imu-noise.patch`. Режимы `FC_GYRO_IDEAL` (без шума) / `FC_IMU_EXTERNAL`
+  (значения как есть + квантование/насыщение) / `FC_IMU_INTERNAL` (истина + модель): гироскоп
+  `M·x` misalignment, turn-on bias + temp drift, OU bias instability (`gyro_bias_tau_s`),
+  ARW (`σ=N·√(ODR/2)`), моторные гармоники 1x/2x/blade-pass (4 мотора × 3, `blade_count`,
+  `imbalance`, частоты из `esc_erpm`/`motor_cmd`), 3 RBJ-bandpass резонанса рамы
+  (`frame_resonance_hz/q/coupling_dps`), broadband; акселерометр noise/bias/scale/accel
+  vibration; scale ppm, AAF Butterworth 2-го порядка, UI-фильтр (гиро), quantize/clamp ±FSR,
+  `FC_STATUS_GYRO_OVERFLOW`; 7 `mt_rng`-потоков (SplitMix64+xoshiro256**) от `master_seed`,
+  416 Б состояния модели в `fc_state_hash`. Тест `fc_sitl_bf_imu_noise` (109 проверок). CI:
+  `betaflight-desktop` run 49641751146 success (ctest 23/23, check_flags 129, check_symbols
+  7/88331, `fc_step` 2,27–2,28 мкс/тик); `ci` run 49641751077 success (4 джоба, 19/19);
+  cleanroom `hover_fc` golden не изменён. Упрощения — D-15.
+- **T-014 (PR #16, merged `6276f7e`)** — desktop Betaflight, срез 6: сценарий `hover_bf` в
+  `mt_sim` (только betaflight-сборка). 480 000 тиков = 60 с, 8k/8k, порядок тика ADR-023,
+  `mt_sim_fc_default_config` + `gyro_model=FC_GYRO_ICM42688P`, `imu_mode=FC_IMU_INTERNAL`
+  (модель T-015), OSD/BB off, CRSF. RC-ZOH таймлайн: `[0;5200)` AUX1=1000/throttle=1000
+  (0,65 с — RX/ESC/BF init), `[5200;5800)` AUX1=2000/throttle=1000 (ARM на тике 5249), с тика
+  5800 AUX1=2000/throttle=`T_HOVER=1242`. Патч `0019-host-hal-sitl-yaw-pid.patch`: yaw PID
+  `P=I=20` в host-HAL вместо дефолтных BF 45/80 (иначе автоколебания из-за момента
+  сопротивления пропеллеров в физике). Golden `tests/replays/hover_bf.mtreplay` (38 528 Б,
+  SHA-256 `dc21ee65…`) и `tests/determinism/golden/hover_bf.hashes` (4801 строка, SHA-256
+  `6920562b…`), финал **`0xE722F95DAEBC40A8`**; генерация ×2 и replay ×3 бит-в-бит, манифест
+  проходит. 60-с полёт: `contact_flags=0`, respawn=0, `nan_count=0`, наклон 2,04°, финал
+  `pos=(-78.47, 12.07, 96.55) м`, `vel=(-2.78, -0.52, 3.50) м/с`, `ω≈1e-3 рад/с`, высота
+  `y∈[-25.8; 14.2] м`, `vy∈[-7.0; 1.42] м/с`, `motor_cmd 0…0.325`, `dshot 0…716`,
+  `vbat 24.717 В` (min 24.382), `ibat 4.28 А` (max 56.5), `soc 0.943`. Перф: `cp_step+fc_step`
+  3,244–3,260 мкс/тик, 60-с прогон 1,59–1,62 с. CI: `betaflight-desktop` run 49646708318
+  success (ctest 24/24, `det_hover_bf` PASS, check_flags 129, check_symbols 7/88333); `ci` run
+  49646708404 success (4 джоба, 19/19). Отклонения — D-15.
 - **T-012 (PR #13, merged `ecd5a85`)** — desktop Betaflight, срез 4: патчи `0013…0015`.
   OSD MAX7456 на vSPI (NVM/VRAM, `DMAH/DMAL/DMDI`, `CMAH/…`, `STAT`, `OSDBL`; реальные
   `osd.c`/`osd_elements.c`/`osd_warnings.c`/`displayport_max7456.c`/`max7456.c`; в полёте BF
@@ -219,6 +258,7 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | D-12 | T-010 | `SOURCE_OFFER.md`: контакт — GitHub Issues (отдельный e-mail не выдумывался); `choco install llvm` (fallback) не закреплён, major-обновления actions отложены (Node 20 deprecation); действия в workflow закреплены на commit SHA; лицензия шрифта MAX7456 `.mcm` (R-12) и юридический review GPL — до релиза | Принято; закрыть до релиза (Stage 6) |
 | D-13 | T-011 | vSPI/IMU-срез: `gyroCalibrationDuration=1` (10 мс вместо 1.25 с — иначе ARM блокируется `ARMING_DISABLED_CALIBRATING`; усреднение counts выполняется; в T-013 из-за минимума CLI-диапазона стало 50 — см. D-14); `FC_GYRO_IDEAL` = ICM42688P без шума даже при `FC_IMU_INTERNAL`; шум betaflight-IMU упрощён (ARW + bias0 + temp + accel density, без вибраций/резонансов/OU — T-015); FSR/ODR — из `cfg->imu` (fallback из регистров), коды сверх 2000 dps/16 g/8k не расширялись; FIFO BMI270 (6.4 кГц) не моделируется; `mt_sim_fc_default_config` синхронизирован в T-012 (`sensor_sign_gyro={+1,-1,-1}`, `sensor_sign_acc={+1,-1,+1}`); `hover_fc` для betaflight — T-014 | Принято для среза 3; vspi-драйверы и калибровка подтверждены тестами и CI; полная модель IMU — T-015 |
 | D-14 | T-012/T-013 | OSD/BB/MSP-срез: `MSP_DP` — пустой кадр (MAX7456 — основной путь); шрифт OSD — детерминированные нули 13824 Б (проприетарный `.mcm` не встраивается, R-12); W25Q128 в модели всегда 16 МиБ (capacity/FULL следуют `flash_kb`, но flashfs видит 16 МиБ); Blackbox `H Firmware date` — upstream `__DATE__/__TIME__` (детерминирован в пределах сборки); `bb_log_number` — счётчик фронтов ARM; 64-битные host-фиксы upstream (`uintptr_t` callbackArg/callback, `flashPartitionFindByType`, `STATIC_DMA_DATA_AUTO=static`) в патче 0013; E2E «Configurator читает `diff all`» — протокольный тест MSP/CLI (реальный GUI Configurator не запускался); DShot-телеметрия — виртуальный ESC → GCR/CRC → RPM-фильтр, физический DShot bit-bang/DMA не моделируется; `gyroCalibrationDuration=50` (минимум CLI-диапазона 50..3000); `MSP_DATAFLASH_READ`, CRSF-телеметрия, MSP DP, барометр/магнитометр/GPS, angle/horizon, полная IMU-вибрация — отложены | Принято для срезов 4–5; полнота `diff all`/`.bbl`/OSD подтверждена тестами и CI; IMU-вибрация — T-015 |
+| D-15 | T-014/T-015 | T-015: модель IMU считается на 8 кГц (непрерывная часть), скалярные гармоники/резонанс одинаковы по осям, UI не применяется к акселерометру, AAF общий gyro/accel, FIFO BMI270 6.4 кГц и anti-alias при ODR<8 кГц не моделируются, спектральные стенды (FFT/Allan) отложены, `quantize=0` всё равно квантует в int16-регистр, misalignment только гироскоп; T-014: патч 0019 меняет yaw PID по умолчанию в host-HAL на `P=I=20` (дефолт BF 45/80 даёт bang-bang автоколебания из-за момента сопротивления пропеллеров в `core_physics`; другие оси и дефолты не тронуты), `T_HOVER=1242` мкс подобрано под 5"/Betaflight, горизонтальный дрейф ~100 м за 60 с — штатный rate-режим без position hold, golden `hover_bf` снят с `platform=windows-gcc-local`, платформо-независимость подтверждена зелёным `det_hover_bf` на Linux CI; `hover_bf` доступен только в betaflight-сборке (cleanroom/stub — `unknown scenario`) | Принято; yaw-тюнинг и границы модели IMU отразить в описании продукта/ADR при необходимости; спектральные тесты — пост-MVP |
 
 ## Гейты Stage 2 (FC SITL) — прогресс
 
@@ -230,7 +270,9 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | Desktop Betaflight: реальный цикл FC в `fc_step` | PASS (срез T-008) | `betaflight-desktop` run 49600541697: ctest 16/16, smoke 100/100, check_deps/flags(76)/symbols(6) OK; патчи 0001–0007 |
 | Desktop Betaflight: vSPI + ICM42688P/BMI270 | PASS (срез T-011) | `betaflight-desktop` run 49612196271: ctest 20/20, `fc_sitl_bf_vspi` 136/136, smoke 126/126, check_flags 87, check_symbols 7 библиотек |
 | Desktop Betaflight: OSD MAX7456, W25Q128/Blackbox `.bbl`, MSP/CLI `diff all`, CRSF RX, eRPM/DShot-телеметрия | PASS (срезы T-012/T-013) | `betaflight-desktop` run 49637717460: ctest 22/22 (`fc_sitl_bf_msp` 120, osd_bb 149, vspi 136, smoke 126), check_flags 128, check_symbols 7/86172; `ci` run 49637717416 (4 джоба) |
-| Desktop Betaflight: hover 60 с в `mt_sim` (T-014), полная IMU-вибрация (T-015), AUDIT-006 | TODO | остаются до 100% закрытия Stage 2 |
+| Desktop Betaflight: hover-реплей 60 с детерминирован (`hover_bf`) | PASS (T-014) | `betaflight-desktop` run 49646708318: ctest 24/24 (`det_hover_bf`), финал `0xE722F95DAEBC40A8`; 60-с полёт без крашей/NaN, tilt 2,04°; `cp_step+fc_step` 3,25 мкс/тик |
+| Desktop Betaflight: IMU-шум/вибрации (T-015) | PASS | `bf_imu_model.c` (ARW, OU, гармоники, резонансы, broadband, accel), `fc_sitl_bf_imu_noise` 109 проверок; `fc_step` 2,28 мкс/тик |
+| Независимый аудит `AUDIT-006` и формальное закрытие Stage 2 | TODO (in-progress) | после аудита — итог `PASS/PASS WITH FINDINGS` и отметка о закрытии этапа |
 | Независимый аудит `AUDIT-005` | PASS WITH FINDINGS (промежуточный; MINOR закрыты T-010) | `AUDIT-005-stage2-interim.md`: BLOCKER/MAJOR нет; A-001…A-007/A-012 исправлены в T-010, A-008 — L-026; повторный аудит после закрытия desktop-среза |
 
 ## Спайки
@@ -273,9 +315,9 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-011 | Desktop Betaflight, срез 3: vSPI + ICM42688P/BMI270 (регистры/WHO_AM_I/ODR/FSR, gyro/acc detect), калибровка accel mapping, валидация в smoke/CI | Dev-C | done | PR #12 (merged `d091c1c`); ветка `task/T-011-betaflight-vspi` |
 | T-012 | Desktop Betaflight, срез 4: OSD MAX7456/MSP DisplayPort (кадр 30×16, шрифт, seq) и W25Q128/flashfs/Blackbox `.bbl` (запись/чтение/seek/erase); синхронизация sensor_sign для betaflight-сценария `mt_sim` при подключении | Dev-C | done | PR #13 (merged `ecd5a85`); ветка `task/T-012-betaflight-osd-bb` |
 | T-013 | Desktop Betaflight, срез 5: MSP/CLI/Configurator `diff all` (вход `fc_msp_rx/poll`), CRSF RX, eRPM/DShot-телеметрия | Dev-C | done | PR #14 (merged `e51f552`); ветка `task/T-013-betaflight-msp` |
-| T-014 | Desktop Betaflight, срез 6: сценарий `hover_fc`/`hover_bf` 60 с на Betaflight в `mt_sim` (ZOH 8 кГц, калиброванный маппинг, `sim_state_hash`, golden/ctest, perf) | Dev-C/Dev-I | in-progress | ветка `task/T-014-betaflight-hover60` |
-| T-015 | IMU-шум/вибрации Betaflight по `imu_model.md`: ARW, bias instability OU, temperature, vibration harmonics/frame resonance/broadband из `cfg.imu/vib`, тесты и перф | Dev-C | in-progress | ветка `task/T-015-betaflight-imu-noise` |
-| AUDIT-006 | Повторный независимый аудит Stage 2 (desktop-путь T-011…T-015 + web/CI) и закрытие гейта | Аудитор T3 | todo | ветка `docs/audit-006-stage2` |
+| T-014 | Desktop Betaflight, срез 6: сценарий `hover_bf` 60 с на Betaflight в `mt_sim` (ZOH 8 кГц, калиброванный маппинг, `sim_state_hash`, golden/ctest, perf) | Dev-C/Dev-I | done | PR #16 (merged `6276f7e`); ветка `task/T-014-betaflight-hover60` |
+| T-015 | IMU-шум/вибрации Betaflight по `imu_model.md`: ARW, bias instability OU, temperature, vibration harmonics/frame resonance/broadband из `cfg.imu/vib`, тесты и перф | Dev-C | done | PR #15 (merged `4829a25`); ветка `task/T-015-betaflight-imu-noise` |
+| AUDIT-006 | Повторный независимый аудит Stage 2 (desktop-путь T-011…T-015 + web/CI) и закрытие гейта | Аудитор T3 | in-progress | ветка `docs/audit-006-stage2` |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
 - Web-часть (T-003/T-004/T-006) и CI (T-007) закрыты; WASM/Linux/ARM64/MSVC гейты зелёные.
@@ -291,11 +333,15 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
   калибровка FRD→BF, `fc_sitl_bf_vspi` 136 проверок, CI зелёный.
 - **T-012 (done, PR #13 `ecd5a85`):** OSD MAX7456, W25Q128/Blackbox `.bbl`, sync `sensor_sign`.
 - **T-013 (done, PR #14 `e51f552`):** MSP/CLI `diff all`, CRSF RX, eRPM/DShot-телеметрия.
-- **T-014 (in-progress):** desktop Betaflight, сценарий 60 с (`hover_bf`/`hover_fc`) в `mt_sim`
-  с ZOH 8 кГц, golden и ctest.
-- **T-015 (in-progress):** полная модель IMU-шума/вибраций Betaflight по `imu_model.md`.
-- **AUDIT-006 (следующая):** повторный независимый аудит Stage 2 и формальное закрытие этапа;
-  Stage 3 — GL-рендерер/`rr_ref`, шейдеры, уровни `race_ring`/`bando`.
+- **T-014 (done, PR #16 `6276f7e`):** `hover_bf` 60 с на Betaflight, golden `0xE722F95DAEBC40A8`,
+  `det_hover_bf` в CI; 60-с полёт без крашей/NaN.
+- **T-015 (done, PR #15 `4829a25`):** полная детерминированная модель IMU-шума/вибраций,
+  `fc_sitl_bf_imu_noise` 109 проверок.
+- **AUDIT-006 (следующая, in-progress):** повторный независимый аудит Stage 2 (web + CI +
+  desktop T-005…T-015, отклонения D-01…D-15) и формальное закрытие этапа при отсутствии
+  BLOCKER/MAJOR; Windows clang-cl — пост-этапный backlog (D-03/D-13).
+- После закрытия Stage 2 — Stage 3: GL-рендерер/`rr_ref`, шейдеры, ассетные секции `.mtlvl`,
+  лайтмапы, уровни `race_ring`/`bando`.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.

@@ -334,3 +334,21 @@
 - decisions: MSP/CLI реальные msp.c/cli.c/settings.c, diff all 1313 Б; CRSF RX UART2 420000; DShot телеметрия через виртуальный ESC/GCR + RPM-фильтр; Configurator e2e — протокольный тест (D-14)
 - next: T-014: desktop Betaflight hover 60 с в mt_sim; T-015: IMU-шум/вибрации; затем AUDIT-006 и закрытие Stage 2
 - refs: PR #14; commit e51f552; T-013; D-14
+
+## L-034 — 2026-12-16 — T-015: полная детерминированная модель IMU-шума/вибраций Betaflight (PR #15 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-C
+- task: постановка T-015, ревью PR #15 (bf_imu_model.c 631 стр., патч 0018, тест fc_sitl_bf_imu_noise 109), проверка CI, squash-merge
+- files: src/fc_sitl/bf_host/bf_imu_model.c, src/fc_sitl/bf_host/bf_host.h, src/fc_sitl/fc_betaflight.c, src/fc_sitl/patches/0018-fc-vspi-imu-noise.patch, tests/unit/test_fc_sitl_bf_imu_noise.c, CMakeLists.txt, docs/handoff/fc_sitl.md, docs/perf/fc_sitl.md
+- checks: betaflight-desktop run 49641751146 success: ctest 23/23, fc_sitl_bf_imu_noise 109/109, check_flags 129, check_symbols 7/88331; ci run 49641751077 success (4 jobs, 19/19); локально Windows cleanroom 19/19, stub 18/18; fc_step 2.27-2.28 us/tick (armed 8k, INTERNAL+вибрации); cleanroom hover_fc golden не изменён
+- decisions: ARW/OU/scale/misalignment/гармоники 4x3/3 резонанса рамы/broadband/accel/AAF/UI/квантование; 7 RNG от master_seed, 416 Б состояния в fc_state_hash; упрощения D-15
+- next: T-014: hover_bf 60 с на Betaflight в mt_sim; затем AUDIT-006 и закрытие Stage 2
+- refs: PR #15; commit 4829a25; T-015; D-15
+
+## L-035 — 2026-12-16 — T-014: детерминированный 60-с hover_bf на Betaflight в mt_sim (PR #16 слит)
+- actor: orchestrator (current model, T3) + subagent Dev-C/Dev-I
+- task: постановка T-014, ревью PR #16 (сценарий hover_bf, RC-таймлайн/ARM, T_HOVER=1242, патч 0019 yaw PID 20/20, golden/replay, det_hover_bf), проверка CI, squash-merge
+- files: src/app/mt_sim_main.c, src/app/mt_sim_fc.c/.h, src/fc_sitl/patches/0019-host-hal-sitl-yaw-pid.patch, tests/replays/hover_bf.mtreplay, tests/determinism/golden/hover_bf.hashes, CMakeLists.txt, docs/handoff/mt_sim.md, docs/perf/mt_sim.md, docs/handoff/fc_sitl.md
+- checks: betaflight-desktop run 49646708318 success: ctest 24/24 (det_hover_bf PASS, 1.29 s), check_flags 129, check_symbols 7/88333; ci run 49646708404 success (4 jobs, 19/19); локально Windows cleanroom 19/19, stub 18/18, check_* PASS; gen-replay x2 и replay x3 бит-в-бит; финал 0xe722f95daebc40a8; 60 с полёт: respawn=0, nan=0, tilt 2.04°, y in [-25.8; 14.2], vbat 24.7; perf cp_step+fc_step 3.25 us/tick, прогон 1.6 с
+- decisions: RC-ZOH таймлайн [0;5200) AUX low/throttle low -> [5200;5800) ARM -> газ 1242; ICM42688P + FC_IMU_INTERNAL; патч 0019 yaw PID 20/20 в host-HAL (D-15); hover_bf только betaflight-сборка
+- next: AUDIT-006: повторный независимый аудит Stage 2 и формальное закрытие этапа; далее Stage 3 (GL/render_retro/rr_ref/уровни)
+- refs: PR #16; commit 6276f7e; T-014; D-15
