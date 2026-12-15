@@ -6,7 +6,7 @@
 SPIKE-W1 закрыт с ограничениями: web — clean-room FC по плану B2-A (ADR-021), desktop Betaflight
 4.5.1 SITL требует Linux/clang-cl (PENDING). Пресеты подключаются JSON-загрузчиком (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-021`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-022`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-004-stage1.md`,
 PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
@@ -50,6 +50,13 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
   `docs/perf/fc_sitl.md`). WASM/`--wasm`-гейты — PENDING (окружение).
   Открытые вопросы T-003: PID-гейны/частоты фильтров фиксированы константами (в `fc_config` нет
   полей — только через отдельный ADR); `fc_outputs.loop_rate_hz` трактуется в кГц (тип uint8_t).
+- **T-006 (PR #5, merged `9f9f21b`)** — канон осей/моторов FRD (ADR-024): микшер `fc_cleanroom`
+  исправлен на порядок FR,RL,FL,RR (`FR=thr-r+p+y`, `RL=thr+r-p+y`, `FL=thr+r+p-y`, `RR=thr-r-p-y`);
+  `spin_dir={+1,+1,-1,-1}` в пресетах и `mt_default_desc.c`; валидация невырожденности `spin_dir`
+  в `mt_preset.c`; физические тесты микшера (`test_fc_sitl` 247 проверок). Перегенерированы
+  `tests/replays/{hover,step}.mtreplay` и `golden/{hover,step}.hashes` (hover final
+  `0x196BAC32AA1FB0D7`, step final `0xA5BF636C4C12A905`; free_fall/terminal/crash не изменены).
+  Гейты: stub и cleanroom `ctest` 15/15 PASS (на ветке до T-004), check_* PASS.
 
 ## Спайки
 
@@ -78,17 +85,17 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 | T-001 | SPIKE-W1: Betaflight 4.5.1 SITL под Emscripten 7.0.5 без pthread (+ clang-cl, если доступен); протокол и план B2-A | Dev-C / docs/spikes | done | PR #1 (merged `c598f8c`), `docs/spikes/SPIKE-W1.md`, ADR-021 |
 | T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | done | PR #2 (merged `0623cd2`), `src/app/mt_preset.c/.h`, `tests/unit/test_presets.c` |
 | T-003 | Clean-room FC (web, план B2-A, ADR-021) за `include/mt_api/fc_sitl.h`: rate PID + feedforward + фильтры, ARM/DISARM, газ, AUX, детерминизм 8 кГц, тесты контракта | Dev-C (`src/fc_sitl/`, `tests/unit/`) | done | PR #3 (merged `8f3543b`); ветка `task/T-003-cleanroom-fc` |
-| T-004 | Интеграция реального ZOH-входа FC в `mt_sim` (ADR-023): сценарий `hover_fc` 60 с, `fc_step` 8 кГц, app-level `sim_state_hash` (`cp_state_hash` + `fc_state_hash`), goldens | Dev-C/Dev-I | review (PR #4 открыт; заблокирована до T-006: перегенерация golden после фикса микшера) | ветка `task/T-004-fc-zoh`, PR #4 |
+| T-004 | Интеграция реального ZOH-входа FC в `mt_sim` (ADR-023): сценарий `hover_fc` 60 с, `fc_step` 8 кГц, app-level `sim_state_hash` (`cp_state_hash` + `fc_state_hash`), goldens | Dev-C/Dev-I | review (PR #4 открыт; доработка после T-006: merge main, перегенерация `hover_fc`) | ветка `task/T-004-fc-zoh`, PR #4 |
 | T-005 | Desktop Betaflight 4.5.1 host-HAL / patch-set: подготовка к сборке на Linux CI/clang-cl (PENDING окружение) | Dev-C | todo (blocked) | — |
-| T-006 | Фикс канона осей/моторов FRD (ADR-024): микшер и тесты `fc_cleanroom`, `spin_dir` в пресетах и `mt_default_desc.c` | Dev-C / данные пресетов | in-progress | ветка `task/T-006-fc-mixer-frd`, PR |
+| T-006 | Фикс канона осей/моторов FRD (ADR-024): микшер и тесты `fc_cleanroom`, `spin_dir` в пресетах и `mt_default_desc.c` | Dev-C / данные пресетов | done | PR #5 (merged `9f9f21b`); ветка `task/T-006-fc-mixer-frd` |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
 - T-003 закрыта (PR #3): clean-room FC для web реализован и принят; WASM-гейты — PENDING (окружение);
-- **T-006 (in-progress):** фикс канона осей/моторов FRD по ADR-024 — микшер и тесты
-  `fc_cleanroom`, `spin_dir` в пресетах и `mt_default_desc.c` (ветка `task/T-006-fc-mixer-frd`, PR);
-- **T-004 (review, PR #4):** интеграция реального ZOH-входа FC в `mt_sim` по ADR-023 —
-  сценарий `hover_fc` 60 с, `sim_state_hash`; после слияния T-006 — merge main и перегенерация
-  `hover_fc.mtreplay`/`hover_fc.hashes` (сейчас golden снят на неустойчивом контуре — заменить);
+- **T-006 закрыта (PR #5):** канон осей/моторов FRD (ADR-024) исправлен, `hover`/`step` golden
+  перегенерированы, stub/cleanroom ctest 15/15 PASS;
+- **T-004 (review, PR #4 — на доработке):** интеграция реального ZOH-входа FC в `mt_sim` по ADR-023 —
+  сценарий `hover_fc` 60 с, `sim_state_hash`; осталось: merge main (T-006) в ветку, перегенерация
+  `hover_fc.mtreplay`/`hover_fc.hashes` на исправленном микшере и проверка управляемого полёта;
 - T-005: desktop Betaflight host-HAL/PATCH-set, когда появится Linux CI или clang-cl;
 - параллельно: активация CI-матрицы (`ci/stage0.yml` → `.github/workflows/`, scope `workflow` теперь есть).
 

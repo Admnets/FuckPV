@@ -62,4 +62,8 @@ z вниз), `arm_pos_m`: 0=FR(+x,+y), 1=RL(−x,−y), 2=FL(+x,−y), 3=RR(−x
 - `include/mt_api/*` и DAG не меняются.
 - Меняются: `src/fc_sitl/fc_cleanroom.c`, `tests/unit/test_fc_sitl.c`, `presets/drone_*.json`,
   `src/app/mt_default_desc.c` (T-006); `tests/replays/hover_fc.*`, golden и docs (T-004).
-- Хеши 5 существующих сценариев не зависят от `spin_dir` (нулевой вход) и не меняются.
+- **Уточнение (T-006, 2026-12-15):** исправление `spin_dir` меняет ULP-округление суммы
+  yaw-момента в `hover`/`step` (ненулевой вход; поза/траектория идентичны, различие ~1e-11 рад/с).
+  Поэтому `tests/replays/{hover,step}.mtreplay` и `tests/determinism/golden/{hover,step}.hashes`
+  перегенерированы в T-006 (PR #5): hover final `0x196BAC32AA1FB0D7`, step final
+  `0xA5BF636C4C12A905`; `free_fall`/`terminal`/`crash` (нулевой вход) не изменились.

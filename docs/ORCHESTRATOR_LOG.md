@@ -226,3 +226,12 @@
 - decisions: нет (в рамках ADR-021); открытые вопросы: фиксированные PID-гейны/частоты фильтров в константах, loop_rate_hz трактуется в кГц
 - next: T-004: ZOH-вход FC в mt_sim/core_physics, hover 60 с, fc_hash в cp_state_hash; параллельно CI-матрица (scope workflow есть)
 - refs: PR #3; commit 8f3543b; ADR-021; AUDIT-004
+
+## L-022 — 2026-12-15 — T-006: канон осей/моторов FRD (ADR-024), микшер cleanroom и spin_dir исправлены; PR #5 слит
+- actor: orchestrator (current model, T3)
+- task: анализ дефекта из T-004 (микшер fc_cleanroom и spin_dir давали вырожденную/инвертированную матрицу), ADR-024, постановка T-006 субагенту, решение о перегенерации hover/step golden, ревью PR #5, гейты, squash-merge
+- files: src/fc_sitl/fc_cleanroom.c, tests/unit/test_fc_sitl.c, presets/drone_*.json, src/app/mt_default_desc.c, src/app/mt_preset.c, tests/unit/test_presets.c, tests/replays/{hover,step}.mtreplay, tests/determinism/golden/{hover,step}.hashes, docs/adr/ADR-024-motor-mixer-frd-canon.md, docs/STATUS.md
+- checks: stub ctest 15/15 PASS; cleanroom ctest 15/15 PASS; test_fc_sitl checks=247 fails=0 PASS; preset_loader PASS; check_deps OK (14); check_flags OK (14/15 файлов); check_symbols OK (5 библиотек) -> PASS; WASM/--wasm PENDING (Emscripten 3.1.40); fc_step 0.063 us/tick
+- decisions: ADR-024: порядок FR,RL,FL,RR, FRD, строки микшера roll [-,+,+,-], pitch [+,-,+,-], yaw=spin_dir {+1,+1,-1,-1}; hover/step golden перегенерированы (ULP yaw-момента), free_fall/terminal/crash без изменений
+- next: T-004 доработка: merge main (T-006) в task/T-004-fc-zoh, перегенерировать hover_fc.mtreplay/golden, подтвердить управляемый полёт, ревью и merge PR #4
+- refs: PR #5; commit 9f9f21b; ADR-024; T-004 (PR #4); T-006
