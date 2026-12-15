@@ -52,10 +52,18 @@ PASS WITH FINDINGS; `docs/audit/README.md` обновлён).
 6. API-вопросы для отдельного ADR: spawn-поза в `cp_desc`, `CP_STATE_FLAG_*`, `turbulence_seed`,
    `pt_out.err_count` (см. ADR-020).
 
+## Доска задач (git-процесс §15; ветка `<type>/<T-NNN>-<slug>`, PR `[T-NNN] ...`)
+
+| ID | Задача | Зона | Статус | Ветка / PR |
+|---|---|---|---|---|
+| T-001 | SPIKE-W1: Betaflight 4.5.1 SITL под Emscripten 7.0.5 без pthread (+ clang-cl, если доступен); протокол и план B2-A | Dev-C / docs/spikes | in-progress | `spike/W1-betaflight-wasm` |
+| T-002 | JSON-загрузчик пресетов (`presets/*.json` → `cp_desc`) для `mt_sim`/`core_physics`, выбор пресета `--preset`, калибровка 3" Cinelog30 | Dev-I/Dev-B | in-progress | `task/T-002-preset-loader` |
+
 ## Следующий приоритет — Stage 2 «FC SITL»
 - Dev-C: Betaflight 4.5.1 submodule + патчи, host-HAL, vSPI + ICM-42688P/BMI270/MAX7456/W25Q128,
   MSP/CLI, Blackbox, OSD, IMU-шум; при провале SPIKE-W1 — clean-room FC для web (B2-A);
-- hover-реплей 60 с с реальным ZOH-входом FC; детерминированный `fc_step` 8 кГц.
+- hover-реплей 60 с с реальным ZOH-входом FC; детерминированный `fc_step` 8 кГц;
+- оркестратор: приёмка PR, код-ревью, слияние; после T-001 — решение по ADR-021 (B2-A или Betaflight web).
 
 ## Локальное окружение (для воспроизведения)
 Windows 10 x64; GCC 16.2.0 (`C:\Temp\w64devkit\bin`, там же cmake/ninja); Emscripten 7.0.5
