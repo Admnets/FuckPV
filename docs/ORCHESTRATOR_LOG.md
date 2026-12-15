@@ -235,3 +235,12 @@
 - decisions: ADR-024: порядок FR,RL,FL,RR, FRD, строки микшера roll [-,+,+,-], pitch [+,-,+,-], yaw=spin_dir {+1,+1,-1,-1}; hover/step golden перегенерированы (ULP yaw-момента), free_fall/terminal/crash без изменений
 - next: T-004 доработка: merge main (T-006) в task/T-004-fc-zoh, перегенерировать hover_fc.mtreplay/golden, подтвердить управляемый полёт, ревью и merge PR #4
 - refs: PR #5; commit 9f9f21b; ADR-024; T-004 (PR #4); T-006
+
+## L-023 — 2026-12-15 — T-004: ZOH-вход clean-room FC в mt_sim и hover_fc 60 с приняты (PR #4)
+- actor: orchestrator (current model, T3)
+- task: анализ дефекта T-003 из T-004 → ADR-024/T-006; доработка T-004 субагентом (merge T-006, регенерация hover_fc), ревью PR #4, гейты, squash-merge; обновление DEV_SETUP/STATUS
+- files: src/app/mt_sim_fc.c/.h, src/app/mt_sim_main.c, CMakeLists.txt, tests/replays/hover_fc.mtreplay, tests/determinism/golden/hover_fc.hashes, docs/perf/mt_sim.md, docs/handoff/mt_sim.md, docs/handoff/fc_sitl.md, docs/DEV_SETUP.md, docs/STATUS.md
+- checks: default cleanroom build+ctest 16/16 PASS; stub build+ctest 15/15 PASS; run_determinism hover_fc OK (4801 hashes, final 0x9b70b5bed256498a); check_deps OK (14); check_flags OK (15 cleanroom/14 stub); check_symbols OK (5 библиотек) -> PASS; 60 s run 1.10 s, cp_step+fc_step 2.21 us/tick (бюджет 85); WASM/--wasm PENDING (Emscripten 3.1.40); полёт управляемый: respawn=0, nan=0, tilt 4.24°
+- decisions: ADR-023 (ZOH-порядок тика, sim_state_hash, default cleanroom); уточнение ADR-024 (hover/step golden перегенерированы в T-006); T-007 CI-активация поставлена
+- next: T-007: активация CI-матрицы (Linux/ARM64/WASM/MSVC), затем T-005 desktop Betaflight, AUDIT-005 и закрытие Stage 2; параллельно Stage 3
+- refs: PR #4; commit 1ddf23f; ADR-023; ADR-024; T-006 PR #5; L-022

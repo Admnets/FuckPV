@@ -54,8 +54,10 @@ cmake -S . -B C:\dev\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COM
 cmake --build C:\dev\build-win
 ctest --test-dir C:\dev\build-win --output-on-failure
 ```
-Ожидается (на момент Stage 1 + T-002): `14/14` PASS; после T-003 — `15/15`.
-Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `stub`; `betaflight` пока
+Ожидается (после T-004, дефолтный бэкенд `cleanroom`): `16/16` PASS (включая `det_hover_fc`,
+`fc_sitl_unit`, `det_hover`/`det_step` после T-006). Сборка `-DMT_FC_BACKEND=stub` — `15/15`
+(без `det_hover_fc`).
+Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight` пока
 `FATAL_ERROR`), `MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
 
 ## 4. Гейты (обязательны перед PR)
@@ -65,8 +67,8 @@ python scripts/check_deps.py
 python scripts/check_flags.py --compile-commands C:\dev\build-win\compile_commands.json
 python scripts/check_symbols.py --build-dir C:\dev\build-win --platform windows
 ```
-Успех: `check_deps: OK (14 модулей, граф ацикличен)`, `check_flags: OK (14 детерминированных файлов)`,
-`check_symbols: OK (5 библиотек, платформа windows)`.
+Успех: `check_deps: OK (14 модулей, граф ацикличен)`, `check_flags: OK` (cleanroom — 15
+детерминированных файлов, stub — 14), `check_symbols: OK (5 библиотек, платформа windows)`.
 Для WASM: `check_flags.py ... --wasm` и `check_symbols.py --build-dir ... --platform wasm`
 (нужен `llvm-nm` из Emscripten и `wasm-objdump` из wabt).
 
@@ -82,7 +84,8 @@ ctest --test-dir C:\dev\build-wasm --output-on-failure
 ```
 Тесты `.js` запускаются через Node (`cmake/toolchains/emscripten.cmake` ищет `node` в PATH);
 `scripts/run_determinism.py` сам запускает `.js` через `node` (или `MT_RUN_PREFIX`, например QEMU).
-Ожидается `14/14` (после T-003 — `15/15`), хеши реплеев совпадают с golden Windows.
+Ожидается `16/16` (default cleanroom, включая `det_hover_fc`; stub — `15/15`), хеши реплеев
+совпадают с golden Windows. WASM-гейт `hover_fc` проверяется на Emscripten 7.0.5/CI (PENDING).
 
 ## 6. Сборка и гейты Linux x86_64 (Ubuntu 20.04+)
 
@@ -107,9 +110,12 @@ C:\dev\build-win\mt_sim.exe --headless --replay tests/replays/hover.mtreplay --s
 C:\dev\build-win\mt_sim.exe --headless --gen-replay tests/replays/hover.mtreplay --scenario hover --ticks 80000 --hash-every 100
 # выбор пресета дрона (JSON)
 C:\dev\build-win\mt_sim.exe --headless --replay tests/replays/free_fall.mtreplay --preset-name 5
+# FC-сценарий hover_fc 60 с (только сборка MT_FC_BACKEND=cleanroom, по умолчанию)
+C:\dev\build-win\mt_sim.exe --headless --replay tests/replays/hover_fc.mtreplay --scenario hover_fc --out hover_fc.hashes --platform local
 ```
-Сценарии: `free_fall | hover | step | terminal | crash`; пресеты — `presets/drone_*.json`
-(`--preset <file>` или `--preset-name <3|5|7>`).
+Сценарии: `free_fall | hover | step | terminal | crash | hover_fc` (последний — только в
+cleanroom-сборке); пресеты — `presets/drone_*.json` (`--preset <file>` или `--preset-name <3|5|7>`).
+Golden: `tests/determinism/golden/*.hashes`.
 
 ## 8. Правила репозитория (кратко)
 
@@ -134,4 +140,4 @@ C:\dev\build-win\mt_sim.exe --headless --replay tests/replays/free_fall.mtreplay
   clang-cl 18+; без них desktop-путь остаётся PENDING (см. `docs/adr/ADR-021-web-cleanroom-fc.md`,
   `docs/spikes/SPIKE-W1.md`).
 - CI-матрица подготовлена черновиком `ci/stage0.yml`; активация в `.github/workflows/` требует
-  scope `workflow` у токена (см. `docs/STATUS.md`).
+  scope `workflow` у токена (scope теперь есть — см. `docs/STATUS.md`, задача T-007).
