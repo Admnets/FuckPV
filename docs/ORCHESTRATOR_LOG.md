@@ -208,3 +208,12 @@
 - decisions: новая машина разворачивается по docs/DEV_SETUP.md (ASCII-путь на Windows, версии тулчейна)
 - next: T-003: clean-room FC (субагент, ветка task/T-003-cleanroom-fc, PR)
 - refs: L-018; commit 32d79a2
+
+## L-020 — 2026-12-15 — Продукт переименован в FuckPV по решению product-owner
+- actor: orchestrator (current model)
+- task: замена названия в README, AGENTS, ORCHESTRATOR, AUDITOR, DEV_SETUP, SOURCE_OFFER, PRODUCT_DECISIONS; обновление комментариев include/mt_api (ADR-022) и $schema пресетов; технические mt_/MT_ идентификаторы сохранены; research/ не редактировался
+- files: README.md, AGENTS.md, docs/ORCHESTRATOR.md, docs/AUDITOR.md, docs/DEV_SETUP.md, SOURCE_OFFER.md, docs/PRODUCT_DECISIONS.md, docs/adr/ADR-022-product-rename-fuckpv.md, include/mt_api/core_body.h, include/mt_api/core_math.h, presets/drone_*.json
+- checks: ctest 14/14 -> PASS (Windows GCC 16.2.0); check_deps OK (14 модулей); остаточных MultiTool FPV вне ADR-022 и хостовых упоминаний нет
+- decisions: ADR-022: название продукта FuckPV; API/ABI и технические идентификаторы не переименованы
+- next: T-003: clean-room FC (субагент, ветка task/T-003-cleanroom-fc, PR)
+- refs: ADR-022; L-019

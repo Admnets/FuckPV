@@ -1,6 +1,6 @@
 /* mt_api_math.h — deterministic math core (core_math + core_units)
  *
- * MultiTool FPV simulator, Agent 04, contract v0.2 (2026-12-14).
+ * FuckPV simulator, Agent 04, contract v0.2 (2026-12-14).
  *
  * Install path: include/mt_api/core_math.h  (this file is the canonical source;
  * include/mt_api/core_units.h is a 3-line shim that includes it).

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://multitool.local/schemas/drone_preset.schema.json",
+  "$schema": "https://fuckpv.local/schemas/drone_preset.schema.json",
   "format_version": 2,
   "kind": "pt_drone",
   "name": "7\" Long-Range (2807 1300KV, 6S1P Li-Ion P45B, 7x4x3)",

@@ -1,6 +1,6 @@
 /* mt_api_core_body.h — 6-DoF rigid body, aerodynamics, collisions, world
  *
- * MultiTool FPV simulator, Agent 04, contract v0.2 (2026-12-14).
+ * FuckPV simulator, Agent 04, contract v0.2 (2026-12-14).
  * Install path: include/mt_api/core_body.h
  *
  * Module: core_body.  Dependencies: core_math (mt_api_math.h) only.

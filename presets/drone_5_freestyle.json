@@ -1,5 +1,5 @@
 {
-  "$schema": "https://multitool.local/schemas/drone_preset.schema.json",
+  "$schema": "https://fuckpv.local/schemas/drone_preset.schema.json",
   "format_version": 2,
   "kind": "pt_drone",
   "name": "5\" Freestyle (2306 1750KV, 6S 1300 LiPo, 51466)",

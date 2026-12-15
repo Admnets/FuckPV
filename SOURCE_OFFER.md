@@ -1,6 +1,6 @@
 # SOURCE_OFFER — предложение исходного кода (шаблон, заполняется до релиза)
 
-Продукт MultiTool FPV Simulator распространяется под GNU General Public License v3.0 or later,
+Продукт FuckPV распространяется под GNU General Public License v3.0 or later,
 поскольку включает Betaflight 4.5.1 (GPL-3.0) в том же процессе.
 
 Для каждой распространяемой сборки (бинарники Windows/Linux, WASM-бандл) Corresponding Source

@@ -1,6 +1,6 @@
 # DEV_SETUP.md — развёртывание разработки на новой машине
 
-**Назначение:** минимально достаточная инструкция, чтобы начать разработку MultiTool FPV
+**Назначение:** минимально достаточная инструкция, чтобы начать разработку FuckPV
 на другом компьютере (Windows или Linux) и пройти те же гейты, что и текущая машина.
 Продуктовые и процессные правила — `AGENTS.md`, `docs/ORCHESTRATOR.md` (§15 git-процесс),
 `docs/PRODUCT_DECISIONS.md`, регламент ревью с product-owner — `human-review.md`.
@@ -31,8 +31,8 @@ Junction `C:\Temp\fpv → C:\dev\FuckPV` допустим как обходно�
 ```powershell
 & "C:\Program Files\Git\cmd\git.exe" clone https://github.com/kotik-1337/FuckPV.git C:\dev\FuckPV
 cd C:\dev\FuckPV
-& "C:\Program Files\Git\cmd\git.exe" config user.name "MultiTool Orchestrator"
-& "C:\Program Files\Git\cmd\git.exe" config user.email "orchestrator@multitool.local"
+& "C:\Program Files\Git\cmd\git.exe" config user.name "FuckPV Orchestrator"
+& "C:\Program Files\Git\cmd\git.exe" config user.email "orchestrator@fuckpv.local"
 ```
 
 Авторизация `gh`:
