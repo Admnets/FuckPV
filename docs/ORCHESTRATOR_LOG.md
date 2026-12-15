@@ -100,3 +100,12 @@
 - decisions: A-004/005/006/007 fixed-verified; A-001/A-002/A-003 open
 - next: AUDIT-003 после CI-прогона и SPIKE-W1
 - refs: AUDIT-002-stage0-recheck.md
+
+## L-008 — 2026-12-15 — Добавлены handoff-файлы стабов и mt_sim, toolchains emscripten/aarch64
+- actor: orchestrator (light/medium)
+- task: закрыть AUDIT-001 A-009 (handoff) и подготовить toolchains для WASM/ARM проверки
+- files: docs/handoff/core_physics.md, fc_sitl.md, mt_sim.md, cmake/toolchains/emscripten.cmake, aarch64-linux.cmake
+- checks: документы и копии toolchain из research → OK
+- decisions: нет
+- next: WASM-проверка free_fall через emsdk (в процессе)
+- refs: AUDIT-002-stage0-recheck.md
