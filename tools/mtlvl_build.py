@@ -1,0 +1,1299 @@
+#!/usr/bin/env python3
+"""mtlvl_build.py — deterministic .mtlvl compiler / validator / inspector (T-009).
+
+Canon: research/05_graphics_levels/binary_format_mtlvl.md (version 1, LE).
+Python stdlib only (no jsonschema, no numpy).
+
+Commands:
+  validate <level.json> [--json] [--report PATH] [--schema PATH]
+  compile <level.json> -o <out.mtlvl> [--release] [--strip-editor]
+          [--no-detail-props] [--force] [--schema PATH]
+  info <file.mtlvl> [--json]
+  check-source <level.json> <file.mtlvl>
+
+Exit codes (mtool contract): 0 ok, 1 validation/format error, 2 budget error,
+3 IO error, 4 internal/unsupported.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mtlvl_hash import xxh64, xxh32, fnv1a64, canonical_json, f32  # noqa: E402
+import mtlvl_schema as schema_mod  # noqa: E402
+
+TOOL_VERSION = "1.0.0"
+BUILD_TOOL_VERSION = 0x00010000
+RR_LEVEL_VERSION = 1
+HEADER_SIZE = 128
+SECTION_ENTRY_SIZE = 32
+MAGIC = b"MTLVL\x00\x00\x00"
+
+TAG_ORDER = [
+    "INFO", "STRT", "MATL", "MESI", "MESD", "TEXI", "TEXD", "LMPI", "LMPD",
+    "SURF", "BSPL", "LEAF", "PVSD", "GRID", "PROP", "OCTR", "GATE", "CKPT",
+    "SPWN", "TRIG", "COLL", "CBVH", "AUDI", "NAVG",
+]
+
+MODE_MAP = {"race": 0, "freestyle": 1, "training": 2}
+DRONE_CLASS_MAP = {"5inch_open": 0, "5inch_spec": 1, "5inch_freestyle": 2,
+                   "3inch": 3, "whoop": 4}
+SURFACE_MAP = {"concrete": 0, "metal": 1, "wood": 2, "dirt": 3,
+               "grass": 4, "plastic": 5, "glass": 6, "carpet": 7}
+COLLIDER_FLAG_BITS = {"solid": 1, "one_way": 2, "kill": 4, "water": 8, "no_drone": 16}
+NAV_NODE_FLAG_BITS = {"gate": 1, "turn": 2, "boost": 4, "slow": 8}
+ANIM_KIND = {"none": 0, "flag": 1, "rotor": 2, "sway": 3, "blink": 4}
+SHAPE_MAP = {"box": 0, "sphere": 1, "convex": 2}
+ACTION_MAP = {"checkpoint": 0, "finish": 1, "reset": 2, "audio": 3,
+              "teleport": 4, "respawn": 5, "message": 6}
+GATE_KIND = {"race": 0, "freestyle": 1, "start_finish": 2}
+CHECKPOINT_KIND = {"gate": 0, "waypoint": 1}
+SPAWN_KIND = {"race": 0, "freestyle": 1, "respawn": 2}
+MAT_CLASS = {"": 0, "lightmap": 0, "world": 0, "vertexlit": 1, "prop": 1,
+             "masked": 2, "alpha_test": 2, "emissive": 3, "sky": 4,
+             "sprite": 5, "particle": 6, "decal": 7}
+MAT_FLAGS = {"twosided": 1, "two_sided": 1, "unlit": 2, "emissive": 4,
+             "masked": 8, "alpha_test": 8, "additive": 16, "decal": 32}
+
+
+class CompileError(Exception):
+    pass
+
+
+def align16(x: int) -> int:
+    return (x + 15) & ~15
+
+
+def _f32(v, name="value") -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise CompileError(f"{name}: expected number, got {type(v).__name__}")
+    if not math.isfinite(float(v)):
+        raise CompileError(f"{name}: non-finite number")
+    try:
+        return f32(v)
+    except OverflowError as exc:
+        raise CompileError(f"{name}: f32 overflow") from exc
+
+
+def _vec(v, n, default, name="vec"):
+    if v is None:
+        v = default
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise CompileError(f"{name}: expected {n} numbers")
+    return [_f32(v[i], f"{name}[{i}]") for i in range(n)]
+
+
+def _norm3(v, default=(0.0, 0.0, 1.0)) -> list:
+    if v is None:
+        v = default
+    vals = [float(v[0]), float(v[1]), float(v[2])]
+    ln = math.sqrt(sum(x * x for x in vals))
+    if ln <= 1e-12:
+        vals = [float(default[0]), float(default[1]), float(default[2])]
+        ln = math.sqrt(sum(x * x for x in vals)) or 1.0
+    return [f32(vals[0] / ln), f32(vals[1] / ln), f32(vals[2] / ln)]
+
+
+def _norm_quat(q, default=(0.0, 0.0, 0.0, 1.0)) -> list:
+    if q is None:
+        q = default
+    vals = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
+    ln = math.sqrt(sum(x * x for x in vals))
+    if ln <= 1e-12:
+        vals = list(default)
+        ln = 1.0
+    return [f32(vals[0] / ln), f32(vals[1] / ln), f32(vals[2] / ln), f32(vals[3] / ln)]
+
+
+def _quat_rotate(q, v):
+    x, y, z, w = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
+    tx = 2.0 * (y * vz - z * vy)
+    ty = 2.0 * (z * vx - x * vz)
+    tz = 2.0 * (x * vy - y * vx)
+    return (vx + w * tx + (y * tz - z * ty),
+            vy + w * ty + (z * tx - x * tz),
+            vz + w * tz + (x * ty - y * tx))
+
+
+def _transform(item: dict):
+    tr = item.get("transform") if isinstance(item, dict) else None
+    tr = tr if isinstance(tr, dict) else {}
+    pos = _vec(tr.get("position"), 3, [0.0, 0.0, 0.0], "transform.position")
+    rot = _norm_quat(tr.get("rotation"))
+    scale = _vec(tr.get("scale"), 3, [1.0, 1.0, 1.0], "transform.scale")
+    return pos, rot, scale
+
+
+def _w_u32(buf: bytearray, off: int, v: int):
+    struct.pack_into("<I", buf, off, int(v) & 0xFFFFFFFF)
+
+
+def _w_u64(buf: bytearray, off: int, v: int):
+    struct.pack_into("<Q", buf, off, int(v) & 0xFFFFFFFFFFFFFFFF)
+
+
+def _w_f32(buf: bytearray, off: int, v):
+    struct.pack_into("<f", buf, off, _f32(v))
+
+
+def _w_vec3(buf: bytearray, off: int, v, name="vec3"):
+    vals = _vec(v, 3, [0.0, 0.0, 0.0], name)
+    for i in range(3):
+        struct.pack_into("<f", buf, off + 4 * i, vals[i])
+
+
+def _w_vec4(buf: bytearray, off: int, v, name="vec4"):
+    vals = _vec(v, 4, [0.0, 0.0, 0.0, 1.0], name)
+    for i in range(4):
+        struct.pack_into("<f", buf, off + 4 * i, vals[i])
+
+
+class StrTab:
+    def __init__(self):
+        self.data = bytearray()
+
+    def add(self, s) -> int:
+        text = "" if s is None else str(s)
+        raw = text.encode("utf-8")
+        off = 4 + len(self.data)
+        self.data += raw + b"\x00"
+        return off
+
+    def finish(self) -> bytes:
+        pad = (-len(self.data)) % 4
+        self.data += b"\x00" * pad
+        total = 4 + len(self.data)
+        return struct.pack("<I", total) + bytes(self.data)
+
+
+def _convex_hull_planes(verts):
+    pts = [(float(v[0]), float(v[1]), float(v[2])) for v in verts]
+    n = len(pts)
+    planes = []
+    eps = 1e-6
+    if n >= 4:
+        for i in range(n - 2):
+            p0 = pts[i]
+            for j in range(i + 1, n - 1):
+                p1 = pts[j]
+                ax, ay, az = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                for k in range(j + 1, n):
+                    p2 = pts[k]
+                    bx, by, bz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                    nx = ay * bz - az * by
+                    ny = az * bx - ax * bz
+                    nz = ax * by - ay * bx
+                    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+                    if ln < 1e-9:
+                        continue
+                    nx /= ln; ny /= ln; nz /= ln
+                    d = -(nx * p0[0] + ny * p0[1] + nz * p0[2])
+                    pos = False
+                    neg = False
+                    for p in pts:
+                        s = nx * p[0] + ny * p[1] + nz * p[2] + d
+                        if s > eps:
+                            pos = True
+                        if s < -eps:
+                            neg = True
+                    if pos and neg:
+                        continue
+                    if not pos and not neg:
+                        continue
+                    if pos:
+                        nx = -nx; ny = -ny; nz = -nz; d = -d
+                    dup = False
+                    for (qx, qy, qz, qd) in planes:
+                        dot = nx * qx + ny * qy + nz * qz
+                        if dot > 0.9999 and abs(d - qd) < 1e-4:
+                            dup = True
+                            break
+                    if not dup:
+                        planes.append((nx, ny, nz, d))
+    if not planes:
+        if pts:
+            xs = [p[0] for p in pts]; ys = [p[1] for p in pts]; zs = [p[2] for p in pts]
+            mn = (min(xs), min(ys), min(zs)); mx = (max(xs), max(ys), max(zs))
+        else:
+            mn = mx = (0.0, 0.0, 0.0)
+        planes = [
+            (1.0, 0.0, 0.0, -mx[0]), (-1.0, 0.0, 0.0, mn[0]),
+            (0.0, 1.0, 0.0, -mx[1]), (0.0, -1.0, 0.0, mn[1]),
+            (0.0, 0.0, 1.0, -mx[2]), (0.0, 0.0, -1.0, mn[2]),
+        ]
+    planes.sort(key=lambda p: (round(p[0], 5), round(p[1], 5), round(p[2], 5), round(p[3], 5)))
+    return planes
+
+
+def _collider_aabb(pos, rot, half):
+    mn = [float("inf")] * 3
+    mx = [float("-inf")] * 3
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            for sz in (-1.0, 1.0):
+                local = (sx * half[0], sy * half[1], sz * half[2])
+                r = _quat_rotate(rot, local)
+                pt = (pos[0] + r[0], pos[1] + r[1], pos[2] + r[2])
+                for ax in range(3):
+                    mn[ax] = min(mn[ax], pt[ax])
+                    mx[ax] = max(mx[ax], pt[ax])
+    return mn, mx
+
+
+def _by_id(arr, key="id"):
+    return sorted(arr, key=lambda o: str(o.get(key, "")))
+
+
+def compile_level(doc: dict, build_flags: int = 0) -> bytes:
+    if not isinstance(doc, dict):
+        raise CompileError("root must be an object")
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
+    race = doc.get("race") if isinstance(doc.get("race"), dict) else {}
+    static_geo = _by_id(doc.get("static_geometry") or [])
+    props = _by_id(doc.get("props") or [])
+    gates = _by_id(doc.get("gates") or [])
+    checkpoints = sorted(doc.get("checkpoints") or [],
+                         key=lambda c: (int(c.get("index", 0)), str(c.get("gate_id", ""))))
+    spawns = _by_id(doc.get("spawn_points") or [])
+    triggers = _by_id(doc.get("triggers") or [])
+    colliders = _by_id(doc.get("colliders") or [])
+    audios = _by_id(doc.get("audio_emitters") or [])
+    nav = doc.get("nav") if isinstance(doc.get("nav"), dict) else None
+
+    gate_index = {str(g.get("id", "")): i for i, g in enumerate(gates)}
+    spawn_index = {str(s.get("id", "")): i for i, s in enumerate(spawns)}
+
+    # ---- strings + side tables -------------------------------------------------
+    strtab = StrTab()
+    name_off = strtab.add(meta.get("name", ""))
+    desc_off = strtab.add(meta.get("description", ""))
+    author_off = strtab.add(meta.get("author", ""))
+
+    sky = world.get("sky") if isinstance(world.get("sky"), dict) else {}
+    ambient = world.get("ambient") if isinstance(world.get("ambient"), dict) else {}
+    detail_cfg = world.get("detail_props") if isinstance(world.get("detail_props"), dict) else {}
+
+    if meta.get("thumbnail"):
+        strtab.add(meta["thumbnail"])
+    if sky.get("cubemap"):
+        strtab.add(sky["cubemap"])
+    if ambient.get("cube_map"):
+        strtab.add(ambient["cube_map"])
+    for rule in detail_cfg.get("rules") or []:
+        if isinstance(rule, dict):
+            if rule.get("mesh"):
+                strtab.add(rule["mesh"])
+            if rule.get("material"):
+                strtab.add(rule["material"])
+
+    # ---- materials ------------------------------------------------------------
+    mat_map: dict = {}
+    for sg in static_geo:
+        m = sg.get("material") if isinstance(sg.get("material"), dict) else None
+        if m:
+            mat_map.setdefault((str(m.get("id", "")), str(m.get("variant", ""))), m)
+    for pr in props:
+        m = pr.get("material") if isinstance(pr.get("material"), dict) else None
+        if m:
+            mat_map.setdefault((str(m.get("id", "")), str(m.get("variant", ""))), m)
+    mat_keys = sorted(mat_map.keys())
+    if len(mat_keys) > 65535:
+        raise CompileError("too many materials (>65535)")
+    mat_id = {k: i for i, k in enumerate(mat_keys)}
+    for sg in static_geo:
+        m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
+        strtab.add(m.get("id", ""))
+        strtab.add(sg.get("mesh", ""))
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        for lm in lod.get("meshes") or []:
+            strtab.add(lm)
+    for pr in props:
+        m = pr.get("material") if isinstance(pr.get("material"), dict) else {}
+        strtab.add(pr.get("mesh", ""))
+        strtab.add(m.get("id", ""))
+
+    # ---- meshes ---------------------------------------------------------------
+    mesh_usage: dict = {}
+
+    def reg_mesh(ref, fmt):
+        if not ref:
+            return
+        mesh_usage.setdefault(str(ref), set()).add(fmt)
+
+    for sg in static_geo:
+        reg_mesh(sg.get("mesh"), 0)
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        for lm in lod.get("meshes") or []:
+            reg_mesh(lm, 0)
+    for pr in props:
+        reg_mesh(pr.get("mesh"), 1)
+    for co in colliders:
+        if co.get("mesh"):
+            reg_mesh(co.get("mesh"), 0)
+    for rule in detail_cfg.get("rules") or []:
+        if isinstance(rule, dict):
+            reg_mesh(rule.get("mesh"), 0)
+    mesh_refs = sorted(mesh_usage.keys())
+    if len(mesh_refs) > 4096:
+        raise CompileError("mesh_count > 4096 budget")
+    mesh_id = {ref: i for i, ref in enumerate(mesh_refs)}
+    mesh_format = {ref: (0 if 0 in mesh_usage[ref] else 1) for ref in mesh_refs}
+    mesh_lod: dict = {}
+    for sg in static_geo:
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        ms = lod.get("meshes") or []
+        base = sg.get("mesh")
+        if base in mesh_id and len(ms) >= 2 and ms[0] == base and ms[1] in mesh_id:
+            dists = lod.get("distances_m") or [0.0]
+            mesh_lod[mesh_id[base]] = (mesh_id[ms[1]], _f32(dists[0], "lod.distances_m[0]"))
+
+    # ---- STRT for gates / triggers / colliders / audio ------------------------
+    for gt in gates:
+        style = gt.get("style") if isinstance(gt.get("style"), dict) else {}
+        if style.get("banner_texture"):
+            strtab.add(style["banner_texture"])
+    trig_sound_off = {}
+    trig_msg_off = {}
+    for tr in triggers:
+        tid = str(tr.get("id", ""))
+        act = tr.get("action") if isinstance(tr.get("action"), dict) else {}
+        if act.get("sound"):
+            trig_sound_off[tid] = strtab.add(act["sound"])
+        if act.get("text"):
+            trig_msg_off[tid] = strtab.add(act["text"])
+    for co in colliders:
+        if co.get("mesh"):
+            strtab.add(co["mesh"])
+    audi_sound_off = {}
+    for em in audios:
+        aid = str(em.get("id", ""))
+        audi_sound_off[aid] = strtab.add(em.get("sound", ""))
+
+    # ---- section builders -----------------------------------------------------
+    sections: dict = {}
+
+    # INFO (160 B)
+    info = bytearray(160)
+    mode = MODE_MAP.get(str(meta.get("mode", "race")), 0)
+    cls_name = meta.get("class") or race.get("class")
+    if cls_name is None and spawns:
+        cls_name = spawns[0].get("drone_class")
+    drone_class = DRONE_CLASS_MAP.get(str(cls_name), 0)
+    difficulty = int(meta.get("difficulty", 1))
+    laps = int(race.get("laps", 3))
+    spawn_default = 0xFFFFFFFF
+    spawn_freestyle = 0xFFFFFFFF
+    for i, sp in enumerate(spawns):
+        k = sp.get("kind")
+        if k == "race" and spawn_default == 0xFFFFFFFF:
+            spawn_default = i
+        if k == "freestyle" and spawn_freestyle == 0xFFFFFFFF:
+            spawn_freestyle = i
+    fog = world.get("fog") if isinstance(world.get("fog"), dict) else {}
+    sun = sky.get("sun") if isinstance(sky.get("sun"), dict) else {}
+    sun_dir = _norm3(sun.get("direction"), (0.0, 1.0, 0.0))
+    sun_color = _vec(sun.get("color"), 3, [1.0, 1.0, 1.0], "sun.color")
+    sun_intensity = float(sun.get("intensity", 1.0 if sun else 0.0))
+    race_flags = 0
+    if race.get("require_gate_order", True):
+        race_flags |= 1
+    respawn = race.get("respawn") if isinstance(race.get("respawn"), dict) else {}
+    if str(respawn.get("mode", "last_checkpoint")) == "last_checkpoint":
+        race_flags |= 2
+    if mode != 0:
+        race_flags |= 4
+    sky_kind = 1 if str(sky.get("kind", "gradient")) == "cubemap" else 0
+    clouds = sky.get("clouds") if isinstance(sky.get("clouds"), dict) else {}
+
+    _w_u32(info, 0, name_off)
+    _w_u32(info, 4, desc_off)
+    _w_u32(info, 8, author_off)
+    _w_u32(info, 12, mode)
+    _w_u32(info, 16, difficulty)
+    _w_u32(info, 20, drone_class)
+    _w_u32(info, 24, laps)
+    _w_f32(info, 28, race.get("time_limit_s", 180.0))
+    _w_f32(info, 32, race.get("countdown_s", 3.0))
+    _w_u32(info, 36, spawn_default)
+    _w_u32(info, 40, spawn_freestyle)
+    _w_f32(info, 44, fog.get("start_m", 40.0))
+    _w_f32(info, 48, fog.get("end_m", 220.0))
+    _w_f32(info, 52, fog.get("density", 0.008))
+    _w_vec3(info, 56, fog.get("color", [0.0, 0.0, 0.0]), "fog.color")
+    _w_vec3(info, 68, ambient.get("color", [0.0, 0.0, 0.0]), "ambient.color")
+    _w_f32(info, 80, ambient.get("intensity", 1.0))
+    for i in range(3):
+        struct.pack_into("<f", info, 84 + 4 * i, sun_dir[i])
+    for i in range(3):
+        struct.pack_into("<f", info, 96 + 4 * i, sun_color[i])
+    _w_f32(info, 108, sun_intensity)
+    _w_u32(info, 112, len(gates))
+    _w_u32(info, 116, len(checkpoints))
+    _w_u32(info, 120, len(triggers))
+    _w_u32(info, 124, race_flags)
+    _w_u32(info, 128, sky_kind)
+    _w_vec3(info, 132, sky.get("zenith_color", [0.0, 0.0, 0.0]), "sky.zenith_color")
+    _w_vec3(info, 144, sky.get("horizon_color", [0.0, 0.0, 0.0]), "sky.horizon_color")
+    _w_f32(info, 156, clouds.get("coverage", 0.45))
+    sections["INFO"] = (bytes(info), 1, 160)
+
+    strt_payload = strtab.finish()
+    # number of strings = NUL bytes (each string ends with one NUL)
+    sections["STRT"] = (strt_payload, strt_payload[4:].count(b"\x00"), 0)
+
+    # MATL (64 B each)
+    if mat_keys:
+        matl = bytearray(64 * len(mat_keys))
+        for i, key in enumerate(mat_keys):
+            m = mat_map[key]
+            variant = key[1]
+            flags = MAT_FLAGS.get(variant, 0)
+            mclass = MAT_CLASS.get(variant, 0)
+            off = i * 64
+            _w_u32(matl, off + 0, i)
+            _w_u32(matl, off + 4, mclass)
+            _w_u32(matl, off + 8, 0xFFFFFFFF)
+            _w_u32(matl, off + 12, 0xFFFFFFFF)
+            _w_u32(matl, off + 16, flags)
+            _w_f32(matl, off + 20, m.get("alpha_ref", 0.5))
+            _w_vec4(matl, off + 24, m.get("tint", [1.0, 1.0, 1.0, 1.0]), "material.tint")
+            _w_f32(matl, off + 40, m.get("emissive", 0.0))
+            uv_scale = _vec(m.get("uv_scale"), 2, [1.0, 1.0], "material.uv_scale")
+            uv_off = _vec(m.get("uv_offset"), 2, [0.0, 0.0], "material.uv_offset")
+            for k in range(2):
+                struct.pack_into("<f", matl, off + 44 + 4 * k, uv_scale[k])
+                struct.pack_into("<f", matl, off + 52 + 4 * k, uv_off[k])
+            defs = f"{variant}|{flags}|{mclass}".encode("utf-8")
+            _w_u32(matl, off + 60, fnv1a64(defs) & 0xFFFFFFFF)
+        sections["MATL"] = (bytes(matl), len(mat_keys), 64)
+
+    # MESI (64 B each)
+    if mesh_refs:
+        mesi = bytearray(64 * len(mesh_refs))
+        for i, ref in enumerate(mesh_refs):
+            off = i * 64
+            _w_u32(mesi, off + 0, i)
+            _w_u32(mesi, off + 4, mesh_format[ref])
+            _w_u32(mesi, off + 8, 0)
+            _w_u32(mesi, off + 12, 0)
+            _w_u64(mesi, off + 16, 0)
+            _w_u64(mesi, off + 24, 0)
+            _w_vec3(mesi, off + 32, [0.0, 0.0, 0.0], "mesh.aabb_min")
+            _w_vec3(mesi, off + 44, [0.0, 0.0, 0.0], "mesh.aabb_max")
+            nxt, dist = mesh_lod.get(i, (0xFFFFFFFF, 0.0))
+            _w_u32(mesi, off + 56, nxt)
+            _w_f32(mesi, off + 60, dist)
+        sections["MESI"] = (bytes(mesi), len(mesh_refs), 64)
+
+    # SURF (48 B each)
+    if static_geo:
+        surf = bytearray(48 * len(static_geo))
+        for i, sg in enumerate(static_geo):
+            off = i * 48
+            m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
+            mkey = (str(m.get("id", "")), str(m.get("variant", "")))
+            mid = mat_id.get(mkey, 0)
+            mid_mesh = mesh_id.get(str(sg.get("mesh", "")), 0)
+            sflags = 0
+            gflags = sg.get("flags") or []
+            if "detail" in gflags:
+                sflags |= 1
+            if "skybox" in gflags:
+                sflags |= 2
+            if "unlit" in gflags:
+                sflags |= 4
+            _w_u32(surf, off + 0, i)
+            _w_u32(surf, off + 4, mid_mesh)
+            struct.pack_into("<H", surf, off + 8, mid & 0xFFFF)
+            struct.pack_into("<H", surf, off + 10, 0xFFFF)
+            for k in range(4):
+                struct.pack_into("<f", surf, off + 12 + 4 * k, 0.0)
+            _w_u32(surf, off + 28, 0)
+            _w_u32(surf, off + 32, 0)
+            _w_u32(surf, off + 36, sflags)
+            _w_u32(surf, off + 40, 0xFFFFFFFF)
+            _w_u32(surf, off + 44, mid)
+        sections["SURF"] = (bytes(surf), len(static_geo), 48)
+
+    # GRID (32 + 16*cell_count)
+    geom_mode = str(world.get("geometry_mode", "grid"))
+    grid_sec_present = False
+    if geom_mode == "bsp":
+        raise CompileError("geometry_mode 'bsp' is not supported in T-009 slice 1 (grid only)")
+    bounds = world.get("bounds") if isinstance(world.get("bounds"), dict) else {}
+    bmin = _vec(bounds.get("min"), 3, [-1.0, -1.0, -1.0], "bounds.min")
+    bmax = _vec(bounds.get("max"), 3, [1.0, 1.0, 1.0], "bounds.max")
+    grid_cfg = world.get("grid") if isinstance(world.get("grid"), dict) else {}
+    cell = _f32(grid_cfg.get("cell_size_m", 24.0), "grid.cell_size_m")
+    if cell <= 0:
+        raise CompileError("grid.cell_size_m must be > 0")
+    dim_x = max(1, int(math.ceil((bmax[0] - bmin[0]) / cell - 1e-9)))
+    dim_z = max(1, int(math.ceil((bmax[2] - bmin[2]) / cell - 1e-9)))
+    if dim_x > 32767 or dim_z > 32767:
+        raise CompileError("grid dimensions exceed i16 range")
+    cell_count = dim_x * dim_z
+    grid = bytearray(32 + 16 * cell_count)
+    _w_f32(grid, 0, bmin[0])
+    _w_f32(grid, 4, bmin[2])
+    _w_u32(grid, 8, dim_x)
+    _w_u32(grid, 12, dim_z)
+    _w_f32(grid, 16, cell)
+    _w_u32(grid, 20, cell_count)
+    _w_u64(grid, 24, 0)
+    idx = 0
+    for cz in range(dim_z):
+        for cx in range(dim_x):
+            off = 32 + 16 * idx
+            struct.pack_into("<hh", grid, off, cx, cz)
+            _w_u32(grid, off + 4, 0)
+            _w_u32(grid, off + 8, 0)
+            _w_u32(grid, off + 12, 0)
+            idx += 1
+    sections["GRID"] = (bytes(grid), cell_count, 0)
+    grid_sec_present = True
+
+    # PROP (80 B each)
+    if props:
+        prop = bytearray(80 * len(props))
+        for i, pr in enumerate(props):
+            off = i * 80
+            pos, rot, scale = _transform(pr)
+            m = pr.get("material") if isinstance(pr.get("material"), dict) else {}
+            mkey = (str(m.get("id", "")), str(m.get("variant", "")))
+            mid = mat_id.get(mkey, 0)
+            mid_mesh = mesh_id.get(str(pr.get("mesh", "")), 0)
+            anim = pr.get("animation") if isinstance(pr.get("animation"), dict) else None
+            akind = ANIM_KIND.get(str(anim.get("kind", "none")) if anim else "none", 0)
+            pflags = 0
+            if pr.get("static", True):
+                pflags |= 1
+            if str(pr.get("shadow", "blob")) == "blob":
+                pflags |= 2
+            if anim and akind != 0:
+                pflags |= 4
+            if isinstance(pr.get("lod"), dict):
+                pflags |= 8
+            coll = pr.get("collider") if isinstance(pr.get("collider"), dict) else {}
+            half = _vec(coll.get("half_extents"), 3, [0.0, 0.0, 0.0], "prop.collider.half_extents")
+            _w_u32(prop, off + 0, i)
+            _w_u32(prop, off + 4, mid_mesh)
+            struct.pack_into("<H", prop, off + 8, mid & 0xFFFF)
+            struct.pack_into("<BB", prop, off + 10, pflags & 0xFF, akind & 0xFF)
+            for k in range(3):
+                struct.pack_into("<f", prop, off + 12 + 4 * k, pos[k])
+            for k in range(4):
+                struct.pack_into("<f", prop, off + 24 + 4 * k, rot[k])
+            for k in range(3):
+                struct.pack_into("<f", prop, off + 40 + 4 * k, scale[k])
+            _w_f32(prop, off + 52, anim.get("amplitude_m", 0.05) if anim else 0.0)
+            _w_f32(prop, off + 56, anim.get("frequency_hz", 1.0) if anim else 0.0)
+            _w_u32(prop, off + 60, 0xFFFFFFFF)
+            for k in range(3):
+                struct.pack_into("<f", prop, off + 64 + 4 * k, half[k])
+            _w_u32(prop, off + 76, mid)
+        sections["PROP"] = (bytes(prop), len(props), 80)
+
+    # OCTR (24 B, flat single root)
+    if props:
+        if len(props) > 65535:
+            raise CompileError("too many props (>65535)")
+        octr = bytearray(24)
+        cx = (bmin[0] + bmax[0]) * 0.5
+        cy = (bmin[1] + bmax[1]) * 0.5
+        cz = (bmin[2] + bmax[2]) * 0.5
+        half_ext = max(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]) * 0.5
+        _w_f32(octr, 0, cx)
+        _w_f32(octr, 4, cy)
+        _w_f32(octr, 8, cz)
+        _w_f32(octr, 12, half_ext)
+        _w_u32(octr, 16, 0)
+        struct.pack_into("<HBB", octr, 20, len(props), 0, 0)
+        sections["OCTR"] = (bytes(octr), 1, 24)
+
+    # GATE (96 B each)
+    if gates:
+        gate = bytearray(96 * len(gates))
+        for i, gt in enumerate(gates):
+            off = i * 96
+            pos, rot, _ = _transform(gt)
+            inner = gt.get("inner_size") if isinstance(gt.get("inner_size"), dict) else {}
+            w = float(inner.get("width_m", 1.5))
+            h = float(inner.get("height_m", 1.5))
+            pd = _norm3(gt.get("pass_direction"), (0.0, 0.0, -1.0))
+            corr = gt.get("corridor") if isinstance(gt.get("corridor"), dict) else {}
+            radius = corr.get("radius_m")
+            if radius is None:
+                radius = max(0.45, 0.15 + w / 4.0)
+            style = gt.get("style") if isinstance(gt.get("style"), dict) else {}
+            sflags = 0
+            if style.get("arrow", True):
+                sflags |= 1
+            if style.get("banner_text") is not None:
+                sflags |= 2
+            lm = str(style.get("light_mode", "pulse"))
+            if lm == "pulse":
+                sflags |= 4
+            elif lm == "chase":
+                sflags |= 8
+            _w_u32(gate, off + 0, i)
+            _w_u32(gate, off + 4, GATE_KIND.get(str(gt.get("kind", "race")), 0))
+            for k in range(3):
+                struct.pack_into("<f", gate, off + 8 + 4 * k, pos[k])
+            for k in range(4):
+                struct.pack_into("<f", gate, off + 20 + 4 * k, rot[k])
+            _w_f32(gate, off + 36, w)
+            _w_f32(gate, off + 40, h)
+            for k in range(3):
+                struct.pack_into("<f", gate, off + 44 + 4 * k, pd[k])
+            _w_f32(gate, off + 56, radius)
+            _w_f32(gate, off + 60, corr.get("approach_m", 18.0))
+            _w_f32(gate, off + 64, corr.get("exit_m", 12.0))
+            _w_u32(gate, off + 68, int(gt.get("checkpoint", 0)))
+            _w_u32(gate, off + 72, sflags)
+            lc = _vec(style.get("light_color"), 3, [0.0, 0.0, 0.0], "gate.style.light_color")
+            for k in range(3):
+                struct.pack_into("<f", gate, off + 76 + 4 * k, lc[k])
+            _w_u32(gate, off + 88, 0xFFFFFFFF)
+            _w_u32(gate, off + 92, int(style.get("number", 0)))
+        sections["GATE"] = (bytes(gate), len(gates), 96)
+
+    # CKPT (64 B each)
+    if checkpoints:
+        ckpt = bytearray(64 * len(checkpoints))
+        gate_by_id = {str(g.get("id", "")): g for g in gates}
+        for i, cp in enumerate(checkpoints):
+            off = i * 64
+            pos, rot, _ = _transform(cp)
+            gid_name = cp.get("gate_id")
+            gidx = gate_index.get(str(gid_name), 0xFFFFFFFF) if gid_name is not None else 0xFFFFFFFF
+            dr = cp.get("direction")
+            if dr is None and gid_name is not None and str(gid_name) in gate_by_id:
+                dr = gate_by_id[str(gid_name)].get("pass_direction")
+            direction = _norm3(dr, (0.0, 0.0, -1.0))
+            _w_u32(ckpt, off + 0, int(cp.get("index", i)))
+            _w_u32(ckpt, off + 4, gidx)
+            for k in range(3):
+                struct.pack_into("<f", ckpt, off + 8 + 4 * k, pos[k])
+            for k in range(4):
+                struct.pack_into("<f", ckpt, off + 20 + 4 * k, rot[k])
+            _w_f32(ckpt, off + 36, cp.get("radius_m", 0.5))
+            for k in range(3):
+                struct.pack_into("<f", ckpt, off + 40 + 4 * k, direction[k])
+            _w_f32(ckpt, off + 52, cp.get("angle_tolerance_deg", 80.0))
+            _w_u32(ckpt, off + 56, CHECKPOINT_KIND.get(str(cp.get("kind", "gate")), 0))
+            _w_u32(ckpt, off + 60, 0)
+        sections["CKPT"] = (bytes(ckpt), len(checkpoints), 64)
+
+    # SPWN (64 B each)
+    if spawns:
+        spwn = bytearray(64 * len(spawns))
+        for i, sp in enumerate(spawns):
+            off = i * 64
+            pos, rot, _ = _transform(sp)
+            dc = sp.get("drone_class", cls_name if cls_name is not None else "5inch_open")
+            _w_u32(spwn, off + 0, i)
+            _w_u32(spwn, off + 4, SPAWN_KIND.get(str(sp.get("kind", "race")), 0))
+            for k in range(3):
+                struct.pack_into("<f", spwn, off + 8 + 4 * k, pos[k])
+            for k in range(4):
+                struct.pack_into("<f", spwn, off + 20 + 4 * k, rot[k])
+            _w_u32(spwn, off + 36, DRONE_CLASS_MAP.get(str(dc), 0))
+            _w_f32(spwn, off + 40, sp.get("altitude_agl_m", 0.0))
+            _w_u32(spwn, off + 44, 0)
+            for k in range(4):
+                _w_u32(spwn, off + 48 + 4 * k, 0)
+        sections["SPWN"] = (bytes(spwn), len(spawns), 64)
+
+    # TRIG (80 B each + optional tail planes)
+    if triggers:
+        trig = bytearray(80 * len(triggers))
+        all_planes = []
+        for i, tr in enumerate(triggers):
+            off = i * 80
+            tid = str(tr.get("id", ""))
+            shape = tr.get("shape") if isinstance(tr.get("shape"), dict) else {}
+            act = tr.get("action") if isinstance(tr.get("action"), dict) else {}
+            shp = shape.get("transform") if isinstance(shape.get("transform"), dict) else {}
+            pos = _vec(shp.get("position"), 3, [0.0, 0.0, 0.0], "trigger.position")
+            rot = _norm_quat(shp.get("rotation"))
+            size = _vec(shape.get("size"), 3, [0.0, 0.0, 0.0], "trigger.size")
+            atype = str(act.get("type", "checkpoint"))
+            action_index = 0
+            if atype == "checkpoint":
+                action_index = int(act.get("checkpoint_index", 0))
+            elif atype in ("teleport", "respawn"):
+                action_index = spawn_index.get(str(act.get("spawn_id", "")), 0xFFFFFFFF)
+            elif atype == "audio":
+                action_index = trig_sound_off.get(tid, 0)
+            elif atype == "message":
+                action_index = trig_msg_off.get(tid, 0)
+            planes = shape.get("planes") if isinstance(shape.get("planes"), list) else []
+            plane_offset = len(all_planes)
+            plane_count = len(planes)
+            for pl in planes:
+                all_planes.append(_vec(pl, 4, [0.0, 0.0, 0.0, 0.0], "trigger.plane"))
+            _w_u32(trig, off + 0, i)
+            struct.pack_into("<BBBB", trig, off + 4,
+                             SHAPE_MAP.get(str(shape.get("type", "box")), 0) & 0xFF,
+                             ACTION_MAP.get(atype, 0) & 0xFF,
+                             1 if tr.get("once", False) else 0, 0)
+            for k in range(3):
+                struct.pack_into("<f", trig, off + 8 + 4 * k, pos[k])
+            for k in range(4):
+                struct.pack_into("<f", trig, off + 20 + 4 * k, rot[k])
+            for k in range(3):
+                struct.pack_into("<f", trig, off + 36 + 4 * k, size[k])
+            _w_f32(trig, off + 48, shape.get("radius_m", 0.0))
+            _w_u32(trig, off + 52, action_index)
+            _w_f32(trig, off + 56, tr.get("cooldown_s", 0.5))
+            _w_u32(trig, off + 60, trig_sound_off.get(tid, 0xFFFFFFFF))
+            _w_u32(trig, off + 64, plane_offset)
+            _w_u32(trig, off + 68, plane_count)
+            _w_u32(trig, off + 72, 0)
+            _w_u32(trig, off + 76, 0)
+        if all_planes:
+            tail = bytearray(16 * len(all_planes))
+            for pi, pl in enumerate(all_planes):
+                for k in range(4):
+                    struct.pack_into("<f", tail, 16 * pi + 4 * k, pl[k])
+            payload = bytes(trig) + bytes(tail)
+            elem_size = 0
+        else:
+            payload = bytes(trig)
+            elem_size = 80
+        sections["TRIG"] = (payload, len(triggers), elem_size)
+
+    # COLL (64 B headers + convex tail) and CBVH
+    prim_aabbs = []
+    total_prims = 0
+    if colliders:
+        coll_hdrs = bytearray(64 * len(colliders))
+        tail = bytearray()
+        for i, co in enumerate(colliders):
+            off = i * 64
+            pos, rot, _ = _transform(co)
+            ctype = str(co.get("type", "box"))
+            mat = co.get("material") if isinstance(co.get("material"), dict) else {}
+            surface = SURFACE_MAP.get(str(mat.get("surface", "concrete")), 0)
+            flags = 0
+            for fl in co.get("flags", ["solid"]):
+                flags |= COLLIDER_FLAG_BITS.get(str(fl), 0)
+            he = co.get("half_extents")
+            if ctype == "convex":
+                verts = co.get("vertices") if isinstance(co.get("vertices"), list) else []
+                if he is None and verts:
+                    xs = [float(v[0]) for v in verts]
+                    ys = [float(v[1]) for v in verts]
+                    zs = [float(v[2]) for v in verts]
+                    he = [(max(xs) - min(xs)) * 0.5, (max(ys) - min(ys)) * 0.5,
+                          (max(zs) - min(zs)) * 0.5]
+            half = _vec(he, 3, [0.0, 0.0, 0.0], "collider.half_extents")
+            if ctype in ("box", "convex"):
+                prim_off = total_prims
+                prim_cnt = 1
+                total_prims += 1
+                prim_aabbs.append(_collider_aabb(pos, rot, half))
+            else:
+                prim_off = 0
+                prim_cnt = 0
+            _w_u32(coll_hdrs, off + 0, i)
+            struct.pack_into("<BBH", coll_hdrs, off + 4,
+                             {"box": 0, "convex": 1, "trimesh": 2}.get(ctype, 0),
+                             surface & 0xFF, flags & 0xFFFF)
+            for k in range(3):
+                struct.pack_into("<f", coll_hdrs, off + 8 + 4 * k, pos[k])
+            for k in range(4):
+                struct.pack_into("<f", coll_hdrs, off + 20 + 4 * k, rot[k])
+            for k in range(3):
+                struct.pack_into("<f", coll_hdrs, off + 36 + 4 * k, half[k])
+            _w_f32(coll_hdrs, off + 48, mat.get("friction", 0.6))
+            _w_f32(coll_hdrs, off + 52, mat.get("restitution", 0.2))
+            _w_u32(coll_hdrs, off + 56, prim_off)
+            _w_u32(coll_hdrs, off + 60, prim_cnt)
+            if ctype == "convex":
+                verts = co.get("vertices") if isinstance(co.get("vertices"), list) else []
+                planes = _convex_hull_planes(verts) if verts else []
+                for v in verts:
+                    vv = _vec(v, 3, [0.0, 0.0, 0.0], "collider.vertex")
+                    for k in range(3):
+                        tail += struct.pack("<f", vv[k])
+                for pl in planes:
+                    for k in range(4):
+                        tail += struct.pack("<f", _f32(pl[k]))
+        payload = bytes(coll_hdrs) + bytes(tail)
+        sections["COLL"] = (payload, len(colliders), 64 if not tail else 0)
+
+        if prim_aabbs:
+            nodes = []
+
+            def bvh_rec(lo, hi):
+                idx = len(nodes)
+                nodes.append(None)
+                mn = [min(prim_aabbs[p][0][ax] for p in range(lo, hi)) for ax in range(3)]
+                mx = [max(prim_aabbs[p][1][ax] for p in range(lo, hi)) for ax in range(3)]
+                if hi - lo <= 4:
+                    nodes[idx] = (mn, mx, lo, (hi - lo) | 0x80000000)
+                else:
+                    mid = (lo + hi) // 2
+                    li = bvh_rec(lo, mid)
+                    ri = bvh_rec(mid, hi)
+                    nodes[idx] = (mn, mx, li, ri)
+                return idx
+            bvh_rec(0, len(prim_aabbs))
+            cbvh = bytearray(32 * len(nodes))
+            for i, (mn, mx, a, b) in enumerate(nodes):
+                off = i * 32
+                for k in range(3):
+                    struct.pack_into("<f", cbvh, off + 4 * k, _f32(mn[k]))
+                    struct.pack_into("<f", cbvh, off + 12 + 4 * k, _f32(mx[k]))
+                _w_u32(cbvh, off + 24, a)
+                _w_u32(cbvh, off + 28, b)
+            sections["CBVH"] = (bytes(cbvh), len(nodes), 32)
+
+    # AUDI (64 B each)
+    if audios:
+        audi = bytearray(64 * len(audios))
+        for i, em in enumerate(audios):
+            off = i * 64
+            aid = str(em.get("id", ""))
+            pos = _vec(em.get("position"), 3, [0.0, 0.0, 0.0], "audio.position")
+            cone = em.get("cone") if isinstance(em.get("cone"), dict) else None
+            cdir = _norm3(cone.get("direction"), (0.0, 0.0, -1.0)) if cone else [0.0, 0.0, 0.0]
+            _w_u32(audi, off + 0, i)
+            for k in range(3):
+                struct.pack_into("<f", audi, off + 4 + 4 * k, pos[k])
+            _w_u32(audi, off + 16, audi_sound_off.get(aid, 0))
+            _w_f32(audi, off + 20, em.get("gain_db", 0.0))
+            _w_f32(audi, off + 24, em.get("radius_m", 0.0))
+            struct.pack_into("<BBH", audi, off + 28,
+                             1 if em.get("loop", True) else 0,
+                             1 if cone else 0, 0)
+            for k in range(3):
+                struct.pack_into("<f", audi, off + 32 + 4 * k, cdir[k])
+            _w_f32(audi, off + 44, cone.get("inner_deg", 60.0) if cone else 0.0)
+            _w_f32(audi, off + 48, cone.get("outer_deg", 120.0) if cone else 0.0)
+            _w_f32(audi, off + 52, cone.get("outer_gain_db", -12.0) if cone else 0.0)
+            _w_f32(audi, off + 56, em.get("pitch_jitter", 0.0))
+            _w_u32(audi, off + 60, 0)
+        sections["AUDI"] = (bytes(audi), len(audios), 64)
+
+    # NAVG (16 + nodes*24 + edges*12)
+    nav_present = False
+    if nav is not None:
+        nodes = sorted([nd for nd in (nav.get("nodes") or []) if isinstance(nd, dict)],
+                       key=lambda nd: int(nd.get("id", 0)))
+        node_map = {int(nd.get("id", 0)): i for i, nd in enumerate(nodes)}
+        raw_edges = []
+        for ed in nav.get("edges") or []:
+            if not isinstance(ed, dict):
+                continue
+            a = node_map.get(int(ed.get("a", -1)), None)
+            b = node_map.get(int(ed.get("b", -1)), None)
+            if a is None or b is None:
+                continue
+            raw_edges.append((a, b, float(ed.get("speed_hint_m_s", 0.0)),
+                              1 if ed.get("bidirectional", True) else 0))
+        raw_edges.sort()
+        navg = bytearray(16 + 24 * len(nodes) + 12 * len(raw_edges))
+        _w_f32(navg, 0, nav.get("agent_radius_m", 0.25))
+        _w_f32(navg, 4, nav.get("max_climb_deg", 35.0))
+        _w_u32(navg, 8, len(nodes))
+        _w_u32(navg, 12, len(raw_edges))
+        for i, nd in enumerate(nodes):
+            off = 16 + 24 * i
+            pos = _vec(nd.get("position"), 3, [0.0, 0.0, 0.0], "nav.position")
+            nflags = 0
+            for fl in nd.get("flags") or []:
+                nflags |= NAV_NODE_FLAG_BITS.get(str(fl), 0)
+            for k in range(3):
+                struct.pack_into("<f", navg, off + 4 * k, pos[k])
+            _w_f32(navg, off + 12, nd.get("clearance_m", 0.5))
+            _w_u32(navg, off + 16, nflags)
+            _w_u32(navg, off + 20, 0)
+        ebase = 16 + 24 * len(nodes)
+        for i, (a, b, speed, bidir) in enumerate(raw_edges):
+            off = ebase + 12 * i
+            struct.pack_into("<HH", navg, off, a & 0xFFFF, b & 0xFFFF)
+            _w_f32(navg, off + 4, speed)
+            _w_u32(navg, off + 8, bidir)
+        sections["NAVG"] = (bytes(navg), len(nodes), 0)
+        nav_present = True
+
+    # ---- header / table / file assembly ---------------------------------------
+    ordered = [tag for tag in TAG_ORDER if tag in sections]
+    nsec = len(ordered)
+    if nsec > 32:
+        raise CompileError("section_count > 32")
+    source_canon = canonical_json(doc)
+    source_hash = xxh64(source_canon, 0)
+    level_id = xxh32(str(meta.get("id", "")).encode("utf-8"), 0)
+    uuid = struct.pack("<QQ", xxh64(source_canon, 0),
+                       xxh64(source_canon, 0x9E3779B97F4A7C15))
+
+    data_start = align16(HEADER_SIZE + SECTION_ENTRY_SIZE * nsec)
+    offsets = []
+    body = bytearray()
+    cursor = data_start
+    for tag in ordered:
+        payload, _cnt, _es = sections[tag]
+        offsets.append(cursor)
+        body += payload
+        cursor += len(payload)
+        if tag != ordered[-1]:
+            pad = align16(cursor) - cursor
+            body += b"\x00" * pad
+            cursor += pad
+    file_size = data_start + len(body) + 8
+
+    hflags = 1  # little-endian
+    if nav_present:
+        hflags |= 2
+    if grid_sec_present:
+        hflags |= 4
+    content_hash = xxh64(bytes(body), 0)
+
+    table = bytearray(SECTION_ENTRY_SIZE * nsec)
+    for i, tag in enumerate(ordered):
+        payload, cnt, esz = sections[tag]
+        off = SECTION_ENTRY_SIZE * i
+        table[off:off + 4] = tag.encode("ascii")
+        struct.pack_into("<I", table, off + 4, 0)
+        struct.pack_into("<Q", table, off + 8, offsets[i])
+        struct.pack_into("<Q", table, off + 16, len(payload))
+        struct.pack_into("<I", table, off + 24, cnt)
+        struct.pack_into("<I", table, off + 28, esz)
+
+    hdr = bytearray(HEADER_SIZE)
+    hdr[0:8] = MAGIC
+    struct.pack_into("<I", hdr, 8, RR_LEVEL_VERSION)
+    struct.pack_into("<I", hdr, 12, HEADER_SIZE)
+    struct.pack_into("<I", hdr, 16, hflags)
+    struct.pack_into("<I", hdr, 20, nsec)
+    struct.pack_into("<Q", hdr, 24, file_size)
+    struct.pack_into("<Q", hdr, 32, content_hash)
+    struct.pack_into("<Q", hdr, 40, source_hash)
+    struct.pack_into("<I", hdr, 48, BUILD_TOOL_VERSION)
+    struct.pack_into("<I", hdr, 52, build_flags)
+    for k in range(3):
+        struct.pack_into("<f", hdr, 56 + 4 * k, bmin[k])
+        struct.pack_into("<f", hdr, 68 + 4 * k, bmax[k])
+    struct.pack_into("<I", hdr, 80, level_id)
+    struct.pack_into("<I", hdr, 84, 0)          # lightmap_count
+    struct.pack_into("<I", hdr, 88, len(mesh_refs))
+    struct.pack_into("<I", hdr, 92, 0)          # texture_count
+    struct.pack_into("<I", hdr, 96, 0)          # tri_count
+    struct.pack_into("<I", hdr, 100, HEADER_SIZE)
+    hdr[104:120] = uuid
+    struct.pack_into("<Q", hdr, 120, xxh64(bytes(hdr[:120]), 0))
+
+    full = bytearray()
+    full += hdr
+    full += table
+    full += b"\x00" * (data_start - len(full))
+    full += body
+    file_hash = xxh64(bytes(full), 0)
+    full += struct.pack("<Q", file_hash)
+    if len(full) != file_size:
+        raise CompileError("internal: assembled size mismatch")
+    return bytes(full)
+
+
+# --------------------------------------------------------------------- info ----
+
+def inspect_mtlvl(data: bytes) -> dict:
+    if len(data) < 136:
+        raise ValueError("file too small (< 136 bytes)")
+    magic = data[0:8]
+    version = struct.unpack_from("<I", data, 8)[0]
+    header_size = struct.unpack_from("<I", data, 12)[0]
+    flags = struct.unpack_from("<I", data, 16)[0]
+    section_count = struct.unpack_from("<I", data, 20)[0]
+    file_size = struct.unpack_from("<Q", data, 24)[0]
+    content_hash = struct.unpack_from("<Q", data, 32)[0]
+    source_hash = struct.unpack_from("<Q", data, 40)[0]
+    build_tool_version = struct.unpack_from("<I", data, 48)[0]
+    build_flags = struct.unpack_from("<I", data, 52)[0]
+    bmin = list(struct.unpack_from("<3f", data, 56))
+    bmax = list(struct.unpack_from("<3f", data, 68))
+    level_id = struct.unpack_from("<I", data, 80)[0]
+    lightmap_count = struct.unpack_from("<I", data, 84)[0]
+    mesh_count = struct.unpack_from("<I", data, 88)[0]
+    texture_count = struct.unpack_from("<I", data, 92)[0]
+    tri_count = struct.unpack_from("<I", data, 96)[0]
+    table_off = struct.unpack_from("<I", data, 100)[0]
+    uuid = data[104:120].hex()
+    header_hash = struct.unpack_from("<Q", data, 120)[0]
+    trailer = struct.unpack_from("<Q", data, len(data) - 8)[0]
+    checks = {
+        "magic": magic == MAGIC,
+        "version": version == RR_LEVEL_VERSION,
+        "header_size": header_size == HEADER_SIZE,
+        "file_size": file_size == len(data),
+        "header_hash": header_hash == xxh64(data[:120], 0),
+        "file_hash": trailer == xxh64(data[:len(data) - 8], 0),
+    }
+    sections = []
+    if checks["file_size"] and 1 <= section_count <= 32 and table_off == HEADER_SIZE:
+        if HEADER_SIZE + SECTION_ENTRY_SIZE * section_count <= len(data) - 8:
+            for i in range(section_count):
+                off = HEADER_SIZE + SECTION_ENTRY_SIZE * i
+                tag = data[off:off + 4].decode("ascii", errors="replace")
+                idx = struct.unpack_from("<I", data, off + 4)[0]
+                soff = struct.unpack_from("<Q", data, off + 8)[0]
+                sz = struct.unpack_from("<Q", data, off + 16)[0]
+                cnt = struct.unpack_from("<I", data, off + 24)[0]
+                esz = struct.unpack_from("<I", data, off + 28)[0]
+                sections.append({"tag": tag, "index": idx, "offset": soff, "size": sz,
+                                 "count": cnt, "elem_size": esz})
+        data_start = align16(HEADER_SIZE + SECTION_ENTRY_SIZE * section_count)
+        if data_start <= len(data) - 8:
+            checks["content_hash"] = content_hash == xxh64(data[data_start:len(data) - 8], 0)
+    return {
+        "magic": magic.rstrip(b"\x00").decode("ascii", errors="replace"),
+        "version": version,
+        "header_size": header_size,
+        "flags": flags,
+        "section_count": section_count,
+        "file_size": file_size,
+        "content_hash": f"0x{content_hash:016x}",
+        "source_hash": f"0x{source_hash:016x}",
+        "build_tool_version": f"0x{build_tool_version:08x}",
+        "build_flags": build_flags,
+        "bounds_min": bmin,
+        "bounds_max": bmax,
+        "level_id": f"0x{level_id:08x}",
+        "lightmap_count": lightmap_count,
+        "mesh_count": mesh_count,
+        "texture_count": texture_count,
+        "tri_count": tri_count,
+        "section_table_offset": table_off,
+        "uuid": uuid,
+        "header_hash": f"0x{header_hash:016x}",
+        "file_hash": f"0x{trailer:016x}",
+        "checks": checks,
+        "sections": sections,
+    }
+
+
+# ---------------------------------------------------------------------- CLI ----
+
+class _ArgParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"error: MT-E-ARG: {message}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def _print_issues(issues, as_json: bool):
+    if as_json:
+        sys.stdout.write(json.dumps(issues, ensure_ascii=False, indent=2) + "\n")
+        return
+    for it in issues:
+        print(f"{it['code']} {it['severity']} {it['path']}: {it['message']}")
+    errs = sum(1 for i in issues if i["severity"] == "error")
+    warns = sum(1 for i in issues if i["severity"] == "warning")
+    print(f"validate: {'OK' if errs == 0 else 'FAILED'} ({errs} errors, {warns} warnings)")
+
+
+def _run_validate(doc_path: Path, schema_path: Path, schema: dict | None) -> tuple[list, int]:
+    issues: list = []
+    try:
+        doc = schema_mod.load_json_file(doc_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+        return [], 3
+    except schema_mod.JsonError as exc:
+        issues.append(schema_mod._finding("V-01", "$", str(exc)))
+        return issues, 1
+    if schema is None:
+        try:
+            schema = schema_mod.load_json_file(schema_path)
+        except (OSError, schema_mod.JsonError) as exc:
+            print(f"error: MT-E-INTERNAL: cannot load schema: {exc}", file=sys.stderr)
+            return [], 4
+    sc_errs = schema_mod.schema_validate(doc, schema)
+    for path, msg in sc_errs:
+        issues.append(schema_mod._finding("V-01", path, msg))
+    issues.extend(schema_mod.semantic_validate(doc))
+    code = 0
+    if schema_mod.has_budget_error(issues):
+        code = 2
+    elif any(i["severity"] == "error" for i in issues):
+        code = 1
+    return issues, code
+
+
+def cmd_validate(args) -> int:
+    schema_path = Path(args.schema) if args.schema else schema_mod.default_schema_path()
+    issues, code = _run_validate(Path(args.level), schema_path, None)
+    if args.report:
+        try:
+            report_path = Path(args.report)
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = report_path.with_name(report_path.name + ".tmp")
+            tmp.write_text(json.dumps(issues, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8", newline="\n")
+            os.replace(tmp, report_path)
+        except OSError as exc:
+            print(f"error: MT-E-IO-WRITE: {exc}", file=sys.stderr)
+            return 3
+    if code == 3:
+        return 3
+    _print_issues(issues, args.json)
+    return code
+
+
+def cmd_compile(args) -> int:
+    schema_path = Path(args.schema) if args.schema else schema_mod.default_schema_path()
+    issues, code = _run_validate(Path(args.level), schema_path, None)
+    if code not in (0,):
+        _print_issues(issues, False)
+        return code
+    try:
+        doc = schema_mod.load_json_file(Path(args.level))
+    except (OSError, schema_mod.JsonError) as exc:
+        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+        return 3
+    flags = 0
+    if args.release:
+        flags |= 1
+    if args.strip_editor:
+        flags |= 2
+    if args.no_detail_props:
+        flags |= 4
+    try:
+        binary = compile_level(doc, flags)
+    except CompileError as exc:
+        print(f"error: MT-E-RULES: {exc}", file=sys.stderr)
+        return 1
+    out = Path(args.out)
+    if out.exists() and not args.force:
+        print(f"error: MT-E-IO-EXISTS: {out} exists (use --force)", file=sys.stderr)
+        return 3
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + ".tmp")
+        tmp.write_bytes(binary)
+        os.replace(tmp, out)
+    except OSError as exc:
+        print(f"error: MT-E-IO-WRITE: {exc}", file=sys.stderr)
+        return 3
+    ch = struct.unpack_from("<Q", binary, 32)[0]
+    sh = struct.unpack_from("<Q", binary, 40)[0]
+    print(f"compile: OK {out.name} size={len(binary)} content_hash=0x{ch:016x} "
+          f"source_hash=0x{sh:016x}")
+    return 0
+
+
+def cmd_info(args) -> int:
+    try:
+        data = Path(args.file).read_bytes()
+        info = inspect_mtlvl(data)
+    except OSError as exc:
+        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+        return 3
+    except ValueError as exc:
+        print(f"error: MT-E-FORMAT: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        print(f"file: {Path(args.file).name}")
+        print(f"magic: {info['magic']} version: {info['version']} header_size: {info['header_size']}")
+        print(f"flags: 0x{info['flags']:08x} sections: {info['section_count']} size: {info['file_size']}")
+        print(f"content_hash: {info['content_hash']} source_hash: {info['source_hash']}")
+        print(f"level_id: {info['level_id']} meshes: {info['mesh_count']} textures: {info['texture_count']} "
+              f"lightmaps: {info['lightmap_count']} tris: {info['tri_count']}")
+        print(f"bounds: {info['bounds_min']} .. {info['bounds_max']}")
+        print("sections:")
+        for s in info["sections"]:
+            print(f"  {s['tag']} idx={s['index']} off={s['offset']} size={s['size']} "
+                  f"count={s['count']} elem={s['elem_size']}")
+        print("checks: " + " ".join(f"{k}={'OK' if v else 'FAIL'}"
+                                    for k, v in info["checks"].items()))
+    return 0 if all(info["checks"].values()) else 1
+
+
+def cmd_check_source(args) -> int:
+    try:
+        doc = schema_mod.load_json_file(Path(args.level))
+    except (OSError, schema_mod.JsonError) as exc:
+        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+        return 1
+    try:
+        data = Path(args.file).read_bytes()
+    except OSError as exc:
+        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+        return 3
+    if len(data) < 48:
+        print("error: MT-E-FORMAT: file too small", file=sys.stderr)
+        return 1
+    src = xxh64(canonical_json(doc), 0)
+    stored = struct.unpack_from("<Q", data, 40)[0]
+    if src == stored:
+        print(f"check-source: OK source_hash=0x{src:016x}")
+        return 0
+    print(f"check-source: MISMATCH computed=0x{src:016x} stored=0x{stored:016x}")
+    return 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = _ArgParser(prog="mtlvl_build.py",
+                    description=f"mtlvl_build {TOOL_VERSION} — deterministic .mtlvl toolchain")
+    ap.add_argument("--version", action="version", version=f"mtlvl_build {TOOL_VERSION}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("validate", help="validate level.json (schema + semantic checks)")
+    p.add_argument("level")
+    p.add_argument("--json", action="store_true", help="print JSON issue list")
+    p.add_argument("--report", default=None, help="write JSON report to PATH")
+    p.add_argument("--schema", default=None)
+    p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("compile", help="compile level.json to .mtlvl")
+    p.add_argument("level")
+    p.add_argument("-o", "--out", required=True)
+    p.add_argument("--release", action="store_true")
+    p.add_argument("--strip-editor", action="store_true")
+    p.add_argument("--no-detail-props", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--schema", default=None)
+    p.set_defaults(func=cmd_compile)
+
+    p = sub.add_parser("info", help="inspect .mtlvl header/sections/hashes")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser("check-source", help="check that .mtlvl source_hash matches level.json")
+    p.add_argument("level")
+    p.add_argument("file")
+    p.set_defaults(func=cmd_check_source)
+    return ap
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    try:
+        return args.func(args)
+    except Exception as exc:  # noqa: BLE001 - contract exit code 4
+        print(f"error: MT-E-INTERNAL: {exc}", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

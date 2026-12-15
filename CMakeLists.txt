@@ -40,6 +40,14 @@ mt_add_deterministic_module(core_powertrain SOURCES
 mt_add_deterministic_module(core_physics DEPS core_math core_body core_powertrain
   SOURCES src/core/physics/cp_world.c)
 
+# render_retro: T-009 slice 1 — CPU .mtlvl loader/validator + GL stubs (no GL/glad/SDL).
+mt_add_deterministic_module(render_retro SOURCES
+  src/render/rr_hash.c
+  src/render/rr_cpu_api.c
+  src/render/rr_level.c
+  src/render/rr_level_validate.c
+  src/render/rr_level_sections.c)
+
 if(MT_FC_BACKEND STREQUAL "stub")
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/stubs/fc_stub.c)
 elseif(MT_FC_BACKEND STREQUAL "cleanroom")
@@ -324,6 +332,25 @@ if(MT_BUILD_TESTS)
             "presets/drone_7_longrange.json")
   set_tests_properties(preset_loader PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
+  add_executable(test_render_retro_level tests/unit/test_render_retro_level.c)
+  target_include_directories(test_render_retro_level PRIVATE src/render)
+  target_link_libraries(test_render_retro_level PRIVATE render_retro)
+  set_target_properties(test_render_retro_level PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_render_retro_level PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME mtlvl_unit COMMAND test_render_retro_level
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")
+
+  add_test(NAME mtool_mtlvl
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtlvl_build.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
+            --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+            --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+            --c-checker "$<TARGET_FILE:test_render_retro_level>")
+
   add_test(NAME determinism_free_fall
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
             --sim "$<TARGET_FILE:mt_sim>"
@@ -354,7 +381,7 @@ endif()
 
 if(EMSCRIPTEN)
   set(MT_WASM_NODE_FLAGS -sENVIRONMENT=node -sEXIT_RUNTIME=1)
-  foreach(tgt mt_sim test_replay test_presets)
+  foreach(tgt mt_sim test_replay test_presets test_render_retro_level)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS}
       -sFILESYSTEM=1 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456
