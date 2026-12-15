@@ -199,3 +199,12 @@
 - decisions: ADR-021: web clean-room FC за fc_sitl.h (B2-A), desktop Betaflight SITL требует Linux/clang-cl; T-002 принят с наблюдением по полному газу 5-дюйм (T/W 3.22 vs оценка research) для пост-MVP калибровки
 - next: T-003: clean-room FC через субагента (ветка task/T-003-cleanroom-fc, PR), затем T-004 ZOH/hover 60 s
 - refs: PR #1; PR #2; ADR-021; L-017; c598f8c; 0623cd2
+
+## L-019 — 2026-12-15 — Добавлена инструкция развёртывания docs/DEV_SETUP.md; исправлены статус T-003 и окружение
+- actor: orchestrator (current model)
+- task: документирование второй машины (версии, пути git/gh, сборка Windows/Linux/WASM, гейты, команды симулятора, правила); T-003 возвращён в todo; зафиксированы пути git/gh/wabt, scopes gh, слитые локальные ветки
+- files: docs/DEV_SETUP.md, docs/STATUS.md, docs/ORCHESTRATOR.md §15, docs/spikes/SPIKE-W1.md, AGENTS.md, README.md
+- checks: документная сверка ссылок и путей -> PASS; git status чистый после commit; push origin main -> OK
+- decisions: новая машина разворачивается по docs/DEV_SETUP.md (ASCII-путь на Windows, версии тулчейна)
+- next: T-003: clean-room FC (субагент, ветка task/T-003-cleanroom-fc, PR)
+- refs: L-018; commit 32d79a2
