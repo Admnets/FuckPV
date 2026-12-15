@@ -65,6 +65,25 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME det_math_gate COMMAND test_detmath)
 
+  add_executable(test_core_math_extra tests/unit/test_core_math_extra.c)
+  target_link_libraries(test_core_math_extra PRIVATE core_math)
+  set_target_properties(test_core_math_extra PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_core_math_extra PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME core_math_extra COMMAND test_core_math_extra)
+
+  add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)
+  target_include_directories(test_replay PRIVATE src/app src/core/math)
+  target_link_libraries(test_replay PRIVATE mt_deterministic)
+  set_target_properties(test_replay PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_replay PRIVATE
+      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  endif()
+  add_test(NAME replay_v1_v2 COMMAND test_replay "${CMAKE_CURRENT_BINARY_DIR}")
+
   add_executable(test_headers tests/headers_all.c)
   target_include_directories(test_headers PRIVATE include)
   add_test(NAME headers_compile COMMAND test_headers)

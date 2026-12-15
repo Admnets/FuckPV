@@ -127,13 +127,13 @@ static void mt_mxcsr_write(unsigned int x) {
 void mt_fp_env_init(void) {
     /* RN, все исключения замаскированы, FTZ/DAZ выключены (биты 15 и 6 = 0). */
     unsigned int x = mt_mxcsr_read();
-    x &= ~0xC080u;      /* FTZ(15), DAZ(6), RC(14:13)=00 */
+    x &= ~0xE040u;      /* очистить FTZ(15), RC(14:13), DAZ(6) */
     x |= 0x1F80u;       /* замаскировать флаги исключений */
     mt_mxcsr_write(x);
 }
 int mt_fp_env_ok(void) {
     unsigned int x = mt_mxcsr_read();
-    return ((x & 0xC000u) == 0u);
+    return ((x & 0xE040u) == 0u);
 }
 #else
 void mt_fp_env_init(void) { /* ARM/WASM: FPCR/окружение задаёт платформа */ }

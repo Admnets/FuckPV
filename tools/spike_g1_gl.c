@@ -1,4 +1,4 @@
-﻿/* tools/spike_g1_gl.c — SPIKE-G1: зонд OpenGL 2.1/FBO/VAO на текущей машине.
+/* tools/spike_g1_gl.c — SPIKE-G1: зонд OpenGL 2.1/FBO/VAO на текущей машине.
  * Собирается только на Windows (MinGW): gcc -O2 tools/spike_g1_gl.c -lopengl32 -lgdi32 -luser32
  */
 #include <windows.h>

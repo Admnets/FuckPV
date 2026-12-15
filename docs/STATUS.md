@@ -1,16 +1,21 @@
 # STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-15. **Этап:** 0 (Фундамент) — выполнено локально; осталось подтверждение на 4 целях в CI.
+**Дата:** 2026-12-15. **Этап:** 0 (Фундамент) — локально выполнен; гейт этапа **не закрыт** по AUDIT-001
+(нет подтверждения на 4 платформах, SPIKE-W1 не закрыт).
+
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (читать последние записи `L-*`);
+политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
+`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-002-stage0-recheck.md`: локальные находки закрыты, гейт Stage 0 не закрыт).
 
 ## Гейты Stage 0
 
 | Гейт | Статус | Детали |
 |---|---|---|
 | Сборка `mt_sim` + тестов (Windows GCC 16.2.0, Ninja, strict-FP) | PASS | `build/local-gcc`, `mt_api` 16 заголовков |
-| `ctest` (det_math_gate, headers_compile, determinism_free_fall) | 3/3 PASS | все 13 хешей det_math совпали |
+| `ctest` (det_math_gate, core_math_extra, replay_v1_v2, headers_compile, determinism_free_fall) | 5/5 PASS | 13 хешей det_math + vec/quat/RNG + replay v1/v2 |
 | `free_fall` replay hash log | PASS | финальный хеш `0xA7722B724A049FFC`, совпадает с `trajectories.json` Agent 04 (12/12) |
-| `check_deps.py` | PASS | 13 модулей, include-граф ацикличен |
-| `check_flags.py` | PASS | 2 детерминированных файла (gcc) |
+| `check_deps.py` | PASS | 14 модулей (вкл. stubs), include-граф ацикличен |
+| `check_flags.py` | PASS | 3 детерминированных файла (gcc) |
 | `check_symbols.py` | PASS | 3 библиотеки, платформа windows |
 | Сборка Linux x86_64 / ARM64 / WASM / clang-cl | PENDING | нет тулчейнов в локальном окружении; CI-матрица `ci/ci_pipeline.yml` |
 | `.mtreplay` v2 writer/reader + CRC-32C | DONE | v1 reader реализован, не тестирован на реальном v1-файле |
@@ -40,8 +45,10 @@
 ## Следующие шаги (приоритет)
 1. **Подтвердить Stage 0 в CI**: linux-gcc, linux-arm64 (QEMU), wasm-release, windows-clangcl — сборка и
    одинаковый `free_fall` хеш; снять golden на `linux-gcc 13.x` (сейчас — `windows-gcc-local`).
+   См. AUDIT-001 A-001/A-003/A-008.
 2. **SPIKE-W1** в среде с Emscripten 7.0.5 и clang-cl (или Linux/WSL): собрать Betaflight 4.5.1 SITL
-   без pthread; при провале — ADR-019 (план B2-A: web clean-room FC).
+   без pthread; при провале — ADR-019 (план B2-A: web clean-room FC). См. AUDIT-001 A-002.
+   До Stage 1 также закрыть A-004, A-005, A-007 (см. `docs/audit/AUDIT-001-stage0.md`).
 3. **Stage 1 (ядро)**: `core_powertrain` (Dev-B), `core_body`/`core_physics` (Dev-A) вместо стабов,
    пресеты 3"/5"/7" (3" cinewhoop класса Cinelog30), физические эталоны, 5 реплеев.
 4. **Stage 2**: `fc_sitl` Betaflight 4.5.1 + патч-сет.

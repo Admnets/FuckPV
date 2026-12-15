@@ -4,6 +4,9 @@
 /docs/adr/ @orchestrator
 /docs/STATUS.md @orchestrator
 /docs/PRODUCT_DECISIONS.md @orchestrator
+/docs/ORCHESTRATOR_LOG.md @orchestrator
+/docs/AUDITOR.md @orchestrator
+/docs/audit/ @auditor
 /src/core/math/ @dev-a
 /src/core/body/ @dev-a
 /src/core/physics/ @dev-a

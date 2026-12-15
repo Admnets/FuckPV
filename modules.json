@@ -6,6 +6,7 @@
     "core_powertrain": { "path": "src/core/powertrain", "deps": ["core_math"] },
     "core_physics":    { "path": "src/core/physics",    "deps": ["core_math", "core_body", "core_powertrain"] },
     "fc_sitl":         { "path": "src/fc_sitl",         "deps": ["core_math"], "private": ["third_party/betaflight"] },
+    "stubs":           { "path": "src/stubs",           "deps": ["core_math", "core_physics", "fc_sitl"] },
     "render_retro":    { "path": "src/render",          "deps": ["core_math", "mt_platform", "core_physics", "fc_sitl"], "system": true },
     "rr_ref":          { "path": "src/render/ref",      "deps": ["core_math", "render_retro", "core_physics", "fc_sitl"] },
     "audio_synth":     { "path": "src/audio",           "deps": ["core_math"] },
