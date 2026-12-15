@@ -127,3 +127,12 @@
 - decisions: PASS WITH FINDINGS; A-001 частично, A-002 open (Stage 2 gate), старт Stage 1 не заблокирован
 - next: Stage 1; AUDIT-004 после первых модулей/CI
 - refs: AUDIT-003-readiness.md
+
+## L-011 — 2026-12-15 — Добавлена механика вызова агентов через task и пакет контекста
+- actor: orchestrator (light/medium)
+- task: финальная проверка инструкции оркестратора: явно описать вызов субагентов, модель/reasoning, аудитора и обязательный пакет контекста
+- files: docs/ORCHESTRATOR.md
+- checks: проверка структуры и ссылок → PASS
+- decisions: нет
+- next: Stage 1: ядро симуляции
+- refs: L-010
