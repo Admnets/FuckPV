@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "quad",
+  "id": "levels/race_ring/meshes/gate_number_plate",
+  "seed": 4244,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      0.4,
+      0.4
+    ],
+    "axis": "xy",
+    "two_sided": false
+  }
+}

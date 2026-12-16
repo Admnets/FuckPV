@@ -1,0 +1,3506 @@
+{
+  "format_version": "1.1",
+  "meta": {
+    "id": "race_ring",
+    "name": "Race Ring",
+    "mode": "freestyle",
+    "author": "mtool",
+    "license": "CC0-1.0",
+    "description": "Компактный полигон с визуальной гоночной петлёй из 6 ворот; свободный полёт, без таймера.",
+    "created": "2026-12-16",
+    "modified": "2026-12-16",
+    "difficulty": 2,
+    "tags": [
+      "freeflight",
+      "race_ring",
+      "outdoor",
+      "track_elements"
+    ],
+    "class": "5inch_freestyle",
+    "preview_camera": {
+      "position": [
+        28.0,
+        18.0,
+        72.0
+      ],
+      "yaw_deg": 35.0,
+      "pitch_deg": -20.0,
+      "fov_h_deg": 100.0,
+      "cam_tilt_deg": 0.0
+    },
+    "build": {
+      "lightmap_quality": "normal",
+      "bake_bounce": 1,
+      "detail_props": false,
+      "merge_static_props": false
+    }
+  },
+  "world": {
+    "bounds": {
+      "min": [
+        -96.0,
+        -4.0,
+        -96.0
+      ],
+      "max": [
+        96.0,
+        50.0,
+        96.0
+      ]
+    },
+    "geometry_mode": "grid",
+    "grid": {
+      "cell_size_m": 32.0,
+      "pvs_mode": "none",
+      "pvs_eye_height_m": 1.5
+    },
+    "sky": {
+      "kind": "gradient",
+      "zenith_color": [
+        0.12,
+        0.22,
+        0.42
+      ],
+      "horizon_color": [
+        0.68,
+        0.6,
+        0.5
+      ],
+      "ground_color": [
+        0.22,
+        0.19,
+        0.15
+      ],
+      "sun": {
+        "direction": [
+          -0.42,
+          0.72,
+          0.55
+        ],
+        "color": [
+          1.0,
+          0.9,
+          0.75
+        ],
+        "intensity": 2.0,
+        "angular_radius_deg": 0.8,
+        "disc": true
+      },
+      "clouds": {
+        "coverage": 0.35,
+        "scale": 1.2,
+        "speed_m_s": 2.0,
+        "height_m": 1000.0
+      },
+      "stars": false
+    },
+    "fog": {
+      "mode": "linear",
+      "color": [
+        0.62,
+        0.57,
+        0.5
+      ],
+      "start_m": 70.0,
+      "end_m": 180.0,
+      "density": 0.006,
+      "height_falloff": 0.2,
+      "ground_z": 0.0
+    },
+    "ambient": {
+      "color": [
+        0.24,
+        0.26,
+        0.3
+      ],
+      "intensity": 1.0
+    },
+    "lightmap": {
+      "page_size": 512,
+      "format": "rgb565",
+      "max_pages": 8,
+      "default_luxels_per_meter": 6.0,
+      "overbright_scale": 2.0,
+      "bounce": 1
+    },
+    "out_of_bounds": {
+      "enabled": true,
+      "hard_wall": true,
+      "warning_distance_m": 8.0,
+      "warning_message_key": "oob.return_to_bounds",
+      "respawn_after_s": 8.0,
+      "respawn_point": "sp_respawn"
+    },
+    "detail_props": {
+      "enabled": false
+    },
+    "wind_volumes": []
+  },
+  "static_geometry": [
+    {
+      "id": "sg_terrain",
+      "mesh": "mesh://levels/race_ring/meshes/terrain.mtmesh",
+      "material": {
+        "id": "mat://shared/terrain_ground",
+        "variant": "lightmap",
+        "diffuse": "tex://shared/terrain_atlas.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 2.5,
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_start_pad",
+      "mesh": "mesh://levels/race_ring/meshes/start_pad.mtmesh",
+      "material": {
+        "id": "mat://shared/asphalt_worn",
+        "variant": "vertexlit",
+        "diffuse": "tex://shared/asphalt_worn.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "flat"
+      },
+      "collision": "none",
+      "flags": []
+    }
+  ],
+  "props": [
+    {
+      "id": "pr_gate_00_start",
+      "mesh": "mesh://levels/race_ring/meshes/gate_arch_4x2_8.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          1.4,
+          48.0
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_01",
+      "mesh": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -44.0,
+          2.2,
+          22.0
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_02",
+      "mesh": "mesh://levels/race_ring/meshes/gate_hex_2_2.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -46.0,
+          3.4,
+          -22.0
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_03_tower",
+      "mesh": "mesh://levels/race_ring/meshes/gate_square_2_tower.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -10.0,
+          4.3,
+          -46.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_04",
+      "mesh": "mesh://levels/race_ring/meshes/gate_hoop_2_4.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          36.0,
+          3.0,
+          -34.0
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_05",
+      "mesh": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          44.0,
+          2.2,
+          12.0
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_number_01",
+      "mesh": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+      "material": {
+        "id": "mat://shared/gate_number_01",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/gate_numbers.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          0.25,
+          0.5
+        ],
+        "uv_offset": [
+          0.0,
+          0.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.068875,
+          3.69,
+          48.040697
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_gate_number_02",
+      "mesh": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+      "material": {
+        "id": "mat://shared/gate_number_02",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/gate_numbers.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          0.25,
+          0.5
+        ],
+        "uv_offset": [
+          0.25,
+          0.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -43.996369,
+          3.49,
+          22.079918
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_gate_number_03",
+      "mesh": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+      "material": {
+        "id": "mat://shared/gate_number_03",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/gate_numbers.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          0.25,
+          0.5
+        ],
+        "uv_offset": [
+          0.5,
+          0.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -46.066566,
+          4.79,
+          -21.955627
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_gate_number_04",
+      "mesh": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+      "material": {
+        "id": "mat://shared/gate_number_04",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/gate_numbers.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          0.25,
+          0.5
+        ],
+        "uv_offset": [
+          0.75,
+          0.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -10.077411,
+          5.59,
+          -46.020188
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_gate_number_05",
+      "mesh": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+      "material": {
+        "id": "mat://shared/gate_number_05",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/gate_numbers.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          0.25,
+          0.5
+        ],
+        "uv_offset": [
+          0.0,
+          0.5
+        ]
+      },
+      "transform": {
+        "position": [
+          35.986291,
+          4.49,
+          -34.078817
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_gate_number_06",
+      "mesh": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+      "material": {
+        "id": "mat://shared/gate_number_06",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/gate_numbers.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          0.25,
+          0.5
+        ],
+        "uv_offset": [
+          0.25,
+          0.5
+        ]
+      },
+      "transform": {
+        "position": [
+          44.061913,
+          3.49,
+          11.949336
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_banner_start",
+      "mesh": "mesh://levels/race_ring/meshes/quad_3_6x0_6.mtmesh",
+      "material": {
+        "id": "mat://shared/banner_start",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/banner_start.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.068875,
+          3.19,
+          48.040697
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_sign_ring",
+      "mesh": "mesh://levels/race_ring/meshes/quad_4x1.mtmesh",
+      "material": {
+        "id": "mat://shared/sign_ring",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/sign_ring.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          4.2,
+          4.03
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_arrow_start",
+      "mesh": "mesh://levels/race_ring/meshes/chevron_arrow_quad.mtmesh",
+      "material": {
+        "id": "mat://shared/chevron_arrow",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/chevron_arrow.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          3.5,
+          1.0,
+          44.0
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_arrow_tower",
+      "mesh": "mesh://levels/race_ring/meshes/chevron_arrow_quad.mtmesh",
+      "material": {
+        "id": "mat://shared/chevron_arrow",
+        "variant": "alpha_test",
+        "diffuse": "tex://shared/chevron_arrow.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -5.5,
+          1.0,
+          -40.0
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_start_checker",
+      "mesh": "mesh://levels/race_ring/meshes/quad_4x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/checker_start",
+        "variant": "prop",
+        "diffuse": "tex://shared/checker_start.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.03,
+          48.0
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_flag_start_l",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          1.628,
+          2.5,
+          45.245
+        ]
+      },
+      "static": false,
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.08,
+        "frequency_hz": 1.2
+      },
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_start_l",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          1.628,
+          0.0,
+          45.245
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_start_r",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -1.628,
+          2.5,
+          50.755
+        ]
+      },
+      "static": false,
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.08,
+        "frequency_hz": 1.2
+      },
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_start_r",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -1.628,
+          0.0,
+          50.755
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_split_a",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -45.722,
+          2.5,
+          -19.781
+        ]
+      },
+      "static": false,
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.08,
+        "frequency_hz": 1.2
+      },
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_split_a",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -45.722,
+          0.0,
+          -19.781
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_split_b",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -47.942,
+          2.5,
+          -23.11
+        ]
+      },
+      "static": false,
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.08,
+        "frequency_hz": 1.2
+      },
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_split_b",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -47.942,
+          0.0,
+          -23.11
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_gate04_a",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          33.044,
+          2.5,
+          -33.486
+        ]
+      },
+      "static": false,
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.08,
+        "frequency_hz": 1.2
+      },
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_gate04_a",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          33.044,
+          0.0,
+          -33.486
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_gate04_b",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          38.956,
+          2.5,
+          -34.514
+        ]
+      },
+      "static": false,
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.08,
+        "frequency_hz": 1.2
+      },
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_gate04_b",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          38.956,
+          0.0,
+          -34.514
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_s_gate01",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -40.8,
+          2.5,
+          21.855
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_s_gate01",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -40.8,
+          0.0,
+          21.855
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_s_gate03",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -10.8,
+          2.5,
+          -42.9
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_s_gate03",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -10.8,
+          0.0,
+          -42.9
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_s_gate05",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          41.97,
+          2.5,
+          9.52
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_s_gate05",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          41.97,
+          0.0,
+          9.52
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_s_warehouse",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "material": {
+        "id": "mat://shared/flag_cloth_red",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          7.5,
+          2.5,
+          4.5
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_pole_s_warehouse",
+      "mesh": "mesh://shared/meshes/pole_3m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          7.5,
+          0.0,
+          4.5
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_hurdle_01",
+      "mesh": "mesh://levels/race_ring/meshes/hurdle_panel_3x1_5.mtmesh",
+      "material": {
+        "id": "mat://shared/hazard_stripes",
+        "variant": "prop",
+        "diffuse": "tex://shared/hazard_stripes.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -45.0,
+          0.75,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          -0.9997,
+          0.0,
+          0.0227
+        ]
+      },
+      "static": true,
+      "shadow": "projected"
+    },
+    {
+      "id": "pr_hurdle_01_pole_l",
+      "mesh": "mesh://shared/meshes/pole_1_6m.mtmesh",
+      "material": {
+        "id": "mat://shared/wood_planks",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -43.451598,
+          0.0,
+          -0.070355
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_hurdle_01_pole_r",
+      "mesh": "mesh://shared/meshes/pole_1_6m.mtmesh",
+      "material": {
+        "id": "mat://shared/wood_planks",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -46.548402,
+          0.0,
+          0.070355
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_hurdle_02",
+      "mesh": "mesh://levels/race_ring/meshes/hurdle_panel_3x1_5.mtmesh",
+      "material": {
+        "id": "mat://shared/hazard_stripes",
+        "variant": "prop",
+        "diffuse": "tex://shared/hazard_stripes.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          13.0,
+          0.75,
+          -40.0
+        ],
+        "rotation": [
+          0.0,
+          0.6114,
+          0.0,
+          0.7913
+        ]
+      },
+      "static": true,
+      "shadow": "projected"
+    },
+    {
+      "id": "pr_hurdle_02_pole_l",
+      "mesh": "mesh://shared/meshes/pole_1_6m.mtmesh",
+      "material": {
+        "id": "mat://shared/wood_planks",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          12.608851,
+          0.0,
+          -38.500166
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_hurdle_02_pole_r",
+      "mesh": "mesh://shared/meshes/pole_1_6m.mtmesh",
+      "material": {
+        "id": "mat://shared/wood_planks",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          13.391149,
+          0.0,
+          -41.499834
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_container_tower",
+      "mesh": "mesh://shared/meshes/container_20ft.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_painted_rust",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_painted.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -10.0,
+          1.295,
+          -46.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_decor_cont_1",
+      "mesh": "mesh://shared/meshes/container_20ft.mtmesh",
+      "material": {
+        "id": "mat://shared/corrugated_metal",
+        "variant": "prop",
+        "diffuse": "tex://shared/corrugated_metal.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          86.0,
+          1.295,
+          18.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_decor_cont_2",
+      "mesh": "mesh://shared/meshes/container_20ft.mtmesh",
+      "material": {
+        "id": "mat://shared/corrugated_metal",
+        "variant": "prop",
+        "diffuse": "tex://shared/corrugated_metal.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          86.0,
+          3.885,
+          18.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_warehouse",
+      "mesh": "mesh://levels/race_ring/meshes/warehouse_12x8x6.mtmesh",
+      "material": {
+        "id": "mat://shared/concrete_wall",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_wall.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "static": true,
+      "shadow": "projected"
+    },
+    {
+      "id": "pr_light_tower_01",
+      "mesh": "mesh://shared/meshes/pole_9m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -84.0,
+          0.0,
+          -84.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_lamp_01",
+      "mesh": "mesh://levels/race_ring/meshes/lamp_quad_1_2x0_6.mtmesh",
+      "material": {
+        "id": "mat://shared/lamp_warm",
+        "variant": "emissive",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "tint": [
+          1.0,
+          0.78,
+          0.42,
+          1.0
+        ],
+        "emissive": 2.0,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -83.646447,
+          8.75,
+          -83.646447
+        ],
+        "rotation": [
+          0.0,
+          0.3826834323650898,
+          0.0,
+          0.9238795325112867
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_light_tower_02",
+      "mesh": "mesh://shared/meshes/pole_9m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          84.0,
+          0.0,
+          -84.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_lamp_02",
+      "mesh": "mesh://levels/race_ring/meshes/lamp_quad_1_2x0_6.mtmesh",
+      "material": {
+        "id": "mat://shared/lamp_warm",
+        "variant": "emissive",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "tint": [
+          1.0,
+          0.78,
+          0.42,
+          1.0
+        ],
+        "emissive": 2.0,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          83.646447,
+          8.75,
+          -83.646447
+        ],
+        "rotation": [
+          0.0,
+          -0.3826834323650898,
+          0.0,
+          0.9238795325112867
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_light_tower_03",
+      "mesh": "mesh://shared/meshes/pole_9m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -84.0,
+          0.0,
+          84.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_lamp_03",
+      "mesh": "mesh://levels/race_ring/meshes/lamp_quad_1_2x0_6.mtmesh",
+      "material": {
+        "id": "mat://shared/lamp_warm",
+        "variant": "emissive",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "tint": [
+          1.0,
+          0.78,
+          0.42,
+          1.0
+        ],
+        "emissive": 2.0,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -83.646447,
+          8.75,
+          83.646447
+        ],
+        "rotation": [
+          0.0,
+          0.9238795325112867,
+          0.0,
+          0.38268343236508984
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_light_tower_04",
+      "mesh": "mesh://shared/meshes/pole_9m.mtmesh",
+      "material": {
+        "id": "mat://shared/metal_galvanized",
+        "variant": "prop",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          84.0,
+          0.0,
+          84.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_lamp_04",
+      "mesh": "mesh://levels/race_ring/meshes/lamp_quad_1_2x0_6.mtmesh",
+      "material": {
+        "id": "mat://shared/lamp_warm",
+        "variant": "emissive",
+        "diffuse": "tex://shared/metal_galvanized.mttex",
+        "tint": [
+          1.0,
+          0.78,
+          0.42,
+          1.0
+        ],
+        "emissive": 2.0,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          83.646447,
+          8.75,
+          83.646447
+        ],
+        "rotation": [
+          0.0,
+          -0.9238795325112867,
+          0.0,
+          0.38268343236508984
+        ]
+      },
+      "static": true,
+      "shadow": "none"
+    },
+    {
+      "id": "pr_tree_01",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          86.663,
+          0.0,
+          15.281
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_02",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          51.622,
+          0.0,
+          73.724
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_03",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -15.802,
+          0.0,
+          89.618
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_04",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -72.905,
+          0.0,
+          51.048
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_05",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -90.602,
+          0.0,
+          -15.976
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_06",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -50.475,
+          0.0,
+          -72.085
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_07",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          15.628,
+          0.0,
+          -88.633
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_tree_08",
+      "mesh": "mesh://shared/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          74.543,
+          0.0,
+          -52.195
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_01",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          87.0,
+          0.0,
+          0.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_02",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          77.076,
+          0.0,
+          44.5
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_03",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          44.0,
+          0.0,
+          76.21
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_04",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          90.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_05",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -43.5,
+          0.0,
+          75.344
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_06",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -78.808,
+          0.0,
+          45.5
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_07",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -88.0,
+          0.0,
+          0.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_08",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -77.942,
+          0.0,
+          -45.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_09",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -43.5,
+          0.0,
+          -75.344
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_10",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -0.0,
+          0.0,
+          -89.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_11",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          44.0,
+          0.0,
+          -76.21
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_bush_12",
+      "mesh": "mesh://shared/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          77.942,
+          0.0,
+          -45.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob"
+    }
+  ],
+  "gates": [],
+  "checkpoints": [],
+  "spawn_points": [
+    {
+      "id": "sp_free_start",
+      "kind": "freestyle",
+      "drone_class": "5inch_freestyle",
+      "transform": {
+        "position": [
+          10.331,
+          1.2,
+          54.105
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "altitude_agl_m": 1.2,
+      "clearance_check": true
+    },
+    {
+      "id": "sp_respawn",
+      "kind": "respawn",
+      "drone_class": "5inch_freestyle",
+      "transform": {
+        "position": [
+          10.331,
+          2.5,
+          54.105
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "altitude_agl_m": 2.5,
+      "clearance_check": true
+    }
+  ],
+  "triggers": [],
+  "colliders": [
+    {
+      "id": "col_ground",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          -0.5,
+          0.0
+        ]
+      },
+      "half_extents": [
+        96.0,
+        0.5,
+        96.0
+      ],
+      "material": {
+        "friction": 0.85,
+        "restitution": 0.1,
+        "surface": "dirt"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_n",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          25.0,
+          -81.0
+        ]
+      },
+      "half_extents": [
+        82.0,
+        25.0,
+        1.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_s",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          25.0,
+          81.0
+        ]
+      },
+      "half_extents": [
+        82.0,
+        25.0,
+        1.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_w",
+      "type": "box",
+      "transform": {
+        "position": [
+          -81.0,
+          25.0,
+          0.0
+        ]
+      },
+      "half_extents": [
+        1.0,
+        25.0,
+        80.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_e",
+      "type": "box",
+      "transform": {
+        "position": [
+          81.0,
+          25.0,
+          0.0
+        ]
+      },
+      "half_extents": [
+        1.0,
+        25.0,
+        80.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_ceiling",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          45.5,
+          0.0
+        ]
+      },
+      "half_extents": [
+        80.0,
+        0.5,
+        80.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_warehouse",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          3.0,
+          0.0
+        ]
+      },
+      "half_extents": [
+        6.0,
+        3.0,
+        4.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_container_tower",
+      "type": "box",
+      "transform": {
+        "position": [
+          -10.0,
+          1.295,
+          -46.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        3.03,
+        1.295,
+        1.22
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_hurdle_01",
+      "type": "box",
+      "transform": {
+        "position": [
+          -45.0,
+          0.75,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          -0.9997,
+          0.0,
+          0.0227
+        ]
+      },
+      "half_extents": [
+        1.5,
+        0.75,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_hurdle_02",
+      "type": "box",
+      "transform": {
+        "position": [
+          13.0,
+          0.75,
+          -40.0
+        ],
+        "rotation": [
+          0.0,
+          0.6114,
+          0.0,
+          0.7913
+        ]
+      },
+      "half_extents": [
+        1.5,
+        0.75,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g0_top",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          2.845,
+          48.0
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "half_extents": [
+        2.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g0_left",
+      "type": "box",
+      "transform": {
+        "position": [
+          -1.040328,
+          1.4,
+          49.760609
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.4,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g0_right",
+      "type": "box",
+      "transform": {
+        "position": [
+          1.040328,
+          1.4,
+          46.239391
+        ],
+        "rotation": [
+          0.0,
+          0.4956,
+          0.0,
+          0.8685
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.4,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g1_top",
+      "type": "box",
+      "transform": {
+        "position": [
+          -44.0,
+          3.245,
+          22.0
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "half_extents": [
+        1.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g1_bottom",
+      "type": "box",
+      "transform": {
+        "position": [
+          -44.0,
+          1.155,
+          22.0
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "half_extents": [
+        1.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g1_left",
+      "type": "box",
+      "transform": {
+        "position": [
+          -45.043923,
+          2.2,
+          22.047433
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.0,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g1_right",
+      "type": "box",
+      "transform": {
+        "position": [
+          -42.956077,
+          2.2,
+          21.952567
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.0,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g1_pole_l",
+      "type": "box",
+      "transform": {
+        "position": [
+          -45.128835,
+          0.56,
+          22.051291
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.55,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g1_pole_r",
+      "type": "box",
+      "transform": {
+        "position": [
+          -42.871165,
+          0.56,
+          21.948709
+        ],
+        "rotation": [
+          0.0,
+          0.0227,
+          0.0,
+          0.9997
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.55,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g2_top",
+      "type": "box",
+      "transform": {
+        "position": [
+          -46.0,
+          4.545,
+          -22.0
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "half_extents": [
+        1.19,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g2_bottom",
+      "type": "box",
+      "transform": {
+        "position": [
+          -46.0,
+          2.255,
+          -22.0
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "half_extents": [
+        1.19,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g2_left",
+      "type": "box",
+      "transform": {
+        "position": [
+          -46.635084,
+          3.4,
+          -22.952729
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.1,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g2_right",
+      "type": "box",
+      "transform": {
+        "position": [
+          -45.364916,
+          3.4,
+          -21.047271
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.1,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g2_pole_l",
+      "type": "box",
+      "transform": {
+        "position": [
+          -46.68223,
+          1.11,
+          -23.023456
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "half_extents": [
+        0.04,
+        1.1,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g2_pole_r",
+      "type": "box",
+      "transform": {
+        "position": [
+          -45.31777,
+          1.11,
+          -20.976544
+        ],
+        "rotation": [
+          0.0,
+          -0.4719,
+          0.0,
+          0.8817
+        ]
+      },
+      "half_extents": [
+        0.04,
+        1.1,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g3_top",
+      "type": "box",
+      "transform": {
+        "position": [
+          -10.0,
+          5.345,
+          -46.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        1.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g3_bottom",
+      "type": "box",
+      "transform": {
+        "position": [
+          -10.0,
+          3.255,
+          -46.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        1.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g3_left",
+      "type": "box",
+      "transform": {
+        "position": [
+          -9.73629,
+          4.3,
+          -47.011178
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.0,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g3_right",
+      "type": "box",
+      "transform": {
+        "position": [
+          -10.26371,
+          4.3,
+          -44.988822
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.0,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g3_pole_l",
+      "type": "box",
+      "transform": {
+        "position": [
+          -9.71484,
+          2.91,
+          -47.093427
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.3,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g3_pole_r",
+      "type": "box",
+      "transform": {
+        "position": [
+          -10.28516,
+          2.91,
+          -44.906573
+        ],
+        "rotation": [
+          0.0,
+          -0.7913,
+          0.0,
+          0.6114
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.3,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g4_top",
+      "type": "box",
+      "transform": {
+        "position": [
+          36.0,
+          4.245,
+          -34.0
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "half_extents": [
+        1.29,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g4_bottom",
+      "type": "box",
+      "transform": {
+        "position": [
+          36.0,
+          1.755,
+          -34.0
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "half_extents": [
+        1.29,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g4_left",
+      "type": "box",
+      "transform": {
+        "position": [
+          37.226584,
+          3.0,
+          -34.213346
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.2,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g4_right",
+      "type": "box",
+      "transform": {
+        "position": [
+          34.773416,
+          3.0,
+          -33.786654
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.2,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g4_pole_l",
+      "type": "box",
+      "transform": {
+        "position": [
+          37.310327,
+          0.86,
+          -34.227911
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.85,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g4_pole_r",
+      "type": "box",
+      "transform": {
+        "position": [
+          34.689673,
+          0.86,
+          -33.772089
+        ],
+        "rotation": [
+          0.0,
+          -0.9963,
+          0.0,
+          0.086
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.85,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g5_top",
+      "type": "box",
+      "transform": {
+        "position": [
+          44.0,
+          3.245,
+          12.0
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "half_extents": [
+        1.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g5_bottom",
+      "type": "box",
+      "transform": {
+        "position": [
+          44.0,
+          1.155,
+          12.0
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "half_extents": [
+        1.09,
+        0.045,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g5_left",
+      "type": "box",
+      "transform": {
+        "position": [
+          44.661799,
+          2.2,
+          12.808732
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.0,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g5_right",
+      "type": "box",
+      "transform": {
+        "position": [
+          43.338201,
+          2.2,
+          11.191268
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "half_extents": [
+        0.045,
+        1.0,
+        0.06
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g5_pole_l",
+      "type": "box",
+      "transform": {
+        "position": [
+          44.715629,
+          0.56,
+          12.874514
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.55,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_gate_g5_pole_r",
+      "type": "box",
+      "transform": {
+        "position": [
+          43.284371,
+          0.56,
+          11.125486
+        ],
+        "rotation": [
+          0.0,
+          0.9037,
+          0.0,
+          0.4282
+        ]
+      },
+      "half_extents": [
+        0.04,
+        0.55,
+        0.04
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "metal"
+      },
+      "flags": [
+        "solid"
+      ]
+    }
+  ],
+  "audio_emitters": [],
+  "race": {},
+  "track": {
+    "id": "race_ring_loop",
+    "name": "Race Ring Loop",
+    "kind": "loop",
+    "track_version": "1.0",
+    "closed": true,
+    "route": {
+      "nodes": [
+        {
+          "id": "wp_00",
+          "kind": "gate",
+          "position": [
+            0.0,
+            1.4,
+            48.0
+          ],
+          "pass_direction": [
+            -0.8609,
+            0.0,
+            -0.5087
+          ],
+          "prop": "pr_gate_00_start",
+          "radius_m": 1.4,
+          "tags": [
+            "start"
+          ]
+        },
+        {
+          "id": "wp_01",
+          "kind": "gate",
+          "position": [
+            -44.0,
+            2.2,
+            22.0
+          ],
+          "pass_direction": [
+            -0.0454,
+            0.0,
+            -0.999
+          ],
+          "prop": "pr_gate_01",
+          "radius_m": 1.0
+        },
+        {
+          "id": "wp_02",
+          "kind": "gate",
+          "position": [
+            -46.0,
+            3.4,
+            -22.0
+          ],
+          "pass_direction": [
+            0.8321,
+            0.0,
+            -0.5547
+          ],
+          "prop": "pr_gate_02",
+          "radius_m": 1.1
+        },
+        {
+          "id": "wp_03",
+          "kind": "gate",
+          "position": [
+            -10.0,
+            4.3,
+            -46.0
+          ],
+          "pass_direction": [
+            0.9676,
+            0.0,
+            0.2524
+          ],
+          "prop": "pr_gate_03_tower",
+          "radius_m": 1.0
+        },
+        {
+          "id": "wp_04",
+          "kind": "gate",
+          "position": [
+            36.0,
+            3.0,
+            -34.0
+          ],
+          "pass_direction": [
+            0.1713,
+            0.0,
+            0.9852
+          ],
+          "prop": "pr_gate_04",
+          "radius_m": 1.2
+        },
+        {
+          "id": "wp_05",
+          "kind": "gate",
+          "position": [
+            44.0,
+            2.2,
+            12.0
+          ],
+          "pass_direction": [
+            -0.774,
+            0.0,
+            0.6332
+          ],
+          "prop": "pr_gate_05",
+          "radius_m": 1.0
+        }
+      ]
+    },
+    "tags": [
+      "loop",
+      "visual_only",
+      "mvp"
+    ]
+  },
+  "editor_hints": {
+    "notes": "ворота — пропы, маршрут: G0→G1→G2→G3→G4→G5→G0; см. docs/current_research/02_level_race_ring/layout_plan.json"
+  }
+}

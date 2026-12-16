@@ -1,0 +1,18 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "container",
+  "id": "shared/meshes/container_20ft",
+  "seed": 4230,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      6.06,
+      2.59,
+      2.44
+    ],
+    "doors": true,
+    "panels": 5,
+    "corrugation_depth_m": 0.03
+  }
+}

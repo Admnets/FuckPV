@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "concrete_wall",
+  "id": "shared/concrete_wall",
+  "seed": 17313,
+  "w": 512,
+  "h": 512,
+  "format": "dxt1",
+  "tileable": true,
+  "mips": true,
+  "params": {}
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "gate",
+  "id": "levels/race_ring/meshes/gate_arch_4x2_8",
+  "seed": 4210,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "shape": "arch",
+    "inner_size": {
+      "width_m": 4.0,
+      "height_m": 2.8
+    },
+    "frame": {
+      "thickness_m": 0.09,
+      "depth_m": 0.12
+    },
+    "feet": "none",
+    "banner": false,
+    "number_plate": false,
+    "arrow": false,
+    "lights": false
+  }
+}

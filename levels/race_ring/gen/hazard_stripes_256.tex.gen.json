@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "hazard_stripes",
+  "id": "shared/hazard_stripes",
+  "seed": 17313,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "tileable": true,
+  "mips": true,
+  "params": {}
+}
