@@ -78,7 +78,10 @@ jobs:
           QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
           MT_RUN_PREFIX: qemu-aarch64 -L /usr/aarch64-linux-gnu
           MT_EMULATED: "1"
-        run: ctest --test-dir build/arm64 --output-on-failure
+        # Тяжёлые контентные тесты level_race_ring_test / level_bando_test делают двойной
+        # полный pure-Python bake и не укладываются в таймаут на эмулируемом QEMU ARM64;
+        # на нативных jobs (linux-x64, windows-msvc, wasm) они проходят и остаются покрытыми.
+        run: ctest --test-dir build/arm64 --output-on-failure -E "level_(race_ring|bando)_test"
       - name: Gates (deps / flags / symbols)
         run: |
           python3 scripts/check_deps.py --root . --modules modules.json
