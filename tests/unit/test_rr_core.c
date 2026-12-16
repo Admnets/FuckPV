@@ -9,6 +9,7 @@
  * deterministic call sequence.
  */
 #include "rr_core.h"
+#include "rr_hash.h"
 #include "rr_shader.h"
 
 #include <stddef.h>
@@ -91,8 +92,37 @@ enum {
     EV_GET_STRING,
     EV_GET_INTEGER,
     EV_COMPRESSED_TEX_IMAGE2D,
+    EV_VERTEX_ATTRIB_POINTER,
+    EV_ENABLE_ATTRIB,
+    EV_DISABLE_ATTRIB,
+    EV_DRAW_ELEMENTS,
+    EV_DRAW_ARRAYS,
+    EV_ACTIVE_TEXTURE,
+    EV_UNIFORM1I,
+    EV_UNIFORM1F,
+    EV_UNIFORM2F,
+    EV_UNIFORM3F,
+    EV_UNIFORM4F,
+    EV_UNIFORM1FV,
+    EV_UNIFORM2FV,
+    EV_UNIFORM3FV,
+    EV_UNIFORM4FV,
+    EV_UNIFORM_MATRIX3FV,
+    EV_UNIFORM_MATRIX4FV,
     EV_COUNT
 };
+
+#define MOCK_MAX_DRAWS 256
+#define MOCK_MAX_ATTRIBS 8
+#define MOCK_MAX_TEX_UNITS 16
+
+typedef struct {
+    int kind; /* 0 = draw_elements, 1 = draw_arrays */
+    int count;
+    int vbo;
+    int ibo;
+    int offset;
+} mock_draw;
 
 typedef struct {
     int kind;
@@ -167,6 +197,27 @@ static int mock_cur_fbo;
 static int mock_cur_buf;
 static int mock_cur_program;
 static int mock_protocol_errors;
+static int mock_active_unit;
+static int mock_bound_tex_units[MOCK_MAX_TEX_UNITS];
+static int mock_bound_vbo;
+static int mock_bound_ibo;
+static int mock_attrib_enabled[MOCK_MAX_ATTRIBS];
+static int mock_attrib_size[MOCK_MAX_ATTRIBS];
+static int mock_attrib_type[MOCK_MAX_ATTRIBS];
+static int mock_attrib_norm[MOCK_MAX_ATTRIBS];
+static int mock_attrib_stride[MOCK_MAX_ATTRIBS];
+static int mock_attrib_offset[MOCK_MAX_ATTRIBS];
+static mock_draw mock_draws[MOCK_MAX_DRAWS];
+static int mock_draw_count;
+static float mock_last_m4[16];
+static float mock_last_m3[9];
+static float mock_last_u4[4];
+static int mock_last_u1i;
+static int mock_read_pixels_calls;
+static int mock_read_pixels_last_x;
+static int mock_read_pixels_last_y;
+static int mock_read_pixels_last_w;
+static int mock_read_pixels_last_h;
 
 static const char* mock_renderer;
 static const char* mock_version;
@@ -236,6 +287,35 @@ static void reset_mock(void) {
     mock_cur_buf = 0;
     mock_cur_program = 0;
     mock_protocol_errors = 0;
+    mock_active_unit = (int)RR_GL_TEXTURE0;
+    memset(mock_bound_tex_units, 0, sizeof(mock_bound_tex_units));
+    mock_bound_vbo = 0;
+    mock_bound_ibo = 0;
+    memset(mock_attrib_enabled, 0, sizeof(mock_attrib_enabled));
+    memset(mock_attrib_size, 0, sizeof(mock_attrib_size));
+    memset(mock_attrib_type, 0, sizeof(mock_attrib_type));
+    memset(mock_attrib_norm, 0, sizeof(mock_attrib_norm));
+    memset(mock_attrib_stride, 0, sizeof(mock_attrib_stride));
+    memset(mock_attrib_offset, 0, sizeof(mock_attrib_offset));
+    memset(mock_draws, 0, sizeof(mock_draws));
+    mock_draw_count = 0;
+    memset(mock_last_m4, 0, sizeof(mock_last_m4));
+    memset(mock_last_m3, 0, sizeof(mock_last_m3));
+    memset(mock_last_u4, 0, sizeof(mock_last_u4));
+    mock_last_u1i = 0;
+    mock_read_pixels_calls = 0;
+    mock_read_pixels_last_x = 0;
+    mock_read_pixels_last_y = 0;
+    mock_read_pixels_last_w = 0;
+    mock_read_pixels_last_h = 0;
+    /* Read once so clang-cl/WASM builds without the fixture-backed T-031
+     * tests do not flag these test-only counters as set-but-unused. */
+    (void)mock_last_u1i;
+    (void)mock_read_pixels_calls;
+    (void)mock_read_pixels_last_x;
+    (void)mock_read_pixels_last_y;
+    (void)mock_read_pixels_last_w;
+    (void)mock_read_pixels_last_h;
     mock_renderer = "MultiTool MockGL";
     mock_version = "2.1 MockGL 1.0";
     mock_glsl = "1.20";
@@ -586,12 +666,47 @@ static void mock_pixel_storei(rr_gl_enum pname, rr_gl_int param) {
 static void mock_read_pixels(rr_gl_int x, rr_gl_int y, rr_gl_int w,
                              rr_gl_int h, rr_gl_enum format, rr_gl_enum type,
                              void* pixels) {
+    int row;
+    int col;
+    unsigned char* out = (unsigned char*)pixels;
     log_call(EV_READ_PIXELS, (int)w, (int)h);
-    if (w <= 0 || h <= 0 || !pixels) mock_protocol_errors++;
-    (void)x;
-    (void)y;
-    (void)format;
-    (void)type;
+    mock_read_pixels_calls++;
+    mock_read_pixels_last_x = (int)x;
+    mock_read_pixels_last_y = (int)y;
+    mock_read_pixels_last_w = (int)w;
+    mock_read_pixels_last_h = (int)h;
+    if (w <= 0 || h <= 0 || !pixels || x < 0 || y < 0 ||
+        format != RR_GL_RGBA || type != RR_GL_UNSIGNED_BYTE) {
+        mock_protocol_errors++;
+        return;
+    }
+    if (mock_cur_fbo <= 0 || mock_cur_fbo > MOCK_MAX_FBO ||
+        !mock_fbos[mock_cur_fbo - 1].alive) {
+        mock_protocol_errors++;
+        return;
+    }
+    {
+        int ctex = mock_fbos[mock_cur_fbo - 1].color_tex;
+        if (ctex <= 0 || ctex > MOCK_MAX_TEX ||
+            !mock_textures[ctex - 1].alive ||
+            x + w > mock_textures[ctex - 1].width ||
+            y + h > mock_textures[ctex - 1].height) {
+            mock_protocol_errors++;
+            return;
+        }
+    }
+    /* Deterministic pixel pattern keyed by GL (bottom-up) coordinates. */
+    for (row = 0; row < h; row++) {
+        for (col = 0; col < w; col++) {
+            int gx = (int)x + col;
+            int gy = (int)y + row;
+            unsigned char* p = out + ((size_t)row * (size_t)w + (size_t)col) * 4u;
+            p[0] = (unsigned char)((gx + 11) & 0xFF);
+            p[1] = (unsigned char)((gy + 29) & 0xFF);
+            p[2] = (unsigned char)((gx * 3 + gy * 5 + 7) & 0xFF);
+            p[3] = 200u;
+        }
+    }
 }
 
 static rr_gl_enum mock_get_error(void) {
@@ -641,6 +756,13 @@ static void mock_bind_texture(rr_gl_enum target, rr_gl_uint texture) {
         return;
     }
     mock_cur_tex = (int)texture;
+    if (mock_active_unit >= (int)RR_GL_TEXTURE0 &&
+        mock_active_unit < (int)RR_GL_TEXTURE0 + MOCK_MAX_TEX_UNITS) {
+        mock_bound_tex_units[mock_active_unit - (int)RR_GL_TEXTURE0] =
+            (int)texture;
+    } else {
+        mock_protocol_errors++;
+    }
 }
 
 static void mock_tex_image2d(rr_gl_enum target, rr_gl_int level,
@@ -903,22 +1025,28 @@ static void mock_bind_buffer(rr_gl_enum target, rr_gl_uint buffer) {
         return;
     }
     mock_cur_buf = (int)buffer;
+    if (target == RR_GL_ARRAY_BUFFER) {
+        mock_bound_vbo = (int)buffer;
+    } else {
+        mock_bound_ibo = (int)buffer;
+    }
 }
 
 static void mock_buffer_data(rr_gl_enum target, rr_gl_sizeiptr size,
                              const void* data, rr_gl_enum usage) {
+    int bound = (target == RR_GL_ARRAY_BUFFER) ? mock_bound_vbo : mock_bound_ibo;
     log_call(EV_BUFFER_DATA, (int)size, (int)usage);
     if ((target != RR_GL_ARRAY_BUFFER &&
          target != RR_GL_ELEMENT_ARRAY_BUFFER) ||
-        mock_cur_buf <= 0 || mock_cur_buf > MOCK_MAX_BUF ||
-        !mock_buffers[mock_cur_buf - 1].alive || size < 0 ||
+        bound <= 0 || bound > MOCK_MAX_BUF ||
+        !mock_buffers[bound - 1].alive || size < 0 ||
         (usage != RR_GL_STATIC_DRAW && usage != RR_GL_DYNAMIC_DRAW)) {
         mock_protocol_errors++;
         return;
     }
-    mock_buffers[mock_cur_buf - 1].target = (int)target;
-    mock_buffers[mock_cur_buf - 1].size = (int)size;
-    mock_buffers[mock_cur_buf - 1].data_nonnull = (data != NULL);
+    mock_buffers[bound - 1].target = (int)target;
+    mock_buffers[bound - 1].size = (int)size;
+    mock_buffers[bound - 1].data_nonnull = (data != NULL);
 }
 
 static void mock_delete_buffers(rr_gl_sizei n, const rr_gl_uint* buffers) {
@@ -937,6 +1065,8 @@ static void mock_delete_buffers(rr_gl_sizei n, const rr_gl_uint* buffers) {
         mock_buffers[id - 1u].alive = 0;
         mock_live_buf--;
         if (mock_cur_buf == (int)id) mock_cur_buf = 0;
+        if (mock_bound_vbo == (int)id) mock_bound_vbo = 0;
+        if (mock_bound_ibo == (int)id) mock_bound_ibo = 0;
     }
 }
 
@@ -995,6 +1125,220 @@ static void mock_get_integer(rr_gl_enum pname, rr_gl_int* data) {
     *data = v;
 }
 
+/* ---- T-031 draw/uniform/attribute mocks ---- */
+
+static int mock_uniform_ok(int loc) {
+    if (loc < 0 || mock_cur_program <= 0 ||
+        mock_cur_program > MOCK_MAX_PROGRAMS ||
+        !mock_programs[mock_cur_program - 1].alive) {
+        mock_protocol_errors++;
+        return 0;
+    }
+    return 1;
+}
+
+static void mock_active_texture(rr_gl_enum texture) {
+    log_call(EV_ACTIVE_TEXTURE, (int)texture, 0);
+    if (texture < RR_GL_TEXTURE0 ||
+        texture >= RR_GL_TEXTURE0 + MOCK_MAX_TEX_UNITS) {
+        mock_protocol_errors++;
+        return;
+    }
+    mock_active_unit = (int)texture;
+}
+
+static void mock_vertex_attrib_pointer(rr_gl_uint index, rr_gl_int size,
+                                       rr_gl_enum type,
+                                       rr_gl_boolean normalized,
+                                       rr_gl_sizei stride,
+                                       const void* pointer) {
+    log_call(EV_VERTEX_ATTRIB_POINTER, (int)index, (int)size);
+    if (index >= MOCK_MAX_ATTRIBS || size < 1 || size > 4 ||
+        (type != RR_GL_FLOAT && type != RR_GL_BYTE &&
+         type != RR_GL_UNSIGNED_BYTE) ||
+        (normalized != RR_GL_FALSE && normalized != RR_GL_TRUE) ||
+        stride < 0) {
+        mock_protocol_errors++;
+        return;
+    }
+    mock_attrib_size[index] = (int)size;
+    mock_attrib_type[index] = (int)type;
+    mock_attrib_norm[index] = (int)normalized;
+    mock_attrib_stride[index] = (int)stride;
+    mock_attrib_offset[index] = (int)(uintptr_t)pointer;
+}
+
+static void mock_enable_vertex_attrib_array(rr_gl_uint index) {
+    log_call(EV_ENABLE_ATTRIB, (int)index, 0);
+    if (index >= MOCK_MAX_ATTRIBS) {
+        mock_protocol_errors++;
+        return;
+    }
+    mock_attrib_enabled[index] = 1;
+}
+
+static void mock_disable_vertex_attrib_array(rr_gl_uint index) {
+    log_call(EV_DISABLE_ATTRIB, (int)index, 0);
+    if (index >= MOCK_MAX_ATTRIBS) {
+        mock_protocol_errors++;
+        return;
+    }
+    mock_attrib_enabled[index] = 0;
+}
+
+static void mock_draw_elements(rr_gl_enum mode, rr_gl_sizei count,
+                               rr_gl_enum type, const void* indices) {
+    int offset = (int)(uintptr_t)indices;
+    log_call(EV_DRAW_ELEMENTS, (int)count, offset);
+    if (mode != RR_GL_TRIANGLES || type != RR_GL_UNSIGNED_SHORT || count <= 0 ||
+        !mock_attrib_enabled[0] || mock_bound_ibo <= 0 ||
+        mock_bound_ibo > MOCK_MAX_BUF ||
+        !mock_buffers[mock_bound_ibo - 1].alive || offset < 0 ||
+        (offset & 1) != 0 ||
+        (int64_t)offset + (int64_t)count * 2 >
+            (int64_t)mock_buffers[mock_bound_ibo - 1].size) {
+        mock_protocol_errors++;
+        return;
+    }
+    if (mock_draw_count >= MOCK_MAX_DRAWS) {
+        mock_protocol_errors++;
+        return;
+    }
+    mock_draws[mock_draw_count].kind = 0;
+    mock_draws[mock_draw_count].count = (int)count;
+    mock_draws[mock_draw_count].vbo = mock_bound_vbo;
+    mock_draws[mock_draw_count].ibo = mock_bound_ibo;
+    mock_draws[mock_draw_count].offset = offset;
+    mock_draw_count++;
+}
+
+static void mock_draw_arrays(rr_gl_enum mode, rr_gl_int first,
+                             rr_gl_sizei count) {
+    log_call(EV_DRAW_ARRAYS, (int)count, (int)first);
+    if (mode != RR_GL_TRIANGLES || first < 0 || count <= 0 ||
+        (count % 3) != 0 || !mock_attrib_enabled[0]) {
+        mock_protocol_errors++;
+        return;
+    }
+    if (mock_draw_count >= MOCK_MAX_DRAWS) {
+        mock_protocol_errors++;
+        return;
+    }
+    mock_draws[mock_draw_count].kind = 1;
+    mock_draws[mock_draw_count].count = (int)count;
+    mock_draws[mock_draw_count].vbo = mock_bound_vbo;
+    mock_draws[mock_draw_count].ibo = 0;
+    mock_draws[mock_draw_count].offset = 0;
+    mock_draw_count++;
+}
+
+static void mock_uniform1i(rr_gl_int location, rr_gl_int v0) {
+    log_call(EV_UNIFORM1I, (int)location, (int)v0);
+    if (!mock_uniform_ok((int)location)) return;
+    mock_last_u1i = (int)v0;
+}
+
+static void mock_uniform1f(rr_gl_int location, rr_gl_float v0) {
+    log_call(EV_UNIFORM1F, (int)location, (int)v0);
+    (void)mock_uniform_ok((int)location);
+}
+
+static void mock_uniform2f(rr_gl_int location, rr_gl_float v0,
+                           rr_gl_float v1) {
+    log_call(EV_UNIFORM2F, (int)location, (int)v0);
+    (void)v1;
+    (void)mock_uniform_ok((int)location);
+}
+
+static void mock_uniform3f(rr_gl_int location, rr_gl_float v0,
+                           rr_gl_float v1, rr_gl_float v2) {
+    log_call(EV_UNIFORM3F, (int)location, (int)v0);
+    (void)v1;
+    (void)v2;
+    (void)mock_uniform_ok((int)location);
+}
+
+static void mock_uniform4f(rr_gl_int location, rr_gl_float v0,
+                           rr_gl_float v1, rr_gl_float v2, rr_gl_float v3) {
+    log_call(EV_UNIFORM4F, (int)location, (int)v0);
+    if (!mock_uniform_ok((int)location)) return;
+    mock_last_u4[0] = v0;
+    mock_last_u4[1] = v1;
+    mock_last_u4[2] = v2;
+    mock_last_u4[3] = v3;
+}
+
+static void mock_uniform1fv(rr_gl_int location, rr_gl_sizei count,
+                            const rr_gl_float* value) {
+    log_call(EV_UNIFORM1FV, (int)location, (int)count);
+    if (!mock_uniform_ok((int)location) || count <= 0 || !value) {
+        mock_protocol_errors++;
+    }
+}
+
+static void mock_uniform2fv(rr_gl_int location, rr_gl_sizei count,
+                            const rr_gl_float* value) {
+    log_call(EV_UNIFORM2FV, (int)location, (int)count);
+    if (!mock_uniform_ok((int)location) || count <= 0 || !value) {
+        mock_protocol_errors++;
+    }
+}
+
+static void mock_uniform3fv(rr_gl_int location, rr_gl_sizei count,
+                            const rr_gl_float* value) {
+    log_call(EV_UNIFORM3FV, (int)location, (int)count);
+    if (!mock_uniform_ok((int)location) || count <= 0 || !value) {
+        mock_protocol_errors++;
+    }
+}
+
+static void mock_uniform4fv(rr_gl_int location, rr_gl_sizei count,
+                            const rr_gl_float* value) {
+    log_call(EV_UNIFORM4FV, (int)location, (int)count);
+    if (!mock_uniform_ok((int)location) || count <= 0 || !value) {
+        mock_protocol_errors++;
+    }
+}
+
+static void mock_uniform_matrix3fv(rr_gl_int location, rr_gl_sizei count,
+                                   rr_gl_boolean transpose,
+                                   const rr_gl_float* value) {
+    log_call(EV_UNIFORM_MATRIX3FV, (int)location, (int)count);
+    (void)transpose;
+    if (!mock_uniform_ok((int)location) || count <= 0 || !value) {
+        mock_protocol_errors++;
+        return;
+    }
+    if (count == 1) memcpy(mock_last_m3, value, sizeof(mock_last_m3));
+}
+
+static void mock_uniform_matrix4fv(rr_gl_int location, rr_gl_sizei count,
+                                   rr_gl_boolean transpose,
+                                   const rr_gl_float* value) {
+    log_call(EV_UNIFORM_MATRIX4FV, (int)location, (int)count);
+    (void)transpose;
+    if (!mock_uniform_ok((int)location) || count <= 0 || !value) {
+        mock_protocol_errors++;
+        return;
+    }
+    if (count == 1) memcpy(mock_last_m4, value, sizeof(mock_last_m4));
+}
+
+#ifndef __EMSCRIPTEN__
+static void reset_event_log(void) {
+    memset(mock_events, 0, sizeof(mock_events));
+    memset(mock_calls, 0, sizeof(mock_calls));
+    mock_event_count = 0;
+    memset(mock_draws, 0, sizeof(mock_draws));
+    mock_draw_count = 0;
+    mock_read_pixels_calls = 0;
+    mock_read_pixels_last_x = 0;
+    mock_read_pixels_last_y = 0;
+    mock_read_pixels_last_w = 0;
+    mock_read_pixels_last_h = 0;
+}
+#endif
+
 static rr_gl_api make_mock_gl(void) {
     rr_gl_api gl;
     memset(&gl, 0, sizeof(gl));
@@ -1046,6 +1390,23 @@ static rr_gl_api make_mock_gl(void) {
     gl.get_string = mock_get_string;
     gl.get_integer = mock_get_integer;
     gl.compressed_tex_image2d = mock_compressed_tex_image2d;
+    gl.vertex_attrib_pointer = mock_vertex_attrib_pointer;
+    gl.enable_vertex_attrib_array = mock_enable_vertex_attrib_array;
+    gl.disable_vertex_attrib_array = mock_disable_vertex_attrib_array;
+    gl.draw_elements = mock_draw_elements;
+    gl.draw_arrays = mock_draw_arrays;
+    gl.active_texture = mock_active_texture;
+    gl.uniform1i = mock_uniform1i;
+    gl.uniform1f = mock_uniform1f;
+    gl.uniform2f = mock_uniform2f;
+    gl.uniform3f = mock_uniform3f;
+    gl.uniform4f = mock_uniform4f;
+    gl.uniform1fv = mock_uniform1fv;
+    gl.uniform2fv = mock_uniform2fv;
+    gl.uniform3fv = mock_uniform3fv;
+    gl.uniform4fv = mock_uniform4fv;
+    gl.uniform_matrix3fv = mock_uniform_matrix3fv;
+    gl.uniform_matrix4fv = mock_uniform_matrix4fv;
     return gl;
 }
 
@@ -1189,6 +1550,24 @@ static void test_bind_and_init_success(void) {
           "bind missing get_integer");
     CHECK(strstr(rr_last_error(), "get_integer") != NULL,
           "missing get_integer named");
+    bad = gl;
+    bad.vertex_attrib_pointer = NULL;
+    CHECK(rr__core_bind_gl(&bad) == RR_ERR_INVALID,
+          "bind missing vertex_attrib_pointer");
+    CHECK(strstr(rr_last_error(), "vertex_attrib_pointer") != NULL,
+          "missing vertex_attrib_pointer named");
+    bad = gl;
+    bad.draw_elements = NULL;
+    CHECK(rr__core_bind_gl(&bad) == RR_ERR_INVALID,
+          "bind missing draw_elements");
+    CHECK(strstr(rr_last_error(), "draw_elements") != NULL,
+          "missing draw_elements named");
+    bad = gl;
+    bad.uniform_matrix4fv = NULL;
+    CHECK(rr__core_bind_gl(&bad) == RR_ERR_INVALID,
+          "bind missing uniform_matrix4fv");
+    CHECK(strstr(rr_last_error(), "uniform_matrix4fv") != NULL,
+          "missing uniform_matrix4fv named");
     CHECK(rr__core_gl() == NULL, "no table bound after missing pointers");
 
     CHECK(rr__core_bind_gl(&gl) == RR_OK, "bind valid table ok");
@@ -3487,6 +3866,957 @@ static void test_level_errors(void) {
     CHECK(mock_protocol_errors == 0, "level errors protocol errors");
     rr_level_free(lvl);
 }
+
+/* ------------------------------------------------ T-031 frame/capture tests */
+
+static float test_inf_f32(void) {
+    uint32_t u = 0x7F800000u;
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static int test_near_f(float a, float b) {
+    float d = a - b;
+    if (d < 0.0f) d = -d;
+    return d < 1e-5f;
+}
+
+static void test_make_proj(float proj[16]) {
+    const float f = 0.57735027f;
+    const float aspect = 16.0f / 9.0f;
+    const float n = 0.05f;
+    const float fa = 400.0f;
+    memset(proj, 0, sizeof(float) * 16u);
+    proj[0] = f / aspect;
+    proj[5] = f;
+    proj[10] = (fa + n) / (n - fa);
+    proj[11] = -1.0f;
+    proj[14] = (2.0f * fa * n) / (n - fa);
+    proj[15] = 0.0f;
+}
+
+static void test_make_frame(rr_frame_desc* fd, uint32_t level_id, float px,
+                            float py, float pz, int look_plus_z,
+                            uint32_t flags) {
+    memset(fd, 0, sizeof(*fd));
+    fd->struct_size = (uint32_t)sizeof(*fd);
+    fd->states = NULL;
+    fd->states_prev = NULL;
+    fd->state_count = 0;
+    fd->alpha = 0.0f;
+    fd->osd = NULL;
+    fd->level_id = level_id;
+    fd->time_of_day = 12.0f;
+    fd->time_s = 1.5f;
+    fd->flags = flags;
+    memset(fd->cam.view, 0, sizeof(fd->cam.view));
+    if (!look_plus_z) {
+        fd->cam.view[0] = 1.0f;
+        fd->cam.view[5] = 1.0f;
+        fd->cam.view[10] = 1.0f;
+        fd->cam.view[15] = 1.0f;
+        fd->cam.view[12] = -px;
+        fd->cam.view[13] = -py;
+        fd->cam.view[14] = -pz;
+    } else {
+        fd->cam.view[0] = -1.0f;
+        fd->cam.view[5] = 1.0f;
+        fd->cam.view[10] = -1.0f;
+        fd->cam.view[15] = 1.0f;
+        fd->cam.view[12] = px;
+        fd->cam.view[13] = -py;
+        fd->cam.view[14] = pz;
+    }
+    test_make_proj(fd->cam.proj);
+    fd->cam.fov_deg = 120.0f;
+    fd->cam.cam_tilt_deg = 0.0f;
+    fd->cam.lens_k1 = 0.0f;
+    fd->cam.lens_k2 = 0.0f;
+    fd->cam.pos.x = px;
+    fd->cam.pos.y = py;
+    fd->cam.pos.z = pz;
+    fd->cam.forward.x = 0.0f;
+    fd->cam.forward.y = 0.0f;
+    fd->cam.forward.z = look_plus_z ? 1.0f : -1.0f;
+    fd->cam.near_m = 0.05f;
+    fd->cam.far_m = 400.0f;
+    fd->cam.aspect = 16.0f / 9.0f;
+    fd->viewport[0] = 0u;
+    fd->viewport[1] = 0u;
+    fd->viewport[2] = 0u;
+    fd->viewport[3] = 0u;
+}
+
+static rr_level_gpu* test_load_level(const char* rel) {
+    unsigned char* data = NULL;
+    size_t size = 0;
+    rr_level_gpu* lvl = NULL;
+    if (!fixture_load(rel, &data, &size)) return NULL;
+    if ((rr_status)rr_level_load(data, size, &lvl) != RR_OK) lvl = NULL;
+    free(data);
+    return lvl;
+}
+
+static void expect_frame_error(rr_frame_desc* fd, rr_status want,
+                               const char* label) {
+    int ev = mock_event_count;
+    rr_status got = (rr_status)rr_render_frame(fd);
+    char msg[256];
+    snprintf(msg, sizeof(msg), "%s: status %d want %d", label, (int)got,
+             (int)want);
+    CHECK(got == want, msg);
+    snprintf(msg, sizeof(msg), "%s: no GL calls", label);
+    CHECK(mock_event_count == ev, msg);
+    snprintf(msg, sizeof(msg), "%s: error text set", label);
+    CHECK(rr_last_error()[0] != '\0', msg);
+}
+
+static void test_frame_validation_errors(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_frame_desc bad;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    cp_state dummy_state;
+
+    ensure_clean();
+    gl = make_mock_gl();
+    test_make_frame(&fd, 1u, 0.0f, 1.5f, 7.0f, 0, 0u);
+    reset_mock();
+    CHECK(rr_render_frame(NULL) == (mt_status)RR_ERR_INVALID,
+          "frame NULL -> invalid (unbound)");
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_ERR_GL,
+          "frame unbound -> GL error (T-009 contract)");
+    CHECK(mock_event_count == 0, "frame unbound makes no GL calls");
+
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "frame validation bind");
+    reset_mock();
+    CHECK(rr_render_frame(NULL) == (mt_status)RR_ERR_INVALID,
+          "frame NULL -> invalid");
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_ERR_STATE,
+          "frame before init -> state");
+    CHECK(mock_event_count == 0, "frame before init no GL calls");
+
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "frame validation init");
+    reset_event_log();
+    test_make_frame(&fd, 0u, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_ERR_STATE,
+          "frame without level -> state");
+    CHECK(mock_event_count == 0, "frame without level no GL calls");
+
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "frame validation synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "frame validation upload");
+    id = rr_level_id();
+    CHECK(id != 0u, "frame validation level id");
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+
+    bad = fd;
+    bad.struct_size = 0u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame bad struct_size");
+    bad = fd;
+    bad.level_id = id + 1u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame wrong level_id");
+    bad = fd;
+    bad.level_id = 0u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame level_id 0");
+    bad = fd;
+    memset(bad.cam.view, 0, sizeof(bad.cam.view));
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame zero view");
+    bad = fd;
+    memset(bad.cam.proj, 0, sizeof(bad.cam.proj));
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame zero proj");
+    bad = fd;
+    bad.cam.view[3] = test_nan_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame NaN view");
+    bad = fd;
+    bad.cam.proj[6] = test_inf_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame Inf proj");
+    bad = fd;
+    bad.cam.pos.y = test_nan_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame NaN pos");
+    bad = fd;
+    bad.cam.forward.z = test_inf_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame Inf forward");
+    bad = fd;
+    bad.cam.fov_deg = test_nan_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame NaN fov");
+    bad = fd;
+    bad.cam.near_m = 1.0f;
+    bad.cam.far_m = 0.5f;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame near > far");
+    bad = fd;
+    bad.time_of_day = 25.0f;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame bad time_of_day");
+    bad = fd;
+    bad.time_s = -1.0f;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame negative time_s");
+    bad = fd;
+    bad.alpha = 1.5f;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame alpha > 1");
+    bad = fd;
+    bad.flags = 0x80u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame unknown flag bit");
+    bad = fd;
+    bad.state_count = -1;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame negative state_count");
+    bad = fd;
+    bad.state_count = 1;
+    bad.states = NULL;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame NULL states count 1");
+    memset(&dummy_state, 0, sizeof(dummy_state));
+    bad = fd;
+    bad.state_count = 0;
+    bad.states = &dummy_state;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame states count 0");
+    bad = fd;
+    bad.viewport[0] = 0u;
+    bad.viewport[1] = 0u;
+    bad.viewport[2] = 10u;
+    bad.viewport[3] = 0u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame viewport zero h");
+    bad = fd;
+    bad.viewport[2] = 321u;
+    bad.viewport[3] = 10u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame viewport too wide");
+    bad = fd;
+    bad.viewport[0] = 10u;
+    bad.viewport[2] = 320u;
+    bad.viewport[3] = 10u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame viewport x+w over RT");
+    bad = fd;
+    bad.viewport[1] = 10u;
+    bad.viewport[2] = 10u;
+    bad.viewport[3] = 240u;
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame viewport y+h over RT");
+    CHECK(mock_event_count == 0, "frame validation errors make no GL calls");
+
+    rr_shutdown();
+    rr_level_free(lvl);
+    CHECK(rr__core_unbind_gl() == RR_OK, "frame validation unbind");
+    CHECK(mock_protocol_errors == 0, "frame validation protocol errors");
+}
+
+static void fetch_frame_stats(rr_stats* st) {
+    memset(st, 0, sizeof(*st));
+    st->struct_size = (uint32_t)sizeof(*st);
+    rr_get_stats(st);
+}
+
+static void test_frame_synthetic_render(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    rr_stats st2;
+    int i;
+    int same;
+    int saw_clear = 0;
+    static int kinds[2][MOCK_MAX_EVENTS];
+    static int ea[2][MOCK_MAX_EVENTS];
+    static int eb[2][MOCK_MAX_EVENTS];
+    int evn[2];
+    uint32_t stat_a[2][9];
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "render bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "render init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "render synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "render upload level");
+    id = rr_level_id();
+    CHECK(id != 0u, "render level id");
+    reset_event_log();
+
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "render frame ok");
+    CHECK(rr_last_error()[0] == '\0', "render frame clears error");
+
+    fetch_frame_stats(&st);
+    CHECK(st.draw_calls == 3u, "render stats draw_calls 3");
+    CHECK(st.triangles == 26u, "render stats triangles 26");
+    CHECK(st.batches == 3u, "render stats batches 3");
+    CHECK(st.pvs_leafs == 4u, "render stats pvs_leafs 4");
+    CHECK(st.visible_leafs == 4u, "render stats visible_leafs 4");
+    CHECK(st.objects_culled == 0u, "render stats objects_culled 0");
+    CHECK(st.objects_drawn == 2u, "render stats objects_drawn 2");
+    CHECK(st.overflow_cmds == 0u, "render stats overflow_cmds 0");
+    CHECK(st.state_changes == 7u, "render stats state_changes 7");
+    CHECK(st.texture_bytes == (uint32_t)(16384 + 2048 + 131072),
+          "render preserves texture_bytes");
+    CHECK(st.buffer_bytes == (uint32_t)(2 * (768 + 72)),
+          "render preserves buffer_bytes");
+    CHECK(st.vram_estimate_kb == 750u, "render preserves vram estimate");
+
+    CHECK(mock_calls[EV_CLEAR] == 1, "render clear once");
+    for (i = 0; i < mock_event_count; i++) {
+        if (mock_events[i].kind == EV_CLEAR &&
+            mock_events[i].a ==
+                (int)(RR_GL_COLOR_BUFFER_BIT | RR_GL_DEPTH_BUFFER_BIT)) {
+            saw_clear = 1;
+        }
+    }
+    CHECK(saw_clear, "render clear color+depth bits");
+    CHECK(test_near_f(mock_cc[0], 0.7f) && test_near_f(mock_cc[1], 0.75f) &&
+              test_near_f(mock_cc[2], 0.8f) && mock_cc[3] == 1.0f,
+          "render clear color from INFO horizon");
+    CHECK(mock_cd == 1.0f, "render clear depth 1");
+    CHECK(mock_vp_w == 320 && mock_vp_h == 240 && mock_vp_x == 0 &&
+              mock_vp_y == 0,
+          "render viewport full RT");
+    CHECK(mock_calls[EV_BIND_FRAMEBUFFER] >= 2 && mock_cur_fbo == 0,
+          "render binds scene FBO and presents");
+    CHECK(mock_calls[EV_DRAW_ELEMENTS] == 2, "render two indexed draws");
+    CHECK(mock_calls[EV_DRAW_ARRAYS] == 1, "render one sky array draw");
+    CHECK(mock_draw_count == 3, "render draw log has 3 draws");
+    if (mock_draw_count == 3) {
+        CHECK(mock_draws[0].kind == 0 && mock_draws[0].count == 36 &&
+                  mock_draws[0].vbo == 3 && mock_draws[0].ibo == 4 &&
+                  mock_draws[0].offset == 0,
+              "render world draw uses static box mesh buffers");
+        CHECK(mock_draws[1].kind == 0 && mock_draws[1].count == 36 &&
+                  mock_draws[1].vbo == 1 && mock_draws[1].ibo == 2 &&
+                  mock_draws[1].offset == 0,
+              "render prop draw uses prop mesh buffers");
+        CHECK(mock_draws[2].kind == 1 && mock_draws[2].count == 6 &&
+                  mock_draws[2].ibo == 0,
+              "render sky draw is 6-vertex array quad");
+    }
+    CHECK(mock_calls[EV_VERTEX_ATTRIB_POINTER] == 9,
+          "render sets 9 vertex attrib pointers");
+    CHECK(mock_calls[EV_ENABLE_ATTRIB] == 5, "render enables 5 attribs");
+    CHECK(mock_calls[EV_DISABLE_ATTRIB] == 10, "render disables attribs");
+    CHECK(mock_calls[EV_UNIFORM_MATRIX4FV] == 3,
+          "render uploads 3 mat4 uniforms");
+    CHECK(mock_calls[EV_UNIFORM_MATRIX3FV] == 1,
+          "render uploads 1 mat3 normal uniform");
+    CHECK(mock_calls[EV_UNIFORM1I] == 4, "render sets 4 sampler uniforms");
+    CHECK(mock_calls[EV_UNIFORM4F] == 13, "render sets 13 vec4 uniforms");
+    CHECK(mock_calls[EV_ACTIVE_TEXTURE] >= 4, "render switches texture units");
+    CHECK(mock_calls[EV_BIND_TEXTURE] >= 6, "render binds material/lightmap");
+    CHECK(mock_live_programs == 3 && mock_live_shaders == 0,
+          "render compiles world/prop/sky lazily");
+    CHECK(mock_calls[EV_GET_ERROR] == 1, "render checks GL error once");
+    CHECK(mock_protocol_errors == 0, "render protocol errors");
+
+    /* Determinism: after warm-up two frames produce identical GL streams. */
+    for (int run = 0; run < 2; run++) {
+        int j;
+        reset_event_log();
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "render repeat ok");
+        fetch_frame_stats(&st2);
+        stat_a[run][0] = st2.draw_calls;
+        stat_a[run][1] = st2.triangles;
+        stat_a[run][2] = st2.batches;
+        stat_a[run][3] = st2.state_changes;
+        stat_a[run][4] = st2.pvs_leafs;
+        stat_a[run][5] = st2.visible_leafs;
+        stat_a[run][6] = st2.objects_culled;
+        stat_a[run][7] = st2.objects_drawn;
+        stat_a[run][8] = st2.overflow_cmds;
+        evn[run] = mock_event_count;
+        for (j = 0; j < mock_event_count && j < MOCK_MAX_EVENTS; j++) {
+            kinds[run][j] = mock_events[j].kind;
+            ea[run][j] = mock_events[j].a;
+            eb[run][j] = mock_events[j].b;
+        }
+    }
+    CHECK(evn[0] == evn[1], "render repeat event count equal");
+    same = 1;
+    for (i = 0; i < evn[0] && i < evn[1] && i < MOCK_MAX_EVENTS; i++) {
+        if (kinds[0][i] != kinds[1][i] || ea[0][i] != ea[1][i] ||
+            eb[0][i] != eb[1][i]) {
+            same = 0;
+        }
+    }
+    CHECK(same, "render repeat event stream identical");
+    same = 1;
+    for (i = 0; i < 9; i++) {
+        if (stat_a[0][i] != stat_a[1][i]) same = 0;
+    }
+    CHECK(same, "render repeat stats identical");
+    CHECK(mock_protocol_errors == 0, "render repeat protocol errors");
+
+    /* Known Stage-4 flags are accepted and remain stubs in this slice. */
+    fd.flags = RR_FLAG_VSYNC | RR_FLAG_OSD | RR_FLAG_UI | RR_FLAG_DEBUG |
+               RR_FLAG_NO_POST | RR_FLAG_WIREFRAME;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "render accepts known Stage-4 flags");
+    fetch_frame_stats(&st2);
+    CHECK(st2.draw_calls == 3u && st2.triangles == 26u &&
+              st2.objects_drawn == 2u,
+          "Stage-4 flag stubs do not change scene draws");
+    fd.flags = 0u;
+
+    /* Stats disable/reset. */
+    rr_set_stats_enabled(0u);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "render with stats disabled ok");
+    fetch_frame_stats(&st2);
+    CHECK(st2.draw_calls == 0u && st2.triangles == 0u && st2.batches == 0u &&
+              st2.state_changes == 0u && st2.pvs_leafs == 0u &&
+              st2.visible_leafs == 0u && st2.objects_culled == 0u &&
+              st2.objects_drawn == 0u && st2.overflow_cmds == 0u,
+          "stats disabled keeps counters zero");
+    rr_set_stats_enabled(1u);
+    rr_reset_stats();
+    fetch_frame_stats(&st2);
+    CHECK(st2.draw_calls == 0u && st2.vram_estimate_kb == 750u,
+          "reset_stats zeroes counters, keeps vram");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "render after stats re-enable ok");
+    fetch_frame_stats(&st2);
+    CHECK(st2.draw_calls == 3u && st2.triangles == 26u,
+          "stats re-enabled after render");
+    CHECK(mock_protocol_errors == 0, "render final protocol errors");
+
+    rr_shutdown();
+    rr_level_free(lvl);
+    CHECK(rr__core_unbind_gl() == RR_OK, "render unbind");
+}
+
+static uint32_t test_rd_u32(const unsigned char* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t test_rd_u64(const unsigned char* p) {
+    return (uint64_t)test_rd_u32(p) |
+           ((uint64_t)test_rd_u32(p + 4) << 32);
+}
+
+static void test_wr_u64(unsigned char* p, uint64_t v) {
+    int i;
+    for (i = 0; i < 8; i++) p[i] = (unsigned char)((v >> (i * 8)) & 0xFF);
+}
+
+static void test_wr_u32(unsigned char* p, uint32_t v) {
+    int i;
+    for (i = 0; i < 4; i++) p[i] = (unsigned char)((v >> (i * 8)) & 0xFF);
+}
+
+static void test_fix_level_hashes(unsigned char* b, size_t size) {
+    uint32_t nsec = test_rd_u32(b + 20);
+    size_t ds = (size_t)(128u + 32u * nsec);
+    uint64_t content;
+    uint64_t header;
+    uint64_t file;
+    ds = (ds + 15u) & ~(size_t)15u;
+    content = rr__xxh64(b + ds, size - 8u - ds, 0ull);
+    test_wr_u64(b + 32, content);
+    header = rr__xxh64(b, 120u, 0ull);
+    test_wr_u64(b + 120, header);
+    file = rr__xxh64(b, size - 8u, 0ull);
+    test_wr_u64(b + size - 8u, file);
+}
+
+static int test_find_sec(const unsigned char* b, const char* tag,
+                         size_t* out_off, uint32_t* out_count) {
+    uint32_t nsec = test_rd_u32(b + 20);
+    uint32_t i;
+    for (i = 0u; i < nsec; i++) {
+        size_t e = 128u + 32u * (size_t)i;
+        if (memcmp(b + e, tag, 4u) == 0) {
+            *out_off = (size_t)test_rd_u64(b + e + 8);
+            *out_count = test_rd_u32(b + e + 16);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void test_frame_cull_lod_pvs(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    unsigned char* data;
+    size_t size;
+    size_t mesi_off = 0u;
+    uint32_t mesi_cnt = 0u;
+    float lod40 = 40.0f;
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "cull bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "cull init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "cull synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "cull upload");
+    id = rr_level_id();
+
+    /* Frustum cull: camera looks +Z, both objects are behind it. */
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 1, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "frustum cull frame ok");
+    fetch_frame_stats(&st);
+    CHECK(st.objects_culled == 2u && st.objects_drawn == 0u,
+          "frustum cull removes both objects");
+    CHECK(st.draw_calls == 1u && st.triangles == 2u && st.batches == 1u,
+          "frustum cull leaves only sky draw");
+    CHECK(mock_calls[EV_DRAW_ELEMENTS] == 0 &&
+              mock_draw_count == 1 && mock_draws[0].kind == 1,
+          "frustum cull emits only sky array draw");
+
+    /* Distance cull: camera beyond fog.end_m (100 m). */
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 150.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "distance cull frame ok");
+    fetch_frame_stats(&st);
+    CHECK(st.objects_culled == 2u && st.objects_drawn == 0u &&
+              st.draw_calls == 1u,
+          "distance cull beyond fog end removes both objects");
+
+    /* Inside fog range: both drawn again. */
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 90.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "far visible frame ok");
+    fetch_frame_stats(&st);
+    CHECK(st.objects_drawn == 2u && st.objects_culled == 0u &&
+              st.draw_calls == 3u,
+          "objects inside fog range are drawn");
+    CHECK(mock_protocol_errors == 0, "cull/Distance protocol errors");
+    rr_level_free(lvl);
+    rr_shutdown();
+    CHECK(rr__core_unbind_gl() == RR_OK, "cull unbind 1");
+
+    /* PVS/GRID view on example_level (7 SURF, no geometry). */
+    reset_mock();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "pvs bind");
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "pvs init");
+    lvl = test_load_level("tests/fixtures/mtlvl/example_level.mtlvl");
+    CHECK(lvl != NULL, "pvs example level loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "pvs upload example");
+    id = rr_level_id();
+    CHECK(id != 0u, "pvs example level id");
+
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 0.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pvs frame ok");
+    fetch_frame_stats(&st);
+    CHECK(st.pvs_leafs == 144u, "grid PVS total leafs 144");
+    CHECK(st.visible_leafs == 59u, "grid PVS camera cell sees 59 cells");
+    CHECK(st.objects_culled == 3u, "grid PVS culls 3 of 7 surfaces");
+    CHECK(st.objects_drawn == 0u, "example level has no drawable geometry");
+    CHECK(st.draw_calls == 1u && st.triangles == 2u && st.batches == 1u,
+          "example level frame draws only sky");
+    CHECK(mock_calls[EV_DRAW_ELEMENTS] == 0 &&
+              mock_calls[EV_DRAW_ARRAYS] == 1,
+          "example level frame GL draws");
+    CHECK(mock_protocol_errors == 0, "pvs protocol errors");
+
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pvs frame 2 ok");
+    fetch_frame_stats(&st);
+    CHECK(st.pvs_leafs == 144u && st.visible_leafs == 1u,
+          "grid PVS cell (5,6) sees 1 cell");
+    CHECK(st.objects_culled == 7u && st.objects_drawn == 0u,
+          "grid PVS cell (5,6) culls all 7 surfaces");
+    CHECK(mock_protocol_errors == 0, "pvs protocol errors 2");
+    rr_level_free(lvl);
+    rr_shutdown();
+    CHECK(rr__core_unbind_gl() == RR_OK, "pvs unbind");
+
+    /* LOD selection via patched synthetic fixture (mesh 1 -> lod mesh 0 at 40 m). */
+    CHECK(fixture_load("tests/fixtures/rr_ref/synthetic_assets.mtlvl", &data,
+                       &size),
+          "lod fixture bytes");
+    if (!data) return;
+    CHECK(test_find_sec(data, "MESI", &mesi_off, &mesi_cnt) &&
+              mesi_cnt >= 2u,
+          "lod fixture MESI found");
+    test_wr_u32(data + mesi_off + 64u * 1u + 56u, 0u);
+    memcpy(data + mesi_off + 64u * 1u + 60u, &lod40, sizeof(lod40));
+    test_fix_level_hashes(data, size);
+    lvl = NULL;
+    CHECK((rr_status)rr_level_load(data, size, &lvl) == RR_OK,
+          "lod patched fixture parses");
+    free(data);
+    CHECK(lvl != NULL, "lod patched level handle");
+    if (!lvl) return;
+    reset_mock();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "lod bind");
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "lod init");
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "lod upload");
+    id = rr_level_id();
+
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "lod near frame ok");
+    CHECK(mock_draw_count == 3 && mock_draws[0].kind == 0 &&
+              mock_draws[0].vbo == 3 && mock_draws[0].ibo == 4 &&
+              mock_draws[0].count == 36,
+          "near camera keeps base WORLD mesh LOD0");
+
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 60.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "lod far frame ok");
+    CHECK(mock_draw_count == 3 && mock_draws[0].kind == 0 &&
+              mock_draws[0].vbo == 1 && mock_draws[0].ibo == 2 &&
+              mock_draws[0].count == 36,
+          "far camera selects lod_next mesh buffers");
+    fetch_frame_stats(&st);
+    CHECK(st.objects_drawn == 2u && st.draw_calls == 3u &&
+              st.triangles == 26u,
+          "LOD switch keeps draw/triangle counts");
+    CHECK(mock_protocol_errors == 0, "lod protocol errors");
+    rr_level_free(lvl);
+    rr_shutdown();
+    CHECK(rr__core_unbind_gl() == RR_OK, "lod unbind");
+}
+
+static void expect_capture_error(rr_image* img, rr_status want,
+                                 const char* label) {
+    int ev = mock_event_count;
+    rr_status got = (rr_status)rr_capture(img);
+    char msg[256];
+    snprintf(msg, sizeof(msg), "%s: status %d want %d", label, (int)got,
+             (int)want);
+    CHECK(got == want, msg);
+    snprintf(msg, sizeof(msg), "%s: no GL calls", label);
+    CHECK(mock_event_count == ev, msg);
+}
+
+static void test_capture(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    static unsigned char buf[32768];
+    size_t i;
+    rr_image img;
+    int pad_ok;
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "capture bind");
+    reset_mock();
+    memset(buf, 0xAA, sizeof(buf));
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 16 * 4;
+    img.format = 0u;
+    img.data = buf;
+    img.capacity = sizeof(buf);
+    CHECK(rr_capture(NULL) == (mt_status)RR_ERR_INVALID,
+          "capture NULL -> invalid");
+    CHECK(rr_capture(&img) == (mt_status)RR_ERR_STATE,
+          "capture before init -> state");
+    CHECK(mock_event_count == 0, "capture before init no GL calls");
+
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "capture init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "capture synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "capture upload");
+    id = rr_level_id();
+    reset_event_log();
+    CHECK(rr_capture(&img) == (mt_status)RR_ERR_STATE,
+          "capture without rendered frame -> state");
+    CHECK(mock_event_count == 0, "capture before frame no GL calls");
+
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "capture render without capture flag");
+    reset_event_log();
+    CHECK(rr_capture(&img) == (mt_status)RR_ERR_STATE,
+          "capture after frame without RR_FLAG_CAPTURE -> state");
+    CHECK(mock_event_count == 0, "capture without flag no GL calls");
+
+    /* Frame with RR_FLAG_CAPTURE, full RT 320x240. */
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "capture render with flag");
+    reset_event_log();
+    memset(buf, 0xAA, sizeof(buf));
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 64;
+    img.height = 32;
+    img.stride = 64 * 4 + 12;
+    img.format = 0u;
+    img.data = buf;
+    img.capacity = (size_t)img.stride * 32u;
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "capture RGBA8 ok");
+    CHECK(mock_read_pixels_calls == 32, "capture RGBA8 reads 32 rows");
+    CHECK(mock_read_pixels_last_x == 0 && mock_read_pixels_last_y == 0 &&
+              mock_read_pixels_last_w == 64 && mock_read_pixels_last_h == 1,
+          "capture RGBA8 last read_pixels args");
+    CHECK(mock_pixel_store_pname == (int)RR_GL_PACK_ALIGNMENT &&
+              mock_pixel_store_param == 1,
+          "capture sets PACK_ALIGNMENT 1");
+    CHECK(mock_cur_fbo == 0, "capture leaves FBO unbound");
+    /* top row first: output row 0 == GL row 31 (bottom-up readback flip) */
+    CHECK(buf[0] == (unsigned char)((0 + 11) & 0xFF) &&
+              buf[1] == (unsigned char)((31 + 29) & 0xFF) &&
+              buf[2] == (unsigned char)((0 * 3 + 31 * 5 + 7) & 0xFF) &&
+              buf[3] == 200u,
+          "capture RGBA8 row 0 pixel (0,0) flipped");
+    CHECK(buf[1 * (size_t)img.stride + 1] ==
+              (unsigned char)((30 + 29) & 0xFF),
+          "capture RGBA8 row 1 maps to GL row 30");
+    CHECK(buf[31 * (size_t)img.stride + 1] ==
+              (unsigned char)((0 + 29) & 0xFF),
+          "capture RGBA8 last row maps to GL row 0");
+    CHECK(buf[2 * (size_t)img.stride + 5 * 4 + 0] ==
+              (unsigned char)((5 + 11) & 0xFF) &&
+              buf[2 * (size_t)img.stride + 5 * 4 + 1] ==
+                  (unsigned char)((29 + 29) & 0xFF) &&
+              buf[2 * (size_t)img.stride + 5 * 4 + 2] ==
+                  (unsigned char)((5 * 3 + 29 * 5 + 7) & 0xFF),
+          "capture RGBA8 pixel (5,2) values");
+    pad_ok = 1;
+    for (i = 64u * 4u; i < (size_t)img.stride; i++) {
+        if (buf[i] != 0xAA) pad_ok = 0;
+    }
+    CHECK(pad_ok, "capture RGBA8 keeps row padding untouched");
+    pad_ok = 1;
+    for (i = 31u * (size_t)img.stride + 64u * 4u;
+         i < 32u * (size_t)img.stride; i++) {
+        if (buf[i] != 0xAA) pad_ok = 0;
+    }
+    CHECK(pad_ok, "capture RGBA8 keeps last-row padding untouched");
+    CHECK(mock_calls[EV_BIND_FRAMEBUFFER] >= 2,
+          "capture binds scene FBO and restores");
+    CHECK(mock_protocol_errors == 0, "capture RGBA8 protocol errors");
+
+    /* RGB8 packed, minimal capacity, stride padding. */
+    reset_event_log();
+    memset(buf, 0xEE, sizeof(buf));
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 16 * 3 + 5;
+    img.format = 1u;
+    img.data = buf;
+    img.capacity = (size_t)img.stride * 7u + 16u * 3u;
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "capture RGB8 minimal cap ok");
+    CHECK(mock_read_pixels_calls == 8, "capture RGB8 reads 8 rows");
+    CHECK(buf[0] == (unsigned char)((0 + 11) & 0xFF) &&
+              buf[1] == (unsigned char)((7 + 29) & 0xFF) &&
+              buf[2] == (unsigned char)((0 * 3 + 7 * 5 + 7) & 0xFF),
+          "capture RGB8 row 0 pixel (0,0)");
+    CHECK(buf[img.stride + 1] ==
+              (unsigned char)((6 + 29) & 0xFF),
+          "capture RGB8 row 1 maps to GL row 6");
+    pad_ok = 1;
+    for (i = 16u * 3u; i < (size_t)img.stride; i++) {
+        if (buf[i] != 0xEE) pad_ok = 0;
+    }
+    CHECK(pad_ok, "capture RGB8 keeps stride padding untouched");
+    CHECK(mock_protocol_errors == 0, "capture RGB8 protocol errors");
+
+    /* Image validation (no GL calls on error). */
+    reset_event_log();
+    {
+        rr_image bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.struct_size = 0u;
+        bad.width = 16;
+        bad.height = 8;
+        bad.stride = 64;
+        bad.data = buf;
+        bad.capacity = sizeof(buf);
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture bad struct_size");
+        bad.struct_size = (uint32_t)sizeof(bad);
+        bad.format = 2u;
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture bad format");
+        bad.format = 0u;
+        bad.width = 0;
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture zero width");
+        bad.width = 16;
+        bad.height = 0;
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture zero height");
+        bad.height = 8;
+        bad.data = NULL;
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture NULL data");
+        bad.data = buf;
+        bad.stride = 16 * 4 - 1;
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture stride too small");
+        bad.stride = 16 * 4;
+        bad.capacity = (size_t)bad.stride * 7u + 16u * 4u - 1u;
+        expect_capture_error(&bad, RR_ERR_INVALID, "capture capacity short");
+        bad.capacity = sizeof(buf);
+        bad.width = 321;
+        bad.stride = 321 * 4;
+        expect_capture_error(&bad, RR_ERR_INVALID,
+                             "capture larger than viewport width");
+        bad.width = 16;
+        bad.height = 241;
+        bad.stride = 16 * 4;
+        expect_capture_error(&bad, RR_ERR_INVALID,
+                             "capture larger than viewport height");
+    }
+    CHECK(mock_event_count == 0, "capture validation errors no GL calls");
+
+    /* Sub-viewport frame and capture from its origin. */
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.viewport[0] = 10u;
+    fd.viewport[1] = 20u;
+    fd.viewport[2] = 100u;
+    fd.viewport[3] = 50u;
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "capture sub-viewport frame ok");
+    CHECK(mock_vp_x == 10 && mock_vp_y == 20 && mock_vp_w == 100 &&
+              mock_vp_h == 50,
+          "sub-viewport glViewport args");
+    reset_event_log();
+    memset(buf, 0xAA, sizeof(buf));
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 100;
+    img.height = 50;
+    img.stride = 100 * 4;
+    img.format = 0u;
+    img.data = buf;
+    img.capacity = (size_t)img.stride * 50u;
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "capture sub-viewport ok");
+    CHECK(mock_read_pixels_calls == 50, "capture sub-viewport reads 50 rows");
+    CHECK(buf[0] == (unsigned char)((10 + 11) & 0xFF) &&
+              buf[1] == (unsigned char)(((20 + 49) + 29) & 0xFF) &&
+              buf[2] == (unsigned char)((10 * 3 + (20 + 49) * 5 + 7) & 0xFF),
+          "capture sub-viewport top-left pixel");
+    {
+        rr_image too_big = img;
+        too_big.width = 101;
+        too_big.stride = 101 * 4;
+        too_big.capacity = (size_t)too_big.stride * 50u;
+        expect_capture_error(&too_big, RR_ERR_INVALID,
+                             "capture wider than captured viewport");
+    }
+    CHECK(mock_protocol_errors == 0, "capture sub-viewport protocol errors");
+
+    /* A frame without the capture flag invalidates the capture. */
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "frame without flag after capture ok");
+    reset_event_log();
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 64;
+    img.format = 0u;
+    img.data = buf;
+    img.capacity = sizeof(buf);
+    CHECK(rr_capture(&img) == (mt_status)RR_ERR_STATE,
+          "capture invalidated by later non-capture frame");
+    CHECK(mock_event_count == 0, "invalidated capture no GL calls");
+
+    /* Resize invalidates the capture as well. */
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "capture frame before resize ok");
+    CHECK(rr_resize(160, 120) == (mt_status)RR_OK, "capture resize ok");
+    CHECK(rr_capture(&img) == (mt_status)RR_ERR_STATE,
+          "capture invalidated by resize");
+
+    rr_shutdown();
+    CHECK(rr_capture(&img) == (mt_status)RR_ERR_STATE,
+          "capture after shutdown -> state");
+    rr_level_free(lvl);
+    CHECK(rr__core_unbind_gl() == RR_OK, "capture unbind");
+    CHECK(mock_protocol_errors == 0, "capture final protocol errors");
+}
+
+static void test_frame_alpha_transparent_passes(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_stats st;
+    int mode;
+    for (mode = 0; mode < 2; mode++) {
+        unsigned char* data = NULL;
+        size_t size = 0;
+        size_t matl_off = 0u;
+        uint32_t matl_cnt = 0u;
+        rr_level_gpu* lvl = NULL;
+        uint32_t id;
+        uint32_t cls = (mode == 0) ? 2u : 5u;
+        int blend_enables = 0;
+        int i;
+        const char* label = (mode == 0) ? "alpha_test" : "transparent";
+
+        ensure_clean();
+        gl = make_mock_gl();
+        CHECK(rr__core_bind_gl(&gl) == RR_OK, "pass mode bind");
+        reset_mock();
+        cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+        CHECK(rr_init(&cfg) == (mt_status)RR_OK, "pass mode init");
+        CHECK(fixture_load("tests/fixtures/rr_ref/synthetic_assets.mtlvl",
+                           &data, &size),
+              "pass mode fixture bytes");
+        if (!data) return;
+        CHECK(test_find_sec(data, "MATL", &matl_off, &matl_cnt) &&
+                  matl_cnt >= 2u,
+              "pass mode MATL found");
+        test_wr_u32(data + matl_off + 64u * 1u + 4u, cls);
+        test_fix_level_hashes(data, size);
+        CHECK((rr_status)rr_level_load(data, size, &lvl) == RR_OK,
+              "pass mode patched fixture parses");
+        free(data);
+        CHECK(lvl != NULL, "pass mode level handle");
+        if (!lvl) return;
+        CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "pass mode upload");
+        id = rr_level_id();
+        reset_event_log();
+        test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, label);
+        fetch_frame_stats(&st);
+        CHECK(st.draw_calls == 3u && st.triangles == 26u &&
+                  st.batches == 3u && st.objects_drawn == 2u,
+              "pass mode stats");
+        CHECK(mock_draw_count == 3 && mock_draws[0].kind == 0 &&
+                  mock_draws[0].count == 36 &&
+                  mock_calls[EV_DRAW_ELEMENTS] == 2 &&
+                  mock_calls[EV_DRAW_ARRAYS] == 1,
+              "pass mode draws world/prop/sky set");
+        CHECK(mock_live_programs == 3 && mock_live_shaders == 0,
+              "pass mode lazy programs");
+        for (i = 0; i < mock_event_count; i++) {
+            if (mock_events[i].kind == EV_ENABLE &&
+                mock_events[i].a == (int)RR_GL_BLEND) {
+                blend_enables++;
+            }
+        }
+        CHECK((mode == 1) ? (blend_enables == 1) : (blend_enables == 0),
+              "pass mode blend toggle only for transparent");
+        CHECK(mock_blend == 0 && mock_cull == 1 && mock_depth_mask_val == 1,
+              "pass mode restores pipeline state");
+        CHECK(mock_protocol_errors == 0, "pass mode protocol errors");
+        rr_shutdown();
+        rr_level_free(lvl);
+        CHECK(rr__core_unbind_gl() == RR_OK, "pass mode unbind");
+    }
+}
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -3509,6 +4839,11 @@ int main(void) {
      * the fixture-backed level tests run on native cleanroom/stub targets. */
     test_level_upload_synthetic();
     test_level_errors();
+    test_frame_validation_errors();
+    test_frame_synthetic_render();
+    test_frame_cull_lod_pvs();
+    test_capture();
+    test_frame_alpha_transparent_passes();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif

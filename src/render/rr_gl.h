@@ -1,4 +1,5 @@
-/* rr_gl.h — private minimal OpenGL 2.1 API table for render_retro (T-023/T-024/T-028).
+/* rr_gl.h — private minimal OpenGL 2.1 API table for render_retro
+ * (T-023/T-024/T-028/T-031).
  *
  * No GL headers or GL libraries are included: the runtime only calls the
  * function pointers supplied in rr_gl_api by the future GL core (glad/WebGL
@@ -10,7 +11,9 @@
  * unchanged for rr_shader.c) with the minimal state/texture/FBO/buffer/query
  * subset needed by the GL core slice 1. T-028 appends compressed texture upload
  * (compressed_tex_image2d) for DXT/ETC1/ASTC resources; earlier fields keep
- * their positions. rr_shader_init checks its 15 shader pointers only;
+ * their positions. T-031 appends the draw/uniform/attribute calls needed by
+ * rr_render_frame (all appended after compressed_tex_image2d; earlier fields
+ * keep their positions). rr_shader_init checks its 15 shader pointers only;
  * rr__core_bind_gl validates the full table and struct_size.
  */
 #ifndef RR_GL_H
@@ -54,6 +57,13 @@ typedef float         rr_gl_float;
 #define RR_GL_BACK               0x0405u
 #define RR_GL_SRC_ALPHA          0x0302u
 #define RR_GL_ONE_MINUS_SRC_ALPHA 0x0303u
+#define RR_GL_ONE                0x0001u
+
+/* Draw primitives / vertex attribute types / texture units (T-031). */
+#define RR_GL_TRIANGLES          0x0004u
+#define RR_GL_FLOAT              0x1406u
+#define RR_GL_BYTE               0x1400u
+#define RR_GL_TEXTURE0           0x84C0u
 
 /* Textures / framebuffer objects. */
 #define RR_GL_TEXTURE_2D              0x0DE1u
@@ -202,6 +212,37 @@ typedef struct rr_gl_api {
                                    rr_gl_sizei width, rr_gl_sizei height,
                                    rr_gl_int border, rr_gl_sizei image_size,
                                    const void* data);
+    /* --- frame draw path (T-031, appended after T-028 fields) --- */
+    void (*vertex_attrib_pointer)(rr_gl_uint index, rr_gl_int size,
+                                  rr_gl_enum type, rr_gl_boolean normalized,
+                                  rr_gl_sizei stride, const void* pointer);
+    void (*enable_vertex_attrib_array)(rr_gl_uint index);
+    void (*disable_vertex_attrib_array)(rr_gl_uint index);
+    void (*draw_elements)(rr_gl_enum mode, rr_gl_sizei count,
+                          rr_gl_enum type, const void* indices);
+    void (*draw_arrays)(rr_gl_enum mode, rr_gl_int first, rr_gl_sizei count);
+    void (*active_texture)(rr_gl_enum texture);
+    void (*uniform1i)(rr_gl_int location, rr_gl_int v0);
+    void (*uniform1f)(rr_gl_int location, rr_gl_float v0);
+    void (*uniform2f)(rr_gl_int location, rr_gl_float v0, rr_gl_float v1);
+    void (*uniform3f)(rr_gl_int location, rr_gl_float v0, rr_gl_float v1,
+                      rr_gl_float v2);
+    void (*uniform4f)(rr_gl_int location, rr_gl_float v0, rr_gl_float v1,
+                      rr_gl_float v2, rr_gl_float v3);
+    void (*uniform1fv)(rr_gl_int location, rr_gl_sizei count,
+                       const rr_gl_float* value);
+    void (*uniform2fv)(rr_gl_int location, rr_gl_sizei count,
+                       const rr_gl_float* value);
+    void (*uniform3fv)(rr_gl_int location, rr_gl_sizei count,
+                       const rr_gl_float* value);
+    void (*uniform4fv)(rr_gl_int location, rr_gl_sizei count,
+                       const rr_gl_float* value);
+    void (*uniform_matrix3fv)(rr_gl_int location, rr_gl_sizei count,
+                              rr_gl_boolean transpose,
+                              const rr_gl_float* value);
+    void (*uniform_matrix4fv)(rr_gl_int location, rr_gl_sizei count,
+                              rr_gl_boolean transpose,
+                              const rr_gl_float* value);
 } rr_gl_api;
 
 #ifdef __cplusplus

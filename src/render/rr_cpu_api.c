@@ -1,13 +1,12 @@
-/* rr_cpu_api.c — non-GL part of render_retro: status/error and remaining stubs.
+/* rr_cpu_api.c — non-GL part of render_retro: status/error and Stage-4 stubs.
  *
  * T-009 slice 1 implements the CPU .mtlvl loader/validator (rr_level.c).
  * T-024 moved lifecycle/caps/render-target/quality/stats state to rr_core.c.
- * T-028 moves texture/mesh/level GPU upload and lifetime to rr_core.c.
- * The remaining frame/OSD/draw-list/capture entry points below are deliberate
- * minimal stubs returning RR_ERR_GL (or RR_ERR_STATE where a renderer would
- * have to be initialized first); they are implemented by later render slices.
- * rr_ref_* symbols are not defined here: they belong to the separate rr_ref
- * library (src/render/ref, modules.json).
+ * T-028 moved texture/mesh/level GPU upload and lifetime to rr_core.c.
+ * T-031 moved rr_render_frame/rr_capture to rr_core.c (mock-GL frame path).
+ * The OSD/draw-list/debug entry points below remain deliberate minimal
+ * Stage-4 stubs. rr_ref_* symbols are not defined here: they belong to the
+ * separate rr_ref library (src/render/ref, modules.json).
  */
 #include "mt_api/render_retro.h"
 #include "rr_internal.h"
@@ -50,15 +49,6 @@ const char* rr_status_string(rr_status st) {
         case RR_ERR_BUDGET: return "budget exceeded";
         default: return "unknown status";
     }
-}
-
-mt_status rr_render_frame(const rr_frame_desc* f) {
-    if (!f || f->struct_size != (uint32_t)sizeof(rr_frame_desc)) {
-        rr__set_error("rr_render_frame: invalid frame descriptor");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_render_frame: GL renderer not implemented (T-009 slice 1)");
-    return (mt_status)RR_ERR_GL;
 }
 
 rr_draw_list* rr_draw_list_begin(rr_pass pass) {
@@ -145,13 +135,4 @@ void rr_debug_corridor(const float centre[3], const float dir[3], float radius,
 
 void rr_debug_text(float x, float y, const char* utf8, uint32_t rgba) {
     (void)x; (void)y; (void)utf8; (void)rgba;
-}
-
-mt_status rr_capture(const rr_image* img) {
-    if (!img || img->struct_size != (uint32_t)sizeof(rr_image)) {
-        rr__set_error("rr_capture: invalid image descriptor");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_capture: renderer not initialized (GL path is T-010+)");
-    return (mt_status)RR_ERR_STATE;
 }

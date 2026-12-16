@@ -1,10 +1,13 @@
-/* rr_core.c — GL core slice 1 for render_retro (T-024).
+/* rr_core.c — GL core for render_retro (T-024/T-028/T-031).
  *
  * Lifecycle (rr_init / rr_shutdown / rr_resize), capabilities, render
- * targets/FBOs, quality profiles, shader-runtime integration and stats state.
- * All GL calls go through the private rr_gl_api table bound with
- * rr__core_bind_gl (real loader in a later slice; mock in tests). No GL
- * headers/libraries, no allocation, no floating point arithmetic, no libm.
+ * targets/FBOs, quality profiles, shader-runtime integration, GPU resource
+ * upload (T-028) and the frame pipeline/capture (T-031: PVS/GRID + frustum +
+ * distance cull, LOD, deterministic sorting/batching, WORLD/PROPS/ALPHA_TEST/
+ * SKY/TRANSPARENT passes, stats, rr_capture). All GL calls go through the
+ * private rr_gl_api table bound with rr__core_bind_gl (real loader in a later
+ * slice; mock in tests). No GL headers/libraries, no allocation in
+ * rr_render_frame, no double/libm.
  */
 #include "rr_core.h"
 #include "rr_internal.h"
@@ -51,6 +54,11 @@ static rr_caps g_caps;
 static rr_rt g_rt;
 static rr_stats g_stats;
 static uint8_t g_stats_enabled = 1;
+/* Last successful frame with RR_FLAG_CAPTURE: capture FBO contents and the
+ * RT-pixel viewport rectangle (x, y, w, h) the frame rendered into. */
+static int g_capture_valid = 0;
+static uint32_t g_frame_vp[4];
+static uint8_t g_capture_row[RR_CORE_MAX_DIM * 4u];
 
 static const char* missing_gl_fn(const rr_gl_api* gl) {
 #define RR_REQ(fn)          \
@@ -102,6 +110,23 @@ static const char* missing_gl_fn(const rr_gl_api* gl) {
     RR_REQ(get_string)
     RR_REQ(get_integer)
     RR_REQ(compressed_tex_image2d)
+    RR_REQ(vertex_attrib_pointer)
+    RR_REQ(enable_vertex_attrib_array)
+    RR_REQ(disable_vertex_attrib_array)
+    RR_REQ(draw_elements)
+    RR_REQ(draw_arrays)
+    RR_REQ(active_texture)
+    RR_REQ(uniform1i)
+    RR_REQ(uniform1f)
+    RR_REQ(uniform2f)
+    RR_REQ(uniform3f)
+    RR_REQ(uniform4f)
+    RR_REQ(uniform1fv)
+    RR_REQ(uniform2fv)
+    RR_REQ(uniform3fv)
+    RR_REQ(uniform4fv)
+    RR_REQ(uniform_matrix3fv)
+    RR_REQ(uniform_matrix4fv)
 #undef RR_REQ
     return NULL;
 }
@@ -2209,6 +2234,11 @@ static rr_status replace_rt(uint32_t bb_w, uint32_t bb_h, uint32_t scale,
     g_bb_w = bb_w;
     g_bb_h = bb_h;
     g_internal_scale_pct = scale;
+    g_capture_valid = 0;
+    g_frame_vp[0] = 0u;
+    g_frame_vp[1] = 0u;
+    g_frame_vp[2] = rt_w;
+    g_frame_vp[3] = rt_h;
     g_stats.vram_estimate_kb = rt_vram_kb(rt_w, rt_h);
     if (update_viewport) {
         g_gl.viewport(0, 0, (rr_gl_int)bb_w, (rr_gl_int)bb_h);
@@ -2281,6 +2311,11 @@ mt_status rr_init(const rr_config* cfg) {
     memset(&g_stats, 0, sizeof(g_stats));
     g_stats.struct_size = (uint32_t)sizeof(rr_stats);
     g_stats.vram_estimate_kb = rt_vram_kb(rt_w, rt_h);
+    g_capture_valid = 0;
+    g_frame_vp[0] = 0u;
+    g_frame_vp[1] = 0u;
+    g_frame_vp[2] = rt_w;
+    g_frame_vp[3] = rt_h;
     g_initialized = 1;
     rr__clear_error();
     return (mt_status)RR_OK;
@@ -2315,6 +2350,11 @@ void rr_shutdown(void) {
     g_internal_scale_pct = 100u;
     g_quality = RR_QUALITY_MEDIUM;
     g_dialect = RR_SHADER_GLSL120;
+    g_capture_valid = 0;
+    g_frame_vp[0] = 0u;
+    g_frame_vp[1] = 0u;
+    g_frame_vp[2] = 0u;
+    g_frame_vp[3] = 0u;
     memset(&g_stats, 0, sizeof(g_stats));
     g_stats.struct_size = (uint32_t)sizeof(rr_stats);
     rr__clear_error();
@@ -2405,4 +2445,1631 @@ void rr_set_stats_enabled(uint8_t enabled) {
     if (!g_stats_enabled) {
         rr_reset_stats();
     }
+}
+
+/* ============================================================ T-031 frame
+ *
+ * Frame slice implemented here (mock-GL verified, no real GL loader yet):
+ *   validation -> clear (INFO horizon colour) -> PVS/GRID + 6-plane frustum +
+ *   fog.end_m distance cull -> LOD (MESI lod_next/lod_distance_m) ->
+ *   deterministic sort by (pass, material, lightmap_page, batch_group) ->
+ *   WORLD (lightmap) / PROPS (vertexlit) / ALPHA_TEST -> fullscreen SKY quad
+ *   (sky_no_clouds, client array) -> TRANSPARENT (blended, back-to-front).
+ * Stage-4 stubs: post A/B, OSD, UI draw list, particles, decals and debug
+ * lines are not drawn; RR_FLAG_NO_POST/OSD/UI/DEBUG/WIREFRAME/VSYNC are
+ * accepted and ignored.  Lightmap_rect other than the full page, material
+ * tint/uv_scale/uv_offset, wind animation and two-sided cull overrides are
+ * not applied (the shipped base shaders expose no uniforms for them).
+ * No heap allocations: fixed item array + fixed visibility bitsets.
+ */
+
+#define RR_FRAME_MAX_ITEMS 1024u
+#define RR_FRAME_MAX_VIS_BYTES 1024u  /* up to 8192 grid cells / BSP leaves */
+#define RR_FRAME_MAX_SURF_BYTES 2048u /* up to 16384 SURF ranges */
+#define RR_FRAME_FLAGS_KNOWN                                                    \
+    (RR_FLAG_VSYNC | RR_FLAG_OSD | RR_FLAG_UI | RR_FLAG_DEBUG |                \
+     RR_FLAG_NO_POST | RR_FLAG_WIREFRAME | RR_FLAG_CAPTURE)
+
+typedef struct {
+    float fog_start;
+    float fog_end;
+    float fog_density;
+    float fog_color[3];
+    float ambient_color[3];
+    float ambient_intensity;
+    float sun_dir[3];
+    float sun_color[3];
+    float sun_intensity;
+    float zenith[3];
+    float horizon[3];
+    float cloud_cover;
+} rr_frame_env;
+
+typedef struct {
+    uint32_t mat_class;
+    uint32_t diffuse_tex;
+    uint32_t detail_tex;
+    uint32_t flags;
+    float alpha_ref;
+    float tint[4];
+    float emissive;
+    float uv_scale[2];
+    float uv_offset[2];
+} rr_mat_info;
+
+typedef struct {
+    uint8_t pass;
+    uint8_t kind; /* 0 = static SURF (world), 1 = PROP (model matrix) */
+    uint8_t material_class;
+    uint8_t pad;
+    uint16_t material_id;
+    uint16_t lightmap_page;
+    uint32_t batch_group;
+    uint32_t mesh_index;
+    uint32_t first_index;
+    uint32_t index_count;
+    uint32_t mat_flags;
+    uint32_t seq;
+    uint32_t surf_flags;
+    float dist2;
+    float lightmap_rect[4];
+    float alpha_ref;
+    float tint[4];
+    float emissive;
+    float uv_scale[2];
+    float model[16];
+    float normal[9];
+} rr_frame_item;
+
+typedef struct {
+    const rr_level_gpu* lv;
+    rr_frame_env env;
+    float vp[16];
+    float frustum[6][4];
+    float cam_pos[3];
+    uint32_t surf_count;
+    uint8_t surf_vis[RR_FRAME_MAX_SURF_BYTES];
+    int surf_vis_active;
+    uint32_t item_count;
+    uint32_t overflow;
+    uint32_t objects_culled;
+    uint32_t objects_drawn;
+    uint32_t pvs_leafs;
+    uint32_t visible_leafs;
+    uint32_t seq;
+} rr_frame_build;
+
+typedef struct {
+    float vp[16];
+    rr_shader_program* prog;
+    int bound_tex[3];
+    int active_unit;
+    rr_gl_uint bound_vbo;
+    rr_gl_uint bound_ibo;
+    uint32_t attrib_mask;
+    uint32_t state_changes;
+    uint32_t draw_calls;
+    uint32_t triangles;
+    uint32_t batches;
+} rr_frame_ctx;
+
+static rr_frame_item g_frame_items[RR_FRAME_MAX_ITEMS];
+
+static const float k_frame_sky_quad[12] = {
+    -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f,
+    -1.0f, -1.0f, 1.0f, 1.0f,  -1.0f, 1.0f
+};
+
+static float frame_absf(float x) {
+    return x < 0.0f ? -x : x;
+}
+
+static void frame_mat4_mul(const float a[16], const float b[16],
+                           float out[16]) {
+    int col;
+    int row;
+    for (col = 0; col < 4; col++) {
+        for (row = 0; row < 4; row++) {
+            float s = 0.0f;
+            int k;
+            for (k = 0; k < 4; k++) {
+                s += a[k * 4 + row] * b[col * 4 + k];
+            }
+            out[col * 4 + row] = s;
+        }
+    }
+}
+
+/* Column-major 4x4 inverse (gl-matrix formula); returns 0 when singular. */
+static int frame_mat4_invert(const float m[16], float out[16]) {
+    float a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+    float a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+    float a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+    float a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+    float b00 = a00 * a11 - a01 * a10;
+    float b01 = a00 * a12 - a02 * a10;
+    float b02 = a00 * a13 - a03 * a10;
+    float b03 = a01 * a12 - a02 * a11;
+    float b04 = a01 * a13 - a03 * a11;
+    float b05 = a02 * a13 - a03 * a12;
+    float b06 = a20 * a31 - a21 * a30;
+    float b07 = a20 * a32 - a22 * a30;
+    float b08 = a20 * a33 - a23 * a30;
+    float b09 = a21 * a32 - a22 * a31;
+    float b10 = a21 * a33 - a23 * a31;
+    float b11 = a22 * a33 - a23 * a32;
+    float det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 -
+                b04 * b07 + b05 * b06;
+    float invdet;
+    if (det == 0.0f) return 0;
+    invdet = 1.0f / det;
+    out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * invdet;
+    out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * invdet;
+    out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * invdet;
+    out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * invdet;
+    out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * invdet;
+    out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * invdet;
+    out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * invdet;
+    out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * invdet;
+    out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * invdet;
+    out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * invdet;
+    out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * invdet;
+    out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * invdet;
+    out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * invdet;
+    out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * invdet;
+    out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * invdet;
+    out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * invdet;
+    return 1;
+}
+
+static void frame_build_frustum(const float m[16], float planes[6][4]) {
+    float r0[4] = {m[0], m[4], m[8], m[12]};
+    float r1[4] = {m[1], m[5], m[9], m[13]};
+    float r2[4] = {m[2], m[6], m[10], m[14]};
+    float r3[4] = {m[3], m[7], m[11], m[15]};
+    int i;
+    for (i = 0; i < 4; i++) {
+        planes[0][i] = r3[i] + r0[i]; /* left */
+        planes[1][i] = r3[i] - r0[i]; /* right */
+        planes[2][i] = r3[i] + r1[i]; /* bottom */
+        planes[3][i] = r3[i] - r1[i]; /* top */
+        planes[4][i] = r3[i] + r2[i]; /* near */
+        planes[5][i] = r3[i] - r2[i]; /* far */
+    }
+}
+
+static int frame_aabb_visible(const float planes[6][4], const float c[3],
+                              const float e[3]) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        float s = planes[i][0] * c[0] + planes[i][1] * c[1] +
+                  planes[i][2] * c[2] + planes[i][3];
+        float r = frame_absf(planes[i][0]) * e[0] +
+                  frame_absf(planes[i][1]) * e[1] +
+                  frame_absf(planes[i][2]) * e[2];
+        if (s + r < 0.0f) return 0;
+    }
+    return 1;
+}
+
+static int frame_distance_culled(const rr_frame_env* env, const float cam[3],
+                                 const float c[3], float maxext) {
+    float dx;
+    float dy;
+    float dz;
+    float dist2;
+    float lim;
+    if (!(env->fog_end > 0.0f)) return 0;
+    dx = c[0] - cam[0];
+    dy = c[1] - cam[1];
+    dz = c[2] - cam[2];
+    dist2 = dx * dx + dy * dy + dz * dz;
+    /* 2 * max extent is a conservative upper bound for the AABB half-diagonal. */
+    lim = env->fog_end + 2.0f * maxext;
+    if (lim < 0.0f) lim = 0.0f;
+    return dist2 > lim * lim;
+}
+
+static float frame_dist2(const float cam[3], const float c[3]) {
+    float dx = c[0] - cam[0];
+    float dy = c[1] - cam[1];
+    float dz = c[2] - cam[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
+static void frame_read_env(const rr_level_gpu* lv, rr_frame_env* env) {
+    const rr_sec* sec;
+    const uint8_t* p;
+    memset(env, 0, sizeof(*env));
+    if (!lv || !lv->image) return;
+    sec = rr__find_section(lv, "INFO");
+    if (!sec) return;
+    p = lv->image + (size_t)sec->offset;
+    env->fog_start = rr__rd_f32(p + 44);
+    env->fog_end = rr__rd_f32(p + 48);
+    env->fog_density = rr__rd_f32(p + 52);
+    env->fog_color[0] = rr__rd_f32(p + 56);
+    env->fog_color[1] = rr__rd_f32(p + 60);
+    env->fog_color[2] = rr__rd_f32(p + 64);
+    env->ambient_color[0] = rr__rd_f32(p + 68);
+    env->ambient_color[1] = rr__rd_f32(p + 72);
+    env->ambient_color[2] = rr__rd_f32(p + 76);
+    env->ambient_intensity = rr__rd_f32(p + 80);
+    env->sun_dir[0] = rr__rd_f32(p + 84);
+    env->sun_dir[1] = rr__rd_f32(p + 88);
+    env->sun_dir[2] = rr__rd_f32(p + 92);
+    env->sun_color[0] = rr__rd_f32(p + 96);
+    env->sun_color[1] = rr__rd_f32(p + 100);
+    env->sun_color[2] = rr__rd_f32(p + 104);
+    env->sun_intensity = rr__rd_f32(p + 108);
+    env->zenith[0] = rr__rd_f32(p + 132);
+    env->zenith[1] = rr__rd_f32(p + 136);
+    env->zenith[2] = rr__rd_f32(p + 140);
+    env->horizon[0] = rr__rd_f32(p + 144);
+    env->horizon[1] = rr__rd_f32(p + 148);
+    env->horizon[2] = rr__rd_f32(p + 152);
+    env->cloud_cover = rr__rd_f32(p + 156);
+}
+
+static int frame_read_mat(const rr_level_gpu* lv, uint32_t id,
+                          rr_mat_info* out) {
+    const rr_sec* sec;
+    const uint8_t* p;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->image) return 0;
+    sec = rr__find_section(lv, "MATL");
+    if (!sec || id >= sec->count) return 0;
+    p = lv->image + (size_t)(sec->offset + 64ull * (uint64_t)id);
+    out->mat_class = rr__rd_u32(p + 4);
+    out->diffuse_tex = rr__rd_u32(p + 8);
+    out->detail_tex = rr__rd_u32(p + 12);
+    out->flags = rr__rd_u32(p + 16);
+    out->alpha_ref = rr__rd_f32(p + 20);
+    out->tint[0] = rr__rd_f32(p + 24);
+    out->tint[1] = rr__rd_f32(p + 28);
+    out->tint[2] = rr__rd_f32(p + 32);
+    out->tint[3] = rr__rd_f32(p + 36);
+    out->emissive = rr__rd_f32(p + 40);
+    out->uv_scale[0] = rr__rd_f32(p + 44);
+    out->uv_scale[1] = rr__rd_f32(p + 48);
+    out->uv_offset[0] = rr__rd_f32(p + 52);
+    out->uv_offset[1] = rr__rd_f32(p + 56);
+    return 1;
+}
+
+static int frame_floor_int(float v) {
+    int i;
+    if (!(v > -1000000.0f)) return -1000000;
+    if (!(v < 1000000.0f)) return 1000000;
+    i = (int)v;
+    if ((float)i > v) i--;
+    return i;
+}
+
+static uint32_t frame_popcount8(uint8_t b) {
+    uint32_t v = (uint32_t)b;
+    uint32_t c = 0u;
+    while (v != 0u) {
+        c += v & 1u;
+        v >>= 1u;
+    }
+    return c;
+}
+
+static uint32_t frame_bits_popcount(const uint8_t* bits, uint32_t count) {
+    uint32_t bytes = (count + 7u) / 8u;
+    uint32_t full = count / 8u;
+    uint32_t total = 0u;
+    uint32_t i;
+    for (i = 0u; i < full && i < bytes; i++) {
+        total += frame_popcount8(bits[i]);
+    }
+    if ((count & 7u) != 0u && full < bytes) {
+        uint8_t mask = (uint8_t)((1u << (count & 7u)) - 1u);
+        total += frame_popcount8((uint8_t)(bits[full] & mask));
+    }
+    return total;
+}
+
+static int frame_surf_visible(const rr_frame_build* fb, uint32_t surf_index) {
+    if (!fb->surf_vis_active) return 1;
+    if (surf_index >= fb->surf_count) return 0;
+    return (fb->surf_vis[surf_index >> 3] >> (surf_index & 7u)) & 1u;
+}
+
+static void frame_mark_surf_range(rr_frame_build* fb, uint32_t first,
+                                  uint32_t count) {
+    uint32_t i;
+    if (!fb->surf_vis_active) return;
+    if ((uint64_t)first + (uint64_t)count > (uint64_t)fb->surf_count) return;
+    for (i = 0u; i < count; i++) {
+        uint32_t s = first + i;
+        fb->surf_vis[s >> 3] |= (uint8_t)(1u << (s & 7u));
+    }
+}
+
+static int frame_find_camera_leaf(const rr_level_gpu* lv, const float pos[3],
+                                  uint32_t leaf_count) {
+    uint32_t bsp_count = rr__level_bsp_count(lv);
+    uint32_t node = 0u;
+    uint32_t step;
+    if (bsp_count == 0u) return -1;
+    for (step = 0u; step <= bsp_count; step++) {
+        rr__bsp_view bv;
+        float d;
+        int32_t next;
+        if (!rr__level_bsp_get(lv, node, &bv)) return -1;
+        if (bv.leaf_index != 0xFFFFFFFFu) {
+            return (bv.leaf_index < leaf_count) ? (int)bv.leaf_index : -1;
+        }
+        d = bv.plane[0] * pos[0] + bv.plane[1] * pos[1] +
+            bv.plane[2] * pos[2] + bv.plane[3];
+        next = (d >= 0.0f) ? bv.front : bv.back;
+        if (next < 0) return -1;
+        node = (uint32_t)next;
+    }
+    return -1;
+}
+
+static void frame_build_surf_visibility(rr_frame_build* fb) {
+    const rr_level_gpu* lv = fb->lv;
+    uint8_t bits[RR_FRAME_MAX_VIS_BYTES];
+    uint32_t count = 0u;
+    int cam_index = -1;
+    int expanded = 0;
+    int is_grid = rr__level_geometry_is_grid(lv);
+
+    fb->surf_vis_active = 0;
+    fb->surf_count = rr__level_surf_count(lv);
+    fb->pvs_leafs = 0u;
+    fb->visible_leafs = 0u;
+
+    if (is_grid) {
+        rr__grid_view gv;
+        uint32_t cells;
+        uint32_t i;
+        if (!rr__level_grid_get(lv, &gv) || gv.cell_count == 0u) return;
+        cells = gv.cell_count;
+        fb->pvs_leafs = cells;
+        if (cells > RR_FRAME_MAX_VIS_BYTES * 8u) {
+            fb->visible_leafs = cells; /* conservative fallback: all visible */
+            return;
+        }
+        if (gv.cell_size_m > 0.0f) {
+            int cx = frame_floor_int((fb->cam_pos[0] - gv.origin_x) /
+                                     gv.cell_size_m);
+            int cz = frame_floor_int((fb->cam_pos[2] - gv.origin_z) /
+                                     gv.cell_size_m);
+            for (i = 0u; i < cells; i++) {
+                rr__grid_cell_view cv;
+                if (!rr__level_grid_cell_get(lv, i, &cv)) continue;
+                if ((int)cv.cx == cx && (int)cv.cz == cz) {
+                    cam_index = (int)i;
+                    break;
+                }
+            }
+        }
+        count = cells;
+        if (cam_index >= 0 &&
+            rr__level_grid_vis_expand(lv, (uint32_t)cam_index, bits,
+                                      sizeof(bits))) {
+            expanded = 1;
+        }
+    } else if (rr__level_geometry_is_bsp(lv)) {
+        uint32_t leaves = rr__level_leaf_count(lv);
+        if (leaves == 0u) return;
+        fb->pvs_leafs = leaves;
+        if (leaves > RR_FRAME_MAX_VIS_BYTES * 8u) {
+            fb->visible_leafs = leaves;
+            return;
+        }
+        cam_index = frame_find_camera_leaf(lv, fb->cam_pos, leaves);
+        count = leaves;
+        if (cam_index >= 0 &&
+            rr__level_leaf_pvs_expand(lv, (uint32_t)cam_index, bits,
+                                      sizeof(bits))) {
+            expanded = 1;
+        }
+    } else {
+        return;
+    }
+
+    if (!expanded) {
+        fb->visible_leafs = count; /* conservative fallback: all visible */
+        return;
+    }
+    fb->visible_leafs = frame_bits_popcount(bits, count);
+
+    if (fb->surf_count == 0u ||
+        fb->surf_count > RR_FRAME_MAX_SURF_BYTES * 8u) {
+        return;
+    }
+    {
+        uint64_t total = 0ull;
+        uint32_t j;
+        for (j = 0u; j < count; j++) {
+            if (is_grid) {
+                rr__grid_cell_view cv;
+                if (rr__level_grid_cell_get(lv, j, &cv)) total += cv.surf_count;
+            } else {
+                rr__leaf_view lvleaf;
+                if (rr__level_leaf_get(lv, j, &lvleaf)) {
+                    total += lvleaf.surface_count;
+                }
+            }
+        }
+        if (total == 0ull) return; /* legacy all-empty bindings: keep all */
+        if (total > (uint64_t)fb->surf_count) return;
+        memset(fb->surf_vis, 0, sizeof(fb->surf_vis));
+        fb->surf_vis_active = 1;
+        for (j = 0u; j < count; j++) {
+            int vis = (bits[j >> 3] >> (j & 7u)) & 1u;
+            if (!vis) continue;
+            if (is_grid) {
+                rr__grid_cell_view cv;
+                if (rr__level_grid_cell_get(lv, j, &cv)) {
+                    frame_mark_surf_range(fb, cv.first_surf, cv.surf_count);
+                }
+            } else {
+                rr__leaf_view lf;
+                if (rr__level_leaf_get(lv, j, &lf)) {
+                    frame_mark_surf_range(fb, lf.first_surface,
+                                          lf.surface_count);
+                }
+            }
+        }
+    }
+}
+
+static uint32_t frame_select_lod(uint32_t mesh_index, float dist2) {
+    uint32_t step;
+    for (step = 0u; step < 64u; step++) {
+        const rr_level_mesh_slot* m;
+        float lod;
+        if (mesh_index >= g_level_mesh_count) break;
+        m = &g_lvl_meshes[mesh_index];
+        if (m->lod_next_index == 0xFFFFFFFFu ||
+            m->lod_next_index >= g_level_mesh_count) {
+            break;
+        }
+        lod = m->lod_distance_m;
+        if (!(lod > 0.0f)) break;
+        if (dist2 > lod * lod) {
+            if (m->lod_next_index == mesh_index) break;
+            mesh_index = m->lod_next_index;
+        } else {
+            break;
+        }
+    }
+    return mesh_index;
+}
+
+static void frame_prop_model(const rr__prop_view* pv, float model[16],
+                             float normal[9]) {
+    float qx = pv->rotation[0];
+    float qy = pv->rotation[1];
+    float qz = pv->rotation[2];
+    float qw = pv->rotation[3];
+    float xx = qx * qx;
+    float yy = qy * qy;
+    float zz = qz * qz;
+    float xy = qx * qy;
+    float xz = qx * qz;
+    float yz = qy * qz;
+    float wx = qw * qx;
+    float wy = qw * qy;
+    float wz = qw * qz;
+    float r00 = 1.0f - 2.0f * (yy + zz);
+    float r10 = 2.0f * (xy + wz);
+    float r20 = 2.0f * (xz - wy);
+    float r01 = 2.0f * (xy - wz);
+    float r11 = 1.0f - 2.0f * (xx + zz);
+    float r21 = 2.0f * (yz + wx);
+    float r02 = 2.0f * (xz + wy);
+    float r12 = 2.0f * (yz - wx);
+    float r22 = 1.0f - 2.0f * (xx + yy);
+    float sx = pv->scale[0];
+    float sy = pv->scale[1];
+    float sz = pv->scale[2];
+    float isx = (frame_absf(sx) > 1e-8f) ? (1.0f / sx) : 1.0f;
+    float isy = (frame_absf(sy) > 1e-8f) ? (1.0f / sy) : 1.0f;
+    float isz = (frame_absf(sz) > 1e-8f) ? (1.0f / sz) : 1.0f;
+
+    memset(model, 0, sizeof(float) * 16u);
+    model[0] = r00 * sx;
+    model[1] = r10 * sx;
+    model[2] = r20 * sx;
+    model[4] = r01 * sy;
+    model[5] = r11 * sy;
+    model[6] = r21 * sy;
+    model[8] = r02 * sz;
+    model[9] = r12 * sz;
+    model[10] = r22 * sz;
+    model[12] = pv->position[0];
+    model[13] = pv->position[1];
+    model[14] = pv->position[2];
+    model[15] = 1.0f;
+
+    /* Inverse-transpose of R*diag(scale) for an orthonormal quaternion. */
+    normal[0] = r00 * isx;
+    normal[1] = r10 * isx;
+    normal[2] = r20 * isx;
+    normal[3] = r01 * isy;
+    normal[4] = r11 * isy;
+    normal[5] = r21 * isy;
+    normal[6] = r02 * isz;
+    normal[7] = r12 * isz;
+    normal[8] = r22 * isz;
+}
+
+static void frame_transform_aabb(const float model[16],
+                                 const float mn[3], const float mx[3],
+                                 float c[3], float e[3]) {
+    float lx = (mn[0] + mx[0]) * 0.5f;
+    float ly = (mn[1] + mx[1]) * 0.5f;
+    float lz = (mn[2] + mx[2]) * 0.5f;
+    float ex = (mx[0] - mn[0]) * 0.5f;
+    float ey = (mx[1] - mn[1]) * 0.5f;
+    float ez = (mx[2] - mn[2]) * 0.5f;
+    c[0] = model[0] * lx + model[4] * ly + model[8] * lz + model[12];
+    c[1] = model[1] * lx + model[5] * ly + model[9] * lz + model[13];
+    c[2] = model[2] * lx + model[6] * ly + model[10] * lz + model[14];
+    e[0] = frame_absf(model[0]) * ex + frame_absf(model[4]) * ey +
+           frame_absf(model[8]) * ez;
+    e[1] = frame_absf(model[1]) * ex + frame_absf(model[5]) * ey +
+           frame_absf(model[9]) * ez;
+    e[2] = frame_absf(model[2]) * ex + frame_absf(model[6]) * ey +
+           frame_absf(model[10]) * ez;
+}
+
+static int frame_pass_for_class(uint32_t cls) {
+    switch (cls) {
+        case 0u: return RR_PASS_WORLD;
+        case 1u:
+        case 3u: return RR_PASS_PROPS;
+        case 2u: return RR_PASS_ALPHA_TEST;
+        case 5u: return RR_PASS_TRANSPARENT;
+        default: return -1;
+    }
+}
+
+static int frame_add_item(rr_frame_build* fb, const rr_frame_item* item) {
+    if (fb->item_count >= RR_FRAME_MAX_ITEMS) {
+        fb->overflow++;
+        return 0;
+    }
+    g_frame_items[fb->item_count] = *item;
+    fb->item_count++;
+    fb->objects_drawn++;
+    return 1;
+}
+
+static void frame_build_items(rr_frame_build* fb) {
+    const rr_level_gpu* lv = fb->lv;
+    uint32_t surf_count = rr__level_surf_count(lv);
+    uint32_t prop_count = rr__level_prop_count(lv);
+    uint32_t i;
+
+    for (i = 0u; i < surf_count; i++) {
+        rr__surf_view sv;
+        rr_mat_info mi;
+        rr_frame_item it;
+        const rr_level_mesh_slot* mesh;
+        float c[3];
+        float e[3];
+        uint32_t pass;
+        uint32_t lod_idx;
+        uint32_t first;
+        uint32_t count;
+        float dist2;
+
+        if (!frame_surf_visible(fb, i)) {
+            fb->objects_culled++;
+            continue;
+        }
+        if (!rr__level_surf_get(lv, i, &sv)) {
+            fb->objects_culled++;
+            continue;
+        }
+        if (!frame_read_mat(lv, sv.material_id, &mi)) {
+            fb->objects_culled++;
+            continue;
+        }
+        {
+            int p = frame_pass_for_class(mi.mat_class);
+            if (p < 0) {
+                fb->objects_culled++;
+                continue;
+            }
+            pass = (uint32_t)p;
+        }
+        if (sv.mesh_id >= g_level_mesh_count) {
+            fb->objects_culled++;
+            continue;
+        }
+        mesh = &g_lvl_meshes[sv.mesh_id];
+        if (!mesh->valid || !mesh->has_gl || mesh->vertex_count == 0u) {
+            continue; /* empty/degenerate geometry: nothing to draw */
+        }
+        c[0] = (mesh->aabb_min[0] + mesh->aabb_max[0]) * 0.5f;
+        c[1] = (mesh->aabb_min[1] + mesh->aabb_max[1]) * 0.5f;
+        c[2] = (mesh->aabb_min[2] + mesh->aabb_max[2]) * 0.5f;
+        e[0] = (mesh->aabb_max[0] - mesh->aabb_min[0]) * 0.5f;
+        e[1] = (mesh->aabb_max[1] - mesh->aabb_min[1]) * 0.5f;
+        e[2] = (mesh->aabb_max[2] - mesh->aabb_min[2]) * 0.5f;
+        if (!frame_aabb_visible(fb->frustum, c, e)) {
+            fb->objects_culled++;
+            continue;
+        }
+        {
+            float maxext = e[0];
+            if (e[1] > maxext) maxext = e[1];
+            if (e[2] > maxext) maxext = e[2];
+            if (frame_distance_culled(&fb->env, fb->cam_pos, c, maxext)) {
+                fb->objects_culled++;
+                continue;
+            }
+        }
+        dist2 = frame_dist2(fb->cam_pos, c);
+        lod_idx = frame_select_lod(sv.mesh_id, dist2);
+        {
+            const rr_level_mesh_slot* lodm = &g_lvl_meshes[lod_idx];
+            if (!lodm->valid || !lodm->has_gl || lodm->vertex_count == 0u) {
+                continue;
+            }
+            if (lod_idx == sv.mesh_id && sv.index_count > 0u) {
+                first = sv.first_index;
+                count = sv.index_count;
+                if (first > lodm->index_count ||
+                    count > lodm->index_count - first) {
+                    continue;
+                }
+            } else {
+                first = 0u;
+                count = lodm->index_count;
+            }
+            if (count == 0u && lodm->vertex_count == 0u) continue;
+        }
+        memset(&it, 0, sizeof(it));
+        it.pass = (uint8_t)pass;
+        it.kind = 0u;
+        it.material_class = (uint8_t)mi.mat_class;
+        it.material_id = sv.material_id;
+        it.lightmap_page = sv.lightmap_page;
+        it.batch_group = sv.batch_group;
+        it.mesh_index = lod_idx;
+        it.first_index = first;
+        it.index_count = count;
+        it.mat_flags = mi.flags;
+        if ((sv.flags & 1u) != 0u) {
+            it.mat_flags |= RR_SHADER_MATF_DETAIL;
+        }
+        it.seq = fb->seq++;
+        it.surf_flags = sv.flags;
+        it.dist2 = dist2;
+        it.lightmap_rect[0] = sv.lightmap_rect[0];
+        it.lightmap_rect[1] = sv.lightmap_rect[1];
+        it.lightmap_rect[2] = sv.lightmap_rect[2];
+        it.lightmap_rect[3] = sv.lightmap_rect[3];
+        it.alpha_ref = mi.alpha_ref;
+        it.tint[0] = mi.tint[0];
+        it.tint[1] = mi.tint[1];
+        it.tint[2] = mi.tint[2];
+        it.tint[3] = mi.tint[3];
+        it.emissive = mi.emissive;
+        it.uv_scale[0] = mi.uv_scale[0];
+        it.uv_scale[1] = mi.uv_scale[1];
+        (void)frame_add_item(fb, &it);
+    }
+
+    for (i = 0u; i < prop_count; i++) {
+        rr__prop_view pv;
+        rr_mat_info mi;
+        rr_frame_item it;
+        const rr_level_mesh_slot* mesh;
+        float model[16];
+        float normal[9];
+        float c[3];
+        float e[3];
+        uint32_t pass;
+        uint32_t lod_idx;
+        uint32_t count;
+        float dist2;
+
+        if (!rr__level_prop_get(lv, i, &pv)) {
+            fb->objects_culled++;
+            continue;
+        }
+        if (!frame_read_mat(lv, pv.material_id, &mi)) {
+            fb->objects_culled++;
+            continue;
+        }
+        {
+            int p = frame_pass_for_class(mi.mat_class);
+            if (p < 0) {
+                fb->objects_culled++;
+                continue;
+            }
+            pass = (uint32_t)p;
+        }
+        if (pv.mesh_id >= g_level_mesh_count) {
+            fb->objects_culled++;
+            continue;
+        }
+        mesh = &g_lvl_meshes[pv.mesh_id];
+        if (!mesh->valid || !mesh->has_gl || mesh->vertex_count == 0u) {
+            continue;
+        }
+        frame_prop_model(&pv, model, normal);
+        frame_transform_aabb(model, mesh->aabb_min, mesh->aabb_max, c, e);
+        if (!frame_aabb_visible(fb->frustum, c, e)) {
+            fb->objects_culled++;
+            continue;
+        }
+        {
+            float maxext = e[0];
+            if (e[1] > maxext) maxext = e[1];
+            if (e[2] > maxext) maxext = e[2];
+            if (frame_distance_culled(&fb->env, fb->cam_pos, c, maxext)) {
+                fb->objects_culled++;
+                continue;
+            }
+        }
+        dist2 = frame_dist2(fb->cam_pos, c);
+        lod_idx = frame_select_lod(pv.mesh_id, dist2);
+        {
+            const rr_level_mesh_slot* lodm = &g_lvl_meshes[lod_idx];
+            if (!lodm->valid || !lodm->has_gl || lodm->vertex_count == 0u) {
+                continue;
+            }
+            count = lodm->index_count;
+        }
+        memset(&it, 0, sizeof(it));
+        it.pass = (uint8_t)pass;
+        it.kind = 1u;
+        it.material_class = (uint8_t)mi.mat_class;
+        it.material_id = pv.material_id;
+        it.lightmap_page = 0xFFFFu;
+        it.batch_group = pv.batch_group;
+        it.mesh_index = lod_idx;
+        it.first_index = 0u;
+        it.index_count = count;
+        it.mat_flags = mi.flags;
+        it.seq = fb->seq++;
+        it.dist2 = dist2;
+        it.alpha_ref = mi.alpha_ref;
+        it.tint[0] = mi.tint[0];
+        it.tint[1] = mi.tint[1];
+        it.tint[2] = mi.tint[2];
+        it.tint[3] = mi.tint[3];
+        it.emissive = mi.emissive;
+        it.uv_scale[0] = mi.uv_scale[0];
+        it.uv_scale[1] = mi.uv_scale[1];
+        memcpy(it.model, model, sizeof(float) * 16u);
+        memcpy(it.normal, normal, sizeof(float) * 9u);
+        (void)frame_add_item(fb, &it);
+    }
+}
+
+static int frame_item_less(const rr_frame_item* a, const rr_frame_item* b) {
+    if (a->pass != b->pass) return a->pass < b->pass;
+    if (a->material_id != b->material_id) return a->material_id < b->material_id;
+    if (a->lightmap_page != b->lightmap_page) {
+        return a->lightmap_page < b->lightmap_page;
+    }
+    if (a->batch_group != b->batch_group) return a->batch_group < b->batch_group;
+    if (a->material_class != b->material_class) {
+        return a->material_class < b->material_class;
+    }
+    if (a->dist2 != b->dist2) {
+        if (a->pass == (uint8_t)RR_PASS_TRANSPARENT) {
+            return a->dist2 > b->dist2;
+        }
+        return a->dist2 < b->dist2;
+    }
+    return a->seq < b->seq;
+}
+
+static void frame_sort_items(uint32_t count) {
+    uint32_t gap = count / 2u;
+    while (gap > 0u) {
+        uint32_t i;
+        for (i = gap; i < count; i++) {
+            rr_frame_item tmp = g_frame_items[i];
+            uint32_t j = i;
+            while (j >= gap &&
+                   frame_item_less(&tmp, &g_frame_items[j - gap])) {
+                g_frame_items[j] = g_frame_items[j - gap];
+                j -= gap;
+            }
+            g_frame_items[j] = tmp;
+        }
+        gap /= 2u;
+    }
+}
+
+static int frame_same_batch(const rr_frame_item* a, const rr_frame_item* b) {
+    return a->pass == b->pass && a->material_class == b->material_class &&
+           a->material_id == b->material_id &&
+           a->lightmap_page == b->lightmap_page &&
+           a->batch_group == b->batch_group &&
+           a->mat_flags == b->mat_flags;
+}
+
+/* ---------------------------------------------------- GL state/uniform helpers */
+
+static int frame_uni_loc(rr_shader_program* prog, rr_shader_uniform which) {
+    int loc = -1;
+    if (rr_shader_uniform_loc(prog, which, &loc) != RR_OK) return -1;
+    return loc;
+}
+
+static void frame_u1i(rr_shader_program* prog, rr_shader_uniform which,
+                      rr_gl_int v) {
+    int loc = frame_uni_loc(prog, which);
+    if (loc >= 0) g_gl.uniform1i((rr_gl_int)loc, v);
+}
+
+static void frame_u4f(rr_shader_program* prog, rr_shader_uniform which,
+                      float x, float y, float z, float w) {
+    int loc = frame_uni_loc(prog, which);
+    if (loc >= 0) g_gl.uniform4f((rr_gl_int)loc, x, y, z, w);
+}
+
+static void frame_mat4(rr_frame_ctx* ctx, rr_shader_program* prog,
+                       rr_shader_uniform which, const float m[16]) {
+    int loc = frame_uni_loc(prog, which);
+    if (loc >= 0) {
+        g_gl.uniform_matrix4fv((rr_gl_int)loc, 1, RR_GL_FALSE, m);
+        ctx->state_changes++;
+    }
+}
+
+static void frame_mat3(rr_frame_ctx* ctx, rr_shader_program* prog,
+                       rr_shader_uniform which, const float m[9]) {
+    int loc = frame_uni_loc(prog, which);
+    if (loc >= 0) {
+        g_gl.uniform_matrix3fv((rr_gl_int)loc, 1, RR_GL_FALSE, m);
+        ctx->state_changes++;
+    }
+}
+
+static void frame_bind_tex(rr_frame_ctx* ctx, uint32_t unit, rr_gl_uint tex) {
+    if (unit >= 3u) return;
+    if (ctx->bound_tex[unit] != (int)tex) {
+        if (ctx->active_unit != (int)unit) {
+            g_gl.active_texture((rr_gl_enum)(RR_GL_TEXTURE0 + unit));
+            ctx->active_unit = (int)unit;
+        }
+        g_gl.bind_texture(RR_GL_TEXTURE_2D, tex);
+        ctx->bound_tex[unit] = (int)tex;
+        ctx->state_changes++;
+    }
+}
+
+static void frame_set_attribs_format(rr_frame_ctx* ctx, uint32_t format) {
+    rr_gl_sizei stride = (format == (uint32_t)RR_VF_SPRITE) ? 20 : 32;
+    uint32_t desired;
+    uint32_t i;
+    if (format == (uint32_t)RR_VF_WORLD) {
+        desired = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3);
+    } else if (format == (uint32_t)RR_VF_PROP) {
+        desired = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 4);
+    } else {
+        desired = (1u << 0) | (1u << 2);
+    }
+    for (i = 0u; i < 5u; i++) {
+        int on = (int)((ctx->attrib_mask >> i) & 1u);
+        int want = (int)((desired >> i) & 1u);
+        rr_gl_int size;
+        rr_gl_enum type;
+        rr_gl_boolean norm;
+        rr_gl_int off;
+        if (want && !on) {
+            g_gl.enable_vertex_attrib_array(i);
+            ctx->attrib_mask |= (1u << i);
+        } else if (!want && on) {
+            g_gl.disable_vertex_attrib_array(i);
+            ctx->attrib_mask &= ~(1u << i);
+        }
+        if (!want) continue;
+        if (i == 0u) {
+            size = 3;
+            type = RR_GL_FLOAT;
+            norm = RR_GL_FALSE;
+            off = 0;
+        } else if (i == 1u) {
+            size = 3;
+            type = RR_GL_BYTE;
+            norm = RR_GL_TRUE;
+            off = 12;
+        } else if (i == 2u) {
+            size = 2;
+            type = RR_GL_FLOAT;
+            norm = RR_GL_FALSE;
+            off = (format == (uint32_t)RR_VF_SPRITE) ? 12 : 16;
+        } else if (i == 3u) {
+            size = 2;
+            type = RR_GL_FLOAT;
+            norm = RR_GL_FALSE;
+            off = 24;
+        } else {
+            if (format == (uint32_t)RR_VF_PROP) {
+                size = 4;
+                type = RR_GL_UNSIGNED_BYTE;
+                norm = RR_GL_TRUE;
+                off = 16;
+            } else {
+                continue;
+            }
+        }
+        g_gl.vertex_attrib_pointer(i, size, type, norm, stride,
+                                   (const void*)(uintptr_t)off);
+    }
+}
+
+static void frame_set_sky_attribs(rr_frame_ctx* ctx, const void* quad) {
+    uint32_t i;
+    for (i = 1u; i < 5u; i++) {
+        if ((ctx->attrib_mask >> i) & 1u) {
+            g_gl.disable_vertex_attrib_array(i);
+            ctx->attrib_mask &= ~(1u << i);
+        }
+    }
+    if (!((ctx->attrib_mask >> 0) & 1u)) {
+        g_gl.enable_vertex_attrib_array(0u);
+        ctx->attrib_mask |= 1u;
+    }
+    g_gl.vertex_attrib_pointer(0u, 2, RR_GL_FLOAT, RR_GL_FALSE, 0, quad);
+}
+
+static void frame_disable_all_attribs(rr_frame_ctx* ctx) {
+    uint32_t i;
+    for (i = 0u; i < 5u; i++) {
+        if ((ctx->attrib_mask >> i) & 1u) {
+            g_gl.disable_vertex_attrib_array(i);
+            ctx->attrib_mask &= ~(1u << i);
+        }
+    }
+}
+
+static float frame_fog_mode(const rr_frame_env* env) {
+    if (env->fog_end > 0.0f && env->fog_end > env->fog_start) return 1.0f;
+    return 0.0f;
+}
+
+static void frame_set_batch_uniforms(rr_shader_program* prog,
+                                     const rr_frame_item* first,
+                                     const rr_frame_env* env, float time_s) {
+    uint32_t cls = first->material_class;
+    float fog_mode = frame_fog_mode(env);
+    if (cls == 0u) {
+        float overbright = 1.0f;
+        frame_u1i(prog, RR_UNIFORM_DIFFUSE, 0);
+        frame_u1i(prog, RR_UNIFORM_LIGHTMAP, 1);
+        frame_u1i(prog, RR_UNIFORM_DETAIL, 2);
+        frame_u4f(prog, RR_UNIFORM_FOG, env->fog_start, env->fog_end,
+                  env->fog_density, fog_mode);
+        frame_u4f(prog, RR_UNIFORM_AMBIENT, env->ambient_color[0],
+                  env->ambient_color[1], env->ambient_color[2],
+                  env->ambient_intensity);
+        if (first->lightmap_page != 0xFFFFu &&
+            first->lightmap_page < g_level_lightmap_count) {
+            overbright = (float)g_lvl_lightmaps[first->lightmap_page]
+                             .overbright_scale_q8 *
+                         (1.0f / 256.0f);
+        }
+        frame_u4f(prog, RR_UNIFORM_LM, overbright, 1.0f, 0.0f, 0.0f);
+        frame_u4f(prog, RR_UNIFORM_FOG_COLOR, env->fog_color[0],
+                  env->fog_color[1], env->fog_color[2], 1.0f);
+    } else if (cls == 1u || cls == 3u) {
+        frame_u1i(prog, RR_UNIFORM_ALBEDO, 0);
+        frame_u4f(prog, RR_UNIFORM_FOG, env->fog_start, env->fog_end,
+                  env->fog_density, fog_mode);
+        frame_u4f(prog, RR_UNIFORM_SUN, env->sun_dir[0], env->sun_dir[1],
+                  env->sun_dir[2], env->sun_intensity);
+        frame_u4f(prog, RR_UNIFORM_SUN_COLOR, env->sun_color[0],
+                  env->sun_color[1], env->sun_color[2], 1.0f);
+        frame_u4f(prog, RR_UNIFORM_AMBIENT, env->ambient_color[0],
+                  env->ambient_color[1], env->ambient_color[2],
+                  env->ambient_intensity);
+        frame_u4f(prog, RR_UNIFORM_FOG_COLOR, env->fog_color[0],
+                  env->fog_color[1], env->fog_color[2], 1.0f);
+        if (cls == 3u ||
+            (first->mat_flags & RR_SHADER_MATF_EMISSIVE) != 0u) {
+            frame_u4f(prog, RR_UNIFORM_EMISSIVE, first->emissive,
+                      first->emissive, first->emissive, 1.0f);
+        }
+    } else if (cls == 2u) {
+        frame_u1i(prog, RR_UNIFORM_ALBEDO, 0);
+        frame_u4f(prog, RR_UNIFORM_FOG, env->fog_start, env->fog_end,
+                  env->fog_density, fog_mode);
+        frame_u4f(prog, RR_UNIFORM_SUN, env->sun_dir[0], env->sun_dir[1],
+                  env->sun_dir[2], env->sun_intensity);
+        frame_u4f(prog, RR_UNIFORM_SUN_COLOR, env->sun_color[0],
+                  env->sun_color[1], env->sun_color[2], 1.0f);
+        frame_u4f(prog, RR_UNIFORM_AMBIENT, env->ambient_color[0],
+                  env->ambient_color[1], env->ambient_color[2],
+                  env->ambient_intensity);
+        frame_u4f(prog, RR_UNIFORM_FOG_COLOR, env->fog_color[0],
+                  env->fog_color[1], env->fog_color[2], 1.0f);
+        frame_u4f(prog, RR_UNIFORM_WIND, 0.0f, 0.0f, 0.0f, 0.0f);
+        frame_u4f(prog, RR_UNIFORM_TIME, time_s, 1.0f, first->alpha_ref, 1.0f);
+        frame_u4f(prog, RR_UNIFORM_ALPHA, first->alpha_ref, 1.0f, 0.0f, 0.0f);
+    } else if (cls == 5u) {
+        frame_u1i(prog, RR_UNIFORM_ATLAS, 0);
+        frame_u4f(prog, RR_UNIFORM_FADE, env->fog_start, env->fog_end, 0.0f,
+                  0.0f);
+        frame_u4f(prog, RR_UNIFORM_TINT, 1.0f, 1.0f, 1.0f, 1.0f);
+        frame_u4f(prog, RR_UNIFORM_PARAMS, 1.0f, 0.01f, 0.0f, 0.0f);
+    }
+}
+
+static rr_status frame_emit_batch(rr_frame_ctx* ctx, const rr_frame_build* fb,
+                                  const rr_frame_desc* f,
+                                  const rr_frame_env* env, uint32_t start,
+                                  uint32_t end) {
+    const rr_frame_item* first = &g_frame_items[start];
+    rr_shader_program* prog = NULL;
+    rr_mat_info mi;
+    uint32_t cls = first->material_class;
+    rr_gl_uint diff_gl = 0u;
+    uint32_t i;
+    rr_status st;
+
+    st = rr_shader_use_material(cls, first->mat_flags, &prog);
+    if (st != RR_OK) return st;
+    ctx->prog = prog;
+    ctx->batches++;
+
+    if (frame_read_mat(fb->lv, first->material_id, &mi)) {
+        if (mi.diffuse_tex < g_level_texture_count) {
+            diff_gl = g_lvl_textures[mi.diffuse_tex].gl_tex;
+        }
+    }
+    frame_bind_tex(ctx, 0u, diff_gl);
+    if (cls == 0u) {
+        rr_gl_uint lm_gl = 0u;
+        if (first->lightmap_page != 0xFFFFu &&
+            first->lightmap_page < g_level_lightmap_count) {
+            lm_gl = g_lvl_lightmaps[first->lightmap_page].gl_tex;
+        }
+        frame_bind_tex(ctx, 1u, lm_gl);
+        {
+            rr_gl_uint det_gl = 0u;
+            if (mi.detail_tex < g_level_texture_count) {
+                det_gl = g_lvl_textures[mi.detail_tex].gl_tex;
+            }
+            frame_bind_tex(ctx, 2u, det_gl);
+        }
+    }
+    frame_set_batch_uniforms(prog, first, env, f->time_s);
+
+    i = start;
+    while (i < end) {
+        const rr_frame_item* it = &g_frame_items[i];
+        const rr_level_mesh_slot* m;
+        uint32_t draw_first = it->first_index;
+        uint32_t draw_count = it->index_count;
+        uint32_t j = i + 1u;
+        int merged = 0;
+
+        if (it->kind == 0u && draw_count > 0u) {
+            while (j < end) {
+                const rr_frame_item* nx = &g_frame_items[j];
+                if (nx->kind != 0u || nx->mesh_index != it->mesh_index ||
+                    nx->index_count == 0u) {
+                    break;
+                }
+                if (nx->first_index != draw_first + draw_count) break;
+                if ((uint64_t)draw_count + (uint64_t)nx->index_count >
+                    0xFFFFFFFFull) {
+                    break;
+                }
+                draw_count += nx->index_count;
+                j++;
+                merged = 1;
+            }
+        }
+        if (it->mesh_index >= g_level_mesh_count) {
+            i = merged ? j : i + 1u;
+            continue;
+        }
+        m = &g_lvl_meshes[it->mesh_index];
+        if (!m->valid || !m->has_gl || m->vbo == 0u) {
+            i = merged ? j : i + 1u;
+            continue;
+        }
+        if (draw_count > 0u && m->ibo == 0u) {
+            i = merged ? j : i + 1u;
+            continue;
+        }
+        if (ctx->bound_vbo != m->vbo) {
+            g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, m->vbo);
+            ctx->bound_vbo = m->vbo;
+        }
+        if (draw_count > 0u && ctx->bound_ibo != m->ibo) {
+            g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, m->ibo);
+            ctx->bound_ibo = m->ibo;
+        }
+        frame_set_attribs_format(ctx, m->format);
+
+        if (it->kind == 0u) {
+            frame_mat4(ctx, prog, RR_UNIFORM_MVP, ctx->vp);
+        } else {
+            float mvp[16];
+            frame_mat4_mul(ctx->vp, it->model, mvp);
+            frame_mat4(ctx, prog, RR_UNIFORM_MVP, mvp);
+            if (cls == 1u || cls == 3u) {
+                frame_mat3(ctx, prog, RR_UNIFORM_NORMAL, it->normal);
+            }
+        }
+        if (cls == 5u) {
+            frame_u4f(prog, RR_UNIFORM_COLOR, it->tint[0], it->tint[1],
+                      it->tint[2], it->tint[3]);
+        }
+
+        if (draw_count > 0u) {
+            g_gl.draw_elements(RR_GL_TRIANGLES, (rr_gl_sizei)draw_count,
+                               RR_GL_UNSIGNED_SHORT,
+                               (const void*)(uintptr_t)((uint64_t)draw_first *
+                                                        2ull));
+            ctx->draw_calls++;
+            ctx->triangles += draw_count / 3u;
+        } else if (m->vertex_count > 0u) {
+            g_gl.draw_arrays(RR_GL_TRIANGLES, 0,
+                             (rr_gl_sizei)m->vertex_count);
+            ctx->draw_calls++;
+            ctx->triangles += m->vertex_count / 3u;
+        }
+        i = merged ? j : i + 1u;
+    }
+    return RR_OK;
+}
+
+static rr_status frame_emit_pass(rr_frame_ctx* ctx, const rr_frame_build* fb,
+                                 const rr_frame_desc* f,
+                                 const rr_frame_env* env, uint32_t pass,
+                                 uint32_t* pos) {
+    uint32_t count = fb->item_count;
+    while (*pos < count && g_frame_items[*pos].pass < pass) (*pos)++;
+    while (*pos < count && g_frame_items[*pos].pass == pass) {
+        uint32_t bstart = *pos;
+        uint32_t bend = bstart + 1u;
+        rr_status st;
+        while (bend < count &&
+               frame_same_batch(&g_frame_items[bstart],
+                                &g_frame_items[bend])) {
+            bend++;
+        }
+        st = frame_emit_batch(ctx, fb, f, env, bstart, bend);
+        if (st != RR_OK) return st;
+        *pos = bend;
+    }
+    return RR_OK;
+}
+
+static rr_status frame_emit_sky(rr_frame_ctx* ctx, const rr_frame_desc* f,
+                                const rr_frame_env* env,
+                                const float inv_vp[16]) {
+    rr_shader_program* prog = NULL;
+    rr_status st = rr_shader_use_named("sky", "no_clouds", &prog);
+    if (st != RR_OK) return st;
+    if (ctx->bound_vbo != 0u) {
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+        ctx->bound_vbo = 0u;
+    }
+    frame_set_sky_attribs(ctx, k_frame_sky_quad);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.depth_mask(RR_GL_FALSE);
+    frame_u4f(prog, RR_UNIFORM_CAM_POS, f->cam.pos.x, f->cam.pos.y,
+              f->cam.pos.z, f->time_s);
+    frame_u4f(prog, RR_UNIFORM_SUN, env->sun_dir[0], env->sun_dir[1],
+              env->sun_dir[2], env->sun_intensity);
+    frame_u4f(prog, RR_UNIFORM_SUN_COLOR, env->sun_color[0], env->sun_color[1],
+              env->sun_color[2], env->cloud_cover);
+    frame_u4f(prog, RR_UNIFORM_ZENITH, env->zenith[0], env->zenith[1],
+              env->zenith[2], 0.45f);
+    frame_mat4(ctx, prog, RR_UNIFORM_INV_VP, inv_vp);
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
+    ctx->draw_calls++;
+    ctx->triangles += 2u;
+    ctx->batches++;
+    g_gl.depth_mask(RR_GL_TRUE);
+    g_gl.enable(RR_GL_CULL_FACE);
+    g_gl.cull_face(RR_GL_BACK);
+    return RR_OK;
+}
+
+static int frame_all_finite(const float* v, uint32_t count) {
+    uint32_t i;
+    for (i = 0u; i < count; i++) {
+        if (!core_f32_finite(v[i])) return 0;
+    }
+    return 1;
+}
+
+static int frame_matrix_nonzero(const float* m, uint32_t count) {
+    uint32_t i;
+    for (i = 0u; i < count; i++) {
+        if (m[i] != 0.0f) return 1;
+    }
+    return 0;
+}
+
+static rr_status frame_validate(const rr_frame_desc* f, uint32_t* out_vp) {
+    uint32_t rt_w = g_rt.width;
+    uint32_t rt_h = g_rt.height;
+    if (!f || f->struct_size != (uint32_t)sizeof(rr_frame_desc)) {
+        rr__set_error("rr_render_frame: invalid frame descriptor");
+        return RR_ERR_INVALID;
+    }
+    if (!g_gl_bound) {
+        rr__set_error("rr_render_frame: no GL API table bound");
+        return RR_ERR_GL;
+    }
+    if (!g_initialized) {
+        rr__set_error("rr_render_frame: renderer not initialized");
+        return RR_ERR_STATE;
+    }
+    if (!g_level_loaded || !g_level_owned) {
+        rr__set_error("rr_render_frame: no active level (call rr_upload_level)");
+        return RR_ERR_STATE;
+    }
+    if (f->level_id != g_level_id_value || f->level_id == 0u) {
+        rr__set_error(
+            "rr_render_frame: level_id 0x%08x does not match active 0x%08x",
+            (unsigned)f->level_id, (unsigned)g_level_id_value);
+        return RR_ERR_INVALID;
+    }
+    if (f->state_count < 0) {
+        rr__set_error("rr_render_frame: negative state_count");
+        return RR_ERR_INVALID;
+    }
+    if (f->states) {
+        if (f->state_count < 1) {
+            rr__set_error(
+                "rr_render_frame: states is non-NULL with state_count < 1");
+            return RR_ERR_INVALID;
+        }
+    } else if (f->state_count != 0) {
+        rr__set_error("rr_render_frame: states is NULL with state_count %d",
+                      f->state_count);
+        return RR_ERR_INVALID;
+    }
+    if (!core_f32_finite(f->alpha) || f->alpha < 0.0f || f->alpha > 1.0f) {
+        rr__set_error("rr_render_frame: invalid alpha");
+        return RR_ERR_INVALID;
+    }
+    if (!frame_all_finite(f->cam.view, 16u) ||
+        !frame_all_finite(f->cam.proj, 16u) ||
+        !frame_matrix_nonzero(f->cam.view, 16u) ||
+        !frame_matrix_nonzero(f->cam.proj, 16u)) {
+        rr__set_error("rr_render_frame: camera view/proj is zero or non-finite");
+        return RR_ERR_INVALID;
+    }
+    if (!frame_all_finite(&f->cam.pos.x, 3u) ||
+        !frame_all_finite(&f->cam.forward.x, 3u)) {
+        rr__set_error("rr_render_frame: camera pos/forward is non-finite");
+        return RR_ERR_INVALID;
+    }
+    if (!core_f32_finite(f->cam.fov_deg) ||
+        !core_f32_finite(f->cam.cam_tilt_deg) ||
+        !core_f32_finite(f->cam.lens_k1) ||
+        !core_f32_finite(f->cam.lens_k2) ||
+        !core_f32_finite(f->cam.near_m) ||
+        !core_f32_finite(f->cam.far_m) ||
+        !core_f32_finite(f->cam.aspect)) {
+        rr__set_error("rr_render_frame: camera parameters are non-finite");
+        return RR_ERR_INVALID;
+    }
+    if (f->cam.near_m < 0.0f || f->cam.far_m < 0.0f ||
+        (f->cam.far_m > 0.0f && f->cam.near_m > f->cam.far_m)) {
+        rr__set_error("rr_render_frame: invalid near/far planes");
+        return RR_ERR_INVALID;
+    }
+    if (!core_f32_finite(f->time_of_day) || f->time_of_day < 0.0f ||
+        f->time_of_day > 24.0f) {
+        rr__set_error("rr_render_frame: invalid time_of_day");
+        return RR_ERR_INVALID;
+    }
+    if (!core_f32_finite(f->time_s) || f->time_s < 0.0f) {
+        rr__set_error("rr_render_frame: invalid time_s");
+        return RR_ERR_INVALID;
+    }
+    if ((f->flags & ~RR_FRAME_FLAGS_KNOWN) != 0u) {
+        rr__set_error("rr_render_frame: unknown flags 0x%08x",
+                      (unsigned)(f->flags & ~RR_FRAME_FLAGS_KNOWN));
+        return RR_ERR_INVALID;
+    }
+    if (f->viewport[0] == 0u && f->viewport[1] == 0u &&
+        f->viewport[2] == 0u && f->viewport[3] == 0u) {
+        out_vp[0] = 0u;
+        out_vp[1] = 0u;
+        out_vp[2] = rt_w;
+        out_vp[3] = rt_h;
+    } else {
+        uint64_t x = f->viewport[0];
+        uint64_t y = f->viewport[1];
+        uint64_t w = f->viewport[2];
+        uint64_t h = f->viewport[3];
+        if (w == 0ull || h == 0ull || x + w > (uint64_t)rt_w ||
+            y + h > (uint64_t)rt_h) {
+            rr__set_error(
+                "rr_render_frame: viewport %u,%u %ux%u outside RT %ux%u",
+                (unsigned)f->viewport[0], (unsigned)f->viewport[1],
+                (unsigned)f->viewport[2], (unsigned)f->viewport[3],
+                (unsigned)rt_w, (unsigned)rt_h);
+            return RR_ERR_INVALID;
+        }
+        out_vp[0] = f->viewport[0];
+        out_vp[1] = f->viewport[1];
+        out_vp[2] = f->viewport[2];
+        out_vp[3] = f->viewport[3];
+    }
+    return RR_OK;
+}
+
+mt_status rr_render_frame(const rr_frame_desc* f) {
+    rr_frame_build fb;
+    rr_frame_ctx ctx;
+    rr_frame_env* env;
+    uint32_t vp[4] = {0u, 0u, 0u, 0u};
+    float inv_vp[16];
+    rr_status st;
+    rr_gl_enum err;
+    uint32_t pos = 0u;
+    uint32_t i;
+
+    rr__clear_error();
+    st = frame_validate(f, vp);
+    if (st != RR_OK) return (mt_status)st;
+
+    memset(&fb, 0, sizeof(fb));
+    fb.lv = g_level_owned;
+    frame_read_env(g_level_owned, &fb.env);
+    env = &fb.env;
+    frame_mat4_mul(f->cam.proj, f->cam.view, fb.vp);
+    frame_build_frustum(fb.vp, fb.frustum);
+    fb.cam_pos[0] = f->cam.pos.x;
+    fb.cam_pos[1] = f->cam.pos.y;
+    fb.cam_pos[2] = f->cam.pos.z;
+    frame_build_surf_visibility(&fb);
+    frame_build_items(&fb);
+    frame_sort_items(fb.item_count);
+
+    if (!frame_mat4_invert(fb.vp, inv_vp)) {
+        memset(inv_vp, 0, sizeof(inv_vp));
+        inv_vp[0] = 1.0f;
+        inv_vp[5] = 1.0f;
+        inv_vp[10] = 1.0f;
+        inv_vp[15] = 1.0f;
+    }
+
+    memset(&ctx, 0, sizeof(ctx));
+    memcpy(ctx.vp, fb.vp, sizeof(float) * 16u);
+    ctx.bound_tex[0] = -1;
+    ctx.bound_tex[1] = -1;
+    ctx.bound_tex[2] = -1;
+    ctx.active_unit = -1;
+
+    /* Fixed frame prologue: deterministic state, clear, and known GL defaults. */
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.scene);
+    g_gl.viewport((rr_gl_int)vp[0], (rr_gl_int)vp[1], (rr_gl_int)vp[2],
+                  (rr_gl_int)vp[3]);
+    g_gl.enable(RR_GL_DEPTH_TEST);
+    g_gl.depth_func(RR_GL_LEQUAL);
+    g_gl.depth_mask(RR_GL_TRUE);
+    g_gl.enable(RR_GL_CULL_FACE);
+    g_gl.cull_face(RR_GL_BACK);
+    g_gl.front_face(RR_GL_CCW);
+    g_gl.disable(RR_GL_BLEND);
+    g_gl.blend_func(RR_GL_SRC_ALPHA, RR_GL_ONE_MINUS_SRC_ALPHA);
+    g_gl.color_mask(RR_GL_TRUE, RR_GL_TRUE, RR_GL_TRUE, RR_GL_TRUE);
+    g_gl.clear_color(env->horizon[0], env->horizon[1], env->horizon[2], 1.0f);
+    g_gl.clear_depth(1.0f);
+    g_gl.clear(RR_GL_COLOR_BUFFER_BIT | RR_GL_DEPTH_BUFFER_BIT);
+    for (i = 0u; i < 5u; i++) {
+        g_gl.disable_vertex_attrib_array(i);
+    }
+    ctx.attrib_mask = 0u;
+    g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+    g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+    ctx.bound_vbo = 0u;
+    ctx.bound_ibo = 0u;
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.active_texture((rr_gl_enum)(RR_GL_TEXTURE0 + 1u));
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.active_texture((rr_gl_enum)(RR_GL_TEXTURE0 + 2u));
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    ctx.bound_tex[0] = 0;
+    ctx.bound_tex[1] = 0;
+    ctx.bound_tex[2] = 0;
+    ctx.active_unit = 0;
+
+    for (i = 0u; i <= (uint32_t)RR_PASS_ALPHA_TEST; i++) {
+        int has_pass = (pos < fb.item_count &&
+                        g_frame_items[pos].pass == (uint8_t)i);
+        if (!has_pass) {
+            st = frame_emit_pass(&ctx, &fb, f, env, i, &pos);
+            if (st != RR_OK) {
+                frame_disable_all_attribs(&ctx);
+                g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+                return (mt_status)st;
+            }
+            continue;
+        }
+        if (i == (uint32_t)RR_PASS_ALPHA_TEST) {
+            g_gl.disable(RR_GL_CULL_FACE);
+        }
+        st = frame_emit_pass(&ctx, &fb, f, env, i, &pos);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+        if (i == (uint32_t)RR_PASS_ALPHA_TEST) {
+            g_gl.enable(RR_GL_CULL_FACE);
+            g_gl.cull_face(RR_GL_BACK);
+        }
+    }
+
+    st = frame_emit_sky(&ctx, f, env, inv_vp);
+    if (st != RR_OK) {
+        frame_disable_all_attribs(&ctx);
+        g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+        return (mt_status)st;
+    }
+
+    if (pos < fb.item_count &&
+        g_frame_items[pos].pass == (uint8_t)RR_PASS_TRANSPARENT) {
+        g_gl.disable(RR_GL_CULL_FACE);
+        g_gl.enable(RR_GL_BLEND);
+        g_gl.blend_func(RR_GL_SRC_ALPHA, RR_GL_ONE_MINUS_SRC_ALPHA);
+        g_gl.depth_mask(RR_GL_FALSE);
+        st = frame_emit_pass(&ctx, &fb, f, env, (uint32_t)RR_PASS_TRANSPARENT,
+                             &pos);
+        g_gl.disable(RR_GL_BLEND);
+        g_gl.depth_mask(RR_GL_TRUE);
+        g_gl.enable(RR_GL_CULL_FACE);
+        g_gl.cull_face(RR_GL_BACK);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+    }
+
+    /* Stage-4 stubs: post A/B, OSD, UI draw list and debug lines are not drawn
+     * in this slice (RR_FLAG_* accepted and documented in the handoff). */
+    frame_disable_all_attribs(&ctx);
+    g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+    g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+    ctx.bound_vbo = 0u;
+    ctx.bound_ibo = 0u;
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+
+    err = g_gl.get_error();
+    if (err != 0u) {
+        g_capture_valid = 0;
+        rr__set_error("rr_render_frame: GL error 0x%04x", (unsigned)err);
+        return (mt_status)RR_ERR_GL;
+    }
+
+    g_frame_vp[0] = vp[0];
+    g_frame_vp[1] = vp[1];
+    g_frame_vp[2] = vp[2];
+    g_frame_vp[3] = vp[3];
+    g_capture_valid = ((f->flags & RR_FLAG_CAPTURE) != 0u) ? 1 : 0;
+
+    if (g_stats_enabled) {
+        g_stats.draw_calls = ctx.draw_calls;
+        g_stats.triangles = ctx.triangles;
+        g_stats.batches = ctx.batches;
+        g_stats.state_changes = ctx.state_changes;
+        g_stats.pvs_leafs = fb.pvs_leafs;
+        g_stats.visible_leafs = fb.visible_leafs;
+        g_stats.objects_culled = fb.objects_culled;
+        g_stats.objects_drawn = fb.objects_drawn;
+        g_stats.overflow_cmds = fb.overflow;
+    }
+    rr__clear_error();
+    return (mt_status)RR_OK;
+}
+
+mt_status rr_capture(const rr_image* img) {
+    uint32_t bpp;
+    uint64_t need;
+    uint32_t w;
+    uint32_t h;
+    uint32_t y;
+    uint32_t stride;
+    uint8_t* dst;
+    rr_gl_enum err;
+
+    rr__clear_error();
+    if (!img || img->struct_size != (uint32_t)sizeof(rr_image)) {
+        rr__set_error("rr_capture: invalid image descriptor");
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (img->format > 1u) {
+        rr__set_error("rr_capture: unsupported image format %u",
+                      (unsigned)img->format);
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (img->width <= 0 || img->height <= 0) {
+        rr__set_error("rr_capture: image size must be positive");
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (!img->data) {
+        rr__set_error("rr_capture: image data is NULL");
+        return (mt_status)RR_ERR_INVALID;
+    }
+    bpp = (img->format == 0u) ? 4u : 3u;
+    w = (uint32_t)img->width;
+    h = (uint32_t)img->height;
+    if (w > RR_CORE_MAX_DIM || h > RR_CORE_MAX_DIM) {
+        rr__set_error("rr_capture: image exceeds renderer limits");
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (img->stride < 0 ||
+        (uint64_t)(uint32_t)img->stride < (uint64_t)w * (uint64_t)bpp) {
+        rr__set_error("rr_capture: stride too small for width");
+        return (mt_status)RR_ERR_INVALID;
+    }
+    stride = (uint32_t)img->stride;
+    need = (uint64_t)stride * (uint64_t)(h - 1u) + (uint64_t)w * (uint64_t)bpp;
+    if (img->capacity < need) {
+        rr__set_error("rr_capture: image capacity %llu < required %llu",
+                      (unsigned long long)img->capacity,
+                      (unsigned long long)need);
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (!g_initialized) {
+        rr__set_error("rr_capture: renderer not initialized");
+        return (mt_status)RR_ERR_STATE;
+    }
+    if (!g_capture_valid) {
+        rr__set_error(
+            "rr_capture: no captured frame (render with RR_FLAG_CAPTURE first)");
+        return (mt_status)RR_ERR_STATE;
+    }
+    if (w > g_frame_vp[2] || h > g_frame_vp[3]) {
+        rr__set_error("rr_capture: image %ux%u exceeds captured viewport %ux%u",
+                      (unsigned)w, (unsigned)h, (unsigned)g_frame_vp[2],
+                      (unsigned)g_frame_vp[3]);
+        return (mt_status)RR_ERR_INVALID;
+    }
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.scene);
+    g_gl.pixel_storei(RR_GL_PACK_ALIGNMENT, 1);
+    /* GL readback is bottom-up; read one GL row per output row in reverse so
+     * the output has the rr_ref orientation: top image row first. */
+    for (y = 0u; y < h; y++) {
+        rr_gl_int gl_y = (rr_gl_int)g_frame_vp[1] +
+                         (rr_gl_int)(h - 1u - y);
+        g_gl.read_pixels((rr_gl_int)g_frame_vp[0], gl_y, (rr_gl_int)w, 1,
+                         RR_GL_RGBA, RR_GL_UNSIGNED_BYTE, g_capture_row);
+        dst = img->data + (size_t)y * (size_t)stride;
+        if (img->format == 0u) {
+            memcpy(dst, g_capture_row, (size_t)w * 4u);
+        } else {
+            uint32_t x;
+            for (x = 0u; x < w; x++) {
+                dst[x * 3u] = g_capture_row[x * 4u];
+                dst[x * 3u + 1u] = g_capture_row[x * 4u + 1u];
+                dst[x * 3u + 2u] = g_capture_row[x * 4u + 2u];
+            }
+        }
+    }
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+    err = g_gl.get_error();
+    if (err != 0u) {
+        rr__set_error("rr_capture: GL error 0x%04x", (unsigned)err);
+        return (mt_status)RR_ERR_GL;
+    }
+    rr__clear_error();
+    return (mt_status)RR_OK;
 }
