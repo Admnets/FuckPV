@@ -11,8 +11,10 @@ Commands:
   info <file.mtlvl> [--json]
   check-source <level.json> <file.mtlvl>
 
-geometry_mode: 'grid' emits GRID; 'bsp' emits BSPL/LEAF/PVSD (deterministic
-axis-aligned spatial BSP + conservative leaf PVS, see _build_bsp_layout).
+geometry_mode: 'grid' emits GRID (+ PVSD grid cell visibility, see
+_build_grid_layout); 'bsp' emits BSPL/LEAF/PVSD (deterministic axis-aligned
+spatial BSP + conservative leaf PVS, see _build_bsp_layout). OCTR is a
+recursive deterministically partitioned octree over PROP (_build_octree_layout).
 
 Exit codes (mtool contract): 0 ok, 1 validation/format error, 2 budget error,
 3 IO error, 4 internal/unsupported.
@@ -31,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mtlvl_hash import xxh64, xxh32, fnv1a64, canonical_json, f32  # noqa: E402
 import mtlvl_schema as schema_mod  # noqa: E402
 
-TOOL_VERSION = "1.1.0"
+TOOL_VERSION = "1.2.0"
 BUILD_TOOL_VERSION = 0x00010000
 RR_LEVEL_VERSION = 1
 HEADER_SIZE = 128
@@ -554,6 +556,345 @@ def _build_bsp_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
     }
 
 
+# ------------------------------------------------------------------ GRID/PVS ----
+# T-030 grid visibility and SURF binding (canonical format §4.11-4.12):
+#   * GRID cells are row-major (cz outer, cx inner), origin at world.bounds min
+#     XZ, cell_size_m from world.grid; dimensions cover world.bounds.
+#   * Each SURF entry is bound to the cell containing its static_geometry
+#     transform.position (anchor point; valid with or without MESD). SURF is
+#     reordered contiguously per cell in row-major order so every cell owns
+#     [first_surf, first_surf+surf_count) and all cells partition SURF. An
+#     anchor outside the grid is clamped to the nearest cell.
+#   * pvs_mode='none' leaves every cell vis_offset=0 (sees all) and omits PVSD.
+#     pvs_mode='heightfield' (default) computes conservative cell-centre LOS:
+#     eye points sit pvs_eye_height_m (default 1.5 m) above a simplified
+#     terrain height = min top Y of box/convex colliders covering the cell XZ
+#     (fallback world.bounds.min.y).  Visibility is blocked by solid box/convex
+#     collider AABBs (trimesh skipped) and by terrain height sampled along the
+#     XZ segment every 2 m.  Cells <= 512 are evaluated pairwise (self always
+#     visible); larger grids fall back to all-visible (bounded compile time).
+#   * A bitset that is all-ones (padding bits zero) stores vis_offset=0 (sees
+#     all). Other cells store canonical PVSD RLE pairs (u8 run_len 1..255,
+#     u8 bits) expanded to ceil(cell_count/8) bytes. PVSD payload starts with a
+#     single 0 padding byte so no real RLE stream starts at offset 0 (which is
+#     the canonical "sees all" sentinel). pvs_compress='none' still emits the
+#     canonical pair stream with run_len=1 (no raw bitset layout in v1).
+GRID_PVS_CELL_LIMIT = 512
+GRID_LOS_EYE_HEIGHT_M = 1.5
+GRID_LOS_SAMPLE_M = 2.0
+
+
+def _segment_intersects_aabb_solid(a, b, mn, mx) -> bool:
+    """Closed segment/AABB intersection; endpoints inside count as a hit."""
+    t0 = 0.0
+    t1 = 1.0
+    for ax in range(3):
+        d = b[ax] - a[ax]
+        if abs(d) < 1e-12:
+            if a[ax] < mn[ax] or a[ax] > mx[ax]:
+                return False
+        else:
+            ta = (mn[ax] - a[ax]) / d
+            tb = (mx[ax] - a[ax]) / d
+            if ta > tb:
+                ta, tb = tb, ta
+            if ta > t0:
+                t0 = ta
+            if tb < t1:
+                t1 = tb
+            if t0 > t1:
+                return False
+    return t1 >= t0
+
+
+def _point_in_aabb_2d(x, z, mn, mx) -> bool:
+    return mn[0] <= x <= mx[0] and mn[2] <= z <= mx[2]
+
+
+def _ground_height_at(x, z, occs, fallback_y):
+    """Simplified terrain height: minimum collider top Y covering (x,z)."""
+    best = None
+    for (mn, mx) in occs:
+        if _point_in_aabb_2d(x, z, mn, mx):
+            if best is None or mx[1] < best:
+                best = mx[1]
+    return fallback_y if best is None else best
+
+
+def _collect_solid_collider_aabbs(colliders):
+    occs = []
+    for co in colliders:
+        ctype = str(co.get("type", "box"))
+        if ctype not in ("box", "convex"):
+            continue
+        pos, rot, _scale = _transform(co)
+        he = co.get("half_extents")
+        if ctype == "convex":
+            verts = co.get("vertices") if isinstance(co.get("vertices"), list) else []
+            if he is None and verts:
+                xs = [float(v[0]) for v in verts]
+                ys = [float(v[1]) for v in verts]
+                zs = [float(v[2]) for v in verts]
+                he = [(max(xs) - min(xs)) * 0.5, (max(ys) - min(ys)) * 0.5,
+                      (max(zs) - min(zs)) * 0.5]
+        half = _vec(he, 3, [0.0, 0.0, 0.0], "collider.half_extents")
+        occs.append(_collider_aabb(pos, rot, half))
+    return occs
+
+
+def _grid_pvs_visible(a, b, occs, fallback_y):
+    for (mn, mx) in occs:
+        if _segment_intersects_aabb_solid(a, b, mn, mx):
+            return False
+    dx = b[0] - a[0]
+    dy = b[1] - a[1]
+    dz = b[2] - a[2]
+    xz_len = math.sqrt(dx * dx + dz * dz)
+    if xz_len > 1e-6:
+        steps = max(1, int(math.ceil(xz_len / GRID_LOS_SAMPLE_M)))
+        for s in range(1, steps):
+            t = s / steps
+            sx = a[0] + dx * t
+            sz = a[2] + dz * t
+            sy = a[1] + dy * t
+            gy = _ground_height_at(sx, sz, occs, fallback_y)
+            if sy < gy + 0.01:
+                return False
+    return True
+
+
+def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
+    """Build GRID (+ optional PVSD) and SURF order for geometry_mode='grid'."""
+    grid_cfg = world.get("grid") if isinstance(world.get("grid"), dict) else {}
+    cell = _f32(grid_cfg.get("cell_size_m", 24.0), "grid.cell_size_m")
+    if cell <= 0.0:
+        raise CompileError("grid.cell_size_m must be > 0")
+    pvs_mode = str(grid_cfg.get("pvs_mode", "heightfield"))
+    if pvs_mode not in ("none", "heightfield"):
+        raise CompileError(f"grid.pvs_mode: unsupported value '{pvs_mode}'")
+    eye_h = _f32(grid_cfg.get("pvs_eye_height_m", GRID_LOS_EYE_HEIGHT_M),
+                 "grid.pvs_eye_height_m")
+    if eye_h <= 0.0:
+        raise CompileError("grid.pvs_eye_height_m must be > 0")
+    pvs_compress = str(grid_cfg.get("pvs_compress", "rle"))
+    if pvs_compress not in ("rle", "none"):
+        raise CompileError(f"grid.pvs_compress: unsupported value '{pvs_compress}'")
+
+    dim_x = max(1, int(math.ceil((bmax[0] - bmin[0]) / cell - 1e-9)))
+    dim_z = max(1, int(math.ceil((bmax[2] - bmin[2]) / cell - 1e-9)))
+    if dim_x > 32767 or dim_z > 32767:
+        raise CompileError("grid dimensions exceed i16 range")
+    cell_count = dim_x * dim_z
+
+    groups = [[] for _ in range(cell_count)]
+    for orig_i, sg in enumerate(static_geo):
+        pos, _rot, _scale = _transform(sg)
+        cx = int(math.floor((pos[0] - bmin[0]) / cell))
+        cz = int(math.floor((pos[2] - bmin[2]) / cell))
+        if cx < 0:
+            cx = 0
+        elif cx >= dim_x:
+            cx = dim_x - 1
+        if cz < 0:
+            cz = 0
+        elif cz >= dim_z:
+            cz = dim_z - 1
+        groups[cz * dim_x + cx].append(orig_i)
+
+    surf_order = []
+    cell_ranges = []
+    cursor = 0
+    for g in groups:
+        cell_ranges.append((cursor, len(g)))
+        surf_order.extend(g)
+        cursor += len(g)
+
+    grid = bytearray(32 + 16 * cell_count)
+    _w_f32(grid, 0, bmin[0])
+    _w_f32(grid, 4, bmin[2])
+    _w_u32(grid, 8, dim_x)
+    _w_u32(grid, 12, dim_z)
+    _w_f32(grid, 16, cell)
+    _w_u32(grid, 20, cell_count)
+    _w_u64(grid, 24, 0)
+
+    centers = []
+    for cz in range(dim_z):
+        for cx in range(dim_x):
+            wx = bmin[0] + (cx + 0.5) * cell
+            wz = bmin[2] + (cz + 0.5) * cell
+            centers.append((wx, wz))
+
+    occs = _collect_solid_collider_aabbs(colliders)
+    fallback_y = bmin[1]
+    vis_offsets = [0] * cell_count
+    pvsd_payload = None
+    if pvs_mode == "heightfield" and cell_count <= GRID_PVS_CELL_LIMIT:
+        eyes = []
+        for (wx, wz) in centers:
+            gy = _ground_height_at(wx, wz, occs, fallback_y)
+            eyes.append((wx, gy + eye_h, wz))
+        need = (cell_count + 7) // 8
+        full = bytearray(b"\xFF" * need)
+        if (cell_count & 7) != 0:
+            full[-1] &= (1 << (cell_count & 7)) - 1
+        bitsets = [bytearray(need) for _ in range(cell_count)]
+        for i in range(cell_count):
+            bitsets[i][i >> 3] |= 1 << (i & 7)
+            for j in range(i + 1, cell_count):
+                if _grid_pvs_visible(eyes[i], eyes[j], occs, fallback_y):
+                    bitsets[i][j >> 3] |= 1 << (j & 7)
+                    bitsets[j][i >> 3] |= 1 << (i & 7)
+        partial = []
+        for i in range(cell_count):
+            if bitsets[i] != full:
+                partial.append(i)
+        if partial:
+            payload = bytearray(b"\x00")  # offset 0 reserved for "sees all"
+            for i in range(cell_count):
+                if bitsets[i] == full:
+                    vis_offsets[i] = 0
+                else:
+                    vis_offsets[i] = len(payload)
+                    payload += _pvs_rle_encode(bytes(bitsets[i]), pvs_compress)
+            pvsd_payload = bytes(payload)
+
+    idx = 0
+    for cz in range(dim_z):
+        for cx in range(dim_x):
+            off = 32 + 16 * idx
+            struct.pack_into("<hh", grid, off, cx, cz)
+            first_s, sc = cell_ranges[idx]
+            _w_u32(grid, off + 4, first_s)
+            _w_u32(grid, off + 8, sc)
+            _w_u32(grid, off + 12, vis_offsets[idx])
+            idx += 1
+
+    return {
+        "surf_order": surf_order,
+        "cell_count": cell_count,
+        "dim_x": dim_x,
+        "dim_z": dim_z,
+        "grid": (bytes(grid), cell_count, 0),
+        "pvsd": (pvsd_payload, cell_count, 0) if pvsd_payload is not None else None,
+    }
+
+
+# ------------------------------------------------------------------ OCTR ----
+# T-030 recursive octree over props (canonical §4.14):
+#   * Root cube is centred on world.bounds and its half extent is the largest
+#     bounds half-extent, expanded symmetrically (if needed) to contain all
+#     prop anchor positions.  half_extent is rounded to f32 stepwise.
+#   * Octant bit assignment: bit0 = +X, bit1 = +Y, bit2 = +Z relative to the
+#     node centre (high half when coordinate >= center).  Only non-empty
+#     octants get a child_mask bit.
+#   * A node keeps <= 8 props as a leaf; deeper splitting stops after 8 levels
+#     (root depth 0, maximum depth 7).  Leaves own disjoint contiguous PROP
+#     ranges; PROP is reordered by leaf traversal (BFS node index order) while
+#     PROP.prop_id keeps the original id-sorted index.  Internal nodes carry
+#     first_prop=0, prop_count=0.
+#   * Nodes are serialised in BFS order so each node's direct children are
+#     stored contiguously (increasing octant) immediately after the children
+#     of all earlier nodes; the child block start is derivable by scanning
+#     child_mask popcounts in node order (no offset field exists in §4.14).
+OCTR_MAX_LEVELS = 8
+OCTR_MAX_DEPTH = OCTR_MAX_LEVELS - 1
+OCTR_LEAF_MAX_PROPS = 8
+
+
+def _build_octree_layout(props: list, bmin, bmax) -> dict | None:
+    """Build deterministic recursive OCTR payload and PROP reorder map."""
+    if not props:
+        return None
+    if len(props) > 65535:
+        raise CompileError("too many props (>65535)")
+    positions = [_transform(pr)[0] for pr in props]
+
+    center = [_f32((bmin[ax] + bmax[ax]) * 0.5) for ax in range(3)]
+    ext = [bmax[ax] - bmin[ax] for ax in range(3)]
+    half = _f32(max(ext) * 0.5)
+    if half <= 0.0:
+        half = 1.0
+    for p in positions:
+        req = max(abs(p[ax] - center[ax]) for ax in range(3))
+        if req > half:
+            half = _f32(req * 1.001 + 1e-4)
+
+    def build(indices, c, h, depth):
+        node = {
+            "center": list(c),
+            "half": h,
+            "depth": depth,
+            "props": indices,
+            "children": [],  # list of (octant, node)
+            "first_prop": 0,
+            "prop_count": 0,
+        }
+        if len(indices) <= OCTR_LEAF_MAX_PROPS or depth >= OCTR_MAX_DEPTH:
+            return node
+        child_half = _f32(h * 0.5)
+        if child_half <= 0.0:
+            return node
+        buckets = [[] for _ in range(8)]
+        for i in indices:
+            p = positions[i]
+            octant = (1 if p[0] >= c[0] else 0) | \
+                     (2 if p[1] >= c[1] else 0) | \
+                     (4 if p[2] >= c[2] else 0)
+            buckets[octant].append(i)
+        for octant in range(8):
+            if not buckets[octant]:
+                continue
+            cc = [
+                _f32(c[0] + (child_half if (octant & 1) else -child_half)),
+                _f32(c[1] + (child_half if (octant & 2) else -child_half)),
+                _f32(c[2] + (child_half if (octant & 4) else -child_half)),
+            ]
+            node["children"].append(
+                (octant, build(buckets[octant], cc, child_half, depth + 1)))
+        return node
+
+    root = build(list(range(len(props))), center, half, 0)
+
+    ordered = []
+    queue = [root]
+    while queue:
+        node = queue.pop(0)
+        ordered.append(node)
+        for _oct, ch in node["children"]:
+            queue.append(ch)
+
+    prop_order = []
+    for node in ordered:
+        if not node["children"]:
+            node["first_prop"] = len(prop_order)
+            node["prop_count"] = len(node["props"])
+            prop_order.extend(node["props"])
+    if len(prop_order) != len(props):
+        raise CompileError("internal: octree prop coverage mismatch")
+
+    octr = bytearray(24 * len(ordered))
+    for i, node in enumerate(ordered):
+        off = i * 24
+        _w_vec3(octr, off, node["center"], "octr.center")
+        _w_f32(octr, off + 12, node["half"])
+        _w_u32(octr, off + 16, node["first_prop"])
+        mask = 0
+        for octant, _ch in node["children"]:
+            mask |= 1 << octant
+        if len(ordered) > 1 and i == 0 and not node["children"]:
+            raise CompileError("internal: octree root has no children")
+        if node["prop_count"] > 0xFFFF:
+            raise CompileError("octree node prop_count > 65535")
+        struct.pack_into("<HBB", octr, off + 20, node["prop_count"], mask,
+                         node["depth"])
+    return {
+        "octr": (bytes(octr), len(ordered), 24),
+        "prop_order": prop_order,
+        "node_count": len(ordered),
+    }
+
+
 def _by_id(arr, key="id"):
     return sorted(arr, key=lambda o: str(o.get(key, "")))
 
@@ -647,6 +988,8 @@ def _parse_mtmesh(data: bytes, uri: str) -> dict:
         raise CompileError(f"mtmesh '{uri}': vertex_count {vc} out of range 1..60000")
     if not (1 <= lod_count <= 3):
         raise CompileError(f"mtmesh '{uri}': lod_count {lod_count} out of range 1..3")
+    if bool(flags & 2) != (lod_count > 1):
+        raise CompileError(f"mtmesh '{uri}': flags bit1 (lod_count>1) inconsistent")
     aabb_min = list(struct.unpack_from("<3f", data, 32))
     aabb_max = list(struct.unpack_from("<3f", data, 44))
     for i in range(3):
@@ -660,18 +1003,24 @@ def _parse_mtmesh(data: bytes, uri: str) -> dict:
     table_end = 64 + 16 * lod_count
     if table_end > len(data):
         raise CompileError(f"mtmesh '{uri}': LOD table truncated")
+    # Canonical .mtmesh v1 LOD table (procedural_meshes.md §13): 16-byte entries
+    # {first_index, index_count, target_ratio_q16, reserved}; all LODs share the
+    # LOD0 vertex buffer and the u16 index buffer stores sum(index_count) entries
+    # (LOD0, LOD1, LOD2 consecutively).  There are no first_vertex/vertex_count/
+    # lod_distance_m fields in the mesh LOD table.  first_index offsets into the
+    # shared index buffer; we accept any non-overlapping partition of the total
+    # buffer (canonical files use cumulative offsets) and validate every LOD's
+    # range and every index against vertex_count.
     lods = []
-    cum_indices = 0
+    total_indices = 0
     for k in range(lod_count):
         first_index, index_count, ratio_q16, res = struct.unpack_from("<4I", data, 64 + 16 * k)
         if res != 0:
             raise CompileError(f"mtmesh '{uri}': LOD {k} reserved != 0")
-        if (index_count % 3) != 0:
-            raise CompileError(f"mtmesh '{uri}': LOD {k} index_count not multiple of 3")
-        if first_index != cum_indices:
-            raise CompileError(f"mtmesh '{uri}': LOD {k} first_index != cumulative index count")
+        if index_count == 0 or (index_count % 3) != 0:
+            raise CompileError(f"mtmesh '{uri}': LOD {k} index_count invalid ({index_count})")
         lods.append((first_index, index_count, ratio_q16))
-        cum_indices += index_count
+        total_indices += index_count
     vert_off = align16(table_end)
     if vert_off > len(data):
         raise CompileError(f"mtmesh '{uri}': vertices offset outside file")
@@ -680,7 +1029,7 @@ def _parse_mtmesh(data: bytes, uri: str) -> dict:
     if vert_end > len(data):
         raise CompileError(f"mtmesh '{uri}': vertices truncated")
     idx_off = align16(vert_end)
-    idx_bytes = cum_indices * 2
+    idx_bytes = total_indices * 2
     idx_end = idx_off + idx_bytes
     expected_size = idx_end + 8
     if len(data) != expected_size:
@@ -691,6 +1040,13 @@ def _parse_mtmesh(data: bytes, uri: str) -> dict:
     stored_hash = struct.unpack_from("<Q", data, idx_end)[0]
     if stored_hash != xxh64(data[:-8], 0):
         raise CompileError(f"mtmesh '{uri}': file_hash mismatch")
+    for k, (first_index, index_count, _ratio) in enumerate(lods):
+        if first_index >= total_indices or index_count > total_indices - first_index:
+            raise CompileError(f"mtmesh '{uri}': LOD {k} index range outside index buffer")
+    ranges = sorted((fi, fi + ic, k) for k, (fi, ic, _r) in enumerate(lods))
+    for a in range(1, len(ranges)):
+        if ranges[a][0] < ranges[a - 1][1]:
+            raise CompileError(f"mtmesh '{uri}': LOD tables overlap")
     verts = data[vert_off:vert_end]
     indices_all = data[idx_off:idx_end]
     for i, tup in enumerate(struct.iter_unpack("<H", indices_all)):
@@ -708,13 +1064,16 @@ def _parse_mtmesh(data: bytes, uri: str) -> dict:
             uv = struct.unpack_from("<2f", verts, base + 20)
         if not all(math.isfinite(x) for x in uv):
             raise CompileError(f"mtmesh '{uri}': vertex {j} UV non-finite")
-    lod0_count = lods[0][1]
+    lod0_first, lod0_count, _ratio = lods[0]
     return {
         "vertex_format": vfmt,
         "vertex_count": vc,
         "index_count": lod0_count,
+        "lod_count": lod_count,
+        "lods": [{"first_index": fi, "index_count": ic, "target_ratio_q16": r}
+                 for fi, ic, r in lods],
         "vertices": verts,
-        "indices": indices_all[:lod0_count * 2],
+        "indices": indices_all[lod0_first * 2:(lod0_first + lod0_count) * 2],
         "aabb_min": aabb_min,
         "aabb_max": aabb_max,
     }
@@ -872,9 +1231,24 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
         lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
         ms = lod.get("meshes") or []
         base = sg.get("mesh")
-        if base in mesh_id and len(ms) >= 2 and ms[0] == base and ms[1] in mesh_id:
-            dists = lod.get("distances_m") or [0.0]
-            mesh_lod[mesh_id[base]] = (mesh_id[ms[1]], _f32(dists[0], "lod.distances_m[0]"))
+        if base not in mesh_id or len(ms) < 2 or ms[0] != base:
+            continue
+        dists_raw = lod.get("distances_m")
+        if dists_raw is None:
+            dists = [0.0]
+        elif isinstance(dists_raw, list) and dists_raw:
+            dists = [_f32(d, "lod.distances_m") for d in dists_raw]
+        else:
+            raise CompileError("lod.distances_m: expected non-empty array")
+        for d in dists:
+            if d < 0.0:
+                raise CompileError("lod.distances_m: distance must be >= 0")
+        for k in range(len(ms) - 1):
+            a_ref, b_ref = ms[k], ms[k + 1]
+            if a_ref not in mesh_id or b_ref not in mesh_id:
+                continue
+            dist = dists[k] if k < len(dists) else dists[-1]
+            mesh_lod[mesh_id[a_ref]] = (mesh_id[b_ref], dist)
 
     # ---- assets (.mtmesh / .mttex) --------------------------------------------
     mesh_assets: dict = {}
@@ -1150,13 +1524,21 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
     bmin = _vec(bounds.get("min"), 3, [-1.0, -1.0, -1.0], "bounds.min")
     bmax = _vec(bounds.get("max"), 3, [1.0, 1.0, 1.0], "bounds.max")
     bsp_layout = None
+    grid_layout = None
     if geom_mode == "bsp":
         bsp_layout = _build_bsp_layout(world, bmin, bmax, colliders, static_geo)
+    else:
+        grid_layout = _build_grid_layout(world, bmin, bmax, colliders, static_geo)
 
-    # SURF (48 B each); in bsp mode entries are grouped contiguously per leaf
+    # SURF (48 B each); bsp: grouped per leaf; grid: grouped per GRID cell
     if static_geo:
         surf = bytearray(48 * len(static_geo))
-        surf_order = bsp_layout["surf_order"] if bsp_layout else list(range(len(static_geo)))
+        if bsp_layout:
+            surf_order = bsp_layout["surf_order"]
+        elif grid_layout:
+            surf_order = grid_layout["surf_order"]
+        else:
+            surf_order = list(range(len(static_geo)))
         for new_i, orig_i in enumerate(surf_order):
             sg = static_geo[orig_i]
             off = new_i * 48
@@ -1187,47 +1569,26 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
             _w_u32(surf, off + 44, mid)
         sections["SURF"] = (bytes(surf), len(static_geo), 48)
 
-    # GRID (open world) or BSPL/LEAF/PVSD (bsp mode)
+    # GRID (+ grid PVSD, open world) or BSPL/LEAF/PVSD (bsp mode)
     grid_sec_present = False
     if geom_mode == "grid":
-        grid_cfg = world.get("grid") if isinstance(world.get("grid"), dict) else {}
-        cell = _f32(grid_cfg.get("cell_size_m", 24.0), "grid.cell_size_m")
-        if cell <= 0:
-            raise CompileError("grid.cell_size_m must be > 0")
-        dim_x = max(1, int(math.ceil((bmax[0] - bmin[0]) / cell - 1e-9)))
-        dim_z = max(1, int(math.ceil((bmax[2] - bmin[2]) / cell - 1e-9)))
-        if dim_x > 32767 or dim_z > 32767:
-            raise CompileError("grid dimensions exceed i16 range")
-        cell_count = dim_x * dim_z
-        grid = bytearray(32 + 16 * cell_count)
-        _w_f32(grid, 0, bmin[0])
-        _w_f32(grid, 4, bmin[2])
-        _w_u32(grid, 8, dim_x)
-        _w_u32(grid, 12, dim_z)
-        _w_f32(grid, 16, cell)
-        _w_u32(grid, 20, cell_count)
-        _w_u64(grid, 24, 0)
-        idx = 0
-        for cz in range(dim_z):
-            for cx in range(dim_x):
-                off = 32 + 16 * idx
-                struct.pack_into("<hh", grid, off, cx, cz)
-                _w_u32(grid, off + 4, 0)
-                _w_u32(grid, off + 8, 0)
-                _w_u32(grid, off + 12, 0)
-                idx += 1
-        sections["GRID"] = (bytes(grid), cell_count, 0)
+        sections["GRID"] = grid_layout["grid"]
+        if grid_layout["pvsd"] is not None:
+            sections["PVSD"] = grid_layout["pvsd"]
         grid_sec_present = True
     else:
         sections["BSPL"] = bsp_layout["bspl"]
         sections["LEAF"] = bsp_layout["leaf"]
         sections["PVSD"] = bsp_layout["pvsd"]
 
-    # PROP (80 B each)
+    # PROP (80 B each, ordered by recursive OCTR leaf traversal) + OCTR
+    octree_layout = _build_octree_layout(props, bmin, bmax)
     if props:
         prop = bytearray(80 * len(props))
-        for i, pr in enumerate(props):
-            off = i * 80
+        prop_order = octree_layout["prop_order"]
+        for new_i, orig_i in enumerate(prop_order):
+            pr = props[orig_i]
+            off = new_i * 80
             pos, rot, scale = _transform(pr)
             m = pr.get("material") if isinstance(pr.get("material"), dict) else {}
             mkey = (str(m.get("id", "")), str(m.get("variant", "")))
@@ -1246,7 +1607,7 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
                 pflags |= 8
             coll = pr.get("collider") if isinstance(pr.get("collider"), dict) else {}
             half = _vec(coll.get("half_extents"), 3, [0.0, 0.0, 0.0], "prop.collider.half_extents")
-            _w_u32(prop, off + 0, i)
+            _w_u32(prop, off + 0, orig_i)
             _w_u32(prop, off + 4, mid_mesh)
             struct.pack_into("<H", prop, off + 8, mid & 0xFFFF)
             struct.pack_into("<BB", prop, off + 10, pflags & 0xFF, akind & 0xFF)
@@ -1263,23 +1624,7 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
                 struct.pack_into("<f", prop, off + 64 + 4 * k, half[k])
             _w_u32(prop, off + 76, mid)
         sections["PROP"] = (bytes(prop), len(props), 80)
-
-    # OCTR (24 B, flat single root)
-    if props:
-        if len(props) > 65535:
-            raise CompileError("too many props (>65535)")
-        octr = bytearray(24)
-        cx = (bmin[0] + bmax[0]) * 0.5
-        cy = (bmin[1] + bmax[1]) * 0.5
-        cz = (bmin[2] + bmax[2]) * 0.5
-        half_ext = max(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]) * 0.5
-        _w_f32(octr, 0, cx)
-        _w_f32(octr, 4, cy)
-        _w_f32(octr, 8, cz)
-        _w_f32(octr, 12, half_ext)
-        _w_u32(octr, 16, 0)
-        struct.pack_into("<HBB", octr, 20, len(props), 0, 0)
-        sections["OCTR"] = (bytes(octr), 1, 24)
+        sections["OCTR"] = octree_layout["octr"]
 
     # GATE (96 B each)
     if gates:

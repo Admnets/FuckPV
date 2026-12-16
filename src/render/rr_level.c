@@ -90,6 +90,15 @@ void rr_level_free(rr_level_gpu* lvl) {
     lvl->leaf_count = 0;
     lvl->pvsd_data = NULL;
     lvl->pvsd_size = 0;
+    lvl->grid_data = NULL;
+    lvl->grid_size = 0;
+    lvl->grid_cell_count = 0;
+    lvl->prop_data = NULL;
+    lvl->prop_count = 0;
+    lvl->octr_data = NULL;
+    lvl->octr_count = 0;
+    lvl->surf_data = NULL;
+    lvl->surf_count = 0;
     lvl->mesh_count = 0;
     lvl->texture_count = 0;
     lvl->lightmap_count = 0;

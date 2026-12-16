@@ -142,6 +142,336 @@ def build_mttex(xxh64, width=64, height=64, fmt=2, mips=1, flags=1):
     return bytes(buf)
 
 
+def build_mtmesh_lods(xxh64, vertex_format=0, lods=None, flags_extra=0):
+    """Build a .mtmesh v1 with a real multi-LOD table (canonical §13)."""
+    if lods is None:
+        lods = [(0, 3, 65536, 0)]
+    vc = 3
+    verts = bytearray()
+    positions = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
+    for i in range(vc):
+        p = positions[i]
+        verts += struct.pack("<3f", *p)
+        verts += struct.pack("<3bB", 0, 0, 127, 0)
+        if vertex_format == 0:
+            verts += struct.pack("<2f", float(i), float(i % 2))
+            verts += struct.pack("<2f", 0.0, 0.0)
+        else:
+            verts += struct.pack("<4B", 255, 255, 255, 255)
+            verts += struct.pack("<2f", float(i), float(i % 2))
+            verts += struct.pack("<4B", 0, 0, 0, 0)
+    assert len(verts) == 32 * vc
+    lod_count = len(lods)
+    total_indices = sum(ic for _fi, ic, _r, _res in lods)
+    idx = bytearray()
+    for t in range(total_indices // 3):
+        idx += struct.pack("<3H", 0, 1, 2)
+    idx += b"\x00" * (total_indices * 2 - len(idx))
+    flags = (1 if vertex_format == 0 else 0) | (2 if lod_count > 1 else 0) | flags_extra
+    table_end = 64 + 16 * lod_count
+    vert_off = _align16(table_end)
+    idx_off = _align16(vert_off + len(verts))
+    file_size = idx_off + len(idx) + 8
+    buf = bytearray(file_size)
+    buf[0:8] = b"MTMSH\x00\x00\x00"
+    struct.pack_into("<6I", buf, 8, 1, 64, flags, vertex_format, vc, lod_count)
+    struct.pack_into("<3f", buf, 32, 0.0, 0.0, 0.0)
+    struct.pack_into("<3f", buf, 44, 1.0, 1.0, 0.0)
+    struct.pack_into("<II", buf, 56, 64, 0)
+    for k, (fi, ic, ratio, res) in enumerate(lods):
+        struct.pack_into("<4I", buf, 64 + 16 * k, fi, ic, ratio, res)
+    buf[vert_off:vert_off + len(verts)] = verts
+    buf[idx_off:idx_off + len(idx)] = idx
+    struct.pack_into("<Q", buf, file_size - 8, xxh64(bytes(buf[:-8]), 0))
+    return bytes(buf)
+
+
+def fix_mtmesh_hash(xxh64, b):
+    struct.pack_into("<Q", b, len(b) - 8, xxh64(bytes(b[:-8]), 0))
+
+
+def parse_mtlvl_sections(data):
+    nsec = struct.unpack_from("<I", data, 20)[0]
+    out = {}
+    for i in range(nsec):
+        e = 128 + 32 * i
+        tag = data[e:e + 4].decode("ascii")
+        off, size, cnt, esz = struct.unpack_from("<QQII", data, e + 8)
+        out[tag] = {"offset": off, "size": size, "count": cnt, "elem_size": esz}
+    return out
+
+
+def _popcount8(m):
+    return bin(m).count("1")
+
+
+def doc_mesh_refs(doc):
+    static_geo = sorted(doc.get("static_geometry") or [], key=lambda o: str(o.get("id", "")))
+    props = sorted(doc.get("props") or [], key=lambda o: str(o.get("id", "")))
+    colliders = sorted(doc.get("colliders") or [], key=lambda o: str(o.get("id", "")))
+    usage = set()
+    for sg in static_geo:
+        usage.add(str(sg.get("mesh", "")))
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        for lm in lod.get("meshes") or []:
+            usage.add(str(lm))
+    for pr in props:
+        usage.add(str(pr.get("mesh", "")))
+    for co in colliders:
+        if co.get("mesh"):
+            usage.add(str(co["mesh"]))
+    detail_cfg = (doc.get("world") or {}).get("detail_props")
+    if isinstance(detail_cfg, dict):
+        for rule in detail_cfg.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("mesh"):
+                usage.add(str(rule["mesh"]))
+    return sorted(usage)
+
+
+def expand_grid_vis(data, secs, cell_count, voff):
+    need = (cell_count + 7) // 8
+    if voff == 0:
+        out = bytearray(b"\xFF" * need)
+        if cell_count & 7:
+            out[-1] &= (1 << (cell_count & 7)) - 1
+        return bytes(out)
+    pvs = secs["PVSD"]
+    pos = pvs["offset"] + voff
+    end = pvs["offset"] + pvs["size"]
+    out = bytearray()
+    while len(out) < need:
+        if pos + 2 > end:
+            return None
+        run = data[pos]
+        bits = data[pos + 1]
+        pos += 2
+        if run == 0:
+            return None
+        out += bytes([bits]) * run
+    if len(out) != need:
+        return None
+    if cell_count & 7:
+        out[-1] &= (1 << (cell_count & 7)) - 1
+    return bytes(out)
+
+
+def check_grid_octree_structure(data, doc, label, require_hidden=False):
+    secs = parse_mtlvl_sections(data)
+    for t in ("GRID", "SURF", "PROP", "OCTR"):
+        check(t in secs, f"{label}: section {t} present")
+    if not all(t in secs for t in ("GRID", "SURF", "PROP", "OCTR")):
+        return
+    flags = struct.unpack_from("<I", data, 16)[0]
+    check((flags & 4) != 0, f"{label}: header GRID flag set")
+    check(((flags >> 3) & 1) == (1 if "PVSD" in secs else 0),
+          f"{label}: header PVSD flag matches section table")
+    go = secs["GRID"]
+    ox, oz, dim_x, dim_z, cell, cc, reserved = struct.unpack_from(
+        "<ffIIfIQ", data, go["offset"])
+    check(dim_x > 0 and dim_z > 0 and dim_x * dim_z == cc,
+          f"{label}: GRID dims/cell_count consistent")
+    check(go["count"] == cc and go["size"] == 32 + 16 * cc,
+          f"{label}: GRID section count/size")
+    check(reserved == 0 and cell > 0, f"{label}: GRID reserved/cell_size")
+    surf_count = secs["SURF"]["count"]
+    cells = []
+    row_ok = True
+    contig_ok = True
+    range_ok = True
+    cursor = 0
+    for i in range(cc):
+        cx, cz, fs, sc, voff = struct.unpack_from(
+            "<hhIII", data, go["offset"] + 32 + 16 * i)
+        cells.append((cx, cz, fs, sc, voff))
+        if cx != i % dim_x or cz != i // dim_x:
+            row_ok = False
+        if fs != cursor:
+            contig_ok = False
+        if fs + sc > surf_count:
+            range_ok = False
+        cursor += sc
+    check(row_ok, f"{label}: GRID cells cx/cz row-major")
+    check(range_ok and contig_ok and cursor == surf_count,
+          f"{label}: GRID cell ranges partition SURF")
+    # PVS of cells
+    vis_ok = True
+    pad_ok = True
+    self_ok = True
+    sym_ok = True
+    hidden = False
+    any_pvs = False
+    if "PVSD" in secs:
+        pad_ok = data[secs["PVSD"]["offset"]] == 0
+    bitsets = []
+    for i, (_cx, _cz, _fs, _sc, voff) in enumerate(cells):
+        if voff != 0:
+            any_pvs = True
+            if "PVSD" not in secs or voff >= secs["PVSD"]["size"]:
+                vis_ok = False
+                bitsets.append(None)
+                continue
+        b = expand_grid_vis(data, secs, cc, voff)
+        if b is None:
+            vis_ok = False
+            bitsets.append(None)
+            continue
+        bitsets.append(b)
+        if cc & 7 and b and (b[-1] >> (cc & 7)) != 0:
+            pad_ok = False
+    if any(b is not None for b in bitsets):
+        if "PVSD" in secs and any_pvs:
+            check(pad_ok, f"{label}: PVSD leading padding byte 0 and padding bits zero")
+        check(vis_ok, f"{label}: grid PVS RLE valid")
+        for i, b in enumerate(bitsets):
+            if b is None:
+                continue
+            if not (b[i >> 3] & (1 << (i & 7))):
+                self_ok = False
+            for j in range(cc):
+                bit = (b[j >> 3] >> (j & 7)) & 1
+                if bit == 0:
+                    hidden = True
+                bj = bitsets[j]
+                if bj is not None and ((bj[i >> 3] >> (i & 7)) & 1) != bit:
+                    sym_ok = False
+        check(self_ok, f"{label}: grid PVS cells see themselves")
+        check(sym_ok, f"{label}: grid PVS symmetric")
+        if require_hidden:
+            check(hidden, f"{label}: grid PVS hides at least one cell pair")
+    if "PVSD" not in secs:
+        check(all(c[4] == 0 for c in cells), f"{label}: no PVSD means vis_offset 0")
+    # SURF binding to grid cells
+    static_geo = sorted(doc.get("static_geometry") or [], key=lambda o: str(o.get("id", "")))
+    props = sorted(doc.get("props") or [], key=lambda o: str(o.get("id", "")))
+    colliders = sorted(doc.get("colliders") or [], key=lambda o: str(o.get("id", "")))
+    mesh_usage = set()
+    for sg in static_geo:
+        mesh_usage.add(str(sg.get("mesh", "")))
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        for lm in lod.get("meshes") or []:
+            mesh_usage.add(str(lm))
+    for pr in props:
+        mesh_usage.add(str(pr.get("mesh", "")))
+    for co in colliders:
+        if co.get("mesh"):
+            mesh_usage.add(str(co["mesh"]))
+    detail_cfg = (doc.get("world") or {}).get("detail_props")
+    if isinstance(detail_cfg, dict):
+        for rule in detail_cfg.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("mesh"):
+                mesh_usage.add(str(rule["mesh"]))
+    mesh_refs_sorted = sorted(mesh_usage)
+    ref_pos = {}
+    for sg in static_geo:
+        ref = str(sg.get("mesh", ""))
+        if ref in ref_pos:
+            continue
+        tr = sg.get("transform") if isinstance(sg.get("transform"), dict) else {}
+        p = tr.get("position") or [0.0, 0.0, 0.0]
+        ref_pos[ref] = (float(p[0]), float(p[2]))
+    cell_of_surf = {}
+    for i, (_cx, _cz, fs, sc, _voff) in enumerate(cells):
+        for k in range(sc):
+            cell_of_surf[fs + k] = i
+    bind_ok = len(cell_of_surf) == surf_count and set(cell_of_surf) == set(range(surf_count))
+    for s in range(surf_count):
+        srec = struct.unpack_from("<IIH", data, secs["SURF"]["offset"] + 48 * s)
+        mesh_id = srec[1]
+        if mesh_id >= len(mesh_refs_sorted):
+            bind_ok = False
+            continue
+        ref = mesh_refs_sorted[mesh_id]
+        if ref not in ref_pos:
+            bind_ok = False
+            continue
+        px, pz = ref_pos[ref]
+        cx = int(math.floor((px - ox) / cell))
+        cz = int(math.floor((pz - oz) / cell))
+        cx = min(max(cx, 0), dim_x - 1)
+        cz = min(max(cz, 0), dim_z - 1)
+        if cell_of_surf.get(s) != cz * dim_x + cx:
+            bind_ok = False
+    check(bind_ok, f"{label}: every SURF bound to its cell anchor, no dupes/loss")
+    # recursive OCTR
+    oo = secs["OCTR"]
+    oc = oo["count"]
+    prop_count = secs["PROP"]["count"]
+    nodes = []
+    for i in range(oc):
+        cx, cy, cz, half, fp, pc, mask, depth = struct.unpack_from(
+            "<4fIHBB", data, oo["offset"] + 24 * i)
+        nodes.append({"center": (cx, cy, cz), "half": half, "first": fp,
+                      "count": pc, "mask": mask, "depth": depth})
+    check(oc >= 1 and nodes[0]["depth"] == 0, f"{label}: OCTR has depth-0 root")
+    bfs_ok = True
+    geom_ok = True
+    depth_ok = True
+    cursor = 1
+    for i, nd in enumerate(nodes):
+        if i >= cursor:
+            bfs_ok = False
+        if nd["depth"] >= 8:
+            depth_ok = False
+        if nd["half"] <= 0:
+            geom_ok = False
+        if nd["first"] + nd["count"] > prop_count:
+            geom_ok = False
+        nchild = _popcount8(nd["mask"])
+        if cursor + nchild > oc:
+            bfs_ok = False
+            break
+        for bit in range(8):
+            if not (nd["mask"] & (1 << bit)):
+                continue
+            ci = cursor
+            cursor += 1
+            ch = nodes[ci]
+            if ci <= i or ch["depth"] != nd["depth"] + 1:
+                bfs_ok = False
+            if abs(ch["half"] - nd["half"] * 0.5) > 1e-4 * (1 + nd["half"]):
+                geom_ok = False
+            for ax in range(3):
+                expect = nd["center"][ax] + (ch["half"] if (bit >> ax) & 1 else -ch["half"])
+                if abs(ch["center"][ax] - expect) > 1e-4 * (1 + nd["half"]):
+                    geom_ok = False
+    check(bfs_ok and cursor == oc, f"{label}: OCTR BFS children contiguous/connected")
+    check(geom_ok and depth_ok, f"{label}: OCTR child geometry/depth/prop bounds")
+    # leaves cover PROP once, prop ids unique, props inside leaf cubes
+    prop_ids = []
+    prop_pos = []
+    for i in range(prop_count):
+        pid, _mesh = struct.unpack_from("<II", data, secs["PROP"]["offset"] + 80 * i)
+        pos = struct.unpack_from("<3f", data, secs["PROP"]["offset"] + 80 * i + 12)
+        prop_ids.append(pid)
+        prop_pos.append(pos)
+    check(sorted(prop_ids) == list(range(prop_count)),
+          f"{label}: PROP ids unique 0..N-1")
+    leaf_ok = True
+    leaf_sum = 0
+    next_prop = 0
+    for nd in nodes:
+        if nd["mask"] != 0:
+            continue
+        if nd["first"] != next_prop or nd["count"] > 8:
+            leaf_ok = False
+        next_prop += nd["count"]
+        leaf_sum += nd["count"]
+        for k in range(nd["count"]):
+            idx = nd["first"] + k
+            if idx >= prop_count:
+                leaf_ok = False
+                continue
+            p = prop_pos[idx]
+            for ax in range(3):
+                if not (nd["center"][ax] - nd["half"] - 1e-3 <= p[ax] <=
+                        nd["center"][ax] + nd["half"] + 1e-3):
+                    leaf_ok = False
+    check(leaf_ok and leaf_sum == prop_count and next_prop == prop_count,
+          f"{label}: OCTR leaf ranges cover PROP without dupes/loss")
+    return {"nodes": nodes, "cells": cells, "oc": oc, "cc": cc, "dim_x": dim_x,
+            "dim_z": dim_z}
+
+
 def collect_uris(node, scheme, out):
     if isinstance(node, str):
         if node.startswith(scheme + "://"):
@@ -212,7 +542,7 @@ def main() -> int:
         check(len(b1) > 0, "compile produced non-empty output")
         check(b1 == b2, "compile deterministic (two runs byte-equal)")
         check(b1 == fixture, "compile output equals committed fixture .mtlvl")
-        check(len(fixture) == 11128, f"fixture size 11128 (got {len(fixture)})")
+        check(len(fixture) == 15816, f"fixture size 15816 (got {len(fixture)})")
 
         # overwrite protection without --force
         r = run_tool(tool, ["compile", str(json_path), "-o", str(c1)])
@@ -224,14 +554,14 @@ def main() -> int:
         try:
             info = json.loads(r.stdout)
             check(info["version"] == 1, "info version 1")
-            check(info["section_count"] == 16, f"info section_count 16 (got {info['section_count']})")
-            check(info["content_hash"] == "0xe5294f8db7436ff4",
+            check(info["section_count"] == 17, f"info section_count 17 (got {info['section_count']})")
+            check(info["content_hash"] == "0x7a2a3b5f73850db7",
                   f"info content_hash golden (got {info['content_hash']})")
             check(info["source_hash"] == "0xe60c85054bfe1557",
                   f"info source_hash golden (got {info['source_hash']})")
             check(all(info["checks"].values()), f"info hash checks OK: {info['checks']}")
             tags = [s["tag"] for s in info["sections"]]
-            for t in ("INFO", "STRT", "MATL", "MESI", "SURF", "GRID", "PROP", "OCTR",
+            for t in ("INFO", "STRT", "MATL", "MESI", "SURF", "PVSD", "GRID", "PROP", "OCTR",
                       "GATE", "CKPT", "SPWN", "TRIG", "COLL", "CBVH", "AUDI", "NAVG"):
                 check(t in tags, f"section {t} present")
             prev = 0
@@ -262,7 +592,7 @@ def main() -> int:
         if c3.exists():
             r = run_tool(tool, ["info", str(c3), "--json"])
             info3 = json.loads(r.stdout)
-            check(info3["content_hash"] == "0xe5294f8db7436ff4",
+            check(info3["content_hash"] == "0x7a2a3b5f73850db7",
                   "license change keeps content_hash (not compiled)")
             check(info3["source_hash"] != "0xe60c85054bfe1557",
                   "license change alters source_hash")
@@ -498,7 +828,7 @@ def main() -> int:
         check(r2.returncode == 0, f"asset compile 2 exit 0: {r2.stdout}{r2.stderr}")
         ab1 = a1.read_bytes() if a1.exists() else b""
         ab2 = a2.read_bytes() if a2.exists() else b""
-        check(len(ab1) > 11128, "asset compile produced larger file")
+        check(len(ab1) > len(fixture), "asset compile produced larger file")
         check(ab1 == ab2, "asset compile deterministic (two runs byte-equal)")
 
         r = run_tool(tool, ["check-source", str(asset_json), str(a1)])
@@ -835,6 +1165,322 @@ def main() -> int:
                 check(nsz0 > 0 and all(bn[npoff + noff0 + k] == 1
                                        for k in range(0, nsz0, 2)),
                       "pvs_compress=none uses run_len=1 pairs")
+
+        # 5c. T-030 GRID/SURF/PVSD/OCTR on the committed fixture + asset compile
+        check(struct.unpack_from("<I", fixture, 16)[0] == 0xF,
+              "fixture header flags == 0xF (LE|NAVG|GRID|PVSD)")
+        check_grid_octree_structure(fixture, doc, "fixture", require_hidden=True)
+        check_grid_octree_structure(ab1, asset_doc, "asset", require_hidden=True)
+        fix_secs = parse_mtlvl_sections(fixture)
+        check("PVSD" in fix_secs and fix_secs["PVSD"]["offset"] < fix_secs["GRID"]["offset"],
+              "fixture PVSD precedes GRID in canonical section order")
+        check(fix_secs["OCTR"]["count"] == 5, "fixture OCTR has root + 4 octant leaves")
+
+        # 5d. synthetic grid level (5x5 cells) with assets: deterministic, pvs none/compress none
+        grid_doc = copy.deepcopy(asset_doc)
+        grid_doc["world"]["grid"] = {
+            "cell_size_m": 64.0, "pvs_mode": "heightfield", "pvs_eye_height_m": 1.5,
+        }
+        grid_json = tmp / "grid_level.json"
+        grid_json.write_text(json.dumps(grid_doc, ensure_ascii=False, indent=2) + "\n",
+                             encoding="utf-8")
+        r = run_tool(tool, ["validate", str(grid_json), "--json"])
+        check(r.returncode == 0, f"validate grid clone exit 0 (got {r.returncode}): {r.stderr}")
+        gr1 = tmp / "grid1.mtlvl"
+        gr2 = tmp / "grid2.mtlvl"
+        gargs = ["--asset-dir", str(assets), "--synthetic-lightmaps", "--force"]
+        r1 = run_tool(tool, ["compile", str(grid_json), "-o", str(gr1)] + gargs)
+        r2 = run_tool(tool, ["compile", str(grid_json), "-o", str(gr2)] + gargs)
+        check(r1.returncode == 0, f"grid compile 1 exit 0: {r1.stderr}")
+        check(r2.returncode == 0, f"grid compile 2 exit 0: {r2.stderr}")
+        gbytes1 = gr1.read_bytes() if gr1.exists() else b""
+        gbytes2 = gr2.read_bytes() if gr2.exists() else b""
+        check(len(gbytes1) > 0 and gbytes1 == gbytes2,
+              "grid asset compile deterministic (two runs byte-equal)")
+        gstruct = check_grid_octree_structure(gbytes1, grid_doc, "grid64", require_hidden=True)
+        check(gstruct and gstruct["cc"] == 25 and gstruct["dim_x"] == 5 and
+              gstruct["dim_z"] == 5, "grid64 is 5x5 = 25 cells")
+        check("PVSD" in parse_mtlvl_sections(gbytes1), "grid64 has PVSD")
+        if checker is not None and checker.exists():
+            r = run_checker(checker, gr1)
+            check(r.returncode == 0 and "check: OK" in r.stdout,
+                  f"C loader accepts grid64 compile: {r.returncode} {r.stdout}{r.stderr}")
+
+        grid_none_doc = copy.deepcopy(grid_doc)
+        grid_none_doc["world"]["grid"]["pvs_mode"] = "none"
+        grid_none_json = tmp / "grid_none.json"
+        grid_none_json.write_text(
+            json.dumps(grid_none_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(grid_none_json), "--json"])
+        check(r.returncode == 0, f"validate grid pvs_mode=none exit 0: {r.stderr}")
+        grn = tmp / "grid_none.mtlvl"
+        r = run_tool(tool, ["compile", str(grid_none_json), "-o", str(grn)] + gargs)
+        check(r.returncode == 0, f"grid pvs_mode=none compile exit 0: {r.stderr}")
+        gnbytes = grn.read_bytes() if grn.exists() else b""
+        if gnbytes:
+            check((struct.unpack_from("<I", gnbytes, 16)[0] & 8) == 0,
+                  "grid pvs_mode=none clears PVSD header flag")
+            check("PVSD" not in parse_mtlvl_sections(gnbytes),
+                  "grid pvs_mode=none omits PVSD")
+            check_grid_octree_structure(gnbytes, grid_none_doc, "grid_none")
+            if checker is not None and checker.exists():
+                r = run_checker(checker, grn)
+                check(r.returncode == 0 and "check: OK" in r.stdout,
+                      f"C loader accepts grid pvs_mode=none: {r.returncode} {r.stdout}")
+
+        # pvs_compress="none" (not in world.grid JSON schema yet; compiler API test)
+        compress_doc = copy.deepcopy(grid_doc)
+        compress_doc["world"]["grid"]["pvs_compress"] = "none"
+        gc1 = tool_mod.compile_level(compress_doc, 0, asset_dir=assets)
+        gc2 = tool_mod.compile_level(compress_doc, 0, asset_dir=assets)
+        check(gc1 == gc2, "grid pvs_compress=none deterministic (two runs byte-equal)")
+        gcsecs = parse_mtlvl_sections(gc1)
+        gsec64 = parse_mtlvl_sections(gbytes1)
+        check("PVSD" in gcsecs and "PVSD" in gsec64, "compress=none has PVSD")
+        if "PVSD" in gcsecs and "PVSD" in gsec64:
+            # visibility bitsets must match the RLE-compressed grid level
+            vis_same = True
+            run_one = True
+            need64 = (25 + 7) // 8
+            for cell_i in range(25):
+                gcf = struct.unpack_from(
+                    "<hhIII", gc1, gcsecs["GRID"]["offset"] + 32 + 16 * cell_i)
+                gff = struct.unpack_from(
+                    "<hhIII", gbytes1, gsec64["GRID"]["offset"] + 32 + 16 * cell_i)
+                if gcf[4] == 0 or gff[4] == 0:
+                    continue
+                # synthetic grid likely has no all-visible cell; check RLE pairs
+                pvs_off = gcsecs["PVSD"]["offset"] + gcf[4]
+                for k in range(need64):
+                    if gc1[pvs_off + 2 * k] != 1:
+                        run_one = False
+                b1v = expand_grid_vis(gc1, gcsecs, 25, gcf[4])
+                b2v = expand_grid_vis(gbytes1, gsec64, 25, gff[4])
+                if b1v != b2v:
+                    vis_same = False
+            check(run_one, "pvs_compress=none uses run_len=1 RLE pairs")
+            check(vis_same, "pvs_compress=none keeps same visibility bitsets")
+        gc_path = tmp / "grid_compress_none.mtlvl"
+        gc_path.write_bytes(gc1)
+        check_grid_octree_structure(gc1, compress_doc, "grid_compress_none")
+        if checker is not None and checker.exists():
+            r = run_checker(checker, gc_path)
+            check(r.returncode == 0 and "check: OK" in r.stdout,
+                  f"C loader accepts pvs_compress=none: {r.returncode} {r.stdout}")
+
+            def check_c_rejects_t30(mut_bytes, label):
+                mp = tmp / f"mut_t030_{label}.mtlvl"
+                mp.write_bytes(mut_bytes)
+                rr = run_checker(checker, mp)
+                check(rr.returncode != 0, f"C loader rejects T-030 {label}")
+
+            mut = bytearray(gc1)
+            struct.pack_into("<B", mut, gcsecs["OCTR"]["offset"] + 22, 0xFF)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_t30(mut, "octr_child_mask_out_of_section")
+
+            mut = bytearray(gc1)
+            struct.pack_into("<I", mut, gcsecs["OCTR"]["offset"] + 24 * 1 + 12,
+                             0x3F800000)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_t30(mut, "octr_child_half_mismatch")
+
+            mut = bytearray(gc1)
+            goff64 = gcsecs["GRID"]["offset"]
+            voff0 = struct.unpack_from("<I", gc1, goff64 + 32 + 16 * 0 + 12)[0]
+            struct.pack_into("<I", mut, goff64 + 32 + 12,
+                             gcsecs["PVSD"]["size"] + 4)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_t30(mut, "grid_vis_offset_outside")
+
+            mut = bytearray(gc1)
+            if voff0:
+                mut[gcsecs["PVSD"]["offset"] + voff0] = 0
+            else:
+                # find a cell with nonzero PVS offset
+                first_v = next((struct.unpack_from("<I", gc1, goff64 + 32 + 16 * i + 12)[0]
+                                for i in range(25)
+                                if struct.unpack_from("<I", gc1, goff64 + 32 + 16 * i + 12)[0]),
+                               None)
+                if first_v:
+                    mut[gcsecs["PVSD"]["offset"] + first_v] = 0
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_t30(mut, "grid_pvs_rle_run_zero")
+
+            mut = bytearray(gc1)
+            nz_cells = [i for i in range(25)
+                        if struct.unpack_from("<I", gc1, goff64 + 32 + 16 * i + 8)[0] > 0]
+            check(len(nz_cells) >= 2, "grid64 has several cells with surfaces")
+            if len(nz_cells) >= 2:
+                c0, c1i = nz_cells[0], nz_cells[1]
+                fs0 = struct.unpack_from("<I", gc1, goff64 + 32 + 16 * c0 + 4)[0]
+                struct.pack_into("<I", mut, goff64 + 32 + 16 * c1i + 4, fs0)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_t30(mut, "grid_surf_ranges_overlap")
+
+        # 5e. synthetic octree with props spread across all 8 octants
+        oct_doc = copy.deepcopy(doc)
+        oct_props = sorted(oct_doc["props"], key=lambda o: str(o.get("id", "")))
+        for idx, pr in enumerate(oct_props):
+            octv = idx % 8
+            x = 50.0 if (octv & 1) else -50.0
+            y = 60.0 if (octv & 2) else 5.0
+            z = 50.0 if (octv & 4) else -50.0
+            if idx == 8:
+                x, y, z = -60.0, 10.0, -60.0
+            pr.setdefault("transform", {})["position"] = [x, y, z]
+        oct_json = tmp / "octree_all_octants.json"
+        oct_json.write_text(json.dumps(oct_doc, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(oct_json), "--json"])
+        check(r.returncode == 0, f"validate octree clone exit 0 (got {r.returncode}): {r.stderr}")
+        oc1 = tmp / "oct1.mtlvl"
+        oc2 = tmp / "oct2.mtlvl"
+        r1 = run_tool(tool, ["compile", str(oct_json), "-o", str(oc1), "--force"])
+        r2 = run_tool(tool, ["compile", str(oct_json), "-o", str(oc2), "--force"])
+        check(r1.returncode == 0 and r2.returncode == 0,
+              f"octree compile exit 0: {r1.stderr}{r2.stderr}")
+        ob1 = oc1.read_bytes() if oc1.exists() else b""
+        ob2 = oc2.read_bytes() if oc2.exists() else b""
+        check(len(ob1) > 0 and ob1 == ob2,
+              "octree compile deterministic (two runs byte-equal)")
+        ostruct = check_grid_octree_structure(ob1, oct_doc, "octree8")
+        if ostruct:
+            check(ostruct["oc"] == 9, "8-octant octree has 9 nodes (root + 8 leaves)")
+            check(ostruct["nodes"][0]["mask"] == 0xFF,
+                  "8-octant root child_mask == 0xFF")
+        if checker is not None and checker.exists() and ob1:
+            r = run_checker(checker, oc1)
+            check(r.returncode == 0 and "check: OK" in r.stdout,
+                  f"C loader accepts 8-octant octree level: {r.returncode} {r.stdout}")
+
+        # 5f. .mtmesh real LOD table + MESI lod_next/lod_distance_m chain
+        lod_assets = tmp / "lod_assets"
+        shutil.copytree(assets, lod_assets)
+        multi_ref = sorted(mesh_refs)[0]
+        multi_path = lod_assets / Path(*multi_ref[len("mesh://"):].split("/"))
+        multi_vfmt = struct.unpack_from("<I", multi_path.read_bytes(), 20)[0]
+        multi_bytes = build_mtmesh_lods(
+            xxh64, vertex_format=multi_vfmt,
+            lods=[(0, 3, 65536, 0), (3, 3, 32768, 0), (6, 3, 16384, 0)])
+        multi_path.write_bytes(multi_bytes)
+
+        lod_doc = copy.deepcopy(asset_doc)
+        lod_sg = next(s for s in lod_doc["static_geometry"] if s["id"] == "sg_warehouse_a")
+        base_ref = lod_sg["lod"]["meshes"][0]
+        l1_ref = lod_sg["lod"]["meshes"][1]
+        l2_ref = base_ref[:-len(".mtmesh")] + "_l2.mtmesh"
+        lod_sg["lod"]["meshes"] = [base_ref, l1_ref, l2_ref]
+        lod_sg["lod"]["distances_m"] = [40.0, 110.0]
+        l2_path = lod_assets / Path(*l2_ref[len("mesh://"):].split("/"))
+        l2_path.parent.mkdir(parents=True, exist_ok=True)
+        l2_path.write_bytes(build_mtmesh(xxh64, vertex_format=0))
+        lod_json = tmp / "lod_level.json"
+        lod_json.write_text(json.dumps(lod_doc, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(lod_json), "--json"])
+        check(r.returncode == 0, f"validate lod clone exit 0 (got {r.returncode}): {r.stderr}")
+        l1out = tmp / "lod1.mtlvl"
+        l2out = tmp / "lod2.mtlvl"
+        largs = ["--asset-dir", str(lod_assets), "--force"]
+        r1 = run_tool(tool, ["compile", str(lod_json), "-o", str(l1out)] + largs)
+        r2 = run_tool(tool, ["compile", str(lod_json), "-o", str(l2out)] + largs)
+        check(r1.returncode == 0 and r2.returncode == 0,
+              f"lod compile exit 0: {r1.stderr}{r2.stderr}")
+        lb1 = l1out.read_bytes() if l1out.exists() else b""
+        lb2 = l2out.read_bytes() if l2out.exists() else b""
+        check(len(lb1) > 0 and lb1 == lb2, "lod compile deterministic (two runs byte-equal)")
+        lsecs = parse_mtlvl_sections(lb1)
+        lod_refs = doc_mesh_refs(lod_doc)
+        mesi_sec = lsecs["MESI"]
+
+        def mesi_entry(ref):
+            idx = lod_refs.index(ref)
+            off = mesi_sec["offset"] + 64 * idx
+            vf, vc, ic = struct.unpack_from("<III", lb1, off + 4)
+            nxt = struct.unpack_from("<I", lb1, off + 56)[0]
+            dist = struct.unpack_from("<f", lb1, off + 60)[0]
+            return idx, vf, vc, ic, nxt, dist
+
+        bi, _bv, bvc, bic, bnext, bdist = mesi_entry(base_ref)
+        li, _lv, lvc, lic, lnext, ldist = mesi_entry(l1_ref)
+        l2i, _l2v, l2vc, l2ic, l2next, l2dist = mesi_entry(l2_ref)
+        check(bnext == li and abs(bdist - 40.0) < 1e-4,
+              f"MESI base lod_next/lod_distance_m (got {bnext}/{bdist}, want {li}/40)")
+        check(lnext == l2i and abs(ldist - 110.0) < 1e-4,
+              f"MESI L1 lod_next/lod_distance_m (got {lnext}/{ldist}, want {l2i}/110)")
+        check(l2next == 0xFFFFFFFF and l2dist == 0.0,
+              "MESI L2 terminates lod chain with distance 0")
+        mi, _mv, mvc, mic, mnext, mdist = mesi_entry(multi_ref)
+        check(mvc == 3 and mic == 3 and mnext == 0xFFFFFFFF,
+              "multi-LOD .mtmesh exports LOD0 counts only (vc=3, ic=3)")
+        linfo = tool_mod.inspect_mtlvl(lb1)
+        check(all(linfo["checks"].values()), "lod level hashes check OK")
+        if checker is not None and checker.exists():
+            r = run_checker(checker, l1out)
+            check(r.returncode == 0 and "check: OK" in r.stdout,
+                  f"C loader accepts multi-LOD level: {r.returncode} {r.stdout}")
+
+            def check_c_rejects_lod(mut_bytes, label):
+                mp = tmp / f"mut_lod_{label}.mtlvl"
+                mp.write_bytes(mut_bytes)
+                rr = run_checker(checker, mp)
+                check(rr.returncode != 0, f"C loader rejects LOD {label}")
+
+            b_off = mesi_sec["offset"] + 64 * bi
+            mut = bytearray(lb1)
+            struct.pack_into("<I", mut, b_off + 56, bi)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_lod(mut, "lod_next_self")
+
+            mut = bytearray(lb1)
+            l_off = mesi_sec["offset"] + 64 * li
+            struct.pack_into("<I", mut, l_off + 56, bi)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_lod(mut, "lod_next_cycle")
+
+            mut = bytearray(lb1)
+            struct.pack_into("<I", mut, b_off + 60, 0xBF800000)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects_lod(mut, "lod_distance_negative")
+
+        # negative .mtmesh LOD table mutations
+        def mtmesh_lod_neg(label, mutate):
+            mb = bytearray(multi_bytes)
+            mutate(mb)
+            fix_mtmesh_hash(xxh64, mb)
+            multi_path.write_bytes(bytes(mb))
+            out = tmp / f"lod_bad_{label}.mtlvl"
+            r = run_tool(tool, ["compile", str(lod_json), "-o", str(out)] + largs)
+            check(r.returncode == 1,
+                  f"mtmesh LOD {label} exit 1 (got {r.returncode}): {r.stderr}")
+            check(not out.exists(), f"mtmesh LOD {label} creates no output")
+
+        mtmesh_lod_neg("flags_bit1_clear",
+                       lambda b: struct.pack_into(
+                           "<I", b, 16,
+                           struct.unpack_from("<I", b, 16)[0] & ~2))
+        mtmesh_lod_neg("first_index_out_of_range",
+                       lambda b: struct.pack_into("<I", b, 64 + 16, 99))
+        mtmesh_lod_neg("overlapping_ranges",
+                       lambda b: struct.pack_into("<I", b, 64 + 16, 0))
+        mtmesh_lod_neg("index_count_not_multiple3",
+                       lambda b: struct.pack_into("<I", b, 64 + 16 + 4, 4))
+        mtmesh_lod_neg("lod_reserved_nonzero",
+                       lambda b: struct.pack_into("<I", b, 64 + 12, 1))
+        mtmesh_lod_neg("lod2_index_count_zero",
+                       lambda b: struct.pack_into("<I", b, 64 + 32 + 4, 0))
+        mtmesh_lod_neg("sum_count_mismatch",
+                       lambda b: struct.pack_into("<I", b, 64 + 32 + 4, 6))
+
+        def bad_index_value(b):
+            table_end = 64 + 16 * 3
+            voff_m = _align16(table_end)
+            ioff_m = _align16(voff_m + 3 * 32)
+            struct.pack_into("<H", b, ioff_m, 0xFFFF)
+        mtmesh_lod_neg("index_out_of_vertex_range", bad_index_value)
+        multi_path.write_bytes(multi_bytes)
 
         # 6. C loader cross-check
         if checker is not None and checker.exists():

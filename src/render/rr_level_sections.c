@@ -34,6 +34,23 @@ static uint32_t rd_u16(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
 }
 
+static float f_absf(float x) {
+    return x < 0.0f ? -x : x;
+}
+
+static int f_near(float a, float b, float tol) {
+    return f_absf(a - b) <= tol;
+}
+
+static uint32_t popcount8(uint32_t m) {
+    uint32_t c = 0u;
+    while (m != 0u) {
+        c += m & 1u;
+        m >>= 1;
+    }
+    return c;
+}
+
 static int check_fixed(const rr_level_gpu* lv, const rr_sec* s, uint32_t elem) {
     if (!s) return 1;
     if (s->count == 0u && s->size == 0u) return 1;
@@ -120,6 +137,7 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
     uint64_t texd_size = texd ? texd->size : 0ull;
     uint64_t lmpd_size = lmpd ? lmpd->size : 0ull;
     uint64_t pvsd_size = pvsd ? pvsd->size : 0ull;
+    uint32_t grid_cell_count = 0u;
 
     /* header floats */
     if (!finite_vec(buf, 56, 6)) {
@@ -301,6 +319,12 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
             if (lod_next != 0xFFFFFFFFu && lod_next >= mesh_count) {
                 return fail_el(lv, mesi, i, "lod_next out of range");
             }
+            if (lod_next == i) {
+                return fail_el(lv, mesi, i, "lod_next references itself");
+            }
+            if (rr__rd_f32(p + 60) < 0.0f) {
+                return fail_el(lv, mesi, i, "lod_distance_m is negative");
+            }
             uint64_t stride = (vfmt == 2u) ? 20ull : 32ull;
             if (mesd) {
                 if (voff > mesd_size || (uint64_t)vc * stride > mesd_size - voff) {
@@ -346,6 +370,21 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
             }
             sum_tris += (uint64_t)(ic / 3u);
             sum_verts += (uint64_t)vc;
+        }
+        /* LOD chains must be acyclic (follow lod_next up to mesh_count steps). */
+        for (uint32_t i = 0; i < mesi->count; i++) {
+            uint32_t cur = rr__rd_u32(buf + (size_t)(mesi->offset + 64ull * i) + 56);
+            uint32_t steps = 0;
+            while (cur != 0xFFFFFFFFu) {
+                if (cur >= mesi->count || steps >= mesi->count) {
+                    return fail_el(lv, mesi, i, "lod_next chain cycles");
+                }
+                if (cur == i) {
+                    return fail_el(lv, mesi, i, "lod_next chain cycles");
+                }
+                cur = rr__rd_u32(buf + (size_t)(mesi->offset + 64ull * cur) + 56);
+                steps++;
+            }
         }
     }
     if ((uint64_t)rr__rd_u32(buf + 96) != sum_tris) {
@@ -554,13 +593,18 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
     if (grid) {
         if (grid->size < 32ull) return fail_sec(lv, grid, "GRID header truncated");
         const uint8_t* gp = buf + (size_t)grid->offset;
-        if (!finite_vec(buf, grid->offset, 3) || !finite_vec(buf, grid->offset + 16, 1)) {
+        if (!f_finite(buf, grid->offset) || !f_finite(buf, grid->offset + 4) ||
+            !f_finite(buf, grid->offset + 16)) {
             return fail_sec(lv, grid, "GRID header contains non-finite float");
         }
         uint32_t dim_x = rr__rd_u32(gp + 8);
         uint32_t dim_z = rr__rd_u32(gp + 12);
         uint32_t cell_count = rr__rd_u32(gp + 20);
+        uint64_t reserved = rr__rd_u64(gp + 24);
+        float cell_size = rr__rd_f32(gp + 16);
         if (dim_x == 0u || dim_z == 0u) return fail_sec(lv, grid, "GRID dimensions are zero");
+        if (!(cell_size > 0.0f)) return fail_sec(lv, grid, "GRID cell_size_m must be > 0");
+        if (reserved != 0ull) return fail_sec(lv, grid, "GRID reserved != 0");
         if ((uint64_t)dim_x * (uint64_t)dim_z != (uint64_t)cell_count) {
             return fail_sec(lv, grid, "GRID cell_count != dim_x*dim_z");
         }
@@ -568,19 +612,61 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
             return fail_sec(lv, grid, "GRID size != 32 + 16*cell_count");
         }
         if (grid->count != cell_count) return fail_sec(lv, grid, "GRID count != cell_count");
+        grid_cell_count = cell_count;
+        uint64_t need_pvs = ((uint64_t)cell_count + 7ull) / 8ull;
+        uint64_t prev_end = 0ull;
+        uint64_t total_sc = 0ull;
         for (uint32_t i = 0; i < cell_count; i++) {
             uint64_t base = grid->offset + 32ull + 16ull * i;
             const uint8_t* p = buf + (size_t)base;
+            int32_t cx = (int32_t)(int16_t)(uint16_t)rd_u16(p + 0);
+            int32_t cz = (int32_t)(int16_t)(uint16_t)rd_u16(p + 2);
             uint32_t first_s = rr__rd_u32(p + 4);
             uint32_t sc = rr__rd_u32(p + 8);
             uint32_t voff = rr__rd_u32(p + 12);
+            if (cx < 0 || (uint32_t)cx >= dim_x || cz < 0 || (uint32_t)cz >= dim_z) {
+                return fail_el(lv, grid, i, "grid cell cx/cz out of dimension range");
+            }
             if ((uint64_t)first_s + (uint64_t)sc > (uint64_t)surf_count) {
                 return fail_el(lv, grid, i, "grid cell surface range outside SURF");
             }
-            if ((uint64_t)voff > pvsd_size) {
-                return fail_el(lv, grid, i, "grid cell vis_offset outside PVSD");
+            if ((uint64_t)first_s < prev_end) {
+                return fail_el(lv, grid, i, "grid cell surface ranges overlap or are unsorted");
+            }
+            prev_end = (uint64_t)first_s + (uint64_t)sc;
+            total_sc += (uint64_t)sc;
+            if (total_sc > (uint64_t)surf_count) {
+                return fail_el(lv, grid, i, "grid cell surface ranges cover SURF more than once");
+            }
+            if (voff != 0u) {
+                if (!pvsd || (uint64_t)voff >= pvsd_size) {
+                    return fail_el(lv, grid, i, "grid cell vis_offset outside PVSD");
+                }
+                uint32_t pos = voff;
+                uint64_t sum = 0ull;
+                for (;;) {
+                    if ((uint64_t)pos + 2ull > pvsd_size) {
+                        return fail_el(lv, grid, i, "grid PVS RLE truncated at PVSD end");
+                    }
+                    uint32_t run = buf[(size_t)(pvsd->offset + (uint64_t)pos)];
+                    if (run == 0u) {
+                        return fail_el(lv, grid, i, "grid PVS RLE run_len == 0");
+                    }
+                    sum += (uint64_t)run;
+                    pos += 2u;
+                    if (sum >= need_pvs) break;
+                }
+                if (sum != need_pvs) {
+                    return fail_el(lv, grid, i, "grid PVS RLE sum != ceil(cell_count/8)");
+                }
             }
         }
+        /* Compiler output covers all SURF; tolerate legacy all-empty bindings
+         * (all cells first_surf=0, surf_count=0) from pre-T-030 fixtures. */
+        if (total_sc != 0ull && total_sc != (uint64_t)surf_count) {
+            return fail_sec(lv, grid, "grid cell surface ranges do not cover all SURF");
+        }
+        (void)prev_end;
     }
 
     /* PROP */
@@ -606,21 +692,76 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
         }
     }
 
-    /* OCTR */
+    /* OCTR (recursive octree; canon §4.14: BFS node order, children stored
+     * contiguously by increasing octant bit, max 8 levels -> depth 0..7) */
     if (octr) {
+        if (octr->count == 0u) {
+            return fail_sec(lv, octr, "OCTR section is empty");
+        }
+        uint32_t child_cursor = 1u; /* next unassigned child index (nodes are BFS) */
         for (uint32_t i = 0; i < octr->count; i++) {
+            if (i >= child_cursor) {
+                return fail_el(lv, octr, i, "OCTR node is disconnected (not a child of any parent)");
+            }
             uint64_t base = octr->offset + 24ull * i;
             const uint8_t* p = buf + (size_t)base;
             if (!finite_vec(buf, base, 4)) {
                 return fail_el(lv, octr, i, "OCTR contains non-finite float");
             }
+            float pcx = rr__rd_f32(p + 0);
+            float pcy = rr__rd_f32(p + 4);
+            float pcz = rr__rd_f32(p + 8);
+            float phalf = rr__rd_f32(p + 12);
             uint32_t first_prop = rr__rd_u32(p + 16);
             uint32_t prop_cnt = rd_u16(p + 20);
+            uint32_t mask = p[22];
             uint32_t depth = p[23];
+            if (!(phalf > 0.0f)) {
+                return fail_el(lv, octr, i, "OCTR half_extent must be > 0");
+            }
             if ((uint64_t)first_prop + (uint64_t)prop_cnt > (uint64_t)prop_count) {
                 return fail_el(lv, octr, i, "OCTR prop range outside PROP");
             }
-            if (depth > 8u) return fail_el(lv, octr, i, "OCTR depth > 8");
+            if (depth >= 8u) {
+                return fail_el(lv, octr, i, "OCTR depth >= 8 (max 8 levels: depth 0..7)");
+            }
+            if (i == 0u && depth != 0u) {
+                return fail_el(lv, octr, i, "OCTR root depth must be 0");
+            }
+            uint32_t nchild = popcount8(mask);
+            if ((uint64_t)child_cursor + (uint64_t)nchild > (uint64_t)octr->count) {
+                return fail_el(lv, octr, i, "OCTR child_mask points outside OCTR section");
+            }
+            for (uint32_t bit = 0; bit < 8u; bit++) {
+                if ((mask & (1u << bit)) == 0u) continue;
+                uint32_t ci = child_cursor++;
+                uint64_t cbase = octr->offset + 24ull * ci;
+                const uint8_t* cp = buf + (size_t)cbase;
+                float ccx = rr__rd_f32(cp + 0);
+                float ccy = rr__rd_f32(cp + 4);
+                float ccz = rr__rd_f32(cp + 8);
+                float chalf = rr__rd_f32(cp + 12);
+                uint32_t cdepth = cp[23];
+                if (cdepth != depth + 1u) {
+                    return fail_el(lv, octr, ci, "OCTR child depth != parent depth + 1");
+                }
+                if (ci <= i) {
+                    return fail_el(lv, octr, ci, "OCTR child index is not forward (cycle)");
+                }
+                float tol = 1e-4f * (1.0f + f_absf(phalf));
+                if (!f_near(chalf, phalf * 0.5f, tol)) {
+                    return fail_el(lv, octr, ci, "OCTR child half_extent != parent/2");
+                }
+                float ex = pcx + ((bit & 1u) ? chalf : -chalf);
+                float ey = pcy + ((bit & 2u) ? chalf : -chalf);
+                float ez = pcz + ((bit & 4u) ? chalf : -chalf);
+                if (!f_near(ccx, ex, tol) || !f_near(ccy, ey, tol) || !f_near(ccz, ez, tol)) {
+                    return fail_el(lv, octr, ci, "OCTR child center is not parent octant center");
+                }
+            }
+        }
+        if (child_cursor != octr->count) {
+            return fail_sec(lv, octr, "OCTR has unassigned trailing nodes");
         }
     }
 
@@ -863,6 +1004,15 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
     lv->leaf_count = leaf_count;
     lv->pvsd_data = pvsd ? buf + (size_t)pvsd->offset : NULL;
     lv->pvsd_size = (size_t)pvsd_size;
+    lv->grid_data = grid ? buf + (size_t)grid->offset : NULL;
+    lv->grid_size = grid ? (size_t)grid->size : 0u;
+    lv->grid_cell_count = grid_cell_count;
+    lv->prop_data = prop ? buf + (size_t)prop->offset : NULL;
+    lv->prop_count = prop_count;
+    lv->octr_data = octr ? buf + (size_t)octr->offset : NULL;
+    lv->octr_count = octr ? octr->count : 0u;
+    lv->surf_data = surf ? buf + (size_t)surf->offset : NULL;
+    lv->surf_count = surf_count;
 
     /* fill rr_level_info (lv was zeroed by rr__level_parse_validate; name stays) */
     rr_level_info* li = &lv->info;
@@ -1049,6 +1199,160 @@ int rr__level_leaf_pvs_expand(const rr_level_gpu* lv, uint32_t leaf_index,
     if (pos != need) return 0;
     if ((lv->leaf_count & 7u) != 0u) {
         out_bits[need - 1u] &= (uint8_t)((1u << (lv->leaf_count & 7u)) - 1u);
+    }
+    return 1;
+}
+
+/* -------------------------------------------------- OCTR/PROP/SURF views (no alloc) */
+
+uint32_t rr__level_octr_count(const rr_level_gpu* lv) {
+    return lv ? lv->octr_count : 0u;
+}
+
+int rr__level_octr_get(const rr_level_gpu* lv, uint32_t index, rr__octr_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->octr_data || index >= lv->octr_count) return 0;
+    const uint8_t* p = lv->octr_data + 24u * (size_t)index;
+    for (int k = 0; k < 3; k++) out->center[k] = rr__rd_f32(p + 4 * k);
+    out->half_extent = rr__rd_f32(p + 12);
+    out->first_prop = rr__rd_u32(p + 16);
+    out->prop_count = (uint16_t)rd_u16(p + 20);
+    out->child_mask = p[22];
+    out->depth = p[23];
+    return 1;
+}
+
+int rr__level_octr_children(const rr_level_gpu* lv, uint32_t index,
+                            uint32_t* out_indices, unsigned max_out) {
+    if (!lv || !lv->octr_data || index >= lv->octr_count) return -1;
+    uint32_t start = 1u;
+    for (uint32_t j = 0; j < index; j++) {
+        start += popcount8(lv->octr_data[24u * (size_t)j + 22u]);
+    }
+    uint32_t mask = lv->octr_data[24u * (size_t)index + 22u];
+    uint32_t cnt = popcount8(mask);
+    if (cnt > (uint32_t)max_out) return -1;
+    if (cnt > 0u && !out_indices) return -1;
+    for (uint32_t k = 0; k < cnt; k++) out_indices[k] = start + k;
+    return (int)cnt;
+}
+
+uint32_t rr__level_prop_count(const rr_level_gpu* lv) {
+    return lv ? lv->prop_count : 0u;
+}
+
+int rr__level_prop_get(const rr_level_gpu* lv, uint32_t index, rr__prop_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->prop_data || index >= lv->prop_count) return 0;
+    const uint8_t* p = lv->prop_data + 80u * (size_t)index;
+    out->prop_id = rr__rd_u32(p + 0);
+    out->mesh_id = rr__rd_u32(p + 4);
+    out->material_id = (uint16_t)rd_u16(p + 8);
+    out->flags = p[10];
+    out->anim_kind = p[11];
+    for (int k = 0; k < 3; k++) out->position[k] = rr__rd_f32(p + 12 + 4 * k);
+    for (int k = 0; k < 4; k++) out->rotation[k] = rr__rd_f32(p + 24 + 4 * k);
+    for (int k = 0; k < 3; k++) out->scale[k] = rr__rd_f32(p + 40 + 4 * k);
+    out->anim_amplitude = rr__rd_f32(p + 52);
+    out->anim_frequency_hz = rr__rd_f32(p + 56);
+    out->collider_id = rr__rd_u32(p + 60);
+    for (int k = 0; k < 3; k++) out->collider_half[k] = rr__rd_f32(p + 64 + 4 * k);
+    out->batch_group = rr__rd_u32(p + 76);
+    return 1;
+}
+
+uint32_t rr__level_surf_count(const rr_level_gpu* lv) {
+    return lv ? lv->surf_count : 0u;
+}
+
+int rr__level_surf_get(const rr_level_gpu* lv, uint32_t index, rr__surf_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->surf_data || index >= lv->surf_count) return 0;
+    const uint8_t* p = lv->surf_data + 48u * (size_t)index;
+    out->surface_id = rr__rd_u32(p + 0);
+    out->mesh_id = rr__rd_u32(p + 4);
+    out->material_id = (uint16_t)rd_u16(p + 8);
+    out->lightmap_page = (uint16_t)rd_u16(p + 10);
+    for (int k = 0; k < 4; k++) out->lightmap_rect[k] = rr__rd_f32(p + 12 + 4 * k);
+    out->first_index = rr__rd_u32(p + 28);
+    out->index_count = rr__rd_u32(p + 32);
+    out->flags = rr__rd_u32(p + 36);
+    out->leaf_index = rr__rd_u32(p + 40);
+    out->batch_group = rr__rd_u32(p + 44);
+    return 1;
+}
+
+int rr__level_geometry_is_grid(const rr_level_gpu* lv) {
+    return (lv && lv->grid_data) ? 1 : 0;
+}
+
+int rr__level_grid_get(const rr_level_gpu* lv, rr__grid_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->grid_data || lv->grid_size < 32u) return 0;
+    const uint8_t* p = lv->grid_data;
+    out->origin_x = rr__rd_f32(p + 0);
+    out->origin_z = rr__rd_f32(p + 4);
+    out->dim_x = rr__rd_u32(p + 8);
+    out->dim_z = rr__rd_u32(p + 12);
+    out->cell_size_m = rr__rd_f32(p + 16);
+    out->cell_count = rr__rd_u32(p + 20);
+    out->reserved = rr__rd_u64(p + 24);
+    return 1;
+}
+
+uint32_t rr__level_grid_cell_count(const rr_level_gpu* lv) {
+    return lv ? lv->grid_cell_count : 0u;
+}
+
+int rr__level_grid_cell_get(const rr_level_gpu* lv, uint32_t index,
+                            rr__grid_cell_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->grid_data || index >= lv->grid_cell_count) return 0;
+    const uint8_t* p = lv->grid_data + 32u + 16u * (size_t)index;
+    out->cx = (int16_t)(uint16_t)rd_u16(p + 0);
+    out->cz = (int16_t)(uint16_t)rd_u16(p + 2);
+    out->first_surf = rr__rd_u32(p + 4);
+    out->surf_count = rr__rd_u32(p + 8);
+    out->vis_offset = rr__rd_u32(p + 12);
+    return 1;
+}
+
+int rr__level_grid_vis_expand(const rr_level_gpu* lv, uint32_t cell_index,
+                              uint8_t* out_bits, size_t out_size) {
+    if (!lv || !lv->grid_data || cell_index >= lv->grid_cell_count) return 0;
+    uint64_t need = ((uint64_t)lv->grid_cell_count + 7ull) / 8ull;
+    if (need > (uint64_t)out_size) return 0;
+    if (need > 0ull && !out_bits) return 0;
+    if (need > 0ull) memset(out_bits, 0, (size_t)need);
+    const uint8_t* p = lv->grid_data + 32u + 16u * (size_t)cell_index;
+    uint32_t off = rr__rd_u32(p + 12);
+    if (off == 0u) {
+        if (need > 0ull) memset(out_bits, 0xFF, (size_t)need);
+        if (need > 0ull && (lv->grid_cell_count & 7u) != 0u) {
+            out_bits[need - 1u] &= (uint8_t)((1u << (lv->grid_cell_count & 7u)) - 1u);
+        }
+        return 1;
+    }
+    if (!lv->pvsd_data) return 0;
+    if ((uint64_t)off >= (uint64_t)lv->pvsd_size) return 0;
+    uint64_t pos = 0;
+    uint64_t file_pos = (uint64_t)off;
+    while (pos < need) {
+        if (file_pos + 2ull > (uint64_t)lv->pvsd_size) return 0;
+        uint32_t run = lv->pvsd_data[(size_t)file_pos];
+        uint8_t bits = lv->pvsd_data[(size_t)file_pos + 1u];
+        file_pos += 2ull;
+        if (run == 0u || (uint64_t)run > need - pos) return 0;
+        memset(out_bits + (size_t)pos, bits, (size_t)run);
+        pos += (uint64_t)run;
+    }
+    if ((lv->grid_cell_count & 7u) != 0u) {
+        out_bits[need - 1u] &= (uint8_t)((1u << (lv->grid_cell_count & 7u)) - 1u);
     }
     return 1;
 }

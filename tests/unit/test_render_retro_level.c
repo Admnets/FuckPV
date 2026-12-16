@@ -286,6 +286,19 @@ static void test_asset_level(const char* path) {
                   "lightmap view format/size");
             CHECK((lm.data_offset % 16ull) == 0ull, "lightmap data 16-aligned");
         }
+        CHECK(rr__level_geometry_is_grid(lvl) == 1, "asset level grid geometry");
+        CHECK(rr__level_grid_cell_count(lvl) == 144u, "asset grid has 144 cells");
+        CHECK(rr__level_surf_count(lvl) == 7u, "asset surf count 7");
+        CHECK(rr__level_prop_count(lvl) == 9u, "asset prop count 9");
+        CHECK(rr__level_octr_count(lvl) == 5u, "asset recursive octr 5 nodes");
+        {
+            uint8_t gb[18];
+            CHECK(rr__level_grid_vis_expand(lvl, 0u, gb, sizeof(gb)) == 1,
+                  "asset grid vis expand 0");
+            rr__octr_view ov;
+            CHECK(rr__level_octr_get(lvl, 0u, &ov) == 1 && ov.depth == 0u,
+                  "asset octr root view");
+        }
     } else {
         printf("FAIL: asset load: %s\n", rr_last_error());
         fails++;
@@ -539,7 +552,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "cannot read fixture %s\n", fixture_path);
         return 2;
     }
-    CHECK(fsize == 11128u, "fixture size == 11128");
+    CHECK(fsize == 15816u, "fixture size == 15816");
 
     /* ---- valid load + info + golden hashes -------------------------------- */
     rr_level_gpu* lvl = NULL;
@@ -555,8 +568,8 @@ int main(int argc, char** argv) {
         CHECK(info.struct_size == (uint32_t)sizeof(rr_level_info), "info.struct_size echoed");
         CHECK(info.format_version == 1u, "format_version == 1");
         CHECK(info.build_tool_version == 0x00010000u, "build_tool_version == 1.0");
-        CHECK(info.flags == 0x7u, "flags == 0x7 (LE|NAVG|GRID)");
-        CHECK(info.content_hash == 0xe5294f8db7436ff4ULL, "content_hash golden");
+        CHECK(info.flags == 0xFu, "flags == 0xF (LE|NAVG|GRID|PVSD)");
+        CHECK(info.content_hash == 0x7a2a3b5f73850db7ULL, "content_hash golden");
         CHECK(info.source_hash == 0xe60c85054bfe1557ULL, "source_hash golden");
         CHECK(strcmp(info.name, "Ridge Loop") == 0, "info.name == Ridge Loop");
         CHECK(info.gate_count == 6u, "gate_count == 6");
@@ -586,6 +599,162 @@ int main(int argc, char** argv) {
             CHECK(rr__level_mesh_get(lvl, 16u, &mv) == 0, "fixture mesh view out of range");
             CHECK(rr__level_texture_get(lvl, 0u, &tv) == 0, "empty texture view rejected");
             CHECK(rr__level_lightmap_get(lvl, 0u, &lm) == 0, "empty lightmap view rejected");
+        }
+
+        /* GRID + grid PVS + SURF + PROP + recursive OCTR views (T-030) */
+        {
+            CHECK(rr__level_geometry_is_grid(lvl) == 1, "geometry detected as grid");
+            CHECK(rr__level_geometry_is_bsp(lvl) == 0, "grid fixture is not bsp");
+            rr__grid_view gv;
+            CHECK(rr__level_grid_get(lvl, &gv) == 1, "grid view get");
+            CHECK(gv.origin_x == -140.0f && gv.origin_z == -140.0f, "grid origin -140");
+            CHECK(gv.dim_x == 12u && gv.dim_z == 12u && gv.cell_count == 144u,
+                  "grid 12x12 = 144 cells");
+            CHECK(gv.cell_size_m == 24.0f && gv.reserved == 0ull, "grid cell size/reserved");
+            CHECK(rr__level_grid_cell_count(lvl) == 144u, "grid cell count view");
+            CHECK(rr__level_grid_get(NULL, &gv) == 0, "grid view NULL level");
+            CHECK(rr__level_grid_get(lvl, NULL) == 0, "grid view NULL out");
+
+            uint32_t surf_n = rr__level_surf_count(lvl);
+            CHECK(surf_n == 7u, "surf count == 7");
+            for (uint32_t i = 0; i < surf_n; i++) {
+                rr__surf_view sv;
+                CHECK(rr__level_surf_get(lvl, i, &sv) == 1, "surf view get");
+                CHECK(sv.surface_id == i, "surf surface_id equals index");
+                CHECK(sv.mesh_id < 16u, "surf mesh_id in range");
+                CHECK(sv.material_id < 8u, "surf material_id in range");
+            }
+            {
+                rr__surf_view sv;
+                CHECK(rr__level_surf_get(lvl, surf_n, &sv) == 0, "surf view out of range");
+                CHECK(rr__level_surf_get(lvl, 0u, NULL) == 0, "surf view NULL out");
+            }
+
+            uint32_t need = (144u + 7u) / 8u;
+            CHECK(need == 18u, "grid bitset needs 18 bytes");
+            uint8_t gbits[144][18];
+            uint32_t cursor = 0u;
+            int any_partial = 0;
+            int any_hidden = 0;
+            for (uint32_t i = 0; i < 144u; i++) {
+                rr__grid_cell_view cv;
+                CHECK(rr__level_grid_cell_get(lvl, i, &cv) == 1, "grid cell view get");
+                CHECK(cv.cx == (int16_t)(i % 12u) && cv.cz == (int16_t)(i / 12u),
+                      "grid cell cx/cz row-major");
+                CHECK(cv.first_surf == cursor, "grid surface ranges contiguous");
+                CHECK((uint64_t)cv.first_surf + cv.surf_count <= surf_n,
+                      "grid surface range in SURF");
+                cursor += cv.surf_count;
+                if (cv.vis_offset != 0u) any_partial = 1;
+                memset(gbits[i], 0, need);
+                CHECK(rr__level_grid_vis_expand(lvl, i, gbits[i], need) == 1,
+                      "grid vis expand");
+                CHECK((gbits[i][i >> 3] & (uint8_t)(1u << (i & 7u))) != 0u,
+                      "grid cell sees itself");
+                for (uint32_t j = 0; j < 144u; j++) {
+                    if ((gbits[i][j >> 3] & (uint8_t)(1u << (j & 7u))) == 0u) any_hidden = 1;
+                }
+            }
+            CHECK(cursor == surf_n, "grid cell ranges cover all SURF");
+            CHECK(any_partial, "fixture grid has at least one PVS cell");
+            CHECK(any_hidden, "grid PVS hides at least one cell pair");
+            int sym_ok = 1;
+            for (uint32_t i = 0; i < 144u && sym_ok; i++) {
+                for (uint32_t j = i + 1u; j < 144u; j++) {
+                    int bi = (gbits[i][j >> 3] >> (j & 7u)) & 1;
+                    int bj = (gbits[j][i >> 3] >> (i & 7u)) & 1;
+                    if (bi != bj) { sym_ok = 0; break; }
+                }
+            }
+            CHECK(sym_ok, "grid PVS visibility symmetric");
+            {
+                rr__grid_cell_view cv;
+                uint8_t one[1];
+                CHECK(rr__level_grid_cell_get(lvl, 144u, &cv) == 0,
+                      "grid cell view out of range");
+                CHECK(rr__level_grid_cell_get(lvl, 0u, NULL) == 0,
+                      "grid cell view NULL out");
+                CHECK(rr__level_grid_vis_expand(lvl, 144u, gbits[0], need) == 0,
+                      "grid vis expand out of range");
+                CHECK(rr__level_grid_vis_expand(lvl, 0u, one, 1u) == 0,
+                      "grid vis expand buffer too small");
+                CHECK(rr__level_grid_vis_expand(lvl, 0u, NULL, need) == 0,
+                      "grid vis expand NULL out");
+            }
+
+            uint32_t prop_n = rr__level_prop_count(lvl);
+            CHECK(prop_n == 9u, "prop count == 9");
+            uint32_t seen_prop[16];
+            memset(seen_prop, 0, sizeof(seen_prop));
+            for (uint32_t i = 0; i < prop_n; i++) {
+                rr__prop_view pv;
+                CHECK(rr__level_prop_get(lvl, i, &pv) == 1, "prop view get");
+                CHECK(pv.prop_id < 9u && seen_prop[pv.prop_id] == 0u,
+                      "prop_id unique in 0..8");
+                if (pv.prop_id < 9u) seen_prop[pv.prop_id] = 1u;
+                CHECK(pv.material_id < 8u, "prop material_id in range");
+            }
+            {
+                rr__prop_view pv;
+                CHECK(rr__level_prop_get(lvl, prop_n, &pv) == 0, "prop view out of range");
+                CHECK(rr__level_prop_get(lvl, 0u, NULL) == 0, "prop view NULL out");
+            }
+            for (int k = 0; k < 9; k++) CHECK(seen_prop[k] == 1u, "prop id covered once");
+
+            uint32_t oc = rr__level_octr_count(lvl);
+            CHECK(oc == 5u, "recursive OCTR node count == 5");
+            rr__octr_view rootv;
+            CHECK(rr__level_octr_get(lvl, 0u, &rootv) == 1, "octr root get");
+            CHECK(rootv.depth == 0u, "octr root depth 0");
+            CHECK(rootv.center[0] == 0.0f && rootv.center[1] == 39.0f &&
+                  rootv.center[2] == 0.0f, "octr root center from bounds");
+            CHECK(rootv.half_extent == 140.0f, "octr root half extent 140");
+            CHECK(rootv.child_mask == 0x33u, "octr root mask bits 0,1,4,5");
+            CHECK(rootv.first_prop == 0u && rootv.prop_count == 0u,
+                  "octr internal node has no direct props");
+            uint32_t kids[8];
+            int nk = rr__level_octr_children(lvl, 0u, kids, 8u);
+            CHECK(nk == 4, "octr root has 4 children");
+            if (nk == 4) {
+                CHECK(kids[0] == 1u && kids[1] == 2u && kids[2] == 3u && kids[3] == 4u,
+                      "octr children are contiguous BFS indices");
+            }
+            {
+                rr__octr_view ov;
+                uint32_t smallk[1];
+                CHECK(rr__level_octr_get(lvl, oc, &ov) == 0, "octr view out of range");
+                CHECK(rr__level_octr_get(lvl, 0u, NULL) == 0, "octr view NULL out");
+                CHECK(rr__level_octr_children(lvl, oc, kids, 8u) == -1,
+                      "octr children out of range");
+                CHECK(rr__level_octr_children(lvl, 0u, smallk, 1u) == -1,
+                      "octr children buffer too small");
+                CHECK(rr__level_octr_children(lvl, 0u, NULL, 8u) == -1,
+                      "octr children NULL out");
+            }
+            uint32_t leaf_props = 0u;
+            uint32_t next_uncovered = 0u;
+            for (uint32_t i = 1u; i < oc; i++) {
+                rr__octr_view ov;
+                CHECK(rr__level_octr_get(lvl, i, &ov) == 1, "octr node get");
+                CHECK(ov.depth == 1u, "octr child depth 1");
+                CHECK(ov.child_mask == 0u, "octr child is leaf");
+                CHECK(ov.prop_count > 0u && ov.prop_count <= 8u, "octr leaf <= 8 props");
+                CHECK(ov.first_prop == next_uncovered, "octr leaf ranges contiguous");
+                next_uncovered += ov.prop_count;
+                leaf_props += ov.prop_count;
+                for (uint32_t k = 0; k < ov.prop_count; k++) {
+                    rr__prop_view pv;
+                    CHECK(rr__level_prop_get(lvl, ov.first_prop + k, &pv) == 1,
+                          "octr leaf prop get");
+                    for (int ax = 0; ax < 3; ax++) {
+                        CHECK(pv.position[ax] >= ov.center[ax] - ov.half_extent - 1e-3f &&
+                              pv.position[ax] <= ov.center[ax] + ov.half_extent + 1e-3f,
+                              "octr leaf prop inside leaf cube");
+                    }
+                }
+            }
+            CHECK(leaf_props == prop_n && next_uncovered == prop_n,
+                  "octr leaves cover all PROP once");
         }
 
         /* deterministic repeated info_get */
@@ -654,7 +823,7 @@ int main(int argc, char** argv) {
                 memset(&inf, 0, sizeof(inf));
                 inf.struct_size = (uint32_t)sizeof(inf);
                 CHECK((rr_status)rr_level_info_get(lv2, &inf) == RR_OK, "info after caller buffer freed");
-                CHECK(inf.content_hash == 0xe5294f8db7436ff4ULL, "hash after caller buffer freed");
+                CHECK(inf.content_hash == 0x7a2a3b5f73850db7ULL, "hash after caller buffer freed");
                 rr_level_free(lv2);
             }
         }
@@ -785,6 +954,187 @@ int main(int argc, char** argv) {
                     put_u32(b, moff + 4u, 9u);
                     fix_all_hashes(b, fsize);
                     expect_status(b, fsize, RR_ERR_FORMAT, "semantic error MATL mat_class");
+                }
+            }
+
+            /* T-030 semantic errors: GRID/PVSD/OCTR/recursive tree + MESI LOD links */
+            RESET();
+            {
+                size_t goff = 0, gsz = 0, poff = 0, psz = 0;
+                size_t ooff = 0, osz = 0, mesioff = 0, mesisz = 0;
+                size_t surfo = 0, surfs = 0;
+                uint32_t gcnt = 0, pcnt = 0, ocnt = 0, mcnt = 0, scnt = 0;
+                int gi = find_sec_table(b, "GRID", &goff, &gsz, &gcnt);
+                int pi = find_sec_table(b, "PVSD", &poff, &psz, &pcnt);
+                int oi = find_sec_table(b, "OCTR", &ooff, &osz, &ocnt);
+                int mi = find_sec_table(b, "MESI", &mesioff, &mesisz, &mcnt);
+                int si = find_sec_table(b, "SURF", &surfo, &surfs, &scnt);
+                CHECK(gi >= 0 && pi >= 0 && oi >= 0 && mi >= 0 && si >= 0,
+                      "fixture has GRID/PVSD/OCTR/MESI/SURF");
+                if (gi >= 0 && pi >= 0 && oi >= 0 && mi >= 0 && si >= 0 &&
+                    gcnt > 0 && ocnt > 0 && mcnt > 0) {
+                    uint32_t nz1 = 0, nz2 = 0, vis_cell = 0;
+                    int have_nz1 = 0, have_nz2 = 0, have_vis = 0;
+                    for (uint32_t i = 0; i < gcnt; i++) {
+                        size_t cb = goff + 32u + 16u * i;
+                        uint32_t sc = get_u32(b, cb + 8);
+                        uint32_t voff = get_u32(b, cb + 12);
+                        if (sc > 0u) {
+                            if (!have_nz1) { nz1 = i; have_nz1 = 1; }
+                            else if (!have_nz2) { nz2 = i; have_nz2 = 1; }
+                        }
+                        if (voff != 0u && !have_vis) { vis_cell = i; have_vis = 1; }
+                    }
+                    CHECK(have_nz1 && have_nz2 && have_vis,
+                          "grid fixture has range and PVS cells");
+                    if (have_nz1 && have_nz2 && have_vis) {
+                        size_t c1 = goff + 32u + 16u * nz1;
+                        size_t c2 = goff + 32u + 16u * nz2;
+                        size_t cv = goff + 32u + 16u * vis_cell;
+                        uint32_t voff = get_u32(b, cv + 12);
+
+                        RESET(); put_u32(b, 16u, get_u32(b, 16u) & ~8u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid flags PVSD mismatch");
+
+                        RESET(); put_u32(b, goff + 16u, 0u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid cell_size zero");
+
+                        RESET(); put_u64(b, goff + 24u, 1ull);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid reserved nonzero");
+
+                        RESET(); put_u32(b, c1 + 4u, scnt);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid surf range outside SURF");
+
+                        RESET(); put_u32(b, c2 + 4u, get_u32(b, c1 + 4u));
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid surf ranges overlap");
+
+                        RESET(); put_u32(b, c1 + 8u, 0u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid surf partial coverage");
+
+                        RESET();
+                        b[goff + 32u] = 99u;
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid cell cx out of range");
+
+                        RESET(); put_u32(b, cv + 12u, (uint32_t)psz + 2u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid vis_offset outside PVSD");
+
+                        RESET(); put_u32(b, cv + 12u, (uint32_t)psz - 1u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid PVS RLE truncated");
+
+                        RESET();
+                        if ((size_t)voff < psz) b[poff + voff] = 0u;
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid PVS RLE run_len 0");
+
+                        RESET();
+                        if ((size_t)voff < psz) b[poff + voff] = 0xFFu;
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "grid PVS RLE sum mismatch");
+
+                        /* vis_offset == 0 means sees all: accepted and expands all-ones */
+                        RESET(); put_u32(b, cv + 12u, 0u);
+                        fix_all_hashes(b, fsize);
+                        {
+                            rr_level_gpu* lv0 = NULL;
+                            CHECK((rr_status)rr_level_load(b, fsize, &lv0) == RR_OK,
+                                  "grid vis_offset=0 accepted (sees all)");
+                            if (lv0) {
+                                uint8_t bits[18];
+                                CHECK(rr__level_grid_vis_expand(lv0, vis_cell, bits,
+                                                               sizeof(bits)) == 1,
+                                      "grid vis_offset=0 expands");
+                                int all_ones = 1;
+                                for (int k = 0; k < 18; k++) {
+                                    if (bits[k] != 0xFFu) all_ones = 0;
+                                }
+                                CHECK(all_ones, "grid vis_offset=0 expands to all cells");
+                                rr_level_free(lv0);
+                            }
+                        }
+                    }
+
+                    /* OCTR corruptions */
+                    RESET(); b[ooff + 23u] = 1u;
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr root depth nonzero");
+
+                    RESET(); b[ooff + 23u] = 8u;
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr depth >= 8");
+
+                    RESET(); put_u32(b, ooff + 12u, 0u);
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr root half_extent zero");
+
+                    RESET(); put_u32(b, ooff + 24u + 16u, 9u);
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr prop range outside PROP");
+
+                    RESET(); b[ooff + 22u] = 0xFFu;
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr child_mask outside section");
+
+                    RESET(); b[ooff + 22u] = 0x32u;
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr disconnected/trailing node");
+
+                    RESET(); b[ooff + 24u + 23u] = 2u;
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr child depth mismatch");
+
+                    RESET(); put_u32(b, ooff + 24u + 0u, 0u);
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr child center mismatch");
+
+                    RESET(); put_u32(b, ooff + 24u + 12u, 0x3F800000u);
+                    fix_all_hashes(b, fsize);
+                    expect_status(b, fsize, RR_ERR_FORMAT, "octr child half mismatch");
+
+                    /* MESI LOD chain corruptions */
+                    RESET();
+                    int lod_mesh = -1;
+                    for (uint32_t m = 0; m < mcnt; m++) {
+                        if (get_u32(b, mesioff + 64u * m + 56u) != 0xFFFFFFFFu) {
+                            lod_mesh = (int)m;
+                            break;
+                        }
+                    }
+                    CHECK(lod_mesh >= 0, "fixture MESI has a lod_next link");
+                    if (lod_mesh >= 0) {
+                        uint32_t mn = get_u32(b, mesioff + 64u * (size_t)lod_mesh + 56u);
+                        RESET();
+                        put_u32(b, mesioff + 64u * (size_t)lod_mesh + 56u,
+                                (uint32_t)lod_mesh);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "mesi lod_next self");
+
+                        RESET();
+                        put_u32(b, mesioff + 64u * (size_t)lod_mesh + 56u, 999u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "mesi lod_next out of range");
+
+                        RESET();
+                        put_u32(b, mesioff + 64u * (size_t)lod_mesh + 60u, 0xBF800000u);
+                        fix_all_hashes(b, fsize);
+                        expect_status(b, fsize, RR_ERR_FORMAT, "mesi lod_distance negative");
+
+                        RESET();
+                        if (mn < mcnt) {
+                            put_u32(b, mesioff + 64u * (size_t)mn + 56u,
+                                    (uint32_t)lod_mesh);
+                            fix_all_hashes(b, fsize);
+                            expect_status(b, fsize, RR_ERR_FORMAT, "mesi lod_next cycle");
+                        }
+                    }
                 }
             }
 

@@ -78,6 +78,62 @@ typedef struct {
     uint32_t flags;
 } rr__leaf_view;
 
+typedef struct {
+    float center[3];
+    float half_extent;
+    uint32_t first_prop;
+    uint16_t prop_count;
+    uint8_t child_mask;       /* bits 0..7 = octants (+X, +Y, +Z bits) */
+    uint8_t depth;
+} rr__octr_view;
+
+typedef struct {
+    uint32_t prop_id;
+    uint32_t mesh_id;
+    uint16_t material_id;
+    uint8_t flags;
+    uint8_t anim_kind;
+    float position[3];
+    float rotation[4];
+    float scale[3];
+    float anim_amplitude;
+    float anim_frequency_hz;
+    uint32_t collider_id;
+    float collider_half[3];
+    uint32_t batch_group;
+} rr__prop_view;
+
+typedef struct {
+    uint32_t surface_id;
+    uint32_t mesh_id;
+    uint16_t material_id;
+    uint16_t lightmap_page;
+    float lightmap_rect[4];
+    uint32_t first_index;
+    uint32_t index_count;
+    uint32_t flags;
+    uint32_t leaf_index;
+    uint32_t batch_group;
+} rr__surf_view;
+
+typedef struct {
+    float origin_x;
+    float origin_z;
+    uint32_t dim_x;
+    uint32_t dim_z;
+    float cell_size_m;
+    uint32_t cell_count;
+    uint64_t reserved;
+} rr__grid_view;
+
+typedef struct {
+    int16_t cx;
+    int16_t cz;
+    uint32_t first_surf;
+    uint32_t surf_count;
+    uint32_t vis_offset;      /* relative to PVSD start; 0 = sees all */
+} rr__grid_cell_view;
+
 static inline uint16_t rr__mesh_index_at(const rr__mesh_view* m, uint32_t i) {
     const uint8_t* p = m->indices + (size_t)i * 2u;
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -111,6 +167,16 @@ struct rr_level_gpu {
     uint32_t leaf_count;
     const uint8_t* pvsd_data;
     size_t pvsd_size;
+    /* GRID / PROP / OCTR / SURF ranges (pointers into image) */
+    const uint8_t* grid_data;
+    size_t grid_size;
+    uint32_t grid_cell_count;
+    const uint8_t* prop_data;
+    uint32_t prop_count;
+    const uint8_t* octr_data;
+    uint32_t octr_count;
+    const uint8_t* surf_data;
+    uint32_t surf_count;
 };
 
 const rr_sec* rr__find_section(const rr_level_gpu* lv, const char* tag);
@@ -131,6 +197,22 @@ int rr__level_geometry_is_bsp(const rr_level_gpu* lv);
 int rr__level_bsp_get(const rr_level_gpu* lv, uint32_t index, rr__bsp_view* out);
 int rr__level_leaf_get(const rr_level_gpu* lv, uint32_t index, rr__leaf_view* out);
 int rr__level_leaf_pvs_expand(const rr_level_gpu* lv, uint32_t leaf_index,
+                              uint8_t* out_bits, size_t out_size);
+
+uint32_t rr__level_octr_count(const rr_level_gpu* lv);
+int rr__level_octr_get(const rr_level_gpu* lv, uint32_t index, rr__octr_view* out);
+int rr__level_octr_children(const rr_level_gpu* lv, uint32_t index,
+                            uint32_t* out_indices, unsigned max_out);
+uint32_t rr__level_prop_count(const rr_level_gpu* lv);
+int rr__level_prop_get(const rr_level_gpu* lv, uint32_t index, rr__prop_view* out);
+uint32_t rr__level_surf_count(const rr_level_gpu* lv);
+int rr__level_surf_get(const rr_level_gpu* lv, uint32_t index, rr__surf_view* out);
+int rr__level_geometry_is_grid(const rr_level_gpu* lv);
+int rr__level_grid_get(const rr_level_gpu* lv, rr__grid_view* out);
+uint32_t rr__level_grid_cell_count(const rr_level_gpu* lv);
+int rr__level_grid_cell_get(const rr_level_gpu* lv, uint32_t index,
+                            rr__grid_cell_view* out);
+int rr__level_grid_vis_expand(const rr_level_gpu* lv, uint32_t cell_index,
                               uint8_t* out_bits, size_t out_size);
 
 #endif /* RR_LEVEL_INTERNAL_H */
