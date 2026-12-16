@@ -381,3 +381,88 @@ GPU-путь; ~58 мс wall-clock на 720p (включая процесс и PN
 - Оговорка для CI: runner'ы без GL-контекста (в т.ч. Linux/llvmpipe не запускался) не
   измеряют FPS/VRAM и пропускают GL-smoke; perf-числа §15.3–15.4 сняты только на
   Windows RX 550 и не являются CI-гейтом.
+## 16. Golden-ракурсы `rr_ref` T-034 и SSIM против GL
+
+Машина: Windows 10 x64, Intel Core i5-7500, GCC 16.2.0 (w64devkit), strict-FP, Release;
+Python 3.13.3/3.15.2; реальный GL на RX 550 (GL 4.6.0 Compatibility Profile, `GLSL 4.60`).
+Фикстура — `tests/fixtures/rr_ref/synthetic_assets.mtlvl` (`content_hash=0x24579457bc416759`,
+152 760 Б), кадры 640×360; PNG-эталоны в репозиторий **не** коммитятся — CPU-кадр
+генерируется `mt_ref_render` на лету.
+
+**Файлы:** `tests/fixtures/rr_ref/golden_cameras.json`, `tests/fixtures/rr_ref/golden_hashes.json`,
+`tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`, `CMakeLists.txt` (ctest
+`render_golden_test`, host-only, `SKIP_RETURN_CODE 77`). `tools/mt_gl_smoke.c` в T-034 не
+менялся (изменён в T-035 `--bench`): CLI уже принимает тот же числовой формат
+`x,y,z,yaw,pitch[,fov]` (градусы, yaw 0 → −Z), что и `mt_ref_render`; проверено на всех 9
+ракурсах. `golden_cameras.json` не менялся после T-037; `golden_hashes.json` **перегенерирован**
+под новый `rr_ref` (T-037: каноническое небо, билинейная фильтрация, culling, алиас `a_ca`/D-22):
+каждый из 9 хешей снят двумя прогонами `mt_ref_render` — хеши и PNG байт-в-байт совпали, все 9
+хешей различны.
+
+### Формат JSON
+
+- `golden_cameras.json`: `format_version=1`, `level` (относительный путь к `.mtlvl`),
+  `level_content_hash`, `width=640`, `height=360`, `cameras[]` — 9 объектов
+  `{name, spec, description}`; `spec` — строка `x,y,z,yaw,pitch[,fov]` (метры/градусы,
+  `fov` горизонтальный, по умолчанию 120). Все 9 ракурсов — разные стороны/высоты вокруг
+  synthetic-сцены (коробка `sg_box` 4×2×4 м в (0,1,0), проп `prop_crate` в (0,2.8,0)).
+- `golden_hashes.json`: `format_version=1`, `tool="mt_ref_render"`,
+  `hash_algorithm="rr_ref_hash"`, `level`, `level_content_hash`, `width`, `height`,
+  `hashes[]` — 9 объектов `{name, spec, rr_ref_hash}`; `rr_ref_hash` — 64-битный hex
+  `0x<16>` из stdout `mt_ref_render` (xxHash64 seed 0 по каноническому LE-заголовку
+  `(format,width,height,stride)` и RGB8-пикселям). Каждый хеш снят двумя прогонами:
+  хеши и PNG байт-в-байт совпали; все 9 хешей различны. Для GL-сравнения (`mt_gl_smoke`)
+  считается SSIM по luma, `rr_ref_hash` GPU-кадра с CPU-эталоном не сравнивается.
+
+| Ракурс | spec (`x,y,z,yaw,pitch,fov`) | `rr_ref_hash` (после T-037) | GL hash (RX 550) | SSIM (luma) | outlier `|ΔY|>8/255` |
+|---|---|---|---:|---:|---:|
+| `front_spawn` | `0,1.5,7,0.000,-0.818,120` | `0x8d9c3988a7ef01a3` | `0x3be76f1956274a3d` | 0,999838 | 0 % (0 px) |
+| `front_high` | `0,5,6,0.000,-32.347,100` | `0x43dcabc8fcb60b34` | `0xa914b49ebf92d82a` | 0,999874 | 0 % (0 px) |
+| `right_side` | `6,2,0.5,-85.236,-6.632,90` | `0xb5fc4989a730ebaa` | `0x2e6e4f9bafba31ef` | 0,999814 | 0 % (0 px) |
+| `left_side` | `-6,2.5,0.5,85.236,-11.272,90` | `0x7266cb8b66e8e945` | `0x01f5427500193fca` | 0,999807 | 0,0052 % (12 px) |
+| `back` | `0,2,-7,180.000,-6.520,110` | `0x92fb8d8923093388` | `0x51428b8e5fd0d1d8` | 0,999846 | 0 % (0 px) |
+| `corner_left_low` | `-4.5,1.2,4.5,45.000,0.900,100` | `0xb1aa6e72df140bda` | `0xa9e06d0705096460` | 0,999815 | 0 % (0 px) |
+| `corner_right_high` | `4.5,4.5,-4.5,-135.000,-27.409,100` | `0x175ee02685713bd5` | `0xb64f379af61fcffe` | 0,999874 | 0 % (0 px) |
+| `top_down` | `0,9,2,0.000,-75.964,110` | `0x3951f2d429dd1738` | `0xf88882e1d9d56289` | 0,999943 | 0 % (0 px) |
+| `prop_close` | `2.5,3.4,2.5,-45.000,-15.793,80` | `0x6aa4570bcdca7e61` | `0x40028d349a87b736` | 0,999696 | 0,0013 % (3 px) |
+
+Сводка (фактически, `render_golden_test` на RX 550): средний SSIM по 9 кадрам **0,999834**,
+минимум **0,999696** (`prop_close`), максимум outlier по камере **0,000052** (12 px, `left_side`),
+агрегатный outlier **0,000007** (15 px из 2 073 600 = 9×230 400); порог канона — SSIM ≥ 0,98 и
+outlier ≤ 0,5 % — **выполнен** (248/248 проверок, 0 FAIL). Все 9 GL-кадров имеют `draw_calls=3`,
+`triangles=26`, `batches=3`, `pvs_leafs=4`, `visible_leafs=4`, `objects_culled=0`,
+`objects_drawn=2`, `overflow_cmds=0`, PNG 691 678 Б; GL-кадр детерминирован (два прогона
+байт-в-байт равны). CPU-кадры: PNG 691 678 Б, непустые (не чёрные), детерминированы (два прогона
+байт-в-байт равны и совпали с `golden_hashes.json`). Остаточные пиксели (12 px на `left_side`,
+3 px на `prop_close`) — край силуэта пропа: различие правил заполнения/субпиксельного
+растеризатора CPU и GPU, не систематическая ошибка.
+
+**История:** до T-037 (первый прогон T-034 на RX 550) GL-паритет отсутствовал: средний SSIM
+0,846479, минимум 0,716657 (`prop_close`), outlier 69,7–91,3 %; причинами были чёрная статика
+(`a_ca` не привязан, D-22), небо `rr_ref` vs `sky.glsl`, nearest-фильтрация и отсутствие culling
+в `rr_ref`. T-037 (PR #39) выровнял рендереры без ослабления порога 0,98 и без подгонки эталона
+под GPU; T-034-гейт после перегенерации хешей проходит.
+
+**Реализация `tools/mt_ssim.py` (stdlib):** RGB8 PNG только non-interlaced 8-bit RGB,
+все фильтры строк 0–4, проверка CRC/размеров/IEND; luma
+`Y = 0.299R + 0.587G + 0.114B`; SSIM по формуле канона `report.md §5` с
+`C1=(0.01·255)²=6,5025`, `C2=(0.03·255)²=58,5225`; **интерпретация канона: непересекающиеся
+окна 8×8** (популяционные моменты, деление на 64, без гауссова веса), среднее по окнам кадра и
+среднее по кадрам; outlier — доля пикселей с `|ΔY|>8` (строго) по всем кадрам. CLI:
+`--ref/--test` (можно парами, для нескольких кадров), `--threshold` (0,98), `--max-outlier`
+(0,005), `--json`; коды 0 (проходит), 1 (ниже порога/выше outlier), 2 (аргументы/IO/формат).
+**Замечание по канону:** `report.md §5` задаёт формулу, 8×8 и C1/C2, но не задаёт
+перекрытие/вес окна; выбраны непересекающиеся окна 8×8, это задокументировано в docstring
+инструмента и здесь.
+
+**Замеры времени (эта машина, после T-037):** `mt_ref_render` 640×360, 5 прогонов —
+49,4 / 45,1 / 48,7 / 48,3 / 52,2 мс (билинейное сэмплирование/culling); `mt_ssim` на кадр
+640×360 — 185,2–215,6 мс in-process, 308–598 мс subprocess (включая старт Python);
+`render_golden_test` — **248 проверок, 0 FAIL, ~11,1 с** в ctest (cleanroom). `render_golden_test`
+зарегистрирован host-only; без GL-контекста (`mt_gl_smoke` rc=2) драйвер возвращает 77 (SKIP) —
+путь проверен подставным GL-инструментом (CI без GL получает SKIP 77).
+
+**Проверки T-034 (актуально):** cleanroom `ctest` **28/28 PASS**, stub `ctest` **27/27 PASS**
+(включая `render_golden_test`); `check_deps` OK (14 модулей), `check_flags` OK (25 файлов),
+`check_symbols` OK (7 библиотек / 46 754 инструкции cleanroom, 45 243 stub). WASM (Emscripten 7.0.5, Node 24.19.0): сборка OK, `ctest` **24/24 PASS**
+(host-only `render_golden_test` в WASM не регистрируется).

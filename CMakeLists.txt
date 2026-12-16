@@ -760,6 +760,16 @@ if(MT_BUILD_TESTS)
                 --example-level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
                 --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_gl_smoke_test_work")
       set_tests_properties(mt_gl_smoke_test PROPERTIES SKIP_RETURN_CODE 77)
+      add_test(NAME render_golden_test
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_render_golden.py"
+                --ref-tool "$<TARGET_FILE:mt_ref_render>"
+                --gl-tool "$<TARGET_FILE:mt_gl_smoke>"
+                --level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl"
+                --cameras "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/golden_cameras.json"
+                --hashes "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/golden_hashes.json"
+                --ssim-tool "${CMAKE_SOURCE_DIR}/tools/mt_ssim.py"
+                --workdir "${CMAKE_CURRENT_BINARY_DIR}/render_golden_test_work")
+      set_tests_properties(render_golden_test PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   else()
     add_test(NAME mtool_preview_test

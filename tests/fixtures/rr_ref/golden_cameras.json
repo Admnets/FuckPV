@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "description": "Deterministic numeric camera angles for CPU rr_ref golden frames (T-034). Each spec is 'x,y,z,yaw,pitch[,fov]' (metres, degrees; yaw 0 looks along -Z, positive yaw turns to +X, positive pitch looks up; fov is horizontal, default 120) as parsed by both mt_ref_render and mt_gl_smoke. No PNG golden is stored: the CPU reference frame is rendered on the fly from tests/fixtures/rr_ref/synthetic_assets.mtlvl.",
+  "level": "tests/fixtures/rr_ref/synthetic_assets.mtlvl",
+  "level_content_hash": "0x24579457bc416759",
+  "width": 640,
+  "height": 360,
+  "cameras": [
+    {
+      "name": "front_spawn",
+      "spec": "0,1.5,7,0.000,-0.818,120",
+      "description": "Front view near the spawn point, looking at the static box centre."
+    },
+    {
+      "name": "front_high",
+      "spec": "0,5,6,0.000,-32.347,100",
+      "description": "Elevated front view looking down on the box and prop crate."
+    },
+    {
+      "name": "right_side",
+      "spec": "6,2,0.5,-85.236,-6.632,90",
+      "description": "Right (+X) side view at mid height."
+    },
+    {
+      "name": "left_side",
+      "spec": "-6,2.5,0.5,85.236,-11.272,90",
+      "description": "Left (-X) side view at mid height."
+    },
+    {
+      "name": "back",
+      "spec": "0,2,-7,180.000,-6.520,110",
+      "description": "Rear view from behind the box (-Z side)."
+    },
+    {
+      "name": "corner_left_low",
+      "spec": "-4.5,1.2,4.5,45.000,0.900,100",
+      "description": "Low three-quarter view from the front-left corner."
+    },
+    {
+      "name": "corner_right_high",
+      "spec": "4.5,4.5,-4.5,-135.000,-27.409,100",
+      "description": "High three-quarter view from the rear-right corner."
+    },
+    {
+      "name": "top_down",
+      "spec": "0,9,2,0.000,-75.964,110",
+      "description": "Steep downward view from above the scene."
+    },
+    {
+      "name": "prop_close",
+      "spec": "2.5,3.4,2.5,-45.000,-15.793,80",
+      "description": "Closer diagonal view framing the box and the prop crate on top."
+    }
+  ]
+}
