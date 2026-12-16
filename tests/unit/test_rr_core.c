@@ -207,6 +207,10 @@ static int mock_attrib_type[MOCK_MAX_ATTRIBS];
 static int mock_attrib_norm[MOCK_MAX_ATTRIBS];
 static int mock_attrib_stride[MOCK_MAX_ATTRIBS];
 static int mock_attrib_offset[MOCK_MAX_ATTRIBS];
+#ifndef __EMSCRIPTEN__
+static int mock_saw_world_ca_attrib;
+static int mock_saw_prop_uv_attrib;
+#endif
 static mock_draw mock_draws[MOCK_MAX_DRAWS];
 static int mock_draw_count;
 static float mock_last_m4[16];
@@ -297,6 +301,10 @@ static void reset_mock(void) {
     memset(mock_attrib_norm, 0, sizeof(mock_attrib_norm));
     memset(mock_attrib_stride, 0, sizeof(mock_attrib_stride));
     memset(mock_attrib_offset, 0, sizeof(mock_attrib_offset));
+#ifndef __EMSCRIPTEN__
+    mock_saw_world_ca_attrib = 0;
+    mock_saw_prop_uv_attrib = 0;
+#endif
     memset(mock_draws, 0, sizeof(mock_draws));
     mock_draw_count = 0;
     memset(mock_last_m4, 0, sizeof(mock_last_m4));
@@ -1166,6 +1174,21 @@ static void mock_vertex_attrib_pointer(rr_gl_uint index, rr_gl_int size,
     mock_attrib_norm[index] = (int)normalized;
     mock_attrib_stride[index] = (int)stride;
     mock_attrib_offset[index] = (int)(uintptr_t)pointer;
+#ifndef __EMSCRIPTEN__
+    /* D-22 / T-037 canonical layouts:
+     *   RR_VF_WORLD slot 4 = ca u8 at offset 15 (size 1, normalized ubyte)
+     *   RR_VF_PROP  a_uv0 at offset 20 (after pos/nrm/color) */
+    if (index == 4u && size == 1 && type == RR_GL_UNSIGNED_BYTE &&
+        normalized == RR_GL_TRUE && stride == 32 &&
+        (uintptr_t)pointer == 15u) {
+        mock_saw_world_ca_attrib = 1;
+    }
+    if (index == 2u && size == 2 && type == RR_GL_FLOAT &&
+        normalized == RR_GL_FALSE && stride == 32 &&
+        (uintptr_t)pointer == 20u) {
+        mock_saw_prop_uv_attrib = 1;
+    }
+#endif
 }
 
 static void mock_enable_vertex_attrib_array(rr_gl_uint index) {
@@ -4193,8 +4216,19 @@ static void test_frame_synthetic_render(void) {
                   mock_draws[2].ibo == 0,
               "render sky draw is 6-vertex array quad");
     }
-    CHECK(mock_calls[EV_VERTEX_ATTRIB_POINTER] == 9,
-          "render sets 9 vertex attrib pointers");
+    CHECK(mock_calls[EV_VERTEX_ATTRIB_POINTER] == 10,
+          "render sets 10 vertex attrib pointers");
+    CHECK(mock_saw_world_ca_attrib,
+          "world vertex format binds slot 4 a_ca (size 1, offset 15)");
+    CHECK(mock_saw_prop_uv_attrib,
+          "prop vertex format binds a_uv0 at canonical offset 20");
+    CHECK(mock_attrib_offset[2] == 20 && mock_attrib_size[2] == 2 &&
+              mock_attrib_type[2] == (int)RR_GL_FLOAT,
+          "last prop uv0 pointer is offset 20");
+    CHECK(mock_attrib_offset[4] == 16 && mock_attrib_size[4] == 4 &&
+              mock_attrib_type[4] == (int)RR_GL_UNSIGNED_BYTE &&
+              mock_attrib_norm[4] == (int)RR_GL_TRUE,
+          "prop slot 4 a_color at offset 16 RGBA8 normalized");
     CHECK(mock_calls[EV_ENABLE_ATTRIB] == 5, "render enables 5 attribs");
     CHECK(mock_calls[EV_DISABLE_ATTRIB] == 10, "render disables attribs");
     CHECK(mock_calls[EV_UNIFORM_MATRIX4FV] == 3,

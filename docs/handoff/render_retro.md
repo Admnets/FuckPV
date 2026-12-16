@@ -527,7 +527,9 @@ live shaders/programs = 0); cleanup при shutdown; детерминизм вх
   `variants.json` содержит алиас `a_uv: 2`, но не `a_col`/`a_ca`. Нужно решение GL-ядра:
   добавить алиас-биндинги (например `a_uv`→2, `a_col`→4) или переименовать атрибуты в
   исходниках через отдельный PR; пока поведение для этих референсных программ по атрибутам
-  не проверено на реальном GL.
+  не проверено на реальном GL. **Закрыто в T-037:** алиас-биндинги `a_uv`→2, `a_col`→4,
+  `a_ca`→4 в `rr_shader.c` + привязка слота 4 (`ca` offset 15) для `RR_VF_WORLD` в `rr_core.c`
+  (см. раздел «Паритет `rr_ref`/GL для SSIM T-037»).
 - Реальный GL/GLSL-компилятор (драйвер GL 2.1, ANGLE/WebGL1) не запускался: проверены только
   разбиение/префиксы/вызовы через mock-GL и структурные проверки T-020; `glslangValidator` на
   машине отсутствует. Ошибка компиляции в реальном драйвере проявится только в GL-ядре.
@@ -1014,15 +1016,117 @@ hero-поверхности); `hero_share`/`hero_luxel_limit` в схему `mt_
 `patches.bounce_patch_pairs` считает фактические лучи. `mtbake_core_test` **171 проверка**,
 ctest ~2,1 с; combined cleanroom 27/27, stub 26/26.
 
+## Паритет `rr_ref`/GL для SSIM T-037 (Stage 3, срез 19)
+
+**Цель:** закрыть T-037 — на 9 golden-ракурсах 640×360 (T-034) CPU-эталон `rr_ref` и реальный
+GL-пайплайн `render_retro` должны давать SSIM ≥0,98 и outlier ≤0,5 % без ослабления порога и без
+подгонки эталона под GPU. До T-037 (T-034, RX 550): средний SSIM 0,846479, минимум 0,716657
+(`prop_close`), outlier по камерам 69,7–91,3 %.
+
+**Файлы:** `src/render/rr_shader.c`, `src/render/rr_core.c`, `src/render/ref/rr_ref.c`,
+`tests/unit/test_rr_shader.c`, `tests/unit/test_rr_core.c`, `tests/unit/test_rr_ref.c`,
+`docs/handoff/render_retro.md`. `include/mt_api/`, `research/`, `shaders/src/*.glsl`,
+`tools/shader_gen.py`, `tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`,
+`tests/fixtures/rr_ref/golden_*` (ветка T-034) не менялись; перегенерация каталога шейдеров не
+требовалась (текст шейдеров не менялся).
+
+### Решения и причины
+
+- **D-22 (алиасы атрибутов).** По канону `research/05_graphics_levels/report.md` §4/`README.md`:
+  `RR_VF_WORLD` = 32 B: `pos f32x3` (0..11), `nrm i8x3` (12..14), **`ca u8` (15)**, `uv0`
+  (16..23), `uv1` (24..31); `RR_VF_PROP` = `pos` 12, `nrm` 4, `color RGBA8` (16..19), **`uv0`
+  (20..27)**, pad 4. Референсные исходники из research (перенесены байт-в-байт) используют
+  исторические имена: `world_lightmap.glsl` — `a_ca` (float 1 B, normalized byte — baked corner
+  occlusion, комментарий шейдера «4 a_ca»), `osd_glyph.glsl` — `a_uv` и `a_col`. Выбран
+  алиас-биндинг в `rr_shader.c` до линковки, без переименования канонических исходников:
+  `a_uv→2 (a_uv0)`, `a_col→4 (a_color)`, `a_ca→4` (слот 4 — общий «vertex extra»: у
+  `RR_VF_WORLD` это `ca` offset 15 size 1 UNSIGNED_BYTE normalized, у `RR_VF_PROP` —
+  `a_color` offset 16 size 4; раскладки не смешиваются). Слоты 0…4 укладываются в WebGL1
+  `MAX_VERTEX_ATTRIBS=8`. В `rr_core.c` `frame_set_attribs_format` для `RR_VF_WORLD` теперь
+  включает атрибут 4 (`size=1`, `UNSIGNED_BYTE`, normalized, offset 15); ранее статика в GL
+  получала `a_ca=0` и была чёрной. Попутно исправлен баг привязки: для `RR_VF_PROP` `a_uv0`
+  указывал на offset 16 (цвет) вместо канонического 20 — UV пропа читались как RGBA-байты
+  цвета, из-за чего текстура пропа в GL была мусорной (основной вклад в `prop_close`).
+- **Небо.** Референсной функцией выбран `shaders/src/sky.glsl` (боевой GL-рендерер,
+  world-anchored 3D-небо через `u_inv_vp`; в research точной формулы нет — `sky` описан
+  спецификацией). `rr_ref` приведён к той же функции: тот же cofactor-инверс `vp` (как
+  `frame_mat4_invert` в `rr_core.c`), луч на пиксель через `inv_vp`, `h=clamp(dir.y*0.5+0.5)`,
+  `horizon=mix(zenith, sun_color, 0.35+0.25*0.45)` (rr_core передаёт `u_zenith.a=0.45`),
+  `col=mix(horizon, zenith, pow(h,0.55))`, ниже горизонта `mix(horizon, horizon*0.55,
+  clamp(-dir.y*2.5,0,1))`, солнце `sun_color*(pow(sd,256)*1.5 + pow(sd,8)*0.18)*sun_intensity`,
+  без облаков (GL всегда использует вариант `sky/no_clouds`). `INFO.horizon_color` в шейдере не
+  участвует (только clear color GL) — `rr_ref` также его не использует. `pow/log2/exp2`
+  реализованы детерминированно на float без libm (требование `check_symbols`); fallback
+  `(18,22,30)` сохранён только если оба sky-цвета нулевые (для GL это редкий случай; отмечено).
+- **Фильтрация.** В синтетической фикстуре `TEXI.flags=0` (компилятор пишет NEAREST только при
+  явном флаге, которого в каноне `.mttex` нет) → GL использует LINEAR; `rr_ref` ранее всегда
+  брал nearest. Реализовано билинейное сэмплирование диффузных текстур (с учётом
+  `RR_TEX_FILTER_NEAREST`, иначе GL_LINEAR; mip0) и билинейное `CLAMP_TO_EDGE` для лайтмапов
+  (GL загружает страницы с LINEAR/CLAMP; канон требует pad 2 текселя под билинейное
+  сэмплирование). Мипы >0 в `rr_ref` по-прежнему не сэмплируются (ограничение).
+- **Culling.** GL включает `CULL_FACE/BACK`, `front_face(CCW)` для WORLD/PROPS; `rr_ref` теперь
+  отсекает back-face треугольники (в y-down растеризаторе фронт — отрицательная площадь
+  edge-функции), для материалов с `alpha_test` оставлена двусторонняя растеризация. На закрытой
+  коробке картинка снаружи не менялась, но открытая геометрия/внутренние ракурсы теперь
+  совпадают с GL.
+- **Fog.** `rr_ref` смешивал к `fog_color*0.5`; приведено к шейдеру (прямой `fog_color`).
+  На golden-ракурсах туман не активен (дистанции < `fog.start_m=30`).
+
+### Замер SSIM (Windows RX 550, GL 4.6, 640×360, 9 ракурсов T-034)
+
+| Ракурс | SSIM до | outlier до | SSIM после | outlier после |
+|---|---:|---:|---:|---:|
+| `front_spawn` | 0,878345 | 79,55 % | 0,999838 | 0 % (0 px) |
+| `front_high` | 0,830792 | 85,29 % | 0,999874 | 0 % (0) |
+| `right_side` | 0,900155 | 69,71 % | 0,999814 | 0 % (0) |
+| `left_side` | 0,842351 | 77,60 % | 0,999807 | 0,0052 % (12) |
+| `back` | 0,865131 | 81,32 % | 0,999846 | 0 % (0) |
+| `corner_left_low` | 0,858673 | 79,39 % | 0,999815 | 0 % (0) |
+| `corner_right_high` | 0,850262 | 77,37 % | 0,999874 | 0 % (0) |
+| `top_down` | 0,875946 | 91,33 % | 0,999943 | 0 % (0) |
+| `prop_close` | 0,716657 | 70,97 % | 0,999696 | 0,0013 % (3) |
+
+Сводка после: средний SSIM **0,999834**, минимум **0,999696** (`prop_close`), максимум outlier
+по камере **0,000052** (12 px, `left_side`), агрегатный outlier **0,000007** (15 px из 2 073 600).
+Пиксельные остатки — край силуэта пропа (столбец x=332 в `left_side`, 3 px у нижней границы
+кадра в `prop_close`): различие правил заполнения/субпиксельного растеризатора CPU и GPU, не
+систематическая ошибка. Порог 0,98/0,5 % не менялся.
+
+**T-034 (PR #36):** `rr_ref` изменился (небо/фильтрация/culling/туман), поэтому `rr_ref_hash`
+9 кадров из `golden_hashes.json` устарели — PR #36 нужно перебазировать и перегенерировать
+`golden_hashes.json` (новые хеши: `front_spawn 0x8d9c3988a7ef01a3`,
+`front_high 0x43dcabc8fcb60b34`, `right_side 0xb5fc4989a730ebaa`,
+`left_side 0x7266cb8b66e8e945`, `back 0x92fb8d8923093388`,
+`corner_left_low 0xb1aa6e72df140bda`, `corner_right_high 0x175ee02685713bd5`,
+`top_down 0x3951f2d429dd1738`, `prop_close 0x6aa4570bcdca7e61`). В scratch-копии ветки T-034 с
+этими хешами `render_golden_test` проходит **248/248 проверок, 0 FAIL** (все 9 камер
+SSIM ≥0,999696, outlier ≤0,000052). Сам PR #36 не изменялся.
+
+**Тесты/гейты T-037:** cleanroom `ctest` **27/27 PASS** (`render_retro_shader_unit` — 23 GL-вызова
+на компиляцию и проверки алиасов; `render_retro_core_unit` — атрибут 4 `a_ca` offset 15, `a_uv0`
+offset 20; `render_retro_ref_unit` — 76 проверок: каноническое небо (zenith + sun glow),
+culling изнутри коробки); stub `ctest` **26/26 PASS**; `check_deps` OK (14 модулей);
+`check_flags` OK (25 детерминированных файлов); `check_symbols` OK (7 библиотек, 46 754
+инструкции, нарушений `rr_ref`/`render_retro` нет, libm/double отсутствуют);
+`shader_gen_test` PASS (исходники шейдеров не менялись).
+
+**Остаточные ограничения/открытые вопросы:** `rr_ref` по-прежнему сэмплирует только mip 0;
+`rr_ref` применяет `tint/uv_scale/uv_offset/emissive` статики, а GL-путь эти поля не применяет
+(D-30) — на фикстуре значения нейтральные, для реальных уровней может дать расхождение;
+`rr_ref` не рисует облака (как и GL-путь, всегда `no_clouds`); `INFO.horizon_color` шейдером не
+используется; пиксельные различия на силуэтах — субпиксельная растеризация CPU/GPU; Linux/llvmpipe
+не проверялся (локально только Windows RX 550).
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
   WIREFRAME/VSYNC`, `lightmap_rect` кроме полной страницы, `tint/uv_scale/uv_offset`, ветер и
   two-sided cull (Stage 4); интеграция `rr_shader_use_material/uniform_loc` доведена в T-031,
-  алиасы `a_ca/a_uv/a_col` остаются открытым вопросом.
-- `rr_ref` golden-кадры (9 ракурсов) и SSIM ≥0.98 `rr_ref` против реального GPU/llvmpipe;
-  Linux EGL/GLX + llvmpipe smoke; WebGL1-таблица/браузерный smoke (Stage 5); перф-замеры и
-  бюджеты (≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ).
+  алиасы `a_ca/a_uv/a_col` закрыты в T-037 (алиас-биндинги в `rr_shader.c`).
+- T-034: перебазировать PR #36, перегенерировать `golden_hashes.json` (новые `rr_ref_hash` — см.
+  T-037) и прогнать `render_golden_test`; Linux EGL/GLX + llvmpipe smoke; WebGL1-таблица/
+  браузерный smoke (Stage 5); перф-замеры и бюджеты (≤250 draw calls, ≤150k tris, 60 FPS,
+  VRAM ≤64 МБ).
 - `mtbake`: потоки/`--jobs` с фиксированным слиянием, полный hero-флаг поверхности/полный
   `hero_share` в отчёте, интеграция `mtool bake-lightmaps`/`bake-level` и `mtlvl_build
   --lightmap-dir`, реальная производительность на большой сцене.

@@ -894,16 +894,23 @@ static void test_all_programs_both_dialects(void) {
 }
 
 static void test_call_sequence_and_uniforms(void) {
-    static const int expected_kinds[20] = {
+    static const int expected_kinds[23] = {
         EV_CREATE_SHADER, EV_SHADER_SOURCE, EV_COMPILE_SHADER, EV_GET_SHADER_IV,
         EV_CREATE_SHADER, EV_SHADER_SOURCE, EV_COMPILE_SHADER, EV_GET_SHADER_IV,
         EV_CREATE_PROGRAM, EV_ATTACH_SHADER, EV_ATTACH_SHADER,
         EV_BIND_ATTRIB, EV_BIND_ATTRIB, EV_BIND_ATTRIB, EV_BIND_ATTRIB,
-        EV_BIND_ATTRIB, EV_LINK_PROGRAM, EV_GET_PROGRAM_IV,
+        EV_BIND_ATTRIB, EV_BIND_ATTRIB, EV_BIND_ATTRIB, EV_BIND_ATTRIB,
+        EV_LINK_PROGRAM, EV_GET_PROGRAM_IV,
         EV_DELETE_SHADER, EV_DELETE_SHADER
     };
     static const char* expected_attribs[5] = {
         "a_pos", "a_nrm", "a_uv0", "a_uv1", "a_color"
+    };
+    static const struct {
+        const char* name;
+        int index;
+    } expected_aliases[3] = {
+        { "a_uv", 2 }, { "a_col", 4 }, { "a_ca", 4 }
     };
     rr_gl_api gl = make_mock_gl();
     int vi = variant_of("world_lightmap", "base");
@@ -917,8 +924,8 @@ static void test_call_sequence_and_uniforms(void) {
     CHECK(rr_shader_init(&gl, RR_SHADER_GLSL120) == RR_OK, "sequence init");
     CHECK(rr_shader_get(vi, &prog) == RR_OK && prog != NULL,
           "sequence first compile");
-    CHECK(mock_event_count == 20, "exact 20 GL calls on first compile");
-    for (i = 0; i < 20 && i < mock_event_count; i++) {
+    CHECK(mock_event_count == 23, "exact 23 GL calls on first compile");
+    for (i = 0; i < 23 && i < mock_event_count; i++) {
         CHECK(mock_events[i].kind == expected_kinds[i],
               "GL call sequence kind order");
     }
@@ -933,13 +940,22 @@ static void test_call_sequence_and_uniforms(void) {
         CHECK(strcmp(mock_events[11 + i].name, expected_attribs[i]) == 0,
               "bind attrib name order");
     }
+    /* D-22 aliases for the reference shader sources: a_uv->a_uv0(2),
+     * a_col->a_color(4), a_ca->slot 4 (world corner occlusion). */
+    for (i = 0; i < 3; i++) {
+        CHECK(mock_events[16 + i].b == expected_aliases[i].index,
+              "bind alias attrib slot");
+        CHECK(strcmp(mock_events[16 + i].name, expected_aliases[i].name) == 0,
+              "bind alias attrib name");
+        CHECK(mock_events[16 + i].b < 8, "alias slot within MAX_VERTEX_ATTRIBS");
+    }
     CHECK(mock_live_shaders == 0 && mock_live_programs == 1,
           "link success deletes shaders, keeps program");
 
     /* use: cached program, one glUseProgram */
     CHECK(rr_shader_use(vi, &prog) == RR_OK, "use cached program");
-    CHECK(mock_event_count == 21 &&
-              mock_events[20].kind == EV_USE_PROGRAM,
+    CHECK(mock_event_count == 24 &&
+              mock_events[23].kind == EV_USE_PROGRAM,
           "use appends glUseProgram");
     CHECK(mock_create_program_calls == 1 && mock_compile_calls == 2,
           "use reuses cached compilation");
@@ -950,8 +966,8 @@ static void test_call_sequence_and_uniforms(void) {
         CHECK(rr_shader_use_material(RR_MAT_WORLD_LIGHTMAP, 0u, &prog2) == RR_OK,
               "use_material base");
         CHECK(prog2 == prog, "material cache returns same program object");
-        CHECK(mock_event_count == 22 &&
-                  mock_events[21].kind == EV_USE_PROGRAM,
+        CHECK(mock_event_count == 25 &&
+                  mock_events[24].kind == EV_USE_PROGRAM,
               "use_material only adds glUseProgram");
         CHECK(mock_create_program_calls == 1 && mock_compile_calls == 2,
               "use_material did not recompile");

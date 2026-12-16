@@ -120,6 +120,95 @@ static void rr_mat4_mul(const float a[16], const float b[16], float out[16]) {
     }
 }
 
+/* Same cofactor inverse as rr_core.c frame_mat4_invert (strict-FP float). */
+static int rr_mat4_invert(const float m[16], float out[16]) {
+    float a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+    float a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+    float a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+    float a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+    float b00 = a00 * a11 - a01 * a10;
+    float b01 = a00 * a12 - a02 * a10;
+    float b02 = a00 * a13 - a03 * a10;
+    float b03 = a01 * a12 - a02 * a11;
+    float b04 = a01 * a13 - a03 * a11;
+    float b05 = a02 * a13 - a03 * a12;
+    float b06 = a20 * a31 - a21 * a30;
+    float b07 = a20 * a32 - a22 * a30;
+    float b08 = a20 * a33 - a23 * a30;
+    float b09 = a21 * a32 - a22 * a31;
+    float b10 = a21 * a33 - a23 * a31;
+    float b11 = a22 * a33 - a23 * a32;
+    float det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 -
+                b04 * b07 + b05 * b06;
+    float invdet;
+    if (det == 0.0f) return 0;
+    invdet = 1.0f / det;
+    out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * invdet;
+    out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * invdet;
+    out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * invdet;
+    out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * invdet;
+    out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * invdet;
+    out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * invdet;
+    out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * invdet;
+    out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * invdet;
+    out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * invdet;
+    out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * invdet;
+    out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * invdet;
+    out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * invdet;
+    out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * invdet;
+    out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * invdet;
+    out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * invdet;
+    out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * invdet;
+    return 1;
+}
+
+/* Minimal float log2/exp2/pow helpers (no libm; strict-FP deterministic). */
+static float rr_log2f(float x) {
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    int e = (int)((bits >> 23) & 0xFFu) - 127;
+    bits = (bits & 0x007FFFFFu) | 0x3F800000u; /* mantissa in [1,2) */
+    float m;
+    memcpy(&m, &bits, sizeof(m));
+    float t = (m - 1.0f) / (m + 1.0f);
+    float t2 = t * t;
+    float p = t * (2.0f + t2 * (0.66666667f + t2 * (0.4f +
+              t2 * (0.28571429f + t2 * 0.22222222f))));
+    return (float)e + p * 1.44269504f;
+}
+
+static float rr_exp2f(float y) {
+    if (y <= -126.0f) return 0.0f;
+    if (y >= 127.0f) return 3.4e38f;
+    int n = (int)y;
+    if ((float)n > y) n--;
+    float f = y - (float)n; /* [0,1) */
+    float z = f * 0.69314718f;
+    float p = 1.0f + z * (1.0f + z * (0.5f + z * (0.16666667f +
+              z * (0.04166667f + z * (0.00833333f + z * 0.00138889f)))));
+    uint32_t bits = (uint32_t)(n + 127) << 23;
+    float scale;
+    memcpy(&scale, &bits, sizeof(scale));
+    return p * scale;
+}
+
+static float rr_pow_unit(float x, float e) {
+    if (!(x > 1.0e-30f)) return 0.0f;
+    if (x >= 1.0f) return 1.0f;
+    return rr_exp2f(e * rr_log2f(x));
+}
+
+static float rr_pow_n(float x, int n) {
+    float r = 1.0f;
+    float b = x;
+    while (n > 0) {
+        if (n & 1) r *= b;
+        b *= b;
+        n >>= 1;
+    }
+    return r;
+}
+
 static void rr_quat_rot(float qx, float qy, float qz, float qw,
                         float vx, float vy, float vz,
                         float* ox, float* oy, float* oz) {
@@ -215,12 +304,11 @@ static int rr_wrap_coord(int i, int n, uint32_t flags) {
     return i;
 }
 
-static void rr_sample_texture(const rr_mat_desc* m, float u, float v, uint8_t rgba[4]) {
+static void rr_texture_texel(const rr_mat_desc* m, int ix, int iy, uint8_t rgba[4]) {
     rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
-    if (!m->has_tex || !m->tex_data || m->tex_w == 0u || m->tex_h == 0u) return;
-    int ix = rr_wrap_coord(rr_tex_coord_floor(u * (float)m->tex_w), (int)m->tex_w, m->tex_flags);
-    int iy = rr_wrap_coord(rr_tex_coord_floor(v * (float)m->tex_h), (int)m->tex_h, m->tex_flags);
-    uint32_t px = (uint32_t)ix, py = (uint32_t)iy;
+    int wx = rr_wrap_coord(ix, (int)m->tex_w, m->tex_flags);
+    int wy = rr_wrap_coord(iy, (int)m->tex_h, m->tex_flags);
+    uint32_t px = (uint32_t)wx, py = (uint32_t)wy;
     const uint8_t* d = m->tex_data;
     uint32_t sz = m->tex_size;
     switch (m->tex_fmt) {
@@ -255,13 +343,42 @@ static void rr_sample_texture(const rr_mat_desc* m, float u, float v, uint8_t rg
     }
 }
 
-static void rr_sample_lightmap(const rr_mat_desc* m, float u, float v, uint8_t rgb[3]) {
+/* Texture filtering matches the GL sampler configured from TEXI.flags:
+ * RR_TEX_FILTER_NEAREST -> GL_NEAREST, otherwise GL_LINEAR (mip 0 only;
+ * mip-mapped chains are a documented rr_ref limitation). */
+static void rr_sample_texture(const rr_mat_desc* m, float u, float v, uint8_t rgba[4]) {
+    rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
+    if (!m->has_tex || !m->tex_data || m->tex_w == 0u || m->tex_h == 0u) return;
+    if ((m->tex_flags & RR_TEX_FILTER_NEAREST) != 0u) {
+        rr_texture_texel(m, rr_tex_coord_floor(u * (float)m->tex_w),
+                         rr_tex_coord_floor(v * (float)m->tex_h), rgba);
+        return;
+    }
+    float fu = u * (float)m->tex_w - 0.5f;
+    float fv = v * (float)m->tex_h - 0.5f;
+    int ix0 = rr_tex_coord_floor(fu);
+    int iy0 = rr_tex_coord_floor(fv);
+    float tx = fu - (float)ix0;
+    float ty = fv - (float)iy0;
+    uint8_t c00[4], c10[4], c01[4], c11[4];
+    rr_texture_texel(m, ix0, iy0, c00);
+    rr_texture_texel(m, ix0 + 1, iy0, c10);
+    rr_texture_texel(m, ix0, iy0 + 1, c01);
+    rr_texture_texel(m, ix0 + 1, iy0 + 1, c11);
+    for (int k = 0; k < 4; k++) {
+        float top = (float)c00[k] + ((float)c10[k] - (float)c00[k]) * tx;
+        float bot = (float)c01[k] + ((float)c11[k] - (float)c01[k]) * tx;
+        float val = top + (bot - top) * ty;
+        rgba[k] = (uint8_t)rr_clampf(val + 0.5f, 0.0f, 255.0f);
+    }
+}
+
+static void rr_lightmap_texel(const rr_mat_desc* m, int ix, int iy, uint8_t rgb[3]) {
     rgb[0] = 0; rgb[1] = 0; rgb[2] = 0;
-    if (!m->has_lm || !m->lm_data || m->lm_w == 0u || m->lm_h == 0u) return;
-    int ix = rr_wrap_coord(rr_tex_coord_floor(u * (float)m->lm_w), (int)m->lm_w,
-                           RR_TEX_WRAP_CLAMP);
-    int iy = rr_wrap_coord(rr_tex_coord_floor(v * (float)m->lm_h), (int)m->lm_h,
-                           RR_TEX_WRAP_CLAMP);
+    if (ix < 0) ix = 0;
+    if (ix >= (int)m->lm_w) ix = (int)m->lm_w - 1;
+    if (iy < 0) iy = 0;
+    if (iy >= (int)m->lm_h) iy = (int)m->lm_h - 1;
     uint32_t px = (uint32_t)ix, py = (uint32_t)iy;
     const uint8_t* d = m->lm_data;
     uint32_t sz = m->lm_size;
@@ -281,6 +398,31 @@ static void rr_sample_lightmap(const rr_mat_desc* m, float u, float v, uint8_t r
             rgb[1] = (uint8_t)((g4 << 4) | g4);
             rgb[2] = (uint8_t)((b4 << 4) | b4);
         }
+    }
+}
+
+/* Bilinear CLAMP_TO_EDGE sampling: matches the GL LINEAR upload used by
+ * rr_core.c for lightmap pages (canon: lightmap charts are padded for
+ * bilinear sampling, research/05_graphics_levels/report.md §5). */
+static void rr_sample_lightmap(const rr_mat_desc* m, float u, float v, uint8_t rgb[3]) {
+    rgb[0] = 0; rgb[1] = 0; rgb[2] = 0;
+    if (!m->has_lm || !m->lm_data || m->lm_w == 0u || m->lm_h == 0u) return;
+    float fu = u * (float)m->lm_w - 0.5f;
+    float fv = v * (float)m->lm_h - 0.5f;
+    int ix0 = rr_tex_coord_floor(fu);
+    int iy0 = rr_tex_coord_floor(fv);
+    float tx = fu - (float)ix0;
+    float ty = fv - (float)iy0;
+    uint8_t c00[3], c10[3], c01[3], c11[3];
+    rr_lightmap_texel(m, ix0, iy0, c00);
+    rr_lightmap_texel(m, ix0 + 1, iy0, c10);
+    rr_lightmap_texel(m, ix0, iy0 + 1, c01);
+    rr_lightmap_texel(m, ix0 + 1, iy0 + 1, c11);
+    for (int k = 0; k < 3; k++) {
+        float top = (float)c00[k] + ((float)c10[k] - (float)c00[k]) * tx;
+        float bot = (float)c01[k] + ((float)c11[k] - (float)c01[k]) * tx;
+        float val = top + (bot - top) * ty;
+        rgb[k] = (uint8_t)rr_clampf(val + 0.5f, 0.0f, 255.0f);
     }
 }
 
@@ -485,6 +627,7 @@ typedef struct {
     const rr_ref* rr;
     const rr_mat_desc* m;
     int is_prop;
+    int cull_back;
     float n[3];
 } rr_draw_ctx;
 
@@ -557,9 +700,9 @@ static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
         float dist = (inv_w > 1.0e-12f) ? (1.0f / inv_w) : 1.0e9f;
         float f = (dist - rr->fog_start) / (rr->fog_end - rr->fog_start);
         f = rr_clampf(f, 0.0f, 1.0f);
-        r = r + (rr->fog_color[0] * 0.5f - r) * f;
-        g = g + (rr->fog_color[1] * 0.5f - g) * f;
-        b = b + (rr->fog_color[2] * 0.5f - b) * f;
+        r = r + (rr->fog_color[0] - r) * f;
+        g = g + (rr->fog_color[1] - g) * f;
+        b = b + (rr->fog_color[2] - b) * f;
     }
     out[0] = (uint8_t)rr_clampf(r * 255.0f + 0.5f, 0.0f, 255.0f);
     out[1] = (uint8_t)rr_clampf(g * 255.0f + 0.5f, 0.0f, 255.0f);
@@ -588,7 +731,15 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
                           rr_screen_vtx a, rr_screen_vtx b, rr_screen_vtx c) {
     int64_t area = rr_edge(a.x, a.y, b.x, b.y, c.x, c.y);
     if (area == 0) return;
-    if (area < 0) {
+    if (ctx->cull_back) {
+        /* GL front_face(CCW) + cull(BACK): front faces have negative edge
+         * area in the y-down image rasteriser. */
+        if (area >= 0) return;
+        {
+            rr_screen_vtx tmp = b; b = c; c = tmp;
+            area = -area;
+        }
+    } else if (area < 0) {
         rr_screen_vtx tmp = b; b = c; c = tmp;
         area = -area;
     }
@@ -763,28 +914,89 @@ static int rr_camera_ok(const float* m) {
     return any;
 }
 
-static void rr_clear_image(rr_ref* r, rr_image* out, int with_alpha) {
-    float top[3], bot[3];
-    int has_sky = 0;
-    for (int k = 0; k < 3; k++) {
-        top[k] = r->sky_zenith[k];
-        bot[k] = r->sky_horizon[k];
-        if (top[k] != 0.0f || bot[k] != 0.0f) has_sky = 1;
-    }
+/* Canonical sky function: mirrors shaders/src/sky.glsl (no_clouds variant used
+ * by rr_render_frame).  The fragment shader reconstructs the world view ray
+ * through u_inv_vp, blends horizon/zenith by direction, darkens below the
+ * horizon and adds the analytic sun glow.  rr_ref evaluates the same formula
+ * per pixel so the CPU reference and the GL pipeline agree on the sky. */
+static void rr_sky_color(const rr_ref* r, int has_sky, const float cam_pos[3],
+                         const float inv_vp[16], float ndcx, float ndcy,
+                         uint8_t out[3]) {
+    float col[3];
     if (!has_sky) {
-        top[0] = 0.0706f; top[1] = 0.0863f; top[2] = 0.1176f;
-        bot[0] = top[0]; bot[1] = top[1]; bot[2] = top[2];
+        col[0] = 0.0706f; col[1] = 0.0863f; col[2] = 0.1176f;
+    } else {
+        float fx = inv_vp[0] * ndcx + inv_vp[4] * ndcy + inv_vp[8] + inv_vp[12];
+        float fy = inv_vp[1] * ndcx + inv_vp[5] * ndcy + inv_vp[9] + inv_vp[13];
+        float fz = inv_vp[2] * ndcx + inv_vp[6] * ndcy + inv_vp[10] + inv_vp[14];
+        float fw = inv_vp[3] * ndcx + inv_vp[7] * ndcy + inv_vp[11] + inv_vp[15];
+        float dx = 0.0f, dy = 1.0f, dz = 0.0f;
+        if (fw > 1.0e-12f || fw < -1.0e-12f) {
+            float iw = 1.0f / fw;
+            dx = fx * iw - cam_pos[0];
+            dy = fy * iw - cam_pos[1];
+            dz = fz * iw - cam_pos[2];
+            float len2 = dx * dx + dy * dy + dz * dz;
+            if (len2 > 1.0e-20f) {
+                float inv = 1.0f / sqrtf(len2);
+                dx *= inv; dy *= inv; dz *= inv;
+            } else {
+                dx = 0.0f; dy = 1.0f; dz = 0.0f;
+            }
+        }
+        /* rr_core passes u_zenith.a = 0.45. */
+        float horizon_k = 0.35f + 0.25f * 0.45f;
+        float horizon[3];
+        for (int k = 0; k < 3; k++) {
+            horizon[k] = r->sky_zenith[k] * (1.0f - horizon_k) +
+                         r->sun_color[k] * horizon_k;
+        }
+        float h = rr_clampf(dy * 0.5f + 0.5f, 0.0f, 1.0f);
+        float w = rr_pow_unit(h, 0.55f);
+        for (int k = 0; k < 3; k++) {
+            col[k] = horizon[k] * (1.0f - w) + r->sky_zenith[k] * w;
+        }
+        if (dy < 0.0f) {
+            float t = rr_clampf(-dy * 2.5f, 0.0f, 1.0f);
+            for (int k = 0; k < 3; k++) {
+                col[k] = horizon[k] * (1.0f - t) +
+                         (horizon[k] * 0.55f) * t;
+            }
+        }
+        float sd = dx * r->sun_dir[0] + dy * r->sun_dir[1] +
+                   dz * r->sun_dir[2];
+        if (sd < 0.0f) sd = 0.0f;
+        float s256 = rr_pow_n(sd, 256);
+        float s8 = rr_pow_n(sd, 8);
+        float sun_k = (s256 * 1.5f + s8 * 0.18f) * r->sun_intensity;
+        for (int k = 0; k < 3; k++) {
+            col[k] = rr_clampf(col[k] + r->sun_color[k] * sun_k, 0.0f, 1.0f);
+        }
     }
+    out[0] = (uint8_t)rr_clampf(col[0] * 255.0f + 0.5f, 0.0f, 255.0f);
+    out[1] = (uint8_t)rr_clampf(col[1] * 255.0f + 0.5f, 0.0f, 255.0f);
+    out[2] = (uint8_t)rr_clampf(col[2] * 255.0f + 0.5f, 0.0f, 255.0f);
+}
+
+static void rr_draw_sky(const rr_ref* r, const rr_frame_desc* f, rr_image* out,
+                        const float inv_vp[16], int vx, int vy, int vw, int vh,
+                        int with_alpha) {
+    int has_sky = 0;
+    float cam_pos[3];
+    for (int k = 0; k < 3; k++) {
+        if (r->sky_zenith[k] != 0.0f || r->sky_horizon[k] != 0.0f) has_sky = 1;
+    }
+    cam_pos[0] = f->cam.pos.x;
+    cam_pos[1] = f->cam.pos.y;
+    cam_pos[2] = f->cam.pos.z;
     for (int y = 0; y < out->height; y++) {
-        float t = (out->height > 1) ? (float)y / (float)(out->height - 1) : 0.0f;
-        uint8_t cr = (uint8_t)rr_clampf((top[0] + (bot[0] - top[0]) * t) * 255.0f + 0.5f,
-                                        0.0f, 255.0f);
-        uint8_t cg = (uint8_t)rr_clampf((top[1] + (bot[1] - top[1]) * t) * 255.0f + 0.5f,
-                                        0.0f, 255.0f);
-        uint8_t cb = (uint8_t)rr_clampf((top[2] + (bot[2] - top[2]) * t) * 255.0f + 0.5f,
-                                        0.0f, 255.0f);
+        float ndcy = 1.0f - ((float)(y - vy) + 0.5f) / (float)vh * 2.0f;
         for (int x = 0; x < out->width; x++) {
-            rr_put_rgb(out, (uint32_t)x, (uint32_t)y, cr, cg, cb, with_alpha);
+            float ndcx = ((float)(x - vx) + 0.5f) / (float)vw * 2.0f - 1.0f;
+            uint8_t rgb[3];
+            rr_sky_color(r, has_sky, cam_pos, inv_vp, ndcx, ndcy, rgb);
+            rr_put_rgb(out, (uint32_t)x, (uint32_t)y, rgb[0], rgb[1], rgb[2],
+                       with_alpha);
         }
     }
 }
@@ -920,11 +1132,18 @@ mt_status rr_ref_render(rr_ref* r, const rr_frame_desc* f, rr_image* out) {
         vh = (int)f->viewport[3];
     }
     int with_alpha = (out->format == 0u);
-    rr_clear_image(r, out, with_alpha);
-    for (int i = 0; i < vw * vh; i++) r->zbuf[i] = RR_REF_DEPTH_CLEAR;
-
     float mvp[16];
+    float inv_vp[16];
     rr_mat4_mul(f->cam.proj, f->cam.view, mvp);
+    if (!rr_mat4_invert(mvp, inv_vp)) {
+        memset(inv_vp, 0, sizeof(inv_vp));
+        inv_vp[0] = 1.0f;
+        inv_vp[5] = 1.0f;
+        inv_vp[10] = 1.0f;
+        inv_vp[15] = 1.0f;
+    }
+    rr_draw_sky(r, f, out, inv_vp, vx, vy, vw, vh, with_alpha);
+    for (int i = 0; i < vw * vh; i++) r->zbuf[i] = RR_REF_DEPTH_CLEAR;
 
     const rr_level_gpu* lvl = r->lvl;
     const rr_sec* sec_surf = rr__find_section(lvl, "SURF");
@@ -960,6 +1179,7 @@ mt_status rr_ref_render(rr_ref* r, const rr_frame_desc* f, rr_image* out) {
             ctx.rr = r;
             ctx.m = &mat;
             ctx.is_prop = 0;
+            ctx.cull_back = (!mat.alpha_test);
             ctx.n[0] = 0.0f; ctx.n[1] = 1.0f; ctx.n[2] = 0.0f;
             rr_draw_mesh_triangles(r, out, &ctx, &mv, first_idx, idx_count,
                                    NULL, NULL, NULL, mvp, &mat, vx, vy, vw, vh);
@@ -986,6 +1206,7 @@ mt_status rr_ref_render(rr_ref* r, const rr_frame_desc* f, rr_image* out) {
             ctx.rr = r;
             ctx.m = &mat;
             ctx.is_prop = 1;
+            ctx.cull_back = (!mat.alpha_test);
             ctx.n[0] = 0.0f; ctx.n[1] = 1.0f; ctx.n[2] = 0.0f;
             rr_draw_mesh_triangles(r, out, &ctx, &mv, 0u, mv.index_count,
                                    rot, pos, scale, mvp, &mat, vx, vy, vw, vh);

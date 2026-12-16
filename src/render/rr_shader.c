@@ -15,6 +15,7 @@
 #define RR_SHADER_MARKER "//#stage fragment"
 #define RR_SHADER_MARKER_LEN 17u
 #define RR_SHADER_ATTRIB_COUNT 5u
+#define RR_SHADER_ATTRIB_ALIAS_COUNT 3u
 #define RR_SHADER_LOG_CAP 512u
 #define RR_SHADER_CACHE_CAPACITY 64u
 #define RR_SHADER_UNSET UINT32_MAX
@@ -22,6 +23,27 @@
 static const char* const k_attrib_names[RR_SHADER_ATTRIB_COUNT] = {
     "a_pos", "a_nrm", "a_uv0", "a_uv1", "a_color"
 };
+
+/* D-22: the four reference shader sources shipped byte-for-byte from research
+ * use legacy attribute names for canonical slots:
+ *   osd_glyph:      a_uv  (vec2) -> canonical a_uv0 (2)
+ *                   a_col (vec4) -> canonical a_color (4)
+ *   world_lightmap: a_ca  (float, normalized u8 corner occlusion, 1 byte at
+ *                   RR_VF_WORLD offset 15) -> per-vertex extra slot 4, the
+ *                   same slot RR_VF_PROP uses for a_color (the two layouts never
+ *                   mix).  Binding the alias explicitly keeps the location
+ *                   deterministic on every driver and inside MAX_VERTEX_ATTRIBS=8. */
+typedef struct {
+    const char* name;
+    rr_gl_uint index;
+} rr_shader_attrib_alias;
+
+static const rr_shader_attrib_alias
+    k_attrib_aliases[RR_SHADER_ATTRIB_ALIAS_COUNT] = {
+        { "a_uv", 2u },
+        { "a_col", 4u },
+        { "a_ca", 4u }
+    };
 
 static const char* const k_uniform_names[RR_UNIFORM_COUNT] = {
     "u_mvp", "u_normal", "u_fog", "u_ambient", "u_diffuse", "u_lightmap",
@@ -390,6 +412,10 @@ static rr_status compile_variant(uint32_t variant_index,
     g_gl.attach_shader(program, fs);
     for (i = 0; i < RR_SHADER_ATTRIB_COUNT; i++) {
         g_gl.bind_attrib_location(program, i, k_attrib_names[i]);
+    }
+    for (i = 0; i < RR_SHADER_ATTRIB_ALIAS_COUNT; i++) {
+        g_gl.bind_attrib_location(program, k_attrib_aliases[i].index,
+                                  k_attrib_aliases[i].name);
     }
     g_gl.link_program(program);
     g_gl.get_program_iv(program, RR_GL_LINK_STATUS, &linked);

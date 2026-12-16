@@ -3352,7 +3352,9 @@ static void frame_set_attribs_format(rr_frame_ctx* ctx, uint32_t format) {
     uint32_t desired;
     uint32_t i;
     if (format == (uint32_t)RR_VF_WORLD) {
-        desired = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3);
+        /* slot 4 carries world_lightmap's a_ca: the RR_VF_WORLD "ca u8"
+         * byte at offset 12 + 3 (D-22). */
+        desired = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4);
     } else if (format == (uint32_t)RR_VF_PROP) {
         desired = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 4);
     } else {
@@ -3387,7 +3389,10 @@ static void frame_set_attribs_format(rr_frame_ctx* ctx, uint32_t format) {
             size = 2;
             type = RR_GL_FLOAT;
             norm = RR_GL_FALSE;
-            off = (format == (uint32_t)RR_VF_SPRITE) ? 12 : 16;
+            /* RR_VF_PROP: pos 12 + nrm 4 + color 4 -> uv0 at offset 20. */
+            off = (format == (uint32_t)RR_VF_SPRITE)
+                      ? 12
+                      : ((format == (uint32_t)RR_VF_PROP) ? 20 : 16);
         } else if (i == 3u) {
             size = 2;
             type = RR_GL_FLOAT;
@@ -3399,6 +3404,11 @@ static void frame_set_attribs_format(rr_frame_ctx* ctx, uint32_t format) {
                 type = RR_GL_UNSIGNED_BYTE;
                 norm = RR_GL_TRUE;
                 off = 16;
+            } else if (format == (uint32_t)RR_VF_WORLD) {
+                size = 1;
+                type = RR_GL_UNSIGNED_BYTE;
+                norm = RR_GL_TRUE;
+                off = 15;
             } else {
                 continue;
             }

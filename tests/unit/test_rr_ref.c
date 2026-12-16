@@ -111,8 +111,8 @@ static void make_image(rr_image* img, uint8_t* data, int w, int h, int stride,
     img->capacity = capacity;
 }
 
-/* Background is a vertical gradient (uniform across each row), so pixels that
- * differ from the row's x=0 pixel indicate rendered geometry. */
+/* Counts pixels that differ from the first pixel of their row: a cheap
+ * non-empty-content smoke check (the canonical 3D sky varies inside rows). */
 static int count_nonbg(const uint8_t* data, int w, int h, int stride, int bpp) {
     int n = 0;
     for (int y = 0; y < h; y++) {
@@ -125,15 +125,11 @@ static int count_nonbg(const uint8_t* data, int w, int h, int stride, int bpp) {
     return n;
 }
 
-static int rows_uniform(const uint8_t* data, int w, int h, int stride, int bpp) {
-    for (int y = 0; y < h; y++) {
-        const uint8_t* row = data + (size_t)y * (size_t)stride;
-        for (int x = 0; x < w; x++) {
-            const uint8_t* p = row + (size_t)x * (size_t)bpp;
-            if (p[0] != row[0] || p[1] != row[1] || p[2] != row[2]) return 0;
-        }
-    }
-    return 1;
+/* Pixel helper for the canonical 3D sky checks. */
+static int near_u8(uint8_t v, int want, int tol) {
+    int d = (int)v - want;
+    if (d < 0) d = -d;
+    return d <= tol;
 }
 
 int main(int argc, char** argv) {
@@ -210,9 +206,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    rr_camera cam_front, cam_side, cam_bad;
+    rr_camera cam_front, cam_side, cam_up, cam_bad;
     build_camera(&cam_front, 0.0f, 1.5f, 8.0f, 0.0f, 0.0f, -1.0f, 90.0f, W, H);
     build_camera(&cam_side, 7.0f, 1.5f, 0.0f, -1.0f, 0.0f, 0.0f, 90.0f, W, H);
+    build_camera(&cam_up, 0.0f, 1.5f, 8.0f, 0.0f, 1.0f, 0.0f, 90.0f, W, H);
     build_camera(&cam_bad, 0.0f, 1.5f, 8.0f, 0.0f, 0.0f, -1.0f, 90.0f, W, H);
     memset(cam_bad.proj, 0, sizeof(cam_bad.proj));
 
@@ -232,8 +229,11 @@ int main(int argc, char** argv) {
                 if (buf_a[i * 4 + 3] != 255u) alpha_ok = 0;
             }
             CHECK(alpha_ok, "empty render alpha 255");
-            CHECK(rows_uniform(buf_a, W, H, W * 4, 4),
-                  "empty render is horizontal-uniform background");
+            /* sky.glsl canonical sky: top and bottom rows differ (gradient). */
+            CHECK(buf_a[0] != buf_a[(size_t)(H - 1) * W * 4] ||
+                      buf_a[1] != buf_a[(size_t)(H - 1) * W * 4 + 1] ||
+                      buf_a[2] != buf_a[(size_t)(H - 1) * W * 4 + 2],
+                  "empty render sky has a vertical gradient");
             uint64_t h1 = rr_ref_hash(&img);
             CHECK(h1 != 0u, "empty render hash nonzero");
             make_image(&img, buf_b, W, H, W * 4, 0u, (size_t)W * H * 4u);
@@ -241,6 +241,22 @@ int main(int argc, char** argv) {
             CHECK(rr_ref_hash(&img) == h1, "empty render hash stable");
             CHECK(memcmp(buf_a, buf_b, (size_t)W * H * 4u) == 0,
                   "empty render bytes deterministic");
+            /* Camera looking straight up: the centre pixel is the zenith plus
+             * the analytic sun glow exactly as in shaders/src/sky.glsl
+             * (example level: zenith 0.10/0.20/0.42, sun colour 1.0/0.92/0.78,
+             * sun dir (-0.42,0.72,0.55), intensity 2.2).  A screen-space
+             * vertical gradient (old rr_ref) would give a totally different
+             * colour here.  Computed value: (33, 58, 113). */
+            make_frame(&fd, &cam_up);
+            make_image(&img, buf_b, W, H, W * 4, 0u, (size_t)W * H * 4u);
+            CHECK((rr_status)rr_ref_render(ref, &fd, &img) == RR_OK,
+                  "empty render sky-up OK");
+            {
+                const uint8_t* c = buf_b + ((size_t)(H / 2) * W + W / 2) * 4u;
+                CHECK(near_u8(c[0], 33, 4) && near_u8(c[1], 58, 4) &&
+                          near_u8(c[2], 113, 4),
+                      "sky.glsl zenith + sun glow at image centre (up view)");
+            }
             rr_ref_destroy(ref);
         }
     }
@@ -339,13 +355,25 @@ int main(int argc, char** argv) {
             CHECK((rr_status)rr_ref_render(ref, &fd, &img_b) == RR_OK,
                   "restore full render OK");
 
-            /* near clipping: camera inside the box must not crash */
+            /* near clipping + backface culling: from inside the closed box,
+             * looking straight up, the top face is back-facing (GL cull BACK)
+             * so the centre pixel is the canonical sky zenith + sun glow:
+             * synthetic env zenith 0.20/0.35/0.60, white sun, dir (0.3,0.8,0.4)
+             * intensity 1 -> (59, 97, 161).  Without culling the interior of
+             * the top face would be textured/lightmapped instead. */
             rr_camera cam_inside;
-            build_camera(&cam_inside, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 90.0f, W, H);
+            build_camera(&cam_inside, 1.5f, 1.0f, 1.5f, 0.0f, 1.0f, 0.0f, 90.0f, W, H);
             make_frame(&fd, &cam_inside);
             make_image(&img_b, buf_b, W, H, W * 4, 0u, (size_t)W * H * 4u);
             CHECK((rr_status)rr_ref_render(ref, &fd, &img_b) == RR_OK,
                   "camera inside geometry render OK");
+            {
+                const uint8_t* c = buf_b + ((size_t)(H / 2) * W + W / 2) * 4u;
+                CHECK(near_u8(c[0], 59, 4) && near_u8(c[1], 97, 4) &&
+                          near_u8(c[2], 161, 4),
+                      "inside closed box sees sky (backface culling)");
+            }
+            make_frame(&fd, &cam_front);
 
             /* validation errors */
             rr_frame_desc badf;
