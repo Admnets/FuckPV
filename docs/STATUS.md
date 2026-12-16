@@ -341,6 +341,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-28 | T-029 | `mtbake` срез 1: только `bounce=0` (CLI `--bounce 1/2` → exit 1 `MT-E-ARG`; `lightmap.bounce>0` без `--bounce 0` → exit 1 `MT-E-FORMAT`), hero/радиосити отложены; однопоточное выполнение (`--jobs` 1..64 валидируется, страницы/`lm_index` от jobs не зависят, отчёт отличается `settings.jobs`/`report_hash`); `.mtbs` v1: surface 48 Б и triangle 64 Б с нулевым паддингом, chart 84 Б (в research §3 заявлено 80 Б, но перечисленные поля дают 84); только `rgb565`, `sky.kind=gradient`, один чарт на bake-поверхность; `input_hash` проверяется на ненулевость/целостность, `lightmap_key` = xxh64(le64(input_hash ^ xxh64("mtbake 1.0.0"))); `level_id`/`mesh_uris` — необязательные поля JSON; `--bench` не заменяет замер реальной сцены | Принято для среза 11; bounce/hero, потоки, производительность на реальной сцене и интеграция `mtool bake-*` — следующие срезы |
 | D-29 | T-030 | `OCTR` — BFS-раскладка (дети подряд по октантам; depth 0..7, лист ≤8 пропов, куб от `world.bounds` с расширением до пропов), внутренние узлы с нулевым диапазоном; `PROP` переупорядочен по листьям с сохранением `prop_id`; `SURF→GRID` — группировка по `static_geometry.transform.position`, `heightfield`-LOS (AABB box/convex, trimesh пропускается, сэмпл 2 м, ≤512 ячеек, выше all-visible), `vis_offset=0` = видит всё, `pvs_compress="none"` → RLE `run_len=1`, `world.grid.pvs_compress` отсутствует в JSON-схеме (поддерживается только API/compile_level); legacy grid с пустыми диапазонами принимается; `.mtmesh` LOD-таблица 16 Б `{first_index,index_count,target_ratio_q16,reserved}`, полей `first_vertex/vertex_count/lod_distance_m` нет, в `MESD` экспортируется только LOD0; `example_level.mtlvl` обновлена (15816 Б, 17 секций, `content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`), `synthetic_assets.mtlvl` перегенерирована (`152760 Б`, SHA-256 `fd5b72be…`) | Принято для среза 12; `SURF→GRID` для >512 ячеек и полная схема/валидатор, `OCTR`-оптимизации, реальный GPU upload/lightmap bake — следующие срезы |
 | D-30 | T-031/T-032/T-033 | T-031: `rr_capture` без `RR_FLAG_CAPTURE` → `RR_ERR_STATE`; viewport в пикселях scene RT с GL-ориентацией, capture переворачивает строки (верхняя первой); `rr_render_frame` без GL-таблицы → `RR_ERR_GL`, без `rr_init` → `RR_ERR_STATE`; пост/OSD/UI/draw-list/частицы/декали/debug и флаги `NO_POST/OSD/UI/DEBUG/WIREFRAME/VSYNC` — заглушки Stage 4; `lightmap_rect` (кроме полной страницы), `tint/uv_scale/uv_offset`, ветер и two-sided cull не применяются; BSP-ветка PVS реализована, фикстурой покрыта только GRID. T-032: ADR-028 — встроенный GL-loader без SDL3/glad2 (Win32 WGL; Linux EGL/GLX через dlopen; Emscripten-заглушка), реальный smoke проверен только на Windows RX 550 (GL 4.6 compat; `mt_gl_smoke_test` 62 проверки, 3 draw calls / 26 tris / hash `0x1d820dbba7be50b6`), Linux/llvmpipe не запускался, WebGL1-таблица/браузерный smoke — Stage 5; `mt_platform` не покрывает HID/аудио/ФС, `d->samples>0`/`webgl` на desktop → `MT_ERR_CONFIG`; `samples`/`webgl` и `d->samples` не используются; T-033: `--jobs` однопоточный, hero-люксели выбираются по весу прямой радиации без флага hero-поверхности, в схеме `mt_bake_report-1.0` нет `hero_share/hero_luxel_limit`, `bounce_patch_pairs` считает фактические лучи | Принято для срезов 13–15; Linux/llvmpipe/WebGL1 smoke, golden/SSIM, perf-бюджеты, `mtool bake-*`, оставшиеся проверки валидатора — следующие срезы |
+| D-31 | T-036 | Валидатор: V-09 — OBB SAT по box/convex (convex — world-AABB), глубина >1 мм, пары с `merge`/`merge_tag`/flag `merge` исключены; V-10 — 200 точек полилинии CP→CP в XZ на `min(y_a,y_b)`, луч вниз 30 м, только race; V-25 — консервативная оценка draw calls без frustum/PVS; V-26 — явный `max_pages>8` → error, фактические страницы → warning; V-31 — только `semantic_validate(full=True)`/явный build_mod (в обычном `validate` не запускается); V-05…V-08, V-23/V-24/V-27/V-28/V-29, V-41 — проверена доступная без ассетов часть, остальное warning-пропуски; V-32 — warning (нет обратного декодера `.mtlvl→JSON`); V-13…V-19 зарезервированы каноном и не выдаются; `example_level.json`/golden не менялись, V-20 warning сохранён | Принято для среза 18; проверки с реальными `.mtmesh`/`.mttex` и декодером V-32 — при появлении ассетов/инструмента |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -418,9 +419,10 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-031 | Stage 3, срез 13: `rr_render_frame` и `rr_capture` на mock-GL — реальный frame-пайплайн (PVS/GRID, frustum/distance cull, LOD, сортировка/батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, uniforms/attribs/draw, stats/capture) | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | done | PR #34 (merged `316ceb4`); ветка `task/T-031-render-frame`; `render_retro_core_unit` 1132 проверки; `rr_gl_api` 63 поля; cleanroom 27/27, stub 26/26 combined; D-30 |
 | T-032 | Stage 3, срез 14: реальный GL 2.1 loader/headless-контекст (Win32 WGL, Linux EGL/GLX dlopen, Emscripten-заглушка), `mt_platform`, `mt_gl_smoke` и ctest smoke | Dev-D/Dev-G (`src/platform/`, `src/render/rr_gl_loader.*`, `tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `CMakeLists.txt`) | done | PR #35 (merged `5a2e775`); ADR-028; ветка `task/T-032-gl-loader`; `mt_gl_smoke_test` 62 проверки, локально RX 550 GL 4.6; Linux/llvmpipe не запускался; D-30 |
 | T-033 | Stage 3, срез 15: `mtbake` radiosity `bounce=1/2` и hero-люксели по канону (`patch_size_m`, patch-patch, 3-NN, top-64/128, отчёты/тесты); потоки/`--jobs` оставлены однопоточными с отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`) | done | PR #33 (merged `b8e2f43`); ветка `task/T-033-mtbake-bounce`; `mtbake_core_test` 171 проверка; cleanroom 27/27, stub 26/26 combined; D-30 |
-| T-034 | Stage 3, срез 16: golden-ракурсы `rr_ref` (9×640×360) и SSIM-инструмент/тест против реального GL (`mt_gl_smoke`) | Dev-D/Dev-G (`tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`, `tests/fixtures/rr_ref/golden_*`, при необходимости `tools/mt_gl_smoke.c`) | pending | ветка `task/T-034-render-golden-ssim`; рендереры не переписывать без отдельного решения |
-| T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | pending | ветка `task/T-035-render-perf`; после T-034 |
-| T-036 | Stage 3, срез 18: оставшиеся проверки валидатора уровня (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41) | Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `docs/handoff/render_retro.md`) | pending | ветка `task/T-036-validator-checks`; не ломать G6/G8/G9/V-11/V-12/V-20/V-21/V-37/V-39 |
+| T-034 | Stage 3, срез 16: golden-ракурсы `rr_ref` (9×640×360) и SSIM-инструмент/тест против реального GL (`mt_gl_smoke`) | Dev-D/Dev-G (`tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`, `tests/fixtures/rr_ref/golden_*`, CMakeLists.txt) | blocked | PR #36 открыт (`85a738e`); CPU-golden/детерминизм/негативы PASS, но на RX 550 SSIM 0.846 (min 0.717) < 0.98: нужен T-037; CI зелёный только из-за SKIP без GL; рендереры не менялись |
+| T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | in-progress | ветка `task/T-035-render-perf`; с T-034 конфликтует только раздел docs/perf (T-034 не трогал `mt_gl_smoke.c`) |
+| T-036 | Stage 3, срез 18: оставшиеся проверки валидатора уровня (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41) | Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `docs/handoff/render_retro.md`) | done | PR #37 (merged `0c35442`); ветка `task/T-036-validator-checks`; `mtool_mtlvl` 1309 проверок; cleanroom 27/27, stub 26/26; CI 6/6; D-31 |
+| T-037 | Stage 3, срез 19: паритет `rr_ref`/GL для SSIM (D-22 `a_ca` alias, модель неба, culling/фильтрация) без ослабления порога 0.98 | Dev-D (`src/render/`, `shaders/src/`, `tools/shader_gen.py`, `tests/unit/`, `docs/handoff/render_retro.md`) | pending | ветка `task/T-037-render-parity`; после слияния вернуть PR #36 (T-034) на ревизию golden/SSIM |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -799,6 +801,34 @@ V-23…V-29, V-31/V-32, V-41 по канону `research/05_graphics_levels/repo
 
 **Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS, cleanroom/stub ctest PASS, `check_*` PASS; ветка
 `task/T-036-validator-checks`, PR `[T-036] ...`.
+
+**Итог T-036 (PR #37, merged `0c35442`):** реализованы V-09 (OBB SAT, merge-исключение), V-10
+(200 точек трассы, луч вниз 30 м), V-25 (консервативная оценка draw calls), V-26 (`max_pages > 8`),
+V-31 (двойной in-memory `compile_level` в `--full`/`semantic_validate(full=True)`), частично
+V-05…V-08, V-23/V-24/V-27/V-28/V-29, V-41 с явными warning-пропусками при отсутствии ассетов;
+V-32 — warning-пропуск (нет обратного декодера); V-13…V-19 зарезервированы каноном и не
+выдаются. V-20 warning на фикстуре сохранён, фикстура/golden не менялись; `mtool_mtlvl` 1309
+проверок; cleanroom 27/27, stub 26/26, CI PR #37 6/6 PASS; D-31.
+
+## Stage 3, срез 19 — T-037 «паритет rr_ref и GL для SSIM»
+
+**Цель (одна):** устранить расхождения `rr_ref` и реального GL-пайплайна, из-за которых SSIM
+на 9 golden-ракурсах составляет 0.717–0.900 вместо ≥0.98, не ослабляя порог и не подгоняя
+эталон.
+
+**Объём:** `src/render/` (алиасы атрибутов D-22: `a_ca`/`a_uv`/`a_col` → канонические
+`a_uv1/a_uv0/a_color` или эквивалент в `rr_shader`/`rr_core`), `shaders/src/sky.glsl` и/или
+`world_lightmap.glsl`/`prop_vertexlit.glsl` (согласование модели неба/освещения с `rr_ref`),
+`src/render/ref/rr_ref.c` — только если требуется для согласования эталона; `tools/shader_gen.py`
+и перегенерация `shader_catalog` при правке шейдеров; unit/интеграционные тесты. Использовать
+подготовленные в PR #36 `tools/mt_ssim.py`/`tests/tooling/test_render_golden.py` можно только
+как временный инструмент из ветки `origin/task/T-034-render-golden-ssim` (не коммитить их в
+T-037); после слияния T-037 PR #36 перебазируется/перегенерирует golden-хеши, если `rr_ref`
+менялся, и `render_golden_test` должен стать PASS при SSIM ≥0.98 и outlier ≤0.5 %.
+
+**Приёмка:** `render_retro_*` unit/mock-GL PASS, реальный SSIM по 9 ракурсам ≥0.98 (отчёт с
+фактическими числами до/после), cleanroom/stub ctest PASS, `check_*` PASS; ветка
+`task/T-037-render-parity`, PR `[T-037] ...`.
 
 ## Приостановлено до отдельного ресерча — задачи по уровням
 
