@@ -433,3 +433,12 @@
 - decisions: уровни/генерация контента уровней — on hold до отдельного ресерча; renderer-срезы Stage 3 продолжаются; T-023 заведён (Dev-D, ветка task/T-023-shader-runtime) без новых GL-зависимостей
 - next: запуск субагента T-023; после приёмки — GL-ядро `render_retro` / `rr_ref` / ассетные секции; уровни — после ресерча
 - refs: 62a3e43; d77a014; T-021; T-022; T-023; research/09_ai_tooling/ai_agent_workflow.md §7
+
+## L-045 — 2026-12-16 — Принят T-023 (рантайм шейдеров render_retro, PR #25)
+- actor: orchestrator (current model, T3) + subagent Dev-D (T-023)
+- task: T-023 — генератор 1.1 с C-каталогом 50 шейдеров/18 material bindings, рантайм `rr_shader.c/.h` + приватная таблица `rr_gl.h` (15 GL-указателей), разбиение blob по `//#stage fragment` с префиксом fragment, компиляция/линковка/кэш/униформы, mock-GL тест 1624 проверки
+- files: `tools/shader_gen.py`, `src/render/rr_gl.h`, `src/render/rr_shader.c/.h`, `tests/unit/test_rr_shader.c`, `tests/tooling/test_shader_gen.py`, `CMakeLists.txt`, `shaders/README.md`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`
+- checks: локально Windows GCC 16.2.0 fresh cleanroom ctest 22/22, stub 21/21; WASM Emscripten 7.0.5 ctest 22/22; check_deps OK (14); check_flags OK (22 cleanroom/20 stub, gcc; WASM 22 emcc); check_symbols OK (6 библиотек; cleanroom 30515, WASM 62612); CI PR #25: ci 49720312971 (4 платформы) + betaflight 49720312896 PASS; реальный GL/GLSL-компилятор не проверялся (mock-GL)
+- decisions: PR #25 (merged 56a7344) принят и слит; D-22 (внутренние флаги материалов RR_SHADER_MATF_*, алиасы атрибутов a_ca/a_uv/a_col требуют решения GL-ядра, mock-GL, ленивая компиляция/кэш 64, смена диалекта через shutdown+init); уровни остаются on hold до ресерча
+- next: Stage 3 — GL-ядро `render_retro` (реальный GL/glad/WebGL1, rr_init/RT/upload уровня/render_frame/capture, алиасы атрибутов), `rr_ref`/`mt_ref_render`, ассетные секции `.mtlvl`; уровни — после отдельного ресерча
+- refs: PR #25; merge 56a7344; T-023; D-22

@@ -237,6 +237,12 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
   `tools/mtlvl_schema.py` — G6, G8, G9, V-11, V-12, V-20, V-21, V-37, V-39 по доступным JSON/
   коллайдерам/nav; `mtool_mtlvl` 90/90, compile/хеши фикстуры не изменились; V-20 warning на
   `example_level.json` (CP2→CP3 × `col_warehouse_02`) зафиксирован; D-21.
+- **T-023 (PR #25, merged `56a7344`)** — Stage 3, срез 5: рантайм шейдеров `render_retro`:
+  `tools/shader_gen.py` 1.1 (C-каталог `shader_catalog.h/.c`, 18 material bindings), приватные
+  `src/render/rr_gl.h` (таблица GL-указателей) и `rr_shader.c/.h` (выбор variant/диалекта,
+  разбиение blob по `//#stage fragment`, компиляция/линковка/кэш/униформы через таблицу GL,
+  обработка ошибок); тест `render_retro_shader_unit` (mock-GL, 1624 проверки); cleanroom ctest
+  22/22, stub 21/21, WASM 22/22; `glslangValidator`/реальный GL не проверялись; D-22.
 
 ## Исправления по AUDIT-005 (T-010, PR #11, merged `ad78d57`)
 - **A-001/A-002/A-012:** `check_symbols.py` считает распознанные инструкции (сводка по модулям/
@@ -287,6 +293,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-19 | T-020 | Шейдерный конвейер: один `char[]`-блоб на вариант/диалект с маркером `//#stage fragment` (будущий `rr_shader` делит по маркеру); `//#include` относительно каталога включающего файла в пределах `shaders/src/`; `#if` допускает скобки/hex; VS-бюджеты `decal` (5 vec4) и `debug_line` (4) выше целевых из-за `mat4`, лимиты WebGL1 не затронуты; 4 референсных исходника скопированы с исходными BOM/CRLF; GLSL-валидация только структурная (`glslangValidator`/ANGLE/GL отсутствуют), компиляция всех 25 GLSL 120 — опционально при наличии glslangValidator, ветка ES100 — в следующем срезе/CI | Принято для среза 2; GL-компиляция/кэш шейдеров, ES100-валидация и GPU-бюджеты — следующие срезы Stage 3 |
 | D-20 | T-021 | `mtool preview`: только 2D `map`/`top` (без GL/SDL/окна), `--renderer ref` → exit 3 `MT-E-TOOL-MISSING` до `rr_ref`/`mt_ref_render`; `--camera` валидируется, но на map не влияет; overlay по умолчанию включает все 7 флагов (включая `nav`); `.mtlvl` convex-хвост не разбирается по-элементно (AABB-box-приближение), `top` по top-Y коллайдеров (terrain-меша нет); golden сверяется по SHA-256 распакованных пикселей, байтовый PNG-детерминизм — между двумя прогонами на одной машине (zlib Python 3.13/3.15 даёт 8172/8174 Б при совпадающих пикселях); exit 4 — перехват исключений без отдельного теста | Принято для среза 3; `rr_ref`/`mt_ref_render` и 3D-`ref` — следующий срез; превью работает без Windows-сборки и GPU |
 | D-21 | T-022 | Валидатор уровня: G6 — 16-гранная призма вокруг цилиндра, convex — world-AABB; G8 — дистанция решения 15 м (пример §6.4); G9 — 3 точки подхода `approach_m×{1/3,2/3,1}`, cam tilt +25°; V-12 — только race-спавны; V-20 — прямой 3D-отрезок CP→CP (без вертикального расширения ±2 м), на фикстуре находит пересечение `checkpoint 2->3` с `col_warehouse_02` (t=0.55) и выдаётся **warning**, чтобы не менять фикстуру/golden; V-21 — error только при `>1` нарушении (§6.5); V-37 — только box/convex-коллайдеры; trimesh/меш-дубликаты и V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41 отложены (нужны ассеты/текстуры) | Принято для среза 4; реальное нарушение V-20 в `example_level.json` зафиксировано для отдельного решения/исправления фикстуры; severity V-20 пересмотреть при обновлении фикстуры |
+| D-22 | T-023 | Рантайм шейдеров: введены внутренние биты флагов материала `RR_SHADER_MATF_*` (8…12) для `detail/wind/no_clouds/cutout/fog_exp2`, т.к. в канонических `MATL.flags` их нет — GL-ядру выставлять их из материала/SURF/прохода; референсные исходники используют `a_ca`/`a_uv`/`a_col`, а рантайм привязывает 5 канонических имён 0..4 (`a_pos,a_nrm,a_uv0,a_uv1,a_color`) — требуется решение GL-ядра (алиас-биндинги или переименование отдельным PR); проверка только mock-GL (реальный GL/GLSL/ANGLE/glslangValidator не запускался); программы компилируются лениво, кэш фиксированный 64 записи без `malloc`, смена диалекта требует `shutdown`+`init`, лог компиляции 512 Б / `rr_last_error` 256 Б; `rr_init`/`rr_render_frame` пока не подключены (GL-ядро — следующий срез) | Принято для среза 5; реальная GL-компиляция и алиасы атрибутов — в GL-ядре/валидации GLSL |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -353,7 +360,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-020 | Stage 3, срез 2: шейдерный конвейер `render_retro` — `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 готовых исходника из research + 8 по спецификации `shaders/README.md`/`variants.json`), `tools/shader_gen.py` (include-раскрытие, мини-препроцессор, GLSL 120 / ES 100, FNV-1a64, C-заголовки и `shader_manifest.json`, детерминизм), тесты генератора | Dev-D/Dev-H (`shaders/`, `tools/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #22 (merged `855e4c5`); ветка `task/T-020-shader-pipeline`; `shader_gen_test` (ctest 20/20 cleanroom, 19/19 stub); D-19 |
 | T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #23 (merged `ac13419`); ветка `task/T-021-mtool-preview`; `mtool_preview_test` (129 проверок; ctest 21/21 cleanroom, 20/20 stub); D-20 |
 | T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | done | PR #24 (merged `8b1133d`); ветка `task/T-022-level-validator`; `mtool_mtlvl` 90 проверок; D-21 (V-20 warning на фикстуре) |
-| T-023 | Stage 3, срез 5: рантайм шейдеров `render_retro` — каталог/выбор 12 программ/25 вариантов по material class/flags, разбиение блоба по `//#stage fragment` и применение префикса к fragment, компиляция/линковка/кэш через абстракцию GL-вызовов (mock-GL в тестах, без реального GL/glad), отчёт об ошибках, unit-тесты и интеграция в сборку | Dev-D (`shaders/`, `tools/shader_gen.py`, `src/render/`, `tests/unit/`, `CMakeLists.txt`) | todo | ветка `task/T-023-shader-runtime` |
+| T-023 | Stage 3, срез 5: рантайм шейдеров `render_retro` — каталог/выбор 12 программ/25 вариантов по material class/flags, разбиение блоба по `//#stage fragment` и применение префикса к fragment, компиляция/линковка/кэш через абстракцию GL-вызовов (mock-GL в тестах, без реального GL/glad), отчёт об ошибках, unit-тесты и интеграция в сборку | Dev-D (`shaders/`, `tools/shader_gen.py`, `src/render/`, `tests/unit/`, `CMakeLists.txt`) | done | PR #25 (merged `56a7344`); ветка `task/T-023-shader-runtime`; `render_retro_shader_unit` 1624 проверки; ctest 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22 |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -421,7 +428,11 @@ frustum по доступным коллайдерам), **V-20** (отрезо�
 (или зафиксированное согласованное нарушение); `mtool_mtlvl` ctest PASS; cleanroom 20/20, stub
 19/19, `check_*` PASS; ветка `task/T-022-level-validator`, PR `[T-022] ...`.
 
-## Stage 3, срез 5 (запланирован) — T-023 «рантайм шейдеров render_retro»
+## Stage 3, срез 5 (выполнен: PR #25) — T-023 «рантайм шейдеров render_retro»
+
+**Статус:** выполнено и слито (PR #25, `56a7344`): генератор 1.1 с C-каталогом,
+`src/render/rr_shader.c/.h` + `rr_gl.h` (таблица 15 GL-указателей), mock-GL тест 1624 проверки;
+cleanroom 22/22, stub 21/21, WASM 22/22; D-22.
 
 **Источник:** `docs/handoff/render_retro.md` (T-020: контракт блоба `//#stage fragment`),
 `shaders/README.md`, `research/05_graphics_levels/report.md` §4/5, `research/01_engine_stack/report.md`
@@ -559,15 +570,16 @@ betaflight-сборкой и установленными приложениям
   без Windows-сборки); 21/21 cleanroom, 20/20 stub; D-20.
 - **T-022 (done, PR #24 `8b1133d`):** расширенный валидатор (G6/G8/G9/V-11/V-12/V-20/V-21/V-37/
   V-39); V-20 warning на фикстуре; D-21.
-- **T-023 (todo):** Stage 3 срез 5 — рантайм шейдеров `render_retro` (каталог, разбиение blob,
-  компиляция/кэш через таблицу GL-функций, mock-GL тесты).
+- **T-023 (done, PR #25 `56a7344`):** Stage 3 срез 5 — рантайм шейдеров `render_retro`
+  (каталог 50 шейдеров, разбиение blob, компиляция/кэш через таблицу GL-функций, mock-GL тест
+  1624 проверки); 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22.
 - **Приостановлено до отдельного ресерча:** уровни `race_ring`/`bando`, `mtool gen-level` и
   шаблоны/генераторы контента уровней (не запускать; см. раздел «Приостановлено…»).
-- **Следующий приоритет — Stage 3:** T-023 рантайм шейдеров; затем GL-ядро `render_retro`
-  (`rr_init`/RT/upload уровня/`rr_render_frame`/`rr_capture`), `rr_ref`/`mt_ref_render` +
-  `mtool preview --renderer ref` (CPU-растеризатор с golden-кадрами), ассетные секции `.mtlvl`
-  (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и оставшиеся проверки (нужны ассеты), лайтмапы/PVS/LOD,
-  headless/llvmpipe/WebGL1 smoke и перф-замеры.
+- **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (`rr_init` с реальным GL/glad/WebGL1,
+  RT, upload уровня/`rr_render_frame`/`rr_capture`, решение по алиасам `a_ca/a_uv/a_col`),
+  `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref` (CPU-растеризатор с golden-кадрами),
+  ассетные секции `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и оставшиеся проверки (нужны ассеты),
+  лайтмапы/PVS/LOD, headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
