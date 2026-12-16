@@ -1,10 +1,11 @@
-/* mt_gl_smoke.c — real-headless GL 2.1 smoke CLI for render_retro (T-032).
+/* mt_gl_smoke.c — real-headless GL 2.1 smoke/bench CLI for render_retro
+ * (T-032, T-035).
  *
  * Usage:
  *   mt_gl_smoke --level <file.mtlvl> --out <out.png>
  *               [--width W] [--height H]
  *               [--camera start|preview|x,y,z,yaw,pitch[,fov]]
- *               [--force]
+ *               [--bench N] [--force]
  *
  * Brings up the minimal mt_platform hidden window + GL context, loads the
  * real rr_gl_api table, binds it via rr__core_bind_gl, initializes rr_init
@@ -13,9 +14,19 @@
  * GL_VENDOR/GL_RENDERER/GL_VERSION and stats, and writes a deterministic
  * 8-bit RGB PNG using its own stdlib encoder.
  *
+ * With --bench N: after upload, renders 3 warmup frames and N timed frames
+ * (RR_FLAG_NO_POST; the last one also sets RR_FLAG_CAPTURE), synchronizes the
+ * GPU with glFinish, measures wall-clock total time, prints a BENCH line with
+ * ms/frame, FPS and stats, then captures and writes the final frame once
+ * (capture/PNG are excluded from the timing). Without --bench the output and
+ * behaviour are unchanged.
+ *
  * Exit codes: 0 ok; 1 arguments/format/render errors; 2 no GL context or
  * GL < 2.1 (smoke skip); 3 IO/output exists; 4 internal.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "mt_api/mt_platform.h"
 #include "mt_api/render_retro.h"
 #include "rr_core.h"
@@ -28,9 +39,52 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
-/* Private hook implemented by mt_platform (src/platform/mt_platform.c). */
+/* Private hooks implemented by mt_platform (src/platform/mt_platform.c). */
 const char* mt__platform_gl_error(void);
+void* mt__platform_gl_proc(const char* name);
+
+/* ------------------------------------------------------------- wall clock */
+
+static uint64_t bench_now_ns(void) {
+#if defined(_WIN32)
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER c;
+    uint64_t q;
+    uint64_t r;
+    if (freq.QuadPart == 0) {
+        if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) {
+            return 0u;
+        }
+    }
+    if (!QueryPerformanceCounter(&c) || c.QuadPart < 0) return 0u;
+    q = (uint64_t)c.QuadPart / (uint64_t)freq.QuadPart;
+    r = (uint64_t)c.QuadPart % (uint64_t)freq.QuadPart;
+    return q * 1000000000ull + (r * 1000000000ull) / (uint64_t)freq.QuadPart;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+typedef void (*gl_finish_fn)(void);
+
+static gl_finish_fn load_gl_finish(void) {
+    gl_finish_fn fn = NULL;
+    void* p = mt__platform_gl_proc("glFinish");
+    if (p) {
+        memset(&fn, 0, sizeof(fn));
+        memcpy(&fn, &p, sizeof(fn) < sizeof(p) ? sizeof(fn) : sizeof(p));
+    }
+    return fn;
+}
 
 #define MT_SMOKE_MAX_PIXELS 3686400u
 #define MT_SMOKE_MAX_DIM    4096
@@ -455,7 +509,8 @@ static void usage(FILE* out) {
     fprintf(out,
             "usage: mt_gl_smoke --level <file.mtlvl> --out <out.png>\n"
             "       [--width W] [--height H]\n"
-            "       [--camera start|preview|x,y,z,yaw,pitch[,fov]] [--force]\n");
+            "       [--camera start|preview|x,y,z,yaw,pitch[,fov]]\n"
+            "       [--bench N] [--force]\n");
 }
 
 int main(int argc, char** argv) {
@@ -465,6 +520,7 @@ int main(int argc, char** argv) {
     int width = 640;
     int height = 360;
     int force = 0;
+    int bench_frames = 0;
     int rc = 1;
     size_t lvl_size = 0;
     uint8_t* lvl_bytes = NULL;
@@ -492,6 +548,13 @@ int main(int argc, char** argv) {
     uint64_t hash;
     char tmp_path[4096];
     long png_size = 0;
+    gl_finish_fn gl_finish = NULL;
+    uint64_t bench_t0 = 0u;
+    uint64_t bench_t1 = 0u;
+    uint64_t bench_elapsed_ns = 0u;
+    double bench_ms_per_frame = 0.0;
+    double bench_fps = 0.0;
+    const int bench_warmup = 3;
 
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
@@ -512,6 +575,12 @@ int main(int argc, char** argv) {
         } else if (strcmp(a, "--height") == 0 && i + 1 < argc) {
             if (!parse_u32_arg(argv[++i], &height)) {
                 err_msg("MT-E-ARG", "--height expects a positive integer");
+                return 1;
+            }
+        } else if (strcmp(a, "--bench") == 0 && i + 1 < argc) {
+            if (!parse_u32_arg(argv[++i], &bench_frames)) {
+                err_msg("MT-E-ARG",
+                        "--bench expects a positive integer (1..1000000)");
                 return 1;
             }
         } else if (strcmp(a, "--force") == 0) {
@@ -695,12 +764,55 @@ int main(int argc, char** argv) {
     fd.viewport[1] = 0u;
     fd.viewport[2] = 0u;
     fd.viewport[3] = 0u;
-    st = rr_render_frame(&fd);
-    if (st != MT_OK) {
-        err_msg("MT-E-RENDER", "rr_render_frame failed: %s (%s)",
-                rr_status_string((rr_status)st), rr_last_error());
-        rc = 1;
-        goto done;
+    if (bench_frames > 0) {
+        gl_finish = load_gl_finish();
+        if (!gl_finish) {
+            err_msg("MT-E-GL-UNAVAILABLE", "glFinish unavailable for --bench");
+            rc = 4;
+            goto done;
+        }
+        fd.flags = RR_FLAG_NO_POST;
+        for (int i = 0; i < bench_warmup; i++) {
+            st = rr_render_frame(&fd);
+            if (st != MT_OK) {
+                err_msg("MT-E-RENDER", "rr_render_frame failed: %s (%s)",
+                        rr_status_string((rr_status)st), rr_last_error());
+                rc = 1;
+                goto done;
+            }
+        }
+        gl_finish();
+        bench_t0 = bench_now_ns();
+        for (int i = 0; i < bench_frames; i++) {
+            fd.flags = (i == bench_frames - 1)
+                           ? (RR_FLAG_CAPTURE | RR_FLAG_NO_POST)
+                           : RR_FLAG_NO_POST;
+            st = rr_render_frame(&fd);
+            if (st != MT_OK) {
+                err_msg("MT-E-RENDER", "rr_render_frame failed: %s (%s)",
+                        rr_status_string((rr_status)st), rr_last_error());
+                rc = 1;
+                goto done;
+            }
+        }
+        gl_finish();
+        bench_t1 = bench_now_ns();
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+        if (bench_t1 > bench_t0) {
+            bench_elapsed_ns = bench_t1 - bench_t0;
+            bench_ms_per_frame =
+                (double)bench_elapsed_ns / 1e6 / (double)bench_frames;
+            bench_fps =
+                (double)bench_frames * 1e9 / (double)bench_elapsed_ns;
+        }
+    } else {
+        st = rr_render_frame(&fd);
+        if (st != MT_OK) {
+            err_msg("MT-E-RENDER", "rr_render_frame failed: %s (%s)",
+                    rr_status_string((rr_status)st), rr_last_error());
+            rc = 1;
+            goto done;
+        }
     }
     memset(&stats, 0, sizeof(stats));
     stats.struct_size = (uint32_t)sizeof(stats);
@@ -754,16 +866,36 @@ int main(int argc, char** argv) {
             fclose(pf);
         }
     }
-    printf("mt_gl_smoke: OK level=%s width=%d height=%d draw_calls=%u "
-           "triangles=%u batches=%u state_changes=%u pvs_leafs=%u "
-           "visible_leafs=%u objects_culled=%u objects_drawn=%u "
-           "overflow_cmds=%u hash=0x%016llx out=%s bytes=%ld\n",
-           level_path, width, height, (unsigned)stats.draw_calls,
-           (unsigned)stats.triangles, (unsigned)stats.batches,
-           (unsigned)stats.state_changes, (unsigned)stats.pvs_leafs,
-           (unsigned)stats.visible_leafs, (unsigned)stats.objects_culled,
-           (unsigned)stats.objects_drawn, (unsigned)stats.overflow_cmds,
-           (unsigned long long)hash, out_path, png_size);
+    if (bench_frames > 0) {
+        printf("mt_gl_smoke: BENCH frames=%d warmup=%d width=%d height=%d "
+               "total_ms=%.3f ms_per_frame=%.4f fps=%.2f "
+               "draw_calls=%u triangles=%u batches=%u state_changes=%u "
+               "pvs_leafs=%u visible_leafs=%u objects_culled=%u "
+               "objects_drawn=%u overflow_cmds=%u texture_bytes=%u "
+               "buffer_bytes=%u vram_estimate_kb=%u hash=0x%016llx "
+               "out=%s bytes=%ld\n",
+               bench_frames, bench_warmup, width, height,
+               (double)bench_elapsed_ns / 1e6, bench_ms_per_frame, bench_fps,
+               (unsigned)stats.draw_calls, (unsigned)stats.triangles,
+               (unsigned)stats.batches, (unsigned)stats.state_changes,
+               (unsigned)stats.pvs_leafs, (unsigned)stats.visible_leafs,
+               (unsigned)stats.objects_culled, (unsigned)stats.objects_drawn,
+               (unsigned)stats.overflow_cmds,
+               (unsigned)stats.texture_bytes, (unsigned)stats.buffer_bytes,
+               (unsigned)stats.vram_estimate_kb,
+               (unsigned long long)hash, out_path, png_size);
+    } else {
+        printf("mt_gl_smoke: OK level=%s width=%d height=%d draw_calls=%u "
+               "triangles=%u batches=%u state_changes=%u pvs_leafs=%u "
+               "visible_leafs=%u objects_culled=%u objects_drawn=%u "
+               "overflow_cmds=%u hash=0x%016llx out=%s bytes=%ld\n",
+               level_path, width, height, (unsigned)stats.draw_calls,
+               (unsigned)stats.triangles, (unsigned)stats.batches,
+               (unsigned)stats.state_changes, (unsigned)stats.pvs_leafs,
+               (unsigned)stats.visible_leafs, (unsigned)stats.objects_culled,
+               (unsigned)stats.objects_drawn, (unsigned)stats.overflow_cmds,
+               (unsigned long long)hash, out_path, png_size);
+    }
     rc = 0;
 
 done:

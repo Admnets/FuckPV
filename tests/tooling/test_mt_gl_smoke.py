@@ -7,7 +7,8 @@ or GL < 2.1 is available the tool exits 2 and this test reports CTest SKIP
 (return code 77); any other non-zero exit or render error fails the test.
 Covers: GL_VENDOR/RENDERER/VERSION lines, stats (draw_calls/triangles/batches),
 PNG structure, determinism, camera change, example level, overwrite
-protection, argument/IO/format exit codes.
+protection, argument/IO/format exit codes, and the --bench N mode (argument
+validation, stats/hash/PNG determinism, 1280x720 support, timing fields).
 """
 from __future__ import annotations
 
@@ -144,6 +145,45 @@ def parse_stats(stdout: str):
     }
 
 
+def parse_bench(stdout: str):
+    m = re.search(
+        r"mt_gl_smoke: BENCH frames=(\d+) warmup=(\d+) width=(\d+) "
+        r"height=(\d+) total_ms=([0-9.]+) ms_per_frame=([0-9.]+) "
+        r"fps=([0-9.]+) draw_calls=(\d+) triangles=(\d+) batches=(\d+) "
+        r"state_changes=(\d+) pvs_leafs=(\d+) visible_leafs=(\d+) "
+        r"objects_culled=(\d+) objects_drawn=(\d+) overflow_cmds=(\d+) "
+        r"texture_bytes=(\d+) buffer_bytes=(\d+) vram_estimate_kb=(\d+) "
+        r"hash=(0x[0-9a-f]{16}) out=(.+?) bytes=(\d+)", stdout)
+    if not m:
+        return None
+    names = [
+        "frames", "warmup", "width", "height", "total_ms", "ms_per_frame",
+        "fps", "draw_calls", "triangles", "batches", "state_changes",
+        "pvs_leafs", "visible_leafs", "objects_culled", "objects_drawn",
+        "overflow_cmds", "texture_bytes", "buffer_bytes", "vram_estimate_kb",
+        "hash", "out", "bytes",
+    ]
+    out = {}
+    for i, name in enumerate(names, start=1):
+        val = m.group(i)
+        if name in ("total_ms", "ms_per_frame", "fps"):
+            out[name] = float(val)
+        elif name in ("hash", "out"):
+            out[name] = val
+        else:
+            out[name] = int(val)
+    return out
+
+
+def bench_stats_tuple(b: dict):
+    return (
+        b["draw_calls"], b["triangles"], b["batches"], b["state_changes"],
+        b["pvs_leafs"], b["visible_leafs"], b["objects_culled"],
+        b["objects_drawn"], b["overflow_cmds"], b["texture_bytes"],
+        b["buffer_bytes"], b["vram_estimate_kb"], b["hash"],
+    )
+
+
 def parse_gl_version(stdout: str):
     m = re.search(r"^GL_VERSION=(.+)$", stdout, re.MULTILINE)
     if not m:
@@ -215,6 +255,8 @@ def main() -> int:
                   f"rendered image has geometry/colours "
                   f"(unique={info1['unique']})")
         check("GL_RENDERER=" in r1.stdout, "renderer reported")
+        check("mt_gl_smoke: BENCH" not in r1.stdout,
+              "default output has no bench line")
 
         # determinism: identical PNG and hash on repeat
         p2 = outdir / "smoke_160x90_b.png"
@@ -296,6 +338,16 @@ def main() -> int:
                               "--out", str(bad_out)]),
             ("bad_camera_str", ["--level", str(level), "--camera",
                                 "nonsense", "--out", str(bad_out)]),
+            ("bench_no_value", ["--level", str(level), "--out", str(bad_out),
+                                "--bench"]),
+            ("bench_zero", ["--level", str(level), "--bench", "0",
+                            "--out", str(bad_out)]),
+            ("bench_negative", ["--level", str(level), "--bench", "-5",
+                                "--out", str(bad_out)]),
+            ("bench_alpha", ["--level", str(level), "--bench", "abc",
+                             "--out", str(bad_out)]),
+            ("bench_too_big", ["--level", str(level), "--bench", "1000001",
+                               "--out", str(bad_out)]),
         ]:
             r = run_tool(tool, extra)
             check(r.returncode == 1,
@@ -318,6 +370,95 @@ def main() -> int:
         check(r.returncode == 1 and "MT-E-FORMAT" in r.stderr,
               f"truncated level exit 1 (got {r.returncode}): {r.stderr}")
         check(not bad_out.exists(), "error cases create no output")
+
+        # --bench N: timing fields, stats/hash/PNG identical to default frame
+        bp1 = outdir / "bench_160x90.png"
+        rb1 = run_tool(tool, ["--level", str(level), "--width", "160",
+                              "--height", "90", "--camera", "preview",
+                              "--bench", "4", "--out", str(bp1)])
+        check(rb1.returncode == 0,
+              f"bench exit 0 (got {rb1.returncode}): {rb1.stderr}")
+        b1 = parse_bench(rb1.stdout)
+        check(b1 is not None, f"bench line parsed: {rb1.stdout}")
+        if b1:
+            check(b1["frames"] == 4 and b1["warmup"] == 3,
+                  f"bench frames/warmup (got {b1['frames']}/{b1['warmup']})")
+            check(b1["width"] == 160 and b1["height"] == 90,
+                  f"bench dimensions (got {b1['width']}x{b1['height']})")
+            check(b1["total_ms"] > 0.0 and b1["ms_per_frame"] > 0.0 and
+                  b1["fps"] > 0.0,
+                  f"bench timing positive (got {b1['total_ms']}/"
+                  f"{b1['ms_per_frame']}/{b1['fps']})")
+            check(abs(b1["ms_per_frame"] * b1["frames"] - b1["total_ms"]) <
+                  max(0.01, b1["total_ms"] * 0.001),
+                  "bench ms_per_frame*total consistency")
+            check(st1 is not None and b1["hash"] == st1["hash"],
+                  "bench hash matches default frame hash")
+            check(st1 is not None and
+                  (b1["draw_calls"], b1["triangles"], b1["batches"]) ==
+                  (st1["draw_calls"], st1["triangles"], st1["batches"]),
+                  "bench draw stats match default frame")
+            check(b1["bytes"] == bp1.stat().st_size if bp1.exists() else False,
+                  "bench bytes matches PNG size")
+            check(bp1.exists() and p1.exists() and
+                  bp1.read_bytes() == p1.read_bytes(),
+                  "bench PNG identical to default frame PNG")
+
+        bp2 = outdir / "bench_160x90_b.png"
+        rb2 = run_tool(tool, ["--level", str(level), "--width", "160",
+                              "--height", "90", "--camera", "preview",
+                              "--bench", "4", "--out", str(bp2)])
+        check(rb2.returncode == 0, f"bench 2 exit 0: {rb2.stderr}")
+        b2 = parse_bench(rb2.stdout)
+        check(b2 is not None, f"bench 2 line parsed: {rb2.stdout}")
+        check(b1 is not None and b2 is not None and
+              bench_stats_tuple(b1) == bench_stats_tuple(b2),
+              "bench stats/hash deterministic across runs")
+        check(bp1.exists() and bp2.exists() and
+              bp1.read_bytes() == bp2.read_bytes(),
+              "bench PNG deterministic across runs")
+
+        bp3 = outdir / "bench_160x90_n2.png"
+        rb3 = run_tool(tool, ["--level", str(level), "--width", "160",
+                              "--height", "90", "--camera", "preview",
+                              "--bench", "2", "--out", str(bp3)])
+        check(rb3.returncode == 0, f"bench n=2 exit 0: {rb3.stderr}")
+        b3 = parse_bench(rb3.stdout)
+        check(b3 is not None and b3["frames"] == 2,
+              f"bench n=2 parsed (stdout: {rb3.stdout})")
+        check(b1 is not None and b3 is not None and
+              bench_stats_tuple(b1) == bench_stats_tuple(b3),
+              "bench stats/hash independent of N")
+        check(bp1.exists() and bp3.exists() and
+              bp1.read_bytes() == bp3.read_bytes(),
+              "bench PNG independent of N")
+
+        # --bench accepts 640x360 and 1280x720 (smoke pixel limit allows)
+        bp4 = outdir / "bench_640x360.png"
+        rb4 = run_tool(tool, ["--level", str(level), "--width", "640",
+                              "--height", "360", "--camera", "preview",
+                              "--bench", "3", "--out", str(bp4)])
+        check(rb4.returncode == 0,
+              f"bench 640x360 exit 0 (got {rb4.returncode}): {rb4.stderr}")
+        b4 = parse_bench(rb4.stdout)
+        check(b4 is not None and b4["width"] == 640 and
+              b4["height"] == 360 and b4["draw_calls"] > 0,
+              f"bench 640x360 parsed/stats: {rb4.stdout}")
+        check(bp4.exists() and bp4.read_bytes()[:8] == PNG_SIG,
+              "bench 640x360 PNG written")
+
+        bp5 = outdir / "bench_1280x720.png"
+        rb5 = run_tool(tool, ["--level", str(level), "--width", "1280",
+                              "--height", "720", "--camera", "preview",
+                              "--bench", "1", "--out", str(bp5)])
+        check(rb5.returncode == 0,
+              f"bench 1280x720 exit 0 (got {rb5.returncode}): {rb5.stderr}")
+        b5 = parse_bench(rb5.stdout)
+        check(b5 is not None and b5["width"] == 1280 and
+              b5["height"] == 720 and b5["draw_calls"] > 0,
+              f"bench 1280x720 parsed/stats: {rb5.stdout}")
+        check(bp5.exists() and bp5.read_bytes()[:8] == PNG_SIG,
+              "bench 1280x720 PNG written")
 
         leftovers = sorted(p.name for p in outdir.glob("*.tmp"))
         check(not leftovers, f"no .tmp leftovers (got {leftovers})")
