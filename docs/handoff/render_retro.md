@@ -1458,6 +1458,165 @@ PSNR ≥30 дБ, константные DXT1-блоки, R8=gray, RGBA8-альф
 heightfield, геометрия/габариты gate/container/hangar/quad, exit 2 бюджета,
 негативные спеки. Оба теста добавлены в `CMakeLists.txt`.
 
+## Пайплайн лайтмапов и привязка материалов T-039 (`tools/mtbs_build.py`)
+
+**Реализовано:** сборщик `.mtbs` v1 (stdlib Python, `tools/mtbs_build.py`), команды
+`mtool bake-lightmaps` и `mtool bake-level`, `mtlvl_build compile --lightmap-dir`
+(реальные `LMPI`/`LMPD` 512² RGB565, `SURF.lightmap_page/lightmap_rect`),
+привязка `MATL.diffuse_tex/detail_tex` из `material_ref.diffuse/detail` (а также
+`prop.json`/prefab-материалов) к индексам `TEXI`, валидатор с реальными ассетами
+(`validate --asset-dir/--props-dir`). Фикстура 1.0 по-прежнему компилируется
+байт-в-байт (15816 Б, `content_hash=0x7a2a3b5f73850db7`).
+
+### Команды
+
+```text
+python tools/mtool.py bake-lightmaps --level LEVEL.json --asset-dir DIR
+        --out DIR [--props-dir DIR] [--mtbake PATH]
+        [--bounce 0|1|2] [--quality fast|normal|high] [--jobs N]
+        [--no-hero] [--report PATH] [--force]
+python tools/mtool.py bake-level --level LEVEL.json --asset-dir DIR
+        --out DIR [--props-dir DIR] [--mtbake PATH] [--bounce 0|1|2]
+        [--quality fast|normal|high] [--jobs N] [--no-hero]
+        [--report PATH] [--force]
+python tools/mtool.py compile LEVEL.json -o OUT.mtlvl --asset-dir DIR
+        [--props-dir DIR] --lightmap-dir DIR [--force]
+python tools/mtool.py validate LEVEL.json --asset-dir DIR [--props-dir DIR]
+        [--json] [--report PATH]
+```
+
+- `mtbake` ищется по `--mtbake PATH`, env `MTBAKE`, `PATH`, затем рядом со
+  скриптом/`build`; при отсутствии — exit 3 `MT-E-TOOL-MISSING`.
+- `bake-lightmaps`: валидирует уровень (`validate` с ассетами) → собирает
+  `<out>/<level_id>.mtbs` → вызывает C11 `mtbake --scene ... --out <out> [--jobs N]
+  [--report PATH]` → `validate`/хеши `lm_index.json`; выход
+  `<out>/lightmaps/lm_index.json`, `<out>/lightmaps/page_NNN.bin` (512² RGB565),
+  `<out>/bake_report.json` (или `--report`). Повторная запись в существующий
+  каталог — только с `--force` (иначе exit 3 `MT-E-IO-EXISTS`).
+- `bake-level`: validate → bake-lightmaps → `compile --asset-dir --lightmap-dir`
+  (два независимых прогона, побайтовое равенство) → проверка `info`
+  (`inspect_mtlvl`, все хеши/размеры) и соответствия `lightmap_count` страницам →
+  повторный независимый bake во временный каталог и сверка `.mtbs`/`lm_index`/
+  страниц/`bake_report` побайтово → `<out>/<id>.mtlvl` и
+  `<out>/build_report.json` (или `--report`). Коды: 0 ok, 1 правила/формат,
+  2 бюджет, 3 IO/нет инструмента, 4 внутренняя ошибка.
+- `compile --lightmap-dir DIR`: `DIR` может содержать `lm_index.json` напрямую
+  или в `DIR/lightmaps/`. Проверяются: схема `mt_lm_index-1.0`/версия 1.0,
+  `page_size` (256/512/1024/2048) совпадает с `world.lightmap.page_size`,
+  `format=rgb565`, `overbright_scale_q8`, страницы `page_id` 0..N-1 без дыр,
+  `size_bytes`/`hash` каждой страницы (xxHash64) и `pages_hash`; `level_id` и
+  `source_hash` совпадают с уровнем; число страниц ≤8 и ≤ объявленного
+  `max_pages`; для каждой bake-поверхности (`material.variant=lightmap`,
+  `lightmap.mode=bake`) есть запись `surfaces[]` с `mode=bake`, валидным
+  `page_id` и `rect_uv` в [0,1]. Ошибки: нет файла/страницы → exit 3
+  `MT-E-IO-NOTFOUND`; несовпадение хеша/версии/source_hash/поверхности → exit 1
+  `MT-E-RULES`/`MT-E-FORMAT`; >8 страниц/превышение `max_pages` → exit 2
+  `MT-E-BUDGET`; без `--lightmap-dir` (и без `--synthetic-lightmaps`) секции
+  `LMPI/LMPD` не пишутся, `SURF.lightmap_page=0xFFFF`; `--synthetic-lightmaps`
+  сохранён для тестов (256², по странице на bake-поверхность).
+- `BUDGET_LIGHTMAPS` выровнен с V-26: **8** страниц (было 16; существующие тесты
+  синтетического бюджета по-прежнему exit 2).
+
+### `.mtbs` v1 и правила сборки
+
+- Формат — как в `tools/mtbake/mtbake.h`: заголовок 64 Б, surface 48 Б,
+  triangle 64 Б, chart **84 Б** (факт D-28), `file_hash` в конце; суффикс
+  `input_hash` = xxHash64(settings_json + surface-записи + треугольники +
+  чарты) (ненулевой), `source_hash` = xxHash64 канонического JSON исходного
+  `level.json` (совпадает с `source_hash` `.mtlvl`).
+- `settings`: `level_id`, `mesh_uris` (выровнены с таблицей поверхностей),
+  `sun` из `world.sky.sun` (direction нормализуется, intensity/color/angular_radius;
+  при отсутствии солнца intensity=0), `sky.kind=gradient` (иные kind — явная
+  ошибка), `ambient` из `world.ambient`, `lightmap`: `page_size` (по умолчанию
+  512; допустимы 256…2048), `format=rgb565` (иное — явная ошибка), `max_pages`
+  (1…8; >8 — ошибка бюджета V-26), `default_luxels_per_meter` (4…32),
+  `overbright_scale` (1…4), `bounce` (0…2; `--bounce` переопределяет),
+  `bake.quality` из `meta.build.lightmap_quality` (`--quality` переопределяет).
+- Поверхности: все `static_geometry[]`, отсортированные по `id`; `surface_id` =
+  индекс в этом сортированном списке (совпадает с `orig_i` в компиляторе).
+  Bake-поверхность = `material.variant=lightmap` и `lightmap.mode=bake`:
+  обязателен world-меш (`vertex_format=0`, есть `uv1`) и ровно один chart.
+  Остальные поверхности попадают в BVH как источники теней с флагами
+  `VERTEX_MODE`/`FLAT_MODE` (без чарта; в `lm_index` `mode=vertex|flat`).
+  Флаги `receive_shadow`/`cast_shadow` берутся из `lightmap.*` (по умолчанию true),
+  albedo = RGB из `material.tint` (clamp 0…1), emissive из `material.emissive`.
+- Чарт: least-squares аппроксимация `p_world ≈ O + u·U + v·V` по вершинам
+  поверхности с локальным `uv1` из T-044 (D-34); требуется плоская аффинная
+  развёртка (ортогональный базис, остаток в пределах допуска), диапазон `uv1`
+  в [0,1] и охват [0,1] по обеим осям; `axis_u/axis_v` — нормированные
+  `U/V`, `min_p`/`extent_m` — по проекциям вершин, `density=luxels_per_meter`,
+  `width/height_luxels = ceil(extent·density)`; `tri_first/tri_count` — диапазон
+  треугольников этой поверхности. Явные ошибки: prop-формат меша (нет `uv1`),
+  непланарная/вырожденная/неортогональная развёртка, чарт не влезает в страницу
+  (`width/height + 4 > page_size`, exit 2), отсутствующий/битый `.mtmesh`/
+  `.mttex` (exit 3/1), отсутствие bake-поверхностей (exit 1).
+- Текстуры: все `tex://...mttex` уровня (включая `material_ref.diffuse/detail`
+  и материалы, развёрнутые из `prefab://`) проверяются на существование и
+  формат при сборке `.mtbs`.
+
+### Привязка `MATL` → `TEXI`/`TEXD`
+
+- При `--asset-dir` ссылки `tex://...mttex` собираются из всего документа
+  (включая разрешённые prefab-материалы), сортируются, пишутся в `TEXI`/`TEXD`.
+  Для каждого материала `MATL.diffuse_tex`/`detail_tex` = индекс соответствующей
+  записи `TEXI`, если у материала есть `material_ref.diffuse`/`detail`; иначе
+  `0xFFFFFFFF`. Ссылка `diffuse/detail`, не попавшая в собранный набор `TEXI`,
+  — явная ошибка компиляции. Без `--asset-dir` привязки остаются `0xFFFFFFFF`
+  (регрессия 1.0-фикстуры байт-в-байт сохранена).
+- Проверено на реальном `.mtlvl` (ассеты из `mtool gen-texture`/`gen-mesh`):
+  `rr_level_load`/`rr_level_info_get` (`test_render_retro_level --check`) принимают
+  файл, `MATL.diffuse_tex/detail_tex != 0xFFFFFFFF`, `LMPI`/`LMPD` содержат
+  страницы `mtbake`, `SURF.lightmap_page/rect` соответствуют `lm_index`.
+
+### Валидатор с ассетами
+
+- `validate --asset-dir DIR` (совместно с `--props-dir` и `prefab://`-резолвером
+  T-038) собирает реальные метрики: `tri_count` (LOD0 по уникальным `mesh://`),
+  `vertex_count`, `geometry_bytes` (размер `MESD` с 16-выравниванием),
+  `texture_bytes` (размер `TEXD`), `max_mesh_vertices`, `texture_count`; оценивает
+  страницы лайтмапов по чартам bake-поверхностей (`ceil(Σ (w+4)(h+4) /
+  page_size²)`), `lightmap_bytes` и VRAM.
+- При полном наборе ассетов проверки `V-23` (>400k tris), `V-24` (>150k в кадре,
+  консервативно по `tri_count`), `V-27` (>64 MiB текстур), `V-28` (>24 MiB
+  геометрии), `V-29` (вершин на меш >60000), `V-26` (расчётные страницы >
+  `min(8, max_pages)` или объявленный `max_pages>8`), `V-41` (VRAM: 8 MiB буферов
+  + лайтмапы + текстуры + геометрия > 96 MiB) выдаются по факту, без
+  warning-пропусков; `V-42` (PO: >150k error / >100k warning) и прежние проверки
+  T-036/T-038 сохранены. Если ассеты недоступны/неполны, сохраняются прежние
+  warning-пропуски (компилятор/`bake-lightmaps` при этом падают с явной ошибкой
+  IO/формата).
+
+### Ограничения T-039
+
+- `mtbake` v1 поддерживает один планарный чарт на bake-поверхность: меши с
+  несколькими непланарными/перекрывающимися локальными UV1-развёртками (например,
+  здание с разной ориентацией стен) отклоняются явной ошибкой — такие объекты
+  нужно разбивать на отдельные поверхности или использовать `vertex`/`flat`-режим.
+- Albedo для бейка берётся из `material.tint` (без усреднения текстуры);
+  пропы в BVH shadows не включаются (только `static_geometry[]`).
+- Сборщик применяет `static_geometry.transform` (позиция/поворот/масштаб) к
+  вершинам для чарта и `.mtbs`, тогда как компилятор `.mtlvl`/рендер хранят
+  `MESD` как world-координаты (у `SURF` трансформа в формате нет) — статика
+  уровня должна быть авторирована в world-координатах (identity transform).
+- `--jobs` в `mtbake` по-прежнему однопоточный (значение только записывается в
+  отчёт); `--synthetic-lightmaps` — только для тестов, не для поставки.
+
+### Тесты T-039
+
+`tests/tooling/test_lightmap_pipeline.py` (ctest `mtool_lightmap_test`, 144
+проверки): генерация `.mtmesh`/`.mttex` через `mtool gen-mesh`/`gen-texture`,
+синтетический уровень 1.1, `validate --asset-dir` (реальные бюджеты без warning-
+пропусков), `bake-lightmaps` ×2 (побайтовый детерминизм `.mtbs`/`lm_index`/
+`page_000.bin`/`bake_report`, `pages_used ≤8`, `--bounce 0`, `--force`),
+`compile --lightmap-dir` (LMPI/LMPD, SURF.lightmap_page/rect, MATL.diffuse_tex/
+detail_tex, C-загрузчик `--check`, без `--lightmap-dir`), негативные кейсы (нет
+каталога/страницы/битый JSON/хеш/level_id/source_hash/нет поверхности/>8 страниц/
+нет текстуры/prop-меш на bake/max_pages=9), `bake-level` (детерминизм, отчёт,
+C-загрузчик, отсутствие `mtbake`), валидатор (V-42 100001/150001, V-29 60001,
+V-26 >8 страниц по чартам), регрессия 1.0-фикстуры. Обновлена проверка
+`test_mtlvl_1_1.py` (ранее ожидала `MATL.diffuse_tex/detail_tex=0xFFFFFFFF`,
+теперь проверяет индексы `TEXI`; 158 проверок). Cleanroom `ctest` — 32/32 PASS.
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
@@ -1471,13 +1630,14 @@ heightfield, геометрия/габариты gate/container/hangar/quad, exi
   статики, GL-путь — нет (D-30); `rr_ref` сэмплирует только mip 0; `INFO.horizon_color` не
   используется шейдером.
 - `mtbake`: потоки/`--jobs` с фиксированным слиянием, полный hero-флаг поверхности/полный
-  `hero_share` в отчёте, интеграция `mtool bake-lightmaps`/`bake-level` и `mtlvl_build
-  --lightmap-dir`, реальная производительность на большой сцене.
+  `hero_share` в отчёте, реальная производительность на большой сцене (интеграция
+  `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` — T-039).
 - `SURF→GRID`/PVS для >512 ячеек (пока all-visible), полная схема/валидатор `pvs_compress`;
-  проверки валидатора, требующие ассетов: V-05/08 (тримеш-треугольники), V-23/V-24/V-27/V-28/V-29
-  (`.mtmesh`/`.mttex` метаданные), V-32 (декодер `.mtlvl → JSON`); V-06/V-07/V-26/V-41 проверяют
-  доступную часть, V-09/V-10/V-25/V-31 закрыты; V-13…V-19 зарезервированы каноном;
-  полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
+  проверки валидатора, требующие ассетов: V-05/08 (тримеш-треугольники) и V-32 (декодер
+  `.mtlvl → JSON`) — остаются warning-пропусками; V-23/V-24/V-27/V-28/V-29/V-41 и V-26 по
+  реальным ассетам закрыты в T-039; V-06/V-07/V-41 проверяют доступную часть, V-09/V-10/V-25/
+  V-31 закрыты; V-13…V-19 зарезервированы каноном; полный движок JSON Schema 2020-12
+  (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
 - Уровни MVP `race_ring`/`bando` (`levels/`), генераторы `mtool gen-*` — **on hold: отдельный
   ресерч** (не запускать до результатов; шаблоны research/09 не утверждены и содержат расхождения
@@ -1487,8 +1647,6 @@ heightfield, геометрия/габариты gate/container/hangar/quad, exi
 
 Закрыть остатки Stage 3 до независимого аудита: Linux EGL/GLX + llvmpipe smoke и
 WebGL1-совместимость (нужны соответствующие среды; WebGL1 — Stage 5); перф-замеры на реальных
-сценах A/B/C; `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` (нужны
-`.mtmesh`/генераторы, приостановленные вместе с уровнями); проверки валидатора, требующие
-ассетов (V-05/08, V-23/V-24/V-27/V-28/V-29, V-32); `SURF→GRID` для >512 ячеек; полный движок
-JSON Schema 2020-12; `rr_level_raycast` для convex/trimesh. Уровни `race_ring`/`bando` —
-**on hold до отдельного ресерча** (см. `docs/STATUS.md`).
+сценах A/B/C; контент `race_ring`/`bando` (T-040/T-041) через пайплайн T-039; оставшиеся
+проверки валидатора с ассетами (V-05/08 тримеш, V-32); `SURF→GRID` для >512 ячеек; полный
+движок JSON Schema 2020-12; `rr_level_raycast` для convex/trimesh.
