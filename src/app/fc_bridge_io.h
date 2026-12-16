@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* fc_bridge_io.h — T-019: сессионный слой между транспортом и MSP-ядром.
+ *
+ * Читает байты клиента, подаёт в fc_msp_bridge_receive(), забирает ответы
+ * fc_msp_bridge_poll() и отправляет клиенту; обрабатывает подключение,
+ * отключение и повторное подключение, сохраняя недосланные байты.
+ */
+#ifndef FC_BRIDGE_IO_H
+#define FC_BRIDGE_IO_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "fc_bridge_transport.h"
+#include "fc_msp_bridge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FC_IO_EV_CONNECTED    1
+#define FC_IO_EV_DISCONNECTED 2
+#define FC_IO_EV_DATA         4
+#define FC_IO_EV_ERROR        8
+
+typedef struct fc_bridge_io fc_bridge_io;
+
+fc_bridge_io* fc_bridge_io_create(fc_transport* t, fc_msp_bridge* b);
+void fc_bridge_io_destroy(fc_bridge_io* io);
+
+/* Обслуживает транспорт (ожидание не дольше timeout_ms, приём/передача).
+ * Возвращает битовую маску FC_IO_EV_*. */
+int fc_bridge_io_service(fc_bridge_io* io, int timeout_ms);
+
+/* Сбрасывает недосланные очереди (например, после эмуляции reboot FC). */
+void fc_bridge_io_drop_pending(fc_bridge_io* io);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* FC_BRIDGE_IO_H */

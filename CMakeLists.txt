@@ -342,6 +342,30 @@ if(MT_WERROR)
   target_compile_options(mt_sim PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
 endif()
 
+if(MT_FC_BACKEND STREQUAL "betaflight")
+  # T-019: TCP/serial MSP-мост виртуального VCP Betaflight к Configurator 10.x.
+  # Отдельная цель только в betaflight-сборке; headless mt_sim/хеши не меняются.
+  add_executable(fc_e2e_bridge
+    src/app/fc_e2e_bridge.c
+    src/app/fc_bridge_io.c
+    src/app/fc_bridge_transport.c
+    src/app/fc_msp_bridge.c
+    src/app/mt_sim_fc.c
+    src/app/mt_default_desc.c)
+  target_include_directories(fc_e2e_bridge PRIVATE src/app src/core/math)
+  target_link_libraries(fc_e2e_bridge PRIVATE core_math core_physics fc_sitl)
+  set_target_properties(fc_e2e_bridge PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(WIN32)
+    target_link_libraries(fc_e2e_bridge PRIVATE ws2_32)
+  else()
+    target_compile_definitions(fc_e2e_bridge PRIVATE _POSIX_C_SOURCE=200809L)
+  endif()
+  if(MT_WERROR)
+    target_compile_options(fc_e2e_bridge PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
+endif()
+
 if(MT_BUILD_TESTS)
   enable_testing()
 
@@ -493,6 +517,30 @@ if(MT_BUILD_TESTS)
         ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_bench COMMAND test_fc_sitl_bf_bench)
+
+    # T-019: автотест MSP-моста (framing/частичные кадры/reconnect и
+    # инвариантность fc_state_hash/sim_state_hash к MSP/CLI-трафику).
+    add_executable(test_fc_sitl_bf_bridge
+      tests/unit/test_fc_sitl_bf_bridge.c
+      src/app/fc_msp_bridge.c
+      src/app/fc_bridge_transport.c
+      src/app/fc_bridge_io.c
+      src/app/mt_sim_fc.c
+      src/app/mt_default_desc.c)
+    target_include_directories(test_fc_sitl_bf_bridge PRIVATE src/app src/core/math)
+    target_link_libraries(test_fc_sitl_bf_bridge PRIVATE fc_sitl core_math core_physics)
+    set_target_properties(test_fc_sitl_bf_bridge PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(WIN32)
+      target_link_libraries(test_fc_sitl_bf_bridge PRIVATE ws2_32)
+    else()
+      target_compile_definitions(test_fc_sitl_bf_bridge PRIVATE _POSIX_C_SOURCE=200809L)
+    endif()
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_bridge PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME fc_sitl_bf_bridge COMMAND test_fc_sitl_bf_bridge)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)

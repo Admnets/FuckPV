@@ -1,0 +1,129 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* fc_bridge_io.c — T-019: сессионный слой MSP-моста (см. fc_bridge_io.h). */
+#include "fc_bridge_io.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define FC_IO_IN_CAP   16384u
+#define FC_IO_OUT_CAP  65536u
+#define FC_IO_CHUNK    2048u
+#define FC_IO_TX_CHUNK 4096u
+
+struct fc_bridge_io {
+    fc_transport* transport;
+    fc_msp_bridge* bridge;
+    uint8_t in_buf[FC_IO_IN_CAP];
+    size_t in_len;
+    uint8_t out_buf[FC_IO_OUT_CAP];
+    size_t out_len;
+};
+
+static void io_disconnect(fc_bridge_io* io, int* events) {
+    fc_msp_bridge_on_disconnect(io->bridge);
+    io->in_len = 0u;
+    io->out_len = 0u;
+    *events |= FC_IO_EV_DISCONNECTED;
+}
+
+static void io_flush_input(fc_bridge_io* io, int* events) {
+    while (io->in_len > 0u) {
+        const size_t acc = fc_msp_bridge_receive(io->bridge, io->in_buf, io->in_len);
+        if (acc == 0u) break;
+        if (acc < io->in_len) {
+            memmove(io->in_buf, io->in_buf + acc, io->in_len - acc);
+        }
+        io->in_len -= acc;
+        *events |= FC_IO_EV_DATA;
+    }
+}
+
+fc_bridge_io* fc_bridge_io_create(fc_transport* t, fc_msp_bridge* b) {
+    if (!t || !b) return NULL;
+    fc_bridge_io* io = (fc_bridge_io*)malloc(sizeof(*io));
+    if (!io) return NULL;
+    memset(io, 0, sizeof(*io));
+    io->transport = t;
+    io->bridge = b;
+    if (fc_transport_connected(t)) {
+        fc_msp_bridge_on_connect(b);
+    }
+    return io;
+}
+
+void fc_bridge_io_destroy(fc_bridge_io* io) {
+    if (!io) return;
+    free(io);
+}
+
+void fc_bridge_io_drop_pending(fc_bridge_io* io) {
+    if (!io) return;
+    io->in_len = 0u;
+    io->out_len = 0u;
+}
+
+int fc_bridge_io_service(fc_bridge_io* io, int timeout_ms) {
+    if (!io || !io->transport || !io->bridge) return FC_IO_EV_ERROR;
+    int events = 0;
+    const int w = fc_transport_wait(io->transport, timeout_ms);
+    if (w == FC_TRANSPORT_ERROR) return FC_IO_EV_ERROR;
+    if (w == FC_TRANSPORT_ACCEPTED) {
+        fc_msp_bridge_on_connect(io->bridge);
+        io->in_len = 0u;
+        io->out_len = 0u;
+        events |= FC_IO_EV_CONNECTED;
+    }
+
+    if (io->in_len > 0u) io_flush_input(io, &events);
+
+    if (fc_transport_connected(io->transport)) {
+        /* Чтение от клиента. */
+        for (int iter = 0; iter < 8; iter++) {
+            const size_t room = FC_IO_IN_CAP - io->in_len;
+            if (room == 0u) break;
+            size_t want = room;
+            if (want > FC_IO_CHUNK) want = FC_IO_CHUNK;
+            size_t got = 0u;
+            const int r = fc_transport_read(io->transport, io->in_buf + io->in_len,
+                                            want, &got);
+            if (r < 0) {
+                io_disconnect(io, &events);
+                break;
+            }
+            if (r == 0) break;
+            io->in_len += got;
+            io_flush_input(io, &events);
+            if (got < want) break;
+        }
+    }
+
+    if (fc_transport_connected(io->transport)) {
+        /* Ответы FC -> клиенту. */
+        for (;;) {
+            const size_t room = FC_IO_OUT_CAP - io->out_len;
+            if (room == 0u) break;
+            size_t want = room;
+            if (want > FC_IO_TX_CHUNK) want = FC_IO_TX_CHUNK;
+            const size_t got = fc_msp_bridge_poll(io->bridge, io->out_buf + io->out_len,
+                                                  want);
+            if (got == 0u) break;
+            io->out_len += got;
+            events |= FC_IO_EV_DATA;
+        }
+        while (io->out_len > 0u) {
+            size_t sent = 0u;
+            const int r = fc_transport_write(io->transport, io->out_buf, io->out_len,
+                                             &sent);
+            if (r < 0) {
+                io_disconnect(io, &events);
+                break;
+            }
+            if (r == 0 || sent == 0u) break;
+            if (sent < io->out_len) {
+                memmove(io->out_buf, io->out_buf + sent, io->out_len - sent);
+            }
+            io->out_len -= sent;
+        }
+    }
+    return events;
+}
