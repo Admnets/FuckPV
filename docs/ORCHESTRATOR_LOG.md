@@ -611,3 +611,13 @@
 - decisions: PR #45 (T-044) принят и слит; D-34 (LOD1/2 нетеррейновых мешей — поднабор LOD0; `uv1` world-мешей — локальная [0,1]-развёртка, упаковка чартов — T-039; `.mtmesh` не хранит material slots; DXT1 — только opaque; `--out`/`--report` перезапись с `--force`; проёмы `building`/`hangar` прямоугольные, люк `side:"roof"`; кириллица в `tools/mtgen/font5x7.py`, T-043 не тронут)
 - next: постановка T-039 (`.mtbs`-сборщик, `mtool bake-lightmaps`/`bake-level`, `mtlvl_build --lightmap-dir`, заполнение `MATL.diffuse_tex/detail_tex`, валидатор с ассетами/`--props-dir`), затем T-040/T-041 → T-042; AUDIT-007 не запускать
 - refs: PR #45; merge 9a01517; T-044; T-039; T-040; T-041; T-042; ADR-029; L-062; D-34
+
+## L-064 — 2026-12-16 — T-039 принята: пайплайн лайтмапов и привязка материалов (PR #46)
+
+- actor: orchestrator (current model, T3) + subagent Dev-H/Dev-D (T-039, T2/high)
+- task: постановка и приёмка T-039: `.mtbs`-сборщик (`tools/mtbs_build.py`), `mtool bake-lightmaps`/`bake-level`, `mtlvl_build compile --lightmap-dir` (реальные LMPI/LMPD, `SURF.lightmap_page/lightmap_rect`, лимит ≤8 страниц), `MATL.diffuse_tex/detail_tex` из `material_ref.diffuse/detail` (вкл. prefab/`prop.json`) → TEXI/TEXD, валидатор `--asset-dir`/`--props-dir` с реальными бюджетами (`V-23/24/26/27/28/29/41`), тесты и handoff
+- files: `tools/mtbs_build.py`, `tools/mtlvl_build.py`, `tools/mtlvl_schema.py`, `tools/mtool.py`, `tests/tooling/test_lightmap_pipeline.py`, `tests/tooling/test_mtlvl_1_1.py`, `CMakeLists.txt`, `docs/handoff/render_retro.md`
+- checks: PR #46 CLEAN, CI 6/6 PASS → squash-merged `1d1d6b2`; субагент: `test_lightmap_pipeline.py` 144 PASS, `test_mtlvl_build.py` 1309 PASS, `test_mtlvl_1_1.py` 158 PASS, cleanroom ctest 32/32 PASS, `check_*` PASS, C-загрузчик `test_render_retro_level --check` принимает реальный `.mtlvl` с LMPI/LMPD и `MATL != 0xFFFFFFFF`; 1.0-фикстура байт-в-байт; изменения — 8 файлов только в зоне tools/tests/CMake/handoff
+- decisions: PR #46 (T-039) принят и слит; D-35 (`.mtbs` — 1 планарный chart на bake-поверхность; albedo = `material.tint`; пропы не в BVH теней; `static_geometry` должна быть world-space; `validate --asset-dir` при отсутствующей текстуре — warning, `compile`/`bake-lightmaps` — exit 3 `MT-E-IO-NOTFOUND`; `BUDGET_LIGHTMAPS=8`; `src/render/` не менялся)
+- next: параллельная постановка T-040 (`race_ring`) и T-041 (`bando`), после их приёмки — T-042; AUDIT-007 не запускать
+- refs: PR #46; merge 1d1d6b2; T-039; T-040; T-041; T-042; ADR-029; L-063; D-35
