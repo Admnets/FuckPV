@@ -42,7 +42,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 Configurator/Blackbox Explorer до Stage 4/6. Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-059`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-060`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-006-stage2-final.md`,
 PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновлён).
@@ -424,8 +424,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | done | PR #38 (merged `5d99bcf`); ветка `task/T-035-render-perf`; `--bench` (97 проверок `mt_gl_smoke_test`), RX 550: 640×360 ~8150–9871 FPS, 1280×720 ~4130–4231 FPS на synthetic; cleanroom 27/27, stub 26/26; CI 6/6; D-32 |
 | T-036 | Stage 3, срез 18: оставшиеся проверки валидатора уровня (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41) | Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `docs/handoff/render_retro.md`) | done | PR #37 (merged `0c35442`); ветка `task/T-036-validator-checks`; `mtool_mtlvl` 1309 проверок; cleanroom 27/27, stub 26/26; CI 6/6; D-31 |
 | T-037 | Stage 3, срез 19: паритет `rr_ref`/GL для SSIM (D-22 `a_ca` alias, модель неба, culling/фильтрация) без ослабления порога 0.98 | Dev-D (`src/render/`, `shaders/src/`, `tools/shader_gen.py`, `tests/unit/`, `docs/handoff/render_retro.md`) | done | PR #39 (merged `c57929e`); ветка `task/T-037-render-parity`; SSIM 0.716657–0.900155 → 0.999696–0.999943, mean 0.999834; cleanroom 27/27, stub 26/26, WASM 24/24; CI 6/6; D-32 |
-| RESEARCH-01 | Уровни MVP `race_ring`/`bando`: ресерч геометрии/контента, пайплайна ассетов и лайтмапов, совместимости с шаблонами, бюджетов, детерминизма и интеграции (Deep Researcher; 3 исследования) | Deep Researcher (`docs/current_research/{01_levels_common,02_level_race_ring,03_level_bando}/`) | partial: 01 принят (PR #42, `ead0304`); 02/03 — draft, ждут PNG (T-043) | PR #40 (`02`), #41 (`03`) открыты; ветки `research/02-level-race-ring`, `research/03-level-bando` |
-| T-043 | Stage 3 (pre-T-038): PNG-примеры текстур 02/03 (16+17) детерминированными stdlib-генераторами по `texture_request.md` | Dev-H (`tools/research_textures/`, `docs/current_research/{02,03}/textures/`) | in-progress (фон, 2026-12-16) | ветка `task/T-043-research-texture-samples` |
+| RESEARCH-01 | Уровни MVP `race_ring`/`bando`: ресерч геометрии/контента, пайплайна ассетов и лайтмапов, совместимости с шаблонами, бюджетов, детерминизма и интеграции (Deep Researcher; 3 исследования) | Deep Researcher (`docs/current_research/{01_levels_common,02_level_race_ring,03_level_bando}/`) | in-progress: 01 принят (PR #42, `ead0304`); T-043 принят (PR #43, `0770739`); 02/03 — draft, готовы к обновлению отчётов | PR #40 (`02`), #41 (`03`) открыты; ветки `research/02-level-race-ring`, `research/03-level-bando` — влить `main`, вставить PNG и принять |
+| T-043 | Stage 3 (pre-T-038): PNG-примеры текстур 02/03 (16+17) детерминированными stdlib-генераторами по `texture_request.md` | Dev-H (`tools/research_textures/`, `docs/current_research/{02,03}/textures/`) | done | PR #43 (merged `0770739`); ветка `task/T-043-research-texture-samples`; 33 PNG + README-манифесты (1,27 МБ); `verify_textures.py` PASS: AST-скан, детерминизм ×2 (35 файлов побайтово), PNG-структура/чанки (IHDR/IDAT/IEND), RGB565 PSNR 38.0–50.0 дБ; независимая проверка оркестратора PASS; CI 6/6 PASS |
 | T-038 | Stage 3: генераторы контента уровня (`mtool gen-*`: процедурные меши/текстуры, каталог props + `prefab://`, схема 1.1, `mtool validate`; объём уточнён ресерчем 01 и ADR-029) | Dev-H (`tools/`, `tests/tooling/`, CMake) | planned (01 принят, ADR-029; старт после T-043) | — |
 | T-039 | Stage 3: пайплайн лайтмапов уровня (`mtool bake-lightmaps`/`bake-level`, `mtlvl_build --lightmap-dir`, `MATL.diffuse_tex/detail_tex` из `material_ref.diffuse/detail`; ADR-029) | Dev-H/Dev-D (`tools/`, `src/render/`) | planned (после T-038) | — |
 | T-040 | Stage 3: контент уровня `race_ring` (`level.json` 1.1 + `track`, коллайдеры ворот с проёмом, `out_of_bounds`, ассеты/`.mtlvl`, `mtool validate` 0 ошибок, бюджеты) | Dev-H/Dev-D (`levels/race_ring/`, `tests/`) | planned (после T-038, T-039 и приёмки 02) | — |
@@ -974,9 +974,16 @@ review`), при необходимости вспомогательные фа�
   6 динамических флагов `race_ring` — ок; `audio_emitters`/`nav`/`wind_volumes` — пустые;
   `mtool validate` + лимит 150k — в T-038/T-039; `registry`/`diff`/`--full`/V-32 — пост-MVP;
   слой `track` (справочный маршрут) — добавить в `race_ring`.
-- Запущена **T-043** (Dev-H, фон): детерминированные stdlib-генераторы и PNG-примеры текстур
-  02/03 (16+17) в ветке `task/T-043-research-texture-samples`; после приёмки — возобновление
-  сессий исследователей 02/03 (обновить отчёты до `review`), затем T-038/T-039.
+- **T-043 выполнена и принята** (PR #43, squash-merged `0770739`, L-060): `tools/research_textures/`
+  (`gen_textures.py`, `tex_core.py`, `tex_race.py`, `tex_bando.py`, `mt_font.py`, `verify_textures.py`,
+  stdlib-only, MIT, без `time/random/os.urandom/hash/getenv/math` в генераторах); 33 PNG
+  (16 `race_ring` + 17 `bando`, 1,27 МБ) + `textures/README.txt` (SHA-256/размеры) в
+  `docs/current_research/{02_level_race_ring,03_level_bando}/textures/`; `verify_textures.py`
+  PASS (детерминизм ×2 побайтово, чанки только IHDR/IDAT/IEND, 8-bit non-interlaced, размеры/
+  цветотип по заявкам, PSNR RGB565 38.0–50.0 дБ); независимая проверка оркестратора PASS;
+  CI PR #43 — 6/6 PASS. Остаток: возобновить сессии 02/03 (влить `main`, вставить ссылки на PNG
+  в отчёт, перевести в `review`, пересмотреть OQ по ADR-029) и принять PR #40/#41; затем
+  T-038/T-039.
 
 ## Carry-over перед Stage 4 — T-019 (выполнена: PR #21; ручной GUI e2e — остаток A-001)
 
