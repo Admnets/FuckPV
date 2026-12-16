@@ -1,4 +1,4 @@
-# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
 `tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
@@ -6,10 +6,14 @@
 `include/mt_api/render_retro.h` (v0.2) и канону
 `research/05_graphics_levels/binary_format_mtlvl.md` (v1, LE), (в) офлайн-конвейер шейдеров
 `shaders/` + `tools/shader_gen.py` (T-020, 12 программ, 25 вариантов × 2 диалекта = 50
-заголовков) и (г) детерминированное PNG-превью уровня без GPU `tools/mtool.py preview`
-(T-021, `--renderer map`/`auto`, `--mode map|top`). GL-рендерер
-(`rr_init`/компиляция и кэш шейдеров/`rr_render_frame`), `rr_ref`/`mt_ref_render`,
-полные ассеты/лайтмапы и проверки V-05…V-21/G6/G8/G9 — следующие срезы (T-022+).
+заголовков; с T-023 — ещё C-каталог `shader_catalog.h/.c`), (г) детерминированное PNG-превью
+уровня без GPU `tools/mtool.py preview` (T-021, `--renderer map`/`auto`, `--mode map|top`) и
+(д) рантайм шейдеров `rr_shader.c/.h` + приватный `rr_gl.h` (T-023: выбор программы/варианта по
+material class/флагам, разбиение блоба по `//#stage fragment` с префиксом fragment, компиляция/
+линковка/кэш/униформы через таблицу `rr_gl_api`, mock-GL тест). GL-ядро
+(`rr_init`/upload уровня/`rr_render_frame`/`rr_capture`, реальный GL-контекст и `glad`/WebGL1),
+`rr_ref`/`mt_ref_render`, полные ассеты/лайтмапы и оставшиеся проверки V-05…V-21 — следующие
+срезы (T-024+).
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -246,7 +250,8 @@ stdlib), `tests/tooling/test_shader_gen.py`, тест `shader_gen_test` в `CMak
 fragment-стадии к её телу подставляется тот же префикс (в одном массиве префикс один раз).
 Сгенерированные заголовки — артефакты сборки, в репозиторий не коммитятся.
 
-**Тесты (`tests/tooling/test_shader_gen.py`, ctest `shader_gen_test`):** 742 проверки —
+**Тесты (`tests/tooling/test_shader_gen.py`, ctest `shader_gen_test`):** 742 проверки в T-020
+(757 после T-023, включая проверки каталога) —
 50 заголовков (12 программ × 25 вариантов × 2 диалекта), манифест (число вариантов,
 имена, defines, `file`/`hash`, пересчёт FNV-1a64 из payload), детерминизм двух прогонов
 байт-в-байт, препроцессор (`#if`/`defined`/`!`/`&&`/`==`/`!=`, `#ifdef`/`#ifndef`/`#elif`/
@@ -352,12 +357,145 @@ Trimesh без `.mtmesh` и mesh-дубликаты дают явные warning-
 `tests/tooling/test_mtlvl_build.py` — 90 проверок (`mtool_mtlvl` PASS); compile/хеши фикстуры
 не изменились.
 
-## Что отложено (T-023+)
+## Рантайм шейдеров T-023 (Stage 3, срез 5, ветка `task/T-023-shader-runtime`)
+
+**Файлы:** `tools/shader_gen.py` (генератор 1.1: к 50 заголовкам и `shader_manifest.json`
+добавлен C-каталог `shader_catalog.h` + `shader_catalog.c`), `src/render/rr_gl.h` (приватные
+типы/константы и таблица `rr_gl_api` для GL 2.1), `src/render/rr_shader.h` (внутренний API,
+не публичный `include/mt_api/`), `src/render/rr_shader.c` (реализация), `tests/unit/test_rr_shader.c`
+(ctest `render_retro_shader_unit`, 1624 проверки), `CMakeLists.txt` (генерация каталога в
+`${CMAKE_BINARY_DIR}/gen/shaders` через `${Python3_EXECUTABLE}`, включение `rr_shader.c` и
+`shader_catalog.c` в `render_retro`, тест и WASM link-флаги), `tests/tooling/test_shader_gen.py`
+(обновлены проверки под каталог; 12/25/50/детерминизм/запреты сохранены),
+`shaders/README.md` (раздел 7 дополнен каталогом), `docs/perf/render_retro.md`.
+`include/mt_api/`, `research/`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`, `docs/adr/` и
+чужие модули не менялись; `rr_init`/`rr_render_frame` по-прежнему заглушки из `rr_cpu_api.c`.
+
+### Каталог (`build/gen/shaders/shader_catalog.h/.c`)
+
+Генерируется детерминированно из того же `variants.json`/исходников; заголовок содержит:
+
+- счётчики `RR_SHADER_CATALOG_{PROGRAM,VARIANT,DIALECT,BLOB,BINDING}_COUNT` (12/25/2/50/18),
+  `FORMAT_VERSION 1`, макросы `RR_SHADER_DEF_*` (11 define-битов из `variants.json`) и
+  `RR_SHADER_MATF_*` (флаги материала);
+- `rr_shader_catalog_dialect` — `id` (`glsl120`/`es100`), `prefix` (`#version`/`#define`/precision-
+  блок), `prefix_length`, `index` (0/1). Префиксы берутся из тех же констант генератора, что
+  вставлены в блобы, поэтому split не дублирует их по длине «на глаз»;
+- `rr_shader_catalog_program` — `name`, `used_by` (из `variants.json`), `variant_first/count`,
+  бюджеты `vs/fs_uniform_vec4`, `fs_samplers`, `varyings`, `fs_alu`, `fs_tex`, `vs_alu`;
+- `rr_shader_catalog_variant` — `name` (`<program>_<variant>`), `program`, `variant`, `defines`
+  (строка через пробел), `program_index`, `variant_index`, `define_mask`, и `blobs[2]`:
+  `{source (NUL-terminated блоб), length (без NUL), hash (16 hex), hash64}` — `source` указывает
+  на сгенерированный `static const char rr_shader_<variant>_<dialect>_src[]`;
+- `rr_shader_catalog_binding` — `material_class` (0…7), `flags_mask`, `flags_value`,
+  `variant_index`; таблица упорядочена по приоритету (первое совпадение маски), для каждого
+  класса 0…7 есть правило по умолчанию (`mask=0`). 18 правил: class 0 base/detail/fog_exp2,
+  class 1 base/emissive/fog_exp2, class 2 base/wind/wind_fog, class 3 → `prop_vertexlit_emissive`,
+  class 4 base/no_clouds, class 5 base/additive, class 6 alpha/additive, class 7 blob/cutout.
+
+`shader_catalog.c` включает все 50 заголовков (массивы блобов лежат только в этом TU — в
+`render_retro` и тест не попадают дубликаты данных). Флаги материала: биты 0…5 — канонические
+`MATL.flags` (`two_sided=1`, `unlit=2`, `emissive=4`, `alpha_test=8`, `additive=16`, `decal=32`),
+биты 8…12 — внутренние селекторы вариантов, которых нет в канонических флагах (`DETAIL`,
+`WIND`, `NO_CLOUDS`, `CUTOUT`, `FOG_EXP2`). `shader_gen.py` остаётся обратно совместимым:
+50 заголовков и поля манифеста не изменены (обновлены `generator` до `tools/shader_gen.py 1.1`
+и операция добавления каталога); для кастомных фикстур теста неизвестные define остаются строкой
+без бита, а отсутствующие варианты просто не попадают в таблицу bindings. Сгенерированные
+файлы — артефакты сборки, в репозиторий не коммитятся.
+
+### Внутренний API (`src/render/rr_shader.h`, `rr_gl.h`)
+
+`rr_gl.h`: `rr_gl_enum/uint/int/sizei/char/boolean`, константы `RR_GL_{VERTEX,FRAGMENT}_SHADER`,
+`COMPILE_STATUS`, `LINK_STATUS`, `INFO_LOG_LENGTH`, `TRUE/FALSE/NO_PROGRAM` и таблица `rr_gl_api`
+(`struct_size` + 15 указателей: `create_shader`, `shader_source`, `compile_shader`,
+`get_shader_iv`, `get_shader_info_log`, `delete_shader`, `create_program`, `attach_shader`,
+`bind_attrib_location`, `link_program`, `get_program_iv`, `get_program_info_log`, `use_program`,
+`delete_program`, `get_uniform_location`). Никакие GL-заголовки/библиотеки не подключаются.
+
+`rr_shader.h` (внутренний, не публичный):
+- lifecycle: `rr_shader_init(const rr_gl_api*, rr_shader_dialect)`, `rr_shader_shutdown()`,
+  `rr_shader_is_initialized()`; init проверяет `struct_size`, диалект, все 15 указателей,
+  копирует таблицу и **не вызывает GL**; повторный init без shutdown → `RR_ERR_STATE`;
+- выбор: `rr_shader_find_program`, `rr_shader_find_variant`, `rr_shader_find_variant_by_name`,
+  `rr_shader_material_variant(class, flags)` (возвращает индекс варианта или -1);
+- `rr_shader_split_blob(blob, dialect, out)` — проверяет префикс, находит ровно один маркер
+  `//#stage fragment`, отдаёт `vs` (префикс + vertex-тело), `fs_prefix` (тот же префикс) и
+  `fs_body` (fragment-тело после строки маркера); ошибки — `RR_ERR_INVALID`/`RR_ERR_FORMAT`;
+- компиляция/кэш: `rr_shader_get(variant)` (без `glUseProgram`), `rr_shader_use(variant)`
+  (get + `glUseProgram`), `rr_shader_use_material(class, flags)`, `rr_shader_use_named(program,
+  variant)`; `out` обнуляется при ошибке; кэш — фиксированный массив 64 записей
+  `(variant_index, dialect)` без `malloc` (максимум 25 на диалект, 50 при смене диалекта);
+- униформы: `rr_shader_uniform_name`, `rr_shader_uniform_loc(prog, which, &loc)` — ленивый
+  `glGetUniformLocation` с кэшем на программу (46 имён `u_*`, покрывают базовые проходы;
+  неактивная униформа возвращает `-1` с `RR_OK`);
+- `rr_shader_program_gl/name`.
+
+Порядок компиляции: create VS → shader_source(VS, 1 строка) → compile → get_shader_iv
+(COMPILE_STATUS); create FS → shader_source(FS, **2 строки**: `fs_prefix` + `fs_body`) → compile →
+status; create_program → attach VS/FS → `glBindAttribLocation` 0..4 (`a_pos`, `a_nrm`, `a_uv0`,
+`a_uv1`, `a_color`) → link → get_program_iv(LINK_STATUS) → `glDeleteShader` обоих шейдеров.
+При ошибке компиляции шейдер удаляется, при ошибке линковки удаляются оба шейдера и программа
+(утечек/висячих объектов нет; лог через `INFO_LOG_LENGTH` + `INFO_LOG` попадает в
+`rr_last_error()`). `rr_shader_shutdown` вызывает `glUseProgram(0)` (если что-то было активно),
+удаляет все кэшированные программы и сбрасывает состояние. В `rr_shader.c` нет `malloc/free`,
+floating-point/double и libm; модуль собирается strict-FP-флагами `render_retro`.
+
+### Тесты и проверки T-023
+
+`tests/unit/test_rr_shader.c` (ctest `render_retro_shader_unit`, **1624 проверки**): mock-GL
+таблица без реального GL — валидация указателей/struct_size/диалекта; проверка структуры
+каталога (12/25/2/50/18, имена/индексы/маски); `rr_shader_split_blob` для **всех 25×2 блобов**
+(префикс VS, непустой VS/FS-код, отсутствие маркера в стадиях, FS = префикс + fragment-тело,
+`void main`, NUL-termination/длина) и негативные кейсы split (нет маркера, пустая стадия,
+двойной маркер, неверный префикс); все material class/flags правила и ошибки неизвестного
+класса; точная последовательность 20 GL-вызовов первого compile + `glBindAttribLocation`
+0..4 имена; кэш (повторный get/use_material не компилирует, `use` вызывает `glUseProgram`);
+униформы (ленивый вызов один раз, кэш, -1, невалидные хендлы); mock-компиляция всех 50
+блобов двумя диалектами и сравнение отправленного в GL VS/FS с ожидаемым split; ошибки
+компиляции VS/FS и линковки с логом и последующей успешной компиляцией (кэш не загрязняется,
+live shaders/programs = 0); cleanup при shutdown; детерминизм входов компиляции двойным прогоном.
+
+Проверено локально (Windows GCC 16.2.0 w64devkit, strict-FP; Python 3.15.2 для CMake):
+- cleanroom configure+build: OK, `ctest` **22/22 PASS** (`render_retro_shader_unit` 1624/1624,
+  `shader_gen_test` 757/757);
+- stub: OK, `ctest` **21/21 PASS**;
+- WASM (Emscripten 7.0.5, Node 24.19.0, wabt 1.0.42): build OK, `ctest` **22/22 PASS**
+  (включая `render_retro_shader_unit` под Node);
+- `check_deps.py` OK (14 модулей); `check_flags.py` OK (22 файла cleanroom / 20 stub / 22 WASM,
+  `--wasm`); `check_symbols.py` OK: Windows 6 библиотек/30515 инструкций (cleanroom) и
+  29004 (stub), WASM 6 библиотек/62612 инструкций; нарушений `render_retro` нет;
+- генератор два прогона: 53 файла (50 заголовков + `shader_catalog.h/.c` + манифест) побайтово
+  идентичны; `shader_manifest.json` SHA-256 `33a9a6fb…e9ea01`, `shader_catalog.h` SHA-256
+  `5f53c0d7…581af9`, `shader_catalog.c` SHA-256 `bd477583…27cef`.
+
+### Отклонения/открытые вопросы T-023
+
+- Канонические `MATL.flags` не содержат битов для `detail`/`wind`/`no_clouds`/`cutout`/
+  `fog_exp2`; введены внутренние биты 8…12 (`RR_SHADER_MATF_*`) — будущему GL-ядру нужно
+  выставлять их из данных материала/стиля SURF (`detail`) и параметров конкретного прохода
+  (например, `sky.clouds=false`, decal cutout, wind).
+- Референсные исходники используют имена атрибутов `a_ca` (`world_lightmap`), `a_uv`/`a_col`
+  (`osd_glyph`), тогда как `shaders/README.md` §2 и задача T-023 фиксируют 5 канонических
+  имён (`a_pos,a_nrm,a_uv0,a_uv1,a_color`); `rr_shader` привязывает ровно 0..4 канонических.
+  `variants.json` содержит алиас `a_uv: 2`, но не `a_col`/`a_ca`. Нужно решение GL-ядра:
+  добавить алиас-биндинги (например `a_uv`→2, `a_col`→4) или переименовать атрибуты в
+  исходниках через отдельный PR; пока поведение для этих референсных программ по атрибутам
+  не проверено на реальном GL.
+- Реальный GL/GLSL-компилятор (драйвер GL 2.1, ANGLE/WebGL1) не запускался: проверены только
+  разбиение/префиксы/вызовы через mock-GL и структурные проверки T-020; `glslangValidator` на
+  машине отсутствует. Ошибка компиляции в реальном драйвере проявится только в GL-ядре.
+- Кэш фиксированный (64 записи), без аллокаций; при смене диалекта нужен `rr_shader_shutdown` +
+  `rr_shader_init` (диалект фиксируется на init). Программы компилируются лениво по первому
+  запросу, а не все 12 в `rr_init` — распределение стоимости компиляции решит GL-ядро.
+- Лог компиляции ограничен 512 Б, `rr_last_error()` — 256 Б (общий буфер `rr_cpu_api.c`).
+
+## Что отложено (T-024+)
 
 - `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; `mt_ref_render` и
-  `mtool preview --renderer ref`; GL-рендерер: `rr_init`,
-  загрузка/компиляция/кэш сгенерированных шейдеров (`rr_shader.c`), текстуры/меши GPU,
-  `rr_upload_level`, `rr_render_frame`, OSD/UI/пост.
+  `mtool preview --renderer ref`; GL-ядро: заполнение `rr_gl_api` реальным GL 2.1/glad и
+  WebGL1, вызов `rr_shader_init` из `rr_init`, интеграция `rr_shader_use_material/uniform_loc`
+  в проходы, текстуры/меши GPU, `rr_upload_level`, `rr_render_frame`, `rr_capture`,
+  OSD/UI/пост.
 - Реальные ассеты: `.mtmesh`/текстуры/лайтмапы → секции MESD/TEXI/TEXD/LMPI/LMPD, BSP/PVS для
   `geometry_mode=bsp`, рекурсивные OCTR/BSPL/LEAF/PVSD, привязка SURF к ячейкам GRID, lightmap
   bake (`mtbake`).
@@ -370,9 +508,10 @@ Trimesh без `.mtmesh` и mesh-дубликаты дают явные warning-
 
 ## Следующий шаг
 
+GL-ядро `render_retro`: заполнить `rr_gl_api` реальным GL 2.1/glad (desktop) и WebGL1 (web),
+вызвать `rr_shader_init` из `rr_init`, подключить `rr_shader_use_material`/`rr_shader_uniform_loc`
+к базовым проходам и реализовать `rr_render_frame`/`rr_capture`/upload уровня; параллельно
 `rr_ref`/`mt_ref_render` (CPU-растеризатор и `mtool preview --renderer ref --camera ...` с
-честным рендером вместо `MT-E-TOOL-MISSING`), GL-путь `render_retro`: загрузка
-`shader_manifest.json`/сгенерированных заголовков и компиляция/кэш 12 программ (25 вариантов)
-под `rr_shader_dialect` (`GLSL120`/`ES100`), затем `rr_init`/upload уровня/`rr_render_frame`/
-`rr_capture`, загрузка реальных мешей/текстур/лайтмапов в `.mtlvl` (MESD/TEXD/LMPD), затем
-уровни `race_ring`/`bando` и оставшиеся проверки валидатора в CI (следующие срезы Stage 3).
+честным рендером вместо `MT-E-TOOL-MISSING`), загрузка ассетных секций `.mtlvl`
+(MESD/TEXD/LMPD/BSPL/LEAF/PVSD), затем оставшиеся проверки валидатора в CI и уровни
+`race_ring`/`bando` — **on hold до отдельного ресерча** (см. `docs/STATUS.md`).

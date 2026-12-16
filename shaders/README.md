@@ -151,9 +151,16 @@ python tools/shader_gen.py [--shaders shaders] [--out build/gen/shaders]
    компилирует стадии отдельно, подставляя тот же префикс (`#version`/`#define`/`precision`)
    к fragment-части (в одном массиве лежит общий префикс + обе стадии).
 7. `build/gen/shaders/shader_manifest.json`: `format_version` (1), `generator`
-   (`tools/shader_gen.py 1.0`), `variants[]` → `name`, `program`, `variant`, `defines`,
+   (`tools/shader_gen.py 1.1`), `variants[]` → `name`, `program`, `variant`, `defines`,
    `dialects.glsl120|es100` → `{file, hash}`. Файлы и JSON детерминированы (два прогона
    байт-в-байт); сгенерированные заголовки — артефакт сборки, в репозиторий не коммитятся.
+8. `build/gen/shaders/shader_catalog.h` + `shader_catalog.c` (T-023): метаданные 12 программ,
+   25 вариантов × 2 диалекта (50 блобов с длиной, hash/hash64 и NUL-terminated `source`),
+   префиксы диалектов (`prefix`, `prefix_length`) и таблица material bindings (18 правил:
+   `material_class` 0…7 → вариант по `flags_mask/flags_value`; биты 0…5 — канонические
+   `MATL.flags`, биты 8…12 — внутренние селекторы `detail`, `wind`, `no_clouds`, `cutout`,
+   `fog_exp2`). `shader_catalog.c` включает все 50 заголовков; рантайм `src/render/rr_shader.c`
+   делит блоб по `//#stage fragment` и компилирует стадии через таблицу GL-функций.
 
 Запрещённые конструкции (проверяются по коду без комментариев, ошибка с файлом/строкой):
 `in`/`out`, `texture(`, `textureLod(`, `texture2DLod(`, `textureCubeLod(`, `layout(`,

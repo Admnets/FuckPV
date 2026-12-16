@@ -249,8 +249,43 @@ def main() -> int:
         check("12 programs" in r.stdout and "25 variants" in r.stdout
               and "50 files" in r.stdout,
               f"CLI summary mentions 12/25/50: {r.stdout!r}")
-        headers = sorted(out1.glob("*.h"))
+        header_re = re.compile(r".+\.(?:glsl120|es100)\.[0-9a-f]{16}\.h")
+        headers = sorted(p for p in out1.iterdir() if header_re.fullmatch(p.name))
         check(len(headers) == 50, f"50 headers generated (got {len(headers)})")
+        catalog_h = out1 / "shader_catalog.h"
+        catalog_c = out1 / "shader_catalog.c"
+        check(catalog_h.is_file(), "shader_catalog.h generated")
+        check(catalog_c.is_file(), "shader_catalog.c generated")
+        if catalog_h.is_file():
+            catalog_h_text = catalog_h.read_text(encoding="utf-8")
+            check("RR_SHADER_CATALOG_PROGRAM_COUNT 12u" in catalog_h_text,
+                  "catalog header declares 12 programs")
+            check("RR_SHADER_CATALOG_VARIANT_COUNT 25u" in catalog_h_text,
+                  "catalog header declares 25 variants")
+            check("RR_SHADER_CATALOG_DIALECT_COUNT 2u" in catalog_h_text,
+                  "catalog header declares 2 dialects")
+            check("RR_SHADER_CATALOG_BLOB_COUNT 50u" in catalog_h_text,
+                  "catalog header declares 50 blobs")
+            check("RR_SHADER_CATALOG_BINDING_COUNT 18u" in catalog_h_text,
+                  "catalog header declares 18 material bindings")
+            for macro in ("RR_SHADER_MATF_TWO_SIDED", "RR_SHADER_MATF_EMISSIVE",
+                          "RR_SHADER_MATF_DETAIL", "RR_SHADER_MATF_WIND",
+                          "RR_SHADER_MATF_NO_CLOUDS", "RR_SHADER_MATF_CUTOUT"):
+                check(macro in catalog_h_text, f"catalog header defines {macro}")
+        if catalog_c.is_file():
+            catalog_c_text = catalog_c.read_text(encoding="utf-8")
+            check("rr_shader_catalog_programs" in catalog_c_text and
+                  "rr_shader_catalog_variants" in catalog_c_text and
+                  "rr_shader_catalog_bindings" in catalog_c_text and
+                  "rr_shader_catalog_dialects" in catalog_c_text,
+                  "catalog source defines all four tables")
+            missing_includes = []
+            for entry_name in sorted(expected_variants):
+                for dialect in ("glsl120", "es100"):
+                    if f"{entry_name}.{dialect}." not in catalog_c_text:
+                        missing_includes.append(f"{entry_name}/{dialect}")
+            check(not missing_includes,
+                  f"catalog source includes all 50 blobs: {missing_includes[:3]}")
         manifest_path = out1 / "shader_manifest.json"
         check(manifest_path.is_file(), "shader_manifest.json written")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

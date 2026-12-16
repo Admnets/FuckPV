@@ -54,13 +54,36 @@ mt_add_deterministic_module(core_powertrain SOURCES
 mt_add_deterministic_module(core_physics DEPS core_math core_body core_powertrain
   SOURCES src/core/physics/cp_world.c)
 
+# T-023: generated shader catalog (12 programs / 25 variants / 2 dialects)
+# lives in the build tree; artifacts are never committed.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(MT_SHADER_GEN_DIR "${CMAKE_BINARY_DIR}/gen/shaders")
+file(GLOB MT_SHADER_SOURCE_FILES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/shaders/src/*.glsl")
+add_custom_command(
+  OUTPUT "${MT_SHADER_GEN_DIR}/shader_catalog.c"
+         "${MT_SHADER_GEN_DIR}/shader_catalog.h"
+         "${MT_SHADER_GEN_DIR}/shader_manifest.json"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/shader_gen.py"
+          --shaders "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+          --out "${MT_SHADER_GEN_DIR}"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/shader_gen.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/shaders/variants.json"
+          ${MT_SHADER_SOURCE_FILES}
+  COMMENT "Generating render_retro shader catalog"
+  VERBATIM)
+
 # render_retro: T-009 slice 1 — CPU .mtlvl loader/validator + GL stubs (no GL/glad/SDL).
+# T-023 adds the shader runtime + generated catalog (no GL libraries linked).
 mt_add_deterministic_module(render_retro SOURCES
   src/render/rr_hash.c
   src/render/rr_cpu_api.c
   src/render/rr_level.c
   src/render/rr_level_validate.c
-  src/render/rr_level_sections.c)
+  src/render/rr_level_sections.c
+  src/render/rr_shader.c
+  "${MT_SHADER_GEN_DIR}/shader_catalog.c")
+target_include_directories(render_retro PRIVATE "${MT_SHADER_GEN_DIR}")
 
 if(MT_FC_BACKEND STREQUAL "stub")
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/stubs/fc_stub.c)
@@ -586,6 +609,20 @@ if(MT_BUILD_TESTS)
   add_test(NAME mtlvl_unit COMMAND test_render_retro_level
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")
 
+  # T-023: mock-GL shader runtime test (render_retro already contains rr_shader.c
+  # and the generated catalog; mock table supplies all GL calls, no real GL).
+  add_executable(test_rr_shader tests/unit/test_rr_shader.c)
+  target_include_directories(test_rr_shader PRIVATE
+    src/render "${MT_SHADER_GEN_DIR}")
+  target_link_libraries(test_rr_shader PRIVATE render_retro)
+  set_target_properties(test_rr_shader PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_rr_shader PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME render_retro_shader_unit COMMAND test_rr_shader)
+
   add_test(NAME mtool_mtlvl
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtlvl_build.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
@@ -655,7 +692,7 @@ if(EMSCRIPTEN)
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456
       -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
   endforeach()
-  foreach(tgt test_detmath test_core_math_extra test_headers)
+  foreach(tgt test_detmath test_core_math_extra test_headers test_rr_shader)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
   endforeach()
   foreach(tgt test_core_body test_core_powertrain test_core_physics test_core_physics_refs)
