@@ -402,6 +402,9 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-028 | Stage 3, срез 10: GL-ядро слой 2a — реальный upload текстур/мешей/уровня через `rr_gl_api` (mock-GL): `rr_upload_texture/mesh/level`, `rr_level_unload/id`, владение ресурсами, идемпотентность/ошибки, счётчики; без `rr_render_frame`/`rr_capture` и реального GL | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | done | PR #32 (merged `6a10e19`); ветка `task/T-028-gl-upload`; `render_retro_core_unit` 842 проверки; cleanroom 26/26, stub 25/25 combined; `compressed_tex_image2d` append-only; D-27 |
 | T-029 | Stage 3, срез 11: `mtbake` срез 1 — детерминированный C11 CPU-бейкер лайтмапов: `.mtbs` v1, BVH, люксели, солнце/небо/AO, dilate 2, skyline-упаковка 512², RGB565 + overbright q8=512, `lm_index.json`/`bake_report.json`, CLI и тесты; `bounce>0`/hero — отложены до следующего среза с честным отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`, `CMakeLists.txt`) | done | PR #31 (merged `3df2125`); ветка `task/T-029-mtbake-core`; `mtbake_core_test` 131 проверка; cleanroom 26/26, stub 25/25; D-28 |
 | T-030 | Stage 3, срез 12: рекурсивный `OCTR`, привязка `SURF→GRID` (surface ranges и `vis_offset` в `PVSD`) и корректная LOD-таблица `.mtmesh`; компилятор/CPU-загрузчик, synthetic-тесты, grid/octree golden обновлены согласованно | Dev-H/Dev-D (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/test_mtlvl_build.py`, `tests/unit/test_render_retro_level.c`, `tests/fixtures/mtlvl/`, `tests/fixtures/rr_ref/`) | done | PR #30 (merged `4ee9e95`; фикстура `19eac5d`); ветка `task/T-030-octr-grid-lod`; `mtool_mtlvl` 1254 проверки, `mtlvl_unit` 1150; grid-фикстура 15816 Б; D-29 |
+| T-031 | Stage 3, срез 13: `rr_render_frame` и `rr_capture` на mock-GL — реальный frame-пайплайн (PVS/GRID, frustum/distance cull, LOD, сортировка/батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, uniforms/attribs/draw, stats/capture); draw-list/OSD/UI/пост — заглушки Stage 4 | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, при необходимости `rr_shader.c/.h`, `tests/unit/test_rr_core.c`) | in-progress | ветка `task/T-031-render-frame`; CMake/docs не менять (заметку вернуть в отчёте) |
+| T-032 | Stage 3, срез 14 (ожидает T-031 и ADR по GL-загрузчику): реальный GL 2.1/WebGL1 loader и контекст/окно, привязка `rr__core_bind_gl`, llvmpipe/GL smoke и перф-замеры | Dev-D/Dev-G (`src/platform/`, `src/render/`, `tools/`, `tests/`, `CMakeLists.txt`) | pending | после T-031; нужен ADR на зависимости/загрузчик |
+| T-033 | Stage 3, срез 15: `mtbake` radiosity `bounce=1/2` и hero-люксели по канону (`patch_size_m`, patch-patch, 3-NN, top-64/128, отчёты/тесты); потоки/`--jobs` можно оставить однопоточными с отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`, при необходимости `CMakeLists.txt`) | in-progress | ветка `task/T-033-mtbake-bounce` |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -662,6 +665,49 @@ CMake/docs не менять (заметку вернуть в отчёте); у
 **Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS, cleanroom/stub ctest PASS, `check_deps/flags/symbols`
 PASS; ветка `task/T-030-octr-grid-lod`, PR `[T-030] ...`.
 
+## Stage 3, срез 13 (в работе) — T-031 «rr_render_frame и rr_capture на mock-GL»
+
+**Цель (одна):** реализовать реальный frame-пайплайн `rr_render_frame` и чтение кадра
+`rr_capture` поверх загруженных T-028 ресурсов/уровня и `rr_gl_api` (mock-GL), без реального GL.
+
+**Объём:** расширить `rr_gl_api` append-only минимально нужными GL-вызовами (vertex attrib
+pointers/enable, draw arrays/elements, active texture, uniform setters, нужные константы);
+реализовать `rr_render_frame`: валидация `rr_frame_desc`, clear, PVS/GRID + frustum/distance
+cull, выбор LOD по MESI/дистанции, сортировка/батчинг по pass/material/lightmap page/batch_group,
+выбор программы/варианта через `rr_shader_use_material`, uniforms через `rr_shader_uniform_loc`,
+привязка VBO/IBO/текстур/лайтмапов, проходы WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT; обновление
+`rr_stats` (draw_calls, triangles, batches, state_changes, pvs/visible_leafs, objects_culled/
+drawn, overflow_cmds); `rr_capture` с `RR_FLAG_CAPTURE` и `rr_image` RGBA8/RGB8 (stride,
+capacity, ориентация как у `rr_ref`/документировать), ошибки состояния/аргументов, без
+`malloc` в кадре. OSD/UI/draw-list/пост/реальный GL-загрузчик остаются заглушками Stage 4/следующих
+срезов (если `rr_draw_list_*` успеешь — минимальный fixed arena с overflow-счётчиком и пометкой).
+Файлы: `src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, при необходимости `rr_shader.c/.h`,
+`tests/unit/test_rr_core.c`; CMake/docs не менять (заметку вернуть в отчёте).
+
+**Приёмка:** расширенный `render_retro_core_unit` (mock-GL: вызовы draw/uniform/attrib,
+батчи/статистика, cull/PVS/LOD, capture RGBA8/RGB8/stride/ошибки, два прогона детерминированы
+по последовательности mock-вызовов), cleanroom/stub/WASM ctest PASS, `check_deps/flags/symbols`
+PASS; ветка `task/T-031-render-frame`, PR `[T-031] ...`.
+
+## Stage 3, срез 15 (в работе) — T-033 «mtbake bounce и hero»
+
+**Цель (одна):** довести `mtbake` до канонического 1-bounce радиосити и hero-люкселей
+(`research/09_ai_tooling/lightmap_baker.md` §7) в C11-реализации `tools/mtbake/`.
+
+**Объём:** патчи `patch_size_m` по поверхностям (детерминированный порядок `surface_id, row, col`,
+площадь/центроид/нормаль/альбедо), `E_ind` patch-patch по лучам BVH с `bounce_radius_m`,
+перенос на люксели через 3-NN, hero-люксели top-64/128 с `hero_luxel_limit` и `--no-hero`;
+`bounce=0/1/2` (по умолчанию из `world.lightmap.bounce`/канона), обновление
+`patches`/`stats`/`settings` в `bake_report.json`, `--bounce` CLI; детерминизм по порядку
+патчей/лучей; `--jobs` можно оставить однопоточным с честным отклонением, но байты не должны
+зависеть от jobs. Тесты `tests/tooling/test_mtbake.py`: synthetic-сцена, `bounce=0/1/2`
+(влияние на страницы, отчёт), `--no-hero`, детерминизм, бюджет/коды, скорость разумная.
+`tools/mtbake/*`, `tests/tooling/test_mtbake.py`, при необходимости `CMakeLists.txt`; docs не
+менять (заметку вернуть в отчёте). Ветка `task/T-033-mtbake-bounce`.
+
+**Приёмка:** `mtbake_core_test` PASS, cleanroom/stub ctest PASS, `check_deps/flags/symbols` PASS;
+ветка `task/T-033-mtbake-bounce`, PR `[T-033] ...`.
+
 ## Приостановлено до отдельного ресерча — задачи по уровням
 
 Следующие задачи **не запускаются** в текущих волнах Stage 3 — по ним будет проведён отдельный
@@ -792,12 +838,11 @@ betaflight-сборкой и установленными приложениям
   heightfield-LOS `PVSD`, LOD-таблица `.mtmesh`; обновлены `example_level.mtlvl` (15816 Б,
   `content_hash=0x7a2a3b5f73850db7`) и `synthetic_assets.mtlvl` (`fd5b72be…`); `mtool_mtlvl`
   1254, `mtlvl_unit` 1150; D-29.
-- **Следующий приоритет — Stage 3:** T-031 — `rr_render_frame`/`rr_capture` (реальный
-  frame-пайплайн: PVS/GRID/frustum/distance cull, LOD, батчинг, WORLD/PROPS/ALPHA_TEST/SKY/
-  TRANSPARENT, draw-list, stats, mock-GL) и T-032 — реальный GL 2.1/glad + WebGL1-загрузчик
-  через `rr__core_bind_gl`, окно/контекст `mt_platform`, llvmpipe smoke; затем golden-кадры
-  `rr_ref`/SSIM, `mtbake` bounce/hero, `mtool bake-*`, перф-замеры и оставшиеся проверки
-  валидатора.
+- **Следующий приоритет — Stage 3:** в работе T-031 (`rr_render_frame`/`rr_capture` на
+  mock-GL: PVS/GRID, cull, LOD, батчинг, проходы, stats, capture) и T-033 (`mtbake` bounce/hero);
+  T-032 (реальный GL 2.1/WebGL1 loader, окно/контекст, llvmpipe smoke, ADR по зависимостям) —
+  после T-031; затем golden-кадры `rr_ref`/SSIM, `mtool bake-*`, перф-замеры и оставшиеся
+  проверки валидатора.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
