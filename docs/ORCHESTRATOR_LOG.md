@@ -415,3 +415,12 @@
 - decisions: T-021/T-022 заведены; T-021 — без внешних зависимостей и только `map|top` (ref честно error/exit 3 до `rr_ref`); T-022 — проверки по доступным данным, без изменения фикстуры/хешей
 - next: запуск субагентов на T-021 и T-022 параллельно; после приёмки — следующие срезы Stage 3 (GL-ядро `render_retro`, ассетные секции `.mtlvl`, `rr_ref`, уровни)
 - refs: 2b76290; research/09_ai_tooling/tool_specs.md §3.7; research/05_graphics_levels/report.md §6.5; T-020; T-021; T-022
+
+## L-043 — 2026-12-16 — Приняты T-021 (`mtool preview`, PR #23) и T-022 (валидатор уровня, PR #24)
+- actor: orchestrator (current model, T3) + subagents Dev-H/Dev-D (T-021), Dev-D/Dev-H (T-022)
+- task: T-021 — `tools/mtool.py preview` (детерминированное PNG-превью `map`/`top` без GPU для `.json`/`.mtlvl`, overlays, отчёт, stdlib PNG/5×7 шрифт); T-022 — расширение валидатора `tools/mtlvl_schema.py` (G6/G8/G9/V-11/V-12/V-20/V-21/V-37/V-39, тесты)
+- files: `tools/mtool.py`, `tests/tooling/test_mtool_preview.py`, `tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`
+- checks: локально Windows GCC 16.2.0 fresh: cleanroom ctest 21/21 (T-021) и 20/20 (T-022), stub 20/20/19/19; check_deps OK (14); check_flags OK (21/19, gcc); check_symbols OK (6 библиотек); mtool_preview 129/129; mtool_mtlvl 90/90; `python tools/mtool.py preview tests/fixtures/mtlvl/example_level.json --out map.png --renderer map` → PNG 640×360, 8172 Б; CI PR #23/#24: ci (4 платформы) + betaflight-desktop/windows PASS
+- decisions: PR #23 (merged ac13419) и PR #24 (merged 8b1133d) приняты и слиты; D-20 (preview только map/top, ref→exit 3, golden по пикселям, convex/terrain приближения), D-21 (V-20 warning на фикстуре CP2→CP3 × col_warehouse_02, V-21 порог ≤1, G8 15 м, V-12 race-only, отложенные проверки требуют ассетов)
+- next: Stage 3 — `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref`, GL-ядро `render_retro`, ассетные секции `.mtlvl`, уровни race_ring/bando; отдельное решение по V-20 фикстуры
+- refs: PR #23; merge ac13419; PR #24; merge 8b1133d; T-021; T-022; D-20; D-21

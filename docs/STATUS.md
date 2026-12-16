@@ -228,6 +228,15 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
   FNV-1a64, 50 C-заголовков + `shader_manifest.json`, детерминизм два прогона байт-в-байт),
   `shader_gen_test` (742 проверки); cleanroom ctest 20/20, stub 19/19; `check_*` PASS;
   `glslangValidator`/GL/ANGLE локально отсутствуют — валидация GLSL структурная (D-19).
+- **T-021 (PR #23, merged `ac13419`)** — Stage 3, срез 3: `mtool preview` — детерминированное
+  PNG-превью без GPU (`map`/`top`, `level.json` и `.mtlvl`, overlays, отчёт `mt_output-1.0`,
+  собственный stdlib PNG-энкодер и 5×7 шрифт); `mtool_preview_test` 129/129; cleanroom ctest
+  21/21, stub 20/20; `python tools/mtool.py preview tests/fixtures/mtlvl/example_level.json
+  --out map.png --renderer map` → PNG 640×360; D-20.
+- **T-022 (PR #24, merged `8b1133d`)** — Stage 3, срез 4: расширены проверки валидатора
+  `tools/mtlvl_schema.py` — G6, G8, G9, V-11, V-12, V-20, V-21, V-37, V-39 по доступным JSON/
+  коллайдерам/nav; `mtool_mtlvl` 90/90, compile/хеши фикстуры не изменились; V-20 warning на
+  `example_level.json` (CP2→CP3 × `col_warehouse_02`) зафиксирован; D-21.
 
 ## Исправления по AUDIT-005 (T-010, PR #11, merged `ad78d57`)
 - **A-001/A-002/A-012:** `check_symbols.py` считает распознанные инструкции (сводка по модулям/
@@ -276,6 +285,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-17 | T-017 | Windows betaflight-бэкенд поддерживается только на clang-cl + lld-link (MSVC link.exe сливает `bf_data/bf_bss`, отклоняется в CMake; cleanroom MSVC cl не изменён); COFF-переименование секций — `scripts/coff_rename_sections.py` на POST_BUILD; strict-FP для clang-cl — `/clang:-ffp-contract=off` и др. + `#pragma STDC FP_CONTRACT OFF`; патч-сет — `scripts/betaflight_patchset.py` (GNU patch с закрытым stdin/таймаутом, `git apply` фолбэк, CRLF→LF); патч 0021 — atomic barriers без inline asm для single-thread, `bf_host_strtol/strtoul/atoi` против UCRT, POSIX-шимы; Windows LLVM-версия не пиннится (D-12), fallback `choco install llvm`; `betaflight-windows` CI (windows-latest, ctest 25/25, check_flags 131 clang-cl, check_symbols 7/108859) | Принято (ADR-027); A-002 закрыт, golden `hover_bf` совпадает на Windows clang-cl |
 | D-18 | T-019 | MSP-мост `fc_e2e_bridge` (TCP 127.0.0.1:5761 + serial/COM) и тест `fc_sitl_bf_bridge` — только betaflight-сборка; TCP-путь проверен автотестом/CI (26/26 Linux и Windows clang-cl), serial/COM-путь только компилируется и проверяется вручную (com0com/PTY); ручной GUI e2e Configurator 10.x/Blackbox Explorer не выполнен (нет среды и приложений) — A-001 остаётся open; `--arm` при входе в CLI — проверить вручную, для CLI рекомендуется disarmed | Принято как выполненная автоматизируемая часть carry-over; ручной e2e — отдельный остаток до закрытия A-001 (после установки clang-cl/VS Build Tools и приложений или на Linux) |
 | D-19 | T-020 | Шейдерный конвейер: один `char[]`-блоб на вариант/диалект с маркером `//#stage fragment` (будущий `rr_shader` делит по маркеру); `//#include` относительно каталога включающего файла в пределах `shaders/src/`; `#if` допускает скобки/hex; VS-бюджеты `decal` (5 vec4) и `debug_line` (4) выше целевых из-за `mat4`, лимиты WebGL1 не затронуты; 4 референсных исходника скопированы с исходными BOM/CRLF; GLSL-валидация только структурная (`glslangValidator`/ANGLE/GL отсутствуют), компиляция всех 25 GLSL 120 — опционально при наличии glslangValidator, ветка ES100 — в следующем срезе/CI | Принято для среза 2; GL-компиляция/кэш шейдеров, ES100-валидация и GPU-бюджеты — следующие срезы Stage 3 |
+| D-20 | T-021 | `mtool preview`: только 2D `map`/`top` (без GL/SDL/окна), `--renderer ref` → exit 3 `MT-E-TOOL-MISSING` до `rr_ref`/`mt_ref_render`; `--camera` валидируется, но на map не влияет; overlay по умолчанию включает все 7 флагов (включая `nav`); `.mtlvl` convex-хвост не разбирается по-элементно (AABB-box-приближение), `top` по top-Y коллайдеров (terrain-меша нет); golden сверяется по SHA-256 распакованных пикселей, байтовый PNG-детерминизм — между двумя прогонами на одной машине (zlib Python 3.13/3.15 даёт 8172/8174 Б при совпадающих пикселях); exit 4 — перехват исключений без отдельного теста | Принято для среза 3; `rr_ref`/`mt_ref_render` и 3D-`ref` — следующий срез; превью работает без Windows-сборки и GPU |
+| D-21 | T-022 | Валидатор уровня: G6 — 16-гранная призма вокруг цилиндра, convex — world-AABB; G8 — дистанция решения 15 м (пример §6.4); G9 — 3 точки подхода `approach_m×{1/3,2/3,1}`, cam tilt +25°; V-12 — только race-спавны; V-20 — прямой 3D-отрезок CP→CP (без вертикального расширения ±2 м), на фикстуре находит пересечение `checkpoint 2->3` с `col_warehouse_02` (t=0.55) и выдаётся **warning**, чтобы не менять фикстуру/golden; V-21 — error только при `>1` нарушении (§6.5); V-37 — только box/convex-коллайдеры; trimesh/меш-дубликаты и V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41 отложены (нужны ассеты/текстуры) | Принято для среза 4; реальное нарушение V-20 в `example_level.json` зафиксировано для отдельного решения/исправления фикстуры; severity V-20 пересмотреть при обновлении фикстуры |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -340,10 +351,13 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-018 | MSP DisplayPort (`FC_OSD_MODE_MSP_DP`), лицензионно чистый шрифт MAX7456 `.mcm` (R-12), W25Q128 capacity по `flash_kb`, детерминизм `H Firmware date` в `.bbl` (A-003) | Dev-C | done | PR #19 (merged `efc12b7`); ветка `task/T-018-msp-dp-osd-font-flash`; патч 0020, `src/fc_sitl/fonts/fc_osd_font_data.*`, `tools/gen_osd_font.py`, D-16 |
 | T-019 | Carry-over перед Stage 4 (AUDIT-006 A-001): TCP/serial MSP-мост от виртуального VCP betaflight-бэкенда к Betaflight Configurator (`fc_msp_rx`/`fc_msp_poll` ↔ TCP 127.0.0.1:5761 / виртуальный COM/PTY), CLI/цель запуска, ручной GUI e2e (`diff all`, `.bbl` → Blackbox Explorer) и фиксация лога/скриншотов | Dev-C/Dev-I (`src/fc_sitl/`, `src/app/`, `tools/`), консультация Dev-G (`tests/e2e/`, CI) | done (мост/автотест — PR #21; ручной GUI e2e — открытый остаток A-001) | PR #21 (merged `2756197`); ветка `task/T-019-msp-bridge-configurator-e2e`; `fc_e2e_bridge`, тест `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl) |
 | T-020 | Stage 3, срез 2: шейдерный конвейер `render_retro` — `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 готовых исходника из research + 8 по спецификации `shaders/README.md`/`variants.json`), `tools/shader_gen.py` (include-раскрытие, мини-препроцессор, GLSL 120 / ES 100, FNV-1a64, C-заголовки и `shader_manifest.json`, детерминизм), тесты генератора | Dev-D/Dev-H (`shaders/`, `tools/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #22 (merged `855e4c5`); ветка `task/T-020-shader-pipeline`; `shader_gen_test` (ctest 20/20 cleanroom, 19/19 stub); D-19 |
-| T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | todo | ветка `task/T-021-mtool-preview` |
-| T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | todo | ветка `task/T-022-level-validator` |
+| T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #23 (merged `ac13419`); ветка `task/T-021-mtool-preview`; `mtool_preview_test` (129 проверок; ctest 21/21 cleanroom, 20/20 stub); D-20 |
+| T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | done | PR #24 (merged `8b1133d`); ветка `task/T-022-level-validator`; `mtool_mtlvl` 90 проверок; D-21 (V-20 warning на фикстуре) |
 
-## Stage 3, срез 3 (запланирован) — T-021 «mtool preview»
+## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
+
+**Статус:** выполнено и слито (PR #23, `ac13419`); `tools/mtool.py preview` даёт PNG `map`/`top` из
+`.json`/`.mtlvl`, ctest `mtool_preview_test` 129/129, D-20. Остаток: `--renderer ref`/`rr_ref`.
 
 **Источник:** `research/09_ai_tooling/tool_specs.md` §3.7, `ai_agent_workflow.md`,
 `research/05_graphics_levels/example_level.json`; обсуждение визуализации уровней без Windows-сборки.
@@ -376,7 +390,11 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 tests/fixtures/mtlvl/example_level.json --out <build>/map.png --renderer map` → exit 0, PNG
 открывается и детерминирован; ветка `task/T-021-mtool-preview`, PR `[T-021] ...`.
 
-## Stage 3, срез 4 (запланирован) — T-022 «расширение валидатора уровня»
+## Stage 3, срез 4 (выполнен: PR #24) — T-022 «расширение валидатора уровня»
+
+**Статус:** выполнено и слито (PR #24, `8b1133d`); добавлены G6/G8/G9/V-11/V-12/V-20/V-21/V-37/V-39,
+`mtool_mtlvl` 90/90; на `example_level.json` V-20 даёт warning (CP2→CP3 × `col_warehouse_02`),
+фикстура/golden не менялись (D-21).
 
 **Источник:** `research/05_graphics_levels/report.md` §6.5 (G1–G9, V-01…V-41), `docs/handoff/render_retro.md`
 («Что отложено: проверки V-05…V-21/G6/G8/G9…»).
@@ -487,10 +505,15 @@ betaflight-сборкой и установленными приложениям
 - **T-019 (done, PR #21 `2756197`):** TCP/serial MSP-мост `fc_e2e_bridge` и автотест
   `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl); ручной GUI e2e
   Configurator/Blackbox Explorer — открытый остаток AUDIT-006 A-001 (D-18).
-- **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (`rr_init`/загрузка и компиляция
+- **T-021 (done, PR #23 `ac13419`):** `mtool preview` (map/top PNG без GPU; визуализация уровней
+  без Windows-сборки); 21/21 cleanroom, 20/20 stub; D-20.
+- **T-022 (done, PR #24 `8b1133d`):** расширенный валидатор (G6/G8/G9/V-11/V-12/V-20/V-21/V-37/
+  V-39); V-20 warning на фикстуре; D-21.
+- **Следующий приоритет — Stage 3:** `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref`
+  (CPU-растеризатор с golden-кадрами), GL-ядро `render_retro` (`rr_init`/загрузка и компиляция
   шейдеров/upload уровня/`rr_render_frame`/`rr_capture` — сейчас GL-заглушки), ассетные секции
-  `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и полный валидатор, `rr_ref` + golden-кадры,
-  лайтмапы/PVS/LOD, уровни `race_ring`/`bando`, headless/llvmpipe/WebGL1 smoke и перф-замеры.
+  `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и оставшиеся проверки (нужны ассеты), лайтмапы/PVS/LOD,
+  уровни `race_ring`/`bando`, headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.

@@ -336,17 +336,33 @@ python tools/mtool.py preview <level.json|file.mtlvl> --out <out.png>
   не читается по-элементно (AABB-box-приближение по `half_extents`). `rr_ref`/`mt_ref_render`
   и `--renderer ref` — следующий срез.
 
-## Что отложено (T-022+)
+## Валидатор уровня T-022 (Stage 3, срез 4, PR #24)
 
-- `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; GL-рендерер: `rr_init`,
+`tools/mtlvl_schema.py` дополнен проверками по доступным JSON/коллайдерам:
+G6 (коридор ворот — 16-гранная призма вокруг цилиндра против box/OBB и convex/AABB),
+G8 (ширина ворот ≥24 px на 1280/HFOV 120° при дистанции решения 15 м),
+G9 (4 угла в safe area 90 % на 3 точках подхода, cam tilt +25°),
+V-11 (сфера спавна 0.16 м vs коллайдеры), V-12 (видимость первого CP race-спавном:
+frustum 120°/16:9 + raycast), V-20 (отрезок CP→CP; на `example_level.json` находит пересечение
+CP2→CP3 с `col_warehouse_02` при t=0.55 — пока **warning**, чтобы не менять фикстуру/golden),
+V-21 (подъём/спуск ≤35°, error только при `>1` нарушении), V-37 (дубликаты box/convex
+коллайдеров по мировым вершинам ≤5 %), V-39 (nav-рёбра против коллайдеров).
+Trimesh без `.mtmesh` и mesh-дубликаты дают явные warning-пропуски.
+Открытый вопрос: severity V-20/исправление фикстуры — решение оркестратора (D-21).
+`tests/tooling/test_mtlvl_build.py` — 90 проверок (`mtool_mtlvl` PASS); compile/хеши фикстуры
+не изменились.
+
+## Что отложено (T-023+)
+
+- `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; `mt_ref_render` и
+  `mtool preview --renderer ref`; GL-рендерер: `rr_init`,
   загрузка/компиляция/кэш сгенерированных шейдеров (`rr_shader.c`), текстуры/меши GPU,
   `rr_upload_level`, `rr_render_frame`, OSD/UI/пост.
 - Реальные ассеты: `.mtmesh`/текстуры/лайтмапы → секции MESD/TEXI/TEXD/LMPI/LMPD, BSP/PVS для
   `geometry_mode=bsp`, рекурсивные OCTR/BSPL/LEAF/PVSD, привязка SURF к ячейкам GRID, lightmap
   bake (`mtbake`).
-- Полные проверки валидатора: V-05…V-21 (геометрия/коллайдеры/дыры/спавн/достижимость),
-  G6/G8/G9, V-23…V-29, V-31/V-32, V-37, V-39, V-41; полный движок JSON Schema 2020-12
-  (сейчас — подмножество под `level_schema.json`).
+- Оставшиеся проверки валидатора (нужны ассеты/текстуры): V-05…V-10, V-13…V-19, V-23…V-29,
+  V-31/V-32, V-41; полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
 - Уровни MVP `race_ring`/`bando` (`levels/`), генераторы `mtool gen-*`.
 
@@ -357,4 +373,4 @@ python tools/mtool.py preview <level.json|file.mtlvl> --out <out.png>
 `shader_manifest.json`/сгенерированных заголовков и компиляция/кэш 12 программ (25 вариантов)
 под `rr_shader_dialect` (`GLSL120`/`ES100`), затем `rr_init`/upload уровня/`rr_render_frame`/
 `rr_capture`, загрузка реальных мешей/текстур/лайтмапов в `.mtlvl` (MESD/TEXD/LMPD), затем
-уровни `race_ring`/`bando` и валидатор в CI (следующие срезы Stage 3).
+уровни `race_ring`/`bando` и оставшиеся проверки валидатора в CI (следующие срезы Stage 3).
