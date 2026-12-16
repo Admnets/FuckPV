@@ -253,7 +253,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 |---|---|---|---|
 | D-01 | T-007 | `check_symbols.py` ранее неверно разбирал `wasm-objdump -d` (regex не матчил формат `<addr>: <bytes> \| <mnemonic>`) — WASM-проверка была ложно-зелёной | Исправлено в T-007; CI-wasm теперь реально сканирует инструкции (wabt 1.0.36). Проверить в AUDIT-005; историческую формулировку AUDIT-004 A-004 считать подтверждённой заново в CI, а не старым скриптом |
 | D-02 | T-007 | Изменены тесты: Linux `-Werror`-фиксы (`fread`/`fwrite`, `snprintf`-буфер); при `MT_EMULATED=1` (только ARM64 QEMU job) пропускаются **только** wall-clock бюджеты `us/tick`, функциональные проверки не пропускаются | Принято; на нативных платформах бюджеты проверяются; не маскирует функциональные регрессии |
-| D-03 | T-007 | В CI `windows-msvc` — это `cl` (контрольная сборка), не `clang-cl`; wabt из apt Ubuntu 1.0.36 (не 1.0.42) | Принято; `windows-clang-cl` — опционально/PENDING (clang-cl 18+), формат wabt совместим |
+| D-03 | T-007 | В CI `windows-msvc` — это `cl` (контрольная сборка), не `clang-cl`; wabt из apt Ubuntu 1.0.36 (не 1.0.42) | Принято; betaflight-сборка на Windows clang-cl реализована в T-017 (D-17, ADR-027, job `betaflight-windows`); cleanroom-clang-cl не активирован (опционально) |
 | D-04 | T-006 | Исправление `spin_dir` изменило хеши `hover`/`step` (ULP yaw-момента, поза идентична); golden/реплеи перегенерированы; research-документы (`garage_model.md`, `INTERFACES_BASELINE.md`) содержат старое `{+1,−1,+1,−1}` (архив не редактируется) | Принято (уточнение ADR-024); свободные от FC сценарии `free_fall/terminal/crash` не менялись |
 | D-05 | T-005 | Срез 1: реальный цикл Betaflight в `fc_step` НЕ запущен (фасад — безопасное детерминированное поведение); `fc_sitl_bf` — 16 исходников (не 257), `-w` для upstream, `C_EXTENSIONS ON` (gnu17), `double` в `fc_sitl_bf` допущен существующим исключением `check_symbols.py`, полный текст GPL ещё не добавлен в `LICENSES/` | Принято как честный срез 1; T-008 закрывает реальный цикл/сенсоры; в T-008 по возможности сузить `-w`; текст GPL-3.0 добавить до релиза |
 | D-06 | T-005 | `git describe --tags` в CI на shallow submodule печатает `fatal: No names found` (SHA зафиксирован в `.gitmodules`/логе); SMOKE `fc_sitl_bf_smoke` проверяет ABI/lifecycle/детерминизм фасада, не поведение PID Betaflight | Косметика; AUDIT-005 проверить, что `fc_sitl_unit`/smoke не создают ложного впечатления о готовности desktop-FC |
@@ -290,14 +290,14 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 |---|---|---|
 | SPIKE-G1 | DONE (частично) | RX 550: GL 4.6 compat, GL2.1, FBO/VAO/S3TC есть; замер сцены B — в Stage 3 |
 | SPIKE-W2 | DONE (частично) | Chromium 150: WebHID/Gamepad/WebGL1/WebGL2/AudioWorklet 48 кГц есть; rAF/латентность — в видимом табе |
-| SPIKE-W1 | DONE (T-001, PR #1) | Betaflight 4.5.1 SITL: 257/257 юнитов под Emscripten 7.0.5, линковка с shim 236 КБ, запуск падает на pthread_create; desktop Linux/clang-cl PENDING; принят план B2-A → `docs/adr/ADR-021-web-cleanroom-fc.md` |
+| SPIKE-W1 | DONE (T-001, PR #1) | Betaflight 4.5.1 SITL: 257/257 юнитов под Emscripten 7.0.5, линковка с shim 236 КБ, запуск падает на pthread_create; desktop-путь реализован: Linux x86_64 (T-005/T-008+) и Windows x86_64 clang-cl (T-017, ADR-027); принят план B2-A → `docs/adr/ADR-021-web-cleanroom-fc.md` |
 
 ## Открытые пункты (не блокируют Stage 1; закрыть до/в Stage 2)
 1. ~~Активировать CI-матрицу~~ — сделано (T-007, PR #6): Linux x64/ARM64 QEMU, WASM (`wasm-objdump`
    wabt), Windows MSVC; golden совпали на всех платформах (AUDIT-001 A-001/A-003/A-008 закрыты по
-   существу; `windows-clang-cl` остаётся опционально/PENDING).
-3. ~~Закрыть SPIKE-W1~~ — закрыт (T-001, ADR-021): web clean-room FC; desktop Betaflight требует
-   Linux/clang-cl (PENDING до появления носителя).
+   существу; betaflight-Windows clang-cl — T-017/ADR-027, cleanroom-clang-cl опционально).
+3. ~~Закрыть SPIKE-W1~~ — закрыт (T-001, ADR-021): web clean-room FC; desktop Betaflight — Linux
+   x86_64 (T-005+) и Windows clang-cl (T-017, ADR-027).
 4. Референсный `hover/step/crash` (Stage 1) остаются скриптовыми; FC-вход ZOH реализован в
    новом сценарии `hover_fc` (T-004, 60 с). Перевести остальные сценарии на FC — при необходимости
    отдельной задачей (формат/сценарии заморожены до решения).
