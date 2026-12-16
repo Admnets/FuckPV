@@ -386,6 +386,9 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-025 | Stage 3, срез 7: ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компиляция из `.mtmesh`/`.mttex` / lightmap-ресурсов (по research), детерминизм, загрузка/валидация в CPU-загрузчике `render_retro`, тесты; golden существующей фикстуры не меняется | Dev-D/Dev-H (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | done | PR #26 (merged `8ff75e8`); ветка `task/T-025-level-assets`; `mtool_mtlvl` 227 проверок, `mtlvl_unit` 96; фикстура без изменений (11128 Б); D-24 |
 | T-026 | Stage 3, срез 8: `rr_ref` CPU-растеризатор (`src/render/ref`, без GL/SDL) + `mt_ref_render` CLI (PNG) + `mtool preview --renderer ref`; детерминированный `rr_ref_hash`, synthetic asset-тесты | Dev-D/Dev-H (`src/render/ref/`, `tools/mt_ref_render.c`, `tools/mtool.py`, `tests/unit/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #29 (merged `e14af18`); ветка `task/T-026-rr-ref`; `render_retro_ref_unit` 73 проверки, `mt_ref_render_test` PASS, `mtool_preview_test` 166; cleanroom 25/25, stub 24/24, WASM 24/24; D-25 |
 | T-027 | Stage 3, срез 9: `BSPL`/`LEAF`/`PVSD` и `geometry_mode=bsp` в компиляторе `.mtlvl` и CPU-загрузчике; детерминизм, synthetic-bsp тесты | Dev-H/Dev-D (`tools/mtlvl_build.py`, `tools/mtlvl_schema.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | done | PR #28 (merged `ff6b8d8`); ветка `task/T-027-bsp-pvs`; `mtool_mtlvl` 1063 проверки, `mtlvl_unit` 959; golden grid без изменений (11128 Б); D-26 |
+| T-028 | Stage 3, срез 10: GL-ядро слой 2a — реальный upload текстур/мешей/уровня через `rr_gl_api` (mock-GL): `rr_upload_texture/mesh/level`, `rr_level_unload/id`, владение ресурсами, идемпотентность/ошибки, счётчики; без `rr_render_frame`/`rr_capture` и реального GL | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | in-progress | ветка `task/T-028-gl-upload`; CMake/docs не менять (заметку вернуть в отчёте) |
+| T-029 | Stage 3, срез 11: `mtbake` срез 1 — детерминированный C11 CPU-бейкер лайтмапов: `.mtbs` v1, BVH, люксели, солнце/небо/AO, dilate 2, skyline-упаковка 512², RGB565 + overbright q8=512, `lm_index.json`/`bake_report.json`, CLI и тесты; `bounce>0`/hero — отложены до следующего среза с честным отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`, `CMakeLists.txt`) | in-progress | ветка `task/T-029-mtbake-core` |
+| T-030 | Stage 3, срез 12: рекурсивный `OCTR`, привязка `SURF→GRID` (surface ranges и `vis_offset` в `PVSD`) и корректная LOD-таблица `.mtmesh`; компилятор/CPU-загрузчик, synthetic-тесты, grid/octree golden при необходимости обновить согласованно | Dev-H/Dev-D (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/test_mtlvl_build.py`, `tests/unit/test_render_retro_level.c`, `tests/fixtures/mtlvl/`) | in-progress | ветка `task/T-030-octr-grid-lod` |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -574,6 +577,66 @@ D-25. Ограничения — в handoff и D-25.
 **Объём:** в `tools/mtlvl_build.py` реализовать детерминированное построение BSP/листьев/PVS для `geometry_mode="bsp"` из доступных данных уровня/коллайдеров/геометрии (алгоритм и раскладка секций — по канону и отчёту 05; допустимые упрощения честно задокументировать), запись `BSPL` (32 Б), `LEAF` (48 Б), `PVSD` RLE-битсетов, флаги/счётчики/границы/выравнивание; в `src/render/rr_level_sections.c`/`rr_level_internal.h`/`rr_level.c` дополнить загрузку/валидацию/доступ (границы индексов, RLE run_len≠0 и сумма == ceil(leaf_count/8), ссылки LEAF→BSP/GRID/SURF); `tools/mtlvl_schema.py` — проверки, если нужны; тесты в `tests/tooling/test_mtlvl_build.py` и `tests/unit/test_render_retro_level.c` на synthetic bsp-уровне (два прогона побайтово, негативные повреждения RLE/ссылок, C-загрузчик принимает, grid-фикстура без изменений); CMake/docs/handoff/perf не менять (заметку вернуть в отчёте); рекурсивные `OCTR`/реальный `mtbake` — следующие срезы; уровни `race_ring`/`bando` не создавать.
 **Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS (расширенные), cleanroom 23/23? (в ветке без T-026 — 23/23, stub 22/22; после объединения учитывать оба набора), `check_deps/flags/symbols` PASS; ветка `task/T-027-bsp-pvs`, PR `[T-027] ...`.
 
+## Stage 3, срез 10 (в работе) — T-028 «GL-ядро слой 2a: upload ресурсов и уровня»
+
+**Цель (одна):** реализовать реальный путь загрузки GPU-ресурсов `render_retro` через таблицу `rr_gl_api` с проверкой на mock-GL, без реального GL/окна и без публичного API.
+
+**Объём:** `rr_upload_texture`/`rr_release_texture`, `rr_upload_mesh`/`rr_release_mesh`,
+`rr_upload_level`/`rr_level_unload`/`rr_level_id`; владение слотами и поколениями `mt_id_t`;
+загрузка `MESD/TEXI/TEXD/LMPI/LMPD` (с учётом `BSPL/LEAF/PVSD/GRID/PROP/SURF`), буферы/текстуры
+через `rr_gl_api`; проверки NULL/size/format/GL-state, атомарность при ошибке, освобождение
+ресурсов при `rr_shutdown`/`rr_level_unload`/`rr_shutdown`; счётчики загрузок/освобождений;
+append-only расширение `rr_gl_api` минимально нужными GL-вызовами (attrib pointers/draw/uniform
+setters для будущего кадра — первые 47 полей не двигать). `rr_render_frame`/`rr_capture`/реальный
+GL-загрузчик — следующие срезы; `src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`,
+`tests/unit/test_rr_core.c`; CMake/docs не менять (заметку вернуть в отчёте).
+
+**Приёмка:** расширенный `render_retro_core_unit` (mock-GL, happy-path и негативные кейсы,
+идемпотентность, release/shutdown, счётчики GL-вызовов), cleanroom/stub/WASM сборка и ctest
+PASS, `check_deps/flags/symbols` PASS; ветка `task/T-028-gl-upload`, PR `[T-028] ...`.
+
+## Stage 3, срез 11 (в работе) — T-029 «mtbake срез 1: детерминированный CPU-бейкер лайтмапов»
+
+**Цель (одна):** реализовать реальный детерминированный бейк лайтмапов в C11 `tools/mtbake/` по
+`research/09_ai_tooling/lightmap_baker.md` (вход `.mtbs` v1, выход `lightmaps/lm_index.json` +
+`lightmaps/page_NNN.bin` + `bake_report.json`) и подключить CLI/CTest.
+
+**Объём:** парсер `.mtbs`/JSON настроек, детерминированный BVH, растеризация чартов в люксели,
+прямой солнечный свет + небо/ambient + AO по лучам, dilate 2 текселя, skyline-упаковка страниц
+512² с лимитом `max_pages`, RGB565 LE с `overbright_scale`/`overbright_scale_q8=512`, отчёты
+`mt_bake_report-1.0`/`mt_lm_index-1.0`, CLI `mtbake --scene --out [--quality --bounce --jobs --report --no-hero --bench]`;
+коды 0/1/2/3/4; детерминизм между прогонами и при `--jobs`; без новых зависимостей (stdlib C11,
+только разрешённый `sqrtf`/собственный detmath). `bounce>0` (радиосити/hero) допускается отложить
+с явным отклонением и ошибкой/честным ограничением, но прямой свет/небо/AO/dilate/упаковка/RGB565
+обязательны. Тесты `tests/tooling/test_mtbake.py` на synthetic `.mtbs` (два прогона побайтово,
+проверка RLE/страниц/хешей/бюджета/кодов; C-сборка через CMake, не для Emscripten).
+CMake/docs — только в рамках этой задачи (заметку вернуть в отчёте); ветка `task/T-029-mtbake-core`.
+
+**Приёмка:** cleanroom/stub ctest PASS (новый тест), `check_deps/flags/symbols` PASS; ветка
+`task/T-029-mtbake-core`, PR `[T-029] ...`.
+
+## Stage 3, срез 12 (в работе) — T-030 «рекурсивный OCTR, SURF→GRID и LOD»
+
+**Цель (одна):** закрыть оставшиеся пробелы формата уровня: рекурсивное октодерево пропов
+`OCTR`, привязку `SURF` к ячейкам `GRID` и корректную LOD-таблицу `.mtmesh` — в компиляторе и
+CPU-загрузчике.
+
+**Объём:** в `tools/mtlvl_build.py` — детерминированное рекурсивное построение `OCTR` (центры/
+half_extent/диапазоны пропов по канону §4.14, лимит глубины), размещение `SURF` в ячейках `GRID`
+(`first_surf/surf_count`, непрерывность), `vis_offset` в `PVSD` по conservative heightfield-LOS/
+LOS-видимости (с явными упрощениями), обновление `GRID`/`OCTR` для grid-уровней; в
+`src/render/rr_level_internal.h`/`rr_level_sections.c`/`rr_level.c` — загрузка/валидация/read-only
+view для рекурсивного `OCTR`, ячеек `GRID` и `SURF`-диапазонов; исправить трактовку LOD-таблицы
+`.mtmesh` по канону (`first_index`/смещения), не ломая BSP-режим и существующий API. Если
+изменение компилятора меняет `example_level.mtlvl`, согласованно обновить фикстуру и все
+golden-хеши/тесты (или сохранить байт-в-байт при отсутствии ассетов — обосновать в отчёте).
+Тесты tooling + C unit: synthetic grid/OCTR/LOD, два прогона побайтово, негативные повреждения;
+CMake/docs не менять (заметку вернуть в отчёте); уровни `race_ring`/`bando` не создавать.
+Ветка `task/T-030-octr-grid-lod`.
+
+**Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS, cleanroom/stub ctest PASS, `check_deps/flags/symbols`
+PASS; ветка `task/T-030-octr-grid-lod`, PR `[T-030] ...`.
+
 ## Приостановлено до отдельного ресерча — задачи по уровням
 
 Следующие задачи **не запускаются** в текущих волнах Stage 3 — по ним будет проведён отдельный
@@ -694,12 +757,11 @@ betaflight-сборкой и установленными приложениям
   `mtlvl_unit` 959; grid-фикстура без изменений; D-26.
 - **Приостановлено до отдельного ресерча:** уровни `race_ring`/`bando`, `mtool gen-level` и
   шаблоны/генераторы контента уровней (не запускать; см. раздел «Приостановлено…»).
-- **Следующий приоритет — Stage 3:** GL-ядро, слой 2 — реальный GL 2.1/glad + WebGL1-загрузчик
-  через `rr__core_bind_gl`, окно/контекст из `mt_platform`, upload ресурсов/уровня
-  (`rr_upload_texture/mesh/level`), `rr_render_frame`/`rr_capture`, решение по алиасам
-  `a_ca/a_uv/a_col`; реальный lightmap bake (`mtbake`), рекурсивные `OCTR`, привязка `SURF` к
-  `GRID`, лайтмапы/LOD, оставшиеся проверки, golden-кадры `rr_ref`/SSIM, headless/llvmpipe/
-  WebGL1 smoke и перф-замеры.
+- **Следующий приоритет — Stage 3:** волна T-028 (GL-ядро слой 2a: upload ресурсов/уровня),
+  T-029 (`mtbake` срез 1: прямой свет/небо/AO/dilate/упаковка/RGB565) и T-030 (рекурсивный
+  `OCTR`, `SURF→GRID`, LOD); после неё — `rr_render_frame`/`rr_capture` + реальный GL 2.1/glad
+  + WebGL1-загрузчик и окно/контекст, затем golden-кадры `rr_ref`/SSIM, llvmpipe smoke,
+  перф-замеры и оставшиеся проверки валидатора.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
