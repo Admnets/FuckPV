@@ -732,6 +732,13 @@ if(MT_BUILD_TESTS)
             --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
             --c-checker "$<TARGET_FILE:test_render_retro_level>")
 
+  add_test(NAME mtool_mtlvl_1_1
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtlvl_1_1.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
+            --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+            --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+            --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")
+
   add_test(NAME shader_gen_test
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_shader_gen.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"
