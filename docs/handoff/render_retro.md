@@ -1,4 +1,4 @@
-# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро слой 1 (T-024), CPU `rr_ref`/`mt_ref_render` (T-026)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро слой 1 (T-024), CPU `rr_ref`/`mt_ref_render` (T-026), BSP/PVS (T-027)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
 `tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
@@ -15,10 +15,12 @@ material class/флагам, разбиение блоба по `//#stage fragme
 `rr_resize`, `rr_get_caps`, RT/FBO, профили качества, статистика и интеграция `rr_shader_init`;
 только mock-GL, без реального GL/окна) и (ж) эталонный CPU-растеризатор `rr_ref`
 (`src/render/ref/rr_ref.c`, T-026), CLI `mt_ref_render` (собственный stdlib PNG-энкодер) и
-`mtool preview --renderer ref` (выбор `auto`/`ref`/`map`, `--ref-renderer`/`MT_REF_RENDER`).
-Реальный GL-загрузчик (`glad`/WebGL1) и окно, upload уровня/ресурсов/`rr_render_frame`/
-`rr_capture`, GPU-пассы/постобработка, golden SSIM против GPU и оставшиеся проверки
-V-05…V-21 — следующие срезы.
+`mtool preview --renderer ref` (выбор `auto`/`ref`/`map`, `--ref-renderer`/`MT_REF_RENDER`), а
+также (з) `BSPL`/`LEAF`/`PVSD` и `geometry_mode=bsp` в компиляторе `.mtlvl` и CPU-загрузчике
+(T-027: осевое BSP-деление, консервативный PVS, приватные read-only view). Реальный
+GL-загрузчик (`glad`/WebGL1) и окно, upload уровня/ресурсов/`rr_render_frame`/`rr_capture`,
+GPU-пассы/постобработка, рекурсивные `OCTR`, `SURF→GRID`, реальный lightmap bake, golden SSIM
+против GPU и оставшиеся проверки V-05…V-21 — следующие срезы.
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -773,6 +775,61 @@ stored blocks (0x78 0x01, блоки ≤65535) + CRC32/Adler32, только `IH
   libm нарушений нет), WASM 7 библиотек / 73 995 инструкций (`rr_ref`: 6 113).
 - synthetic fixture: `test_render_retro_level --check` проходит (`meshes=2, textures=2,
   lightmaps=1, tris=24, verts=48`); существующая фикстура/golden не изменены.
+- Linux CI: `mt_ref_render_test` использует `--workdir .../mt_ref_render_test_work`, чтобы не
+  конфликтовать с бинарником `mt_ref_render` без расширения (фикс `c387945`).
+
+## BSP/PVS `BSPL`/`LEAF`/`PVSD` (T-027, Stage 3, срез 9)
+
+**Файлы:** `tools/mtlvl_build.py` (`geometry_mode="bsp"`, `_build_bsp_layout`, `_pvs_rle_encode`),
+`src/render/rr_level_internal.h`, `src/render/rr_level_sections.c`, `src/render/rr_level.c`,
+`tests/tooling/test_mtlvl_build.py`, `tests/unit/test_render_retro_level.c`. Публичный API и
+`mtlvl_schema.py` не менялись (`world.bsp` уже покрыт схемой).
+
+**Формат и алгоритм:**
+- `BSPL` (32 Б): плоскость `vec4` f32 (нормаль + `d`), `front`/`back` i32, `leaf_index` u32,
+  `reserved=0`. Записи в pre-order: внутренний узел — `leaf_index=0xFFFFFFFF`, `front/back` —
+  индексы дочерних `BSPL`; терминальный лист — `front=back=-1`, `leaf_index` — индекс в `LEAF`;
+  корень — запись 0.
+- `LEAF` (48 Б): AABB листа (`mins`/`maxs`), непрерывный диапазон `SURF`
+  (`first_surface/surface_count`), `pvs_offset/pvs_size` (от начала `PVSD`), `cluster_id=leaf
+  index`, `flags=0`.
+- `PVSD`: канонический RLE (`run_len` 1…255, `bits`), сумма run_len каждого листа ==
+  `ceil(leaf_count/8)`, padding-биты сверх `leaf_count` нулевые.
+- BSP — детерминированное осевое рекурсивное деление `world.bounds` по максимальному extent
+  пополам (f32, tie x/y/z; остановка по `max_leaf_size_m`, `max_leafs`, `min_plane_thickness_m`
+  или глубине 24), не polygon-CSG. `SURF` в bsp-режиме переупорядочивается по листьям
+  (поверхность относится к листу, содержащему её `transform.position`), `GRID` не пишется; в
+  `hflags` выставляется бит 3 `PVSD` (LE | NAVG | PVSD).
+- PVS — консервативный битсет по центрам листьев: для ≤256 листьев два листа видят друг друга,
+  если отрезок центров не пересекает AABB твёрдого box/convex-коллайдера (trimesh
+  пропускается); выше порога — all-visible. `pvs_compress="none"` в v1 всё равно пишется
+  RLE-парами с `run_len=1`.
+
+**CPU-загрузчик:** проверки парности `BSPL`/`LEAF`, конечности/единичности нормали и
+`reserved==0`, диапазонов `front/back` и запрета self-reference, семантики leaf/внутренних
+записей, `LEAF→SURF`, `mins<=maxs`, флагов листа, границ/чётности PVS, `run_len!=0` и суммы RLE,
+согласованности бита PVSD с таблицей секций. Приватные read-only view без аллокаций:
+`rr__level_bsp_count`, `rr__level_leaf_count`, `rr__level_pvs_size`,
+`rr__level_geometry_is_bsp`, `rr__level_bsp_get`, `rr__level_leaf_get`,
+`rr__level_leaf_pvs_expand`; `rr_level_free` очищает новые поля.
+
+**Проверки T-027:**
+- synthetic bsp-клон `example_level.json` (в temp): два прогона побайтово равны, SHA-256
+  `071785b04d5c04f408be08c039feaa2c648a56ae741f424497f8a82610431339`, `content_hash
+  0x0d090d50f7e2c406`, `source_hash 0x498776ff9fd7d673`; `check: OK ... bsp=63 leaves=32
+  pvs_bytes=64`; негативные мутации RLE/ссылок/заголовка отвергаются.
+- golden grid не изменился: 11128 Б, SHA-256
+  `2906698851fcdd2162cafb1c69e54cc17e5ff0c9a1b370c0cee876eac6ca2962`, `content_hash
+  0xe5294f8db7436ff4`, `source_hash 0xe60c85054bfe1557`.
+- `mtool_mtlvl` 1063 проверки, `mtlvl_unit` 959 проверок; cleanroom 23/23 и stub 22/22 в ветке
+  T-027; после объединения с T-026 cleanroom 25/25, stub 24/24; `check_deps` OK (14),
+  `check_flags` OK (23 gcc в ветке; 24 gcc в combined main), `check_symbols` OK (6 библиотек /
+  33 224 инструкции в ветке; combined main — 7 / 36 657).
+
+**Ограничения T-027:** рекурсивный `OCTR`, привязка `SURF→GRID`, реальный lightmap bake и GPU
+upload — следующие срезы; BSP/PVS — осевое разбиение пространства и консервативная видимость,
+не polygon-CSG и не точная occlusion-геометрия. Уровни `race_ring`/`bando` не создавались
+(on hold).
 
 ## Что отложено (следующие срезы)
 
@@ -780,9 +837,9 @@ stored blocks (0x78 0x01, блоки ≤65535) + CRC32/Adler32, только `IH
   реальный GL-загрузчик: заполнение расширенного `rr_gl_api` GL 2.1/glad (desktop) и WebGL1
   (web), привязка и окно/процедурный резолвер, интеграция `rr_shader_use_material/uniform_loc`
   в проходы, текстуры/меши GPU, `rr_upload_level`, `rr_render_frame`, `rr_capture`, OSD/UI/пост.
-- Оставшиеся ассеты/формат: `BSPL/LEAF/PVSD`, `geometry_mode=bsp`, рекурсивные `OCTR`,
-  привязка `SURF` к ячейкам `GRID`, реальный lightmap bake (`mtbake`) — `MESD/TEXI/TEXD/LMPI/
-  LMPD` реализованы в T-025 (synthetic lightmaps).
+- Оставшиеся ассеты/формат: рекурсивные `OCTR`, привязка `SURF` к ячейкам `GRID`, реальный
+  lightmap bake (`mtbake`) — `MESD/TEXI/TEXD/LMPI/LMPD` реализованы в T-025, `BSPL/LEAF/PVSD`
+  и `geometry_mode=bsp` — в T-027.
 - Оставшиеся проверки валидатора (нужны ассеты/текстуры): V-05…V-10, V-13…V-19, V-23…V-29,
   V-31/V-32, V-41; полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
@@ -796,6 +853,6 @@ GL-ядро, слой 2: реальный загрузчик GL 2.1/glad (deskto
 окно/контекст из `mt_platform`; upload уровня/ресурсов (текстуры/меши/буферы через уже
 расширенную таблицу), `rr_render_frame` (порядок кадра research §5.1, `rr_shader_use_material/
 uniform_loc`), `rr_capture`; golden-кадры `rr_ref` и SSIM против GPU после появления реального
-рендера; параллельно T-027 (`BSPL/LEAF/PVSD`, `geometry_mode=bsp`), затем оставшиеся проверки
-валидатора в CI; уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см.
+рендера; затем рекурсивные `OCTR`, `SURF→GRID`, реальный lightmap bake (`mtbake`) и оставшиеся
+проверки валидатора в CI; уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см.
 `docs/STATUS.md`).
