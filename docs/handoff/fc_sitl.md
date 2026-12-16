@@ -1341,3 +1341,57 @@ cleanroom golden не затронуты.
   (подтверждено `det_hover_bf` и Linux CI).
 - `llvm-objcopy` не поддерживает `--rename-section` для COFF — используется собственный
   Python-скрипт (stdlib), без новых зависимостей.
+
+## T-019 — выполнено (PR #21, merged `2756197`): TCP/serial MSP-мост Configurator и автотест e2e
+
+**Состояние:** добавлена отдельная цель `fc_e2e_bridge` (только `MT_FC_BACKEND=betaflight`),
+TCP/serial MSP-мост виртуального VCP Betaflight 4.5.1 к Betaflight Configurator 10.x и
+автотест `fc_sitl_bf_bridge` (betaflight ctest 26/26 на Linux x86_64 и Windows clang-cl).
+Cleanroom/stub-сборки, `mt_sim`, golden-хеши и `include/mt_api/*` не изменялись.
+
+### Реализация
+- `src/app/fc_msp_bridge.c/.h` — ядро: `core_physics` (дефолтный 5" пресет) + `fc_sitl`
+  (betaflight), тик 8 кГц в порядке mt_sim (RC-ZOH -> cp_step -> сенсоры -> fc_step);
+  `fc_msp_bridge_receive/poll` -> `fc_msp_rx/poll`; опции `arm_sim`, Blackbox, OSD MAX7456,
+  bidir DShot/RPM, gyro model; `fc_msp_bridge_reboot` при `FC_STATUS_REBOOT_REQUIRED`
+  (CLI `save`/MSP reboot) сбрасывает симуляцию/FC без разрыва транспорта; `dump_bbl`.
+- `src/app/fc_bridge_transport.c/.h` — TCP-сервер (POSIX sockets / Winsock2 `ws2_32`) и
+  serial/COM (termios / Win32 COM, raw 8N1); `fc_bridge_io.c/.h` — сессионный слой с
+  буферами частичных кадров, connect/disconnect/reconnect и backpressure.
+- `src/app/fc_e2e_bridge.c` — CLI: `--host/--port` (по умолчанию `127.0.0.1:5761`),
+  `--serial/--baud`, `--seed`, `--arm`, `--no-osd`, `--no-blackbox`, `--no-dshot`,
+  `--ideal-gyro`, `--dump-bbl PATH`, `--duration SEC`. По умолчанию disarmed-bench;
+  `--arm` — RC-сценарий `hover_bf` (ARM после 0.65 с) и запись `.bbl`.
+- Автотест `tests/unit/test_fc_sitl_bf_bridge.c` (`fc_sitl_bf_bridge`, betaflight-only):
+  MSP API 1.46/BTFL/4.5.1/SITL, CLI `#`/`version`/`status`/`diff all`/`save`, reboot,
+  частичный MSP-кадр + disconnect/reconnect; реальный TCP loopback: частичные MSP и
+  CLI-команды, сборка ответа по частям, reconnect после обрыва; инвариантность
+  `fc_state_hash` и `sim_state_hash` к MSP/CLI-трафику; armed `.bbl` + dump.
+
+### Проверки
+- Локально (Windows GCC 16.2.0, оркестратор/субагент): cleanroom ctest **19/19**, stub **18/18**;
+  `check_deps` OK (14), `check_flags` OK (default 21, stub 19), `check_symbols` OK
+  (default 6 библиотек/29225 инструкций, stub 6/27714, windows); compile-check новых файлов.
+- CI PR #21: `betaflight-desktop` run 49710776420 — ctest **26/26** (`fc_sitl_bf_bridge`),
+  check_flags 131, check_symbols 7/89184; `betaflight-windows` — ctest **26/26**,
+  check_flags 131, check_symbols 7/108859; `ci` run 49710776421 — 4 платформы PASS.
+
+### Ручной e2e (остаток A-001, open)
+На машине с betaflight-сборкой и установленными приложениями:
+- Linux: `./build/linux-bf/fc_e2e_bridge --port 5761` +
+  `socat -d -d pty,raw,echo=0,link=/tmp/ttyFC TCP:127.0.0.1:5761` (или PTY-пара socat и
+  `--serial /tmp/ttyBridge`).
+- Windows: com0com пара `COM10 <-> COM11`, `fc_e2e_bridge.exe --serial COM10 --baud 115200`,
+  в Configurator порт `COM11`, 115200.
+- Configurator: Connect -> Betaflight 4.5.1 / SITL; CLI `diff all` (`board_name SITL`,
+  `feature`, `serial`, `aux`, `profile 0`, `rateprofile 0`) и `save` с переподключением.
+- Blackbox: `fc_e2e_bridge --arm --dump-bbl capture.bbl --duration 10` (или Ctrl+C с
+  `--dump-bbl`), открыть `capture.bbl` в Blackbox Explorer; приложить лог/скриншоты.
+Чек-лист закрытия A-001: подключение без таймаутов, `diff all` корректен, `save` перезагружает
+и переподключает, `.bbl` открывается в Blackbox Explorer без ошибок парсинга (заголовок/gyro).
+
+### Отклонения / открытые вопросы (T-019)
+- `--serial` (termios/Win32 COM) компилируется на обеих платформах, автотестом покрыт TCP-путь;
+  serial проверяется вручную по инструкции выше.
+- GUI e2e Configurator/Blackbox Explorer не выполнен (нет среды/приложений) — A-001 остаётся
+  open; `--arm` при входе в CLI в armed-режиме проверить вручную (для CLI — disarmed).

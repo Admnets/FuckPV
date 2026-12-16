@@ -388,3 +388,21 @@
 - decisions: Windows betaflight — только clang-cl + lld-link (MSVC link.exe сливает bf_data/bf_bss, отклоняется); COFF-секции переименовываются scripts/coff_rename_sections.py на POST_BUILD; strict-FP clang-cl через /clang:-ffp-contract=off и др. + STDC FP_CONTRACT OFF; патч-сет через scripts/betaflight_patchset.py (GNU patch со stdin=DEVNULL/timeout, git apply фолбэк, CRLF->LF); патч 0021 (atomic barriers без inline asm, bf_host_strtol/strtoul/atoi против UCRT, POSIX-шимы); LLVM-версия не пиннится (D-12), fallback choco install llvm; причина первого зависания — MSYS patch ждал stdin при перенаправленных потоках, исправлено
 - next: Stage 3: GL-ядро render_retro, ассетные секции .mtlvl, rr_ref + golden, лайтмапы/PVS/LOD, уровни race_ring/bando; остаток A-001 (ручной GUI e2e Betaflight Configurator/Blackbox Explorer) — до Stage 4/6
 - refs: PR #20; merge 84f5861; AUDIT-006 A-002; ADR-025; ADR-026; ADR-027; D-17; L-037; L-038
+
+## L-040 — 2026-12-16 — Запланирована T-019: MSP-мост и ручной GUI e2e (carry-over перед Stage 4); реестр открытых находок аудитов
+- actor: orchestrator (current model, T3)
+- task: постановка T-019 по AUDIT-006 A-001 (TCP/serial MSP-мост, ручной GUI e2e Configurator/BB Explorer) как carry-over перед Stage 4; ревизия AUDIT-001…006 и фиксация реестра открытых находок в STATUS/handoff
+- files: docs/STATUS.md, docs/handoff/fc_sitl.md, docs/ORCHESTRATOR_LOG.md
+- checks: чтение docs/audit/AUDIT-001…006, STATUS, ADR-026, handoff → PASS; сборки/тесты не запускались (docs-only)
+- decisions: T-019 заведена (зона Dev-C/Dev-I, ветка task/T-019-msp-bridge-configurator-e2e), выполнить до старта Stage 4; открытые находки: AUDIT-006 A-001 (MINOR) + INFO A-007/A-008/A-009 и AUDIT-004 A-010, AUDIT-001 A-003 закрыта по существу; открытых BLOCKER/MAJOR нет
+- next: Stage 3 (GL-ядро render_retro, ассетные секции .mtlvl, rr_ref, уровни) и T-019 carry-over перед Stage 4
+- refs: AUDIT-006 A-001; ADR-026; T-016; L-037; L-039
+
+## L-041 — 2026-12-16 — Приняты T-019 (MSP-мост, PR #21) и T-020 (шейдерный конвейер Stage 3, PR #22)
+- actor: orchestrator (current model, T3) + subagents Dev-C/Dev-I (T-019), Dev-D/Dev-H (T-020)
+- task: параллельная волна: T-019 — TCP/serial MSP-мост `fc_e2e_bridge` и автотест `fc_sitl_bf_bridge` (carry-over AUDIT-006 A-001); T-020 — шейдерный конвейер `render_retro` (`shaders/` 12 программ/25 вариантов, `tools/shader_gen.py`, 50 заголовков, манифест, `shader_gen_test`)
+- files: `src/app/fc_{msp_bridge,bridge_transport,bridge_io,e2e_bridge}.c/.h`, `tests/unit/test_fc_sitl_bf_bridge.c`, `shaders/`, `tools/shader_gen.py`, `tests/tooling/test_shader_gen.py`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`, `docs/STATUS.md`, `docs/handoff/fc_sitl.md`
+- checks: локально Windows GCC 16.2.0 fresh cleanroom ctest 19/19 (T-019) и 20/20 (T-020), stub 18/18/19/19; check_deps OK (14); check_flags OK (21/19, gcc); check_symbols OK (6 библиотек) → PASS; CI PR #21: ci 49710776421 (4 платформы) + betaflight-desktop/windows 26/26 PASS; CI PR #22: ci 49711104817 (4 платформы) + betaflight-desktop/windows PASS; T-020 GLSL-валидация только структурная (glslangValidator/ANGLE/GL отсутствуют) → честно отражено
+- decisions: PR #21 (merged 2756197) и PR #22 (merged 855e4c5) приняты и слиты; D-18 (serial вручную, ручной GUI e2e A-001 остаётся open), D-19 (формат блоба/шейдеров, VS-бюджеты decal/debug_line, валидация структурная)
+- next: Stage 3 — GL-ядро `render_retro` (rr_init/компиляция шейдеров/upload/render_frame/capture), ассетные секции `.mtlvl` и полный валидатор, `rr_ref`, уровни race_ring/bando; T-019 остаток — ручной GUI e2e Configurator/BB Explorer в среде с betaflight-сборкой
+- refs: PR #21; merge 2756197; PR #22; merge 855e4c5; AUDIT-006 A-001; T-016; T-019; T-020; D-18; D-19

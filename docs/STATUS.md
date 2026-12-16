@@ -222,6 +222,12 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 
 ## Сделано на Stage 3
 - **T-009 (PR #9, merged `97c220b`)** — см. описание выше (`.mtlvl` компилятор + CPU-загрузчик).
+- **T-020 (PR #22, merged `855e4c5`)** — Stage 3, срез 2: шейдерный конвейер `render_retro` —
+  `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 референсных исходника из research + 8 новых),
+  `tools/shader_gen.py` (stdlib Python: include-раскрытие, мини-препроцессор, GLSL 120 / ES 100,
+  FNV-1a64, 50 C-заголовков + `shader_manifest.json`, детерминизм два прогона байт-в-байт),
+  `shader_gen_test` (742 проверки); cleanroom ctest 20/20, stub 19/19; `check_*` PASS;
+  `glslangValidator`/GL/ANGLE локально отсутствуют — валидация GLSL структурная (D-19).
 
 ## Исправления по AUDIT-005 (T-010, PR #11, merged `ad78d57`)
 - **A-001/A-002/A-012:** `check_symbols.py` считает распознанные инструкции (сводка по модулям/
@@ -268,6 +274,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-15 | T-014/T-015 | T-015: модель IMU считается на 8 кГц (непрерывная часть), скалярные гармоники/резонанс одинаковы по осям, UI не применяется к акселерометру, AAF общий gyro/accel, FIFO BMI270 6.4 кГц и anti-alias при ODR<8 кГц не моделируются, спектральные стенды (FFT/Allan) отложены, `quantize=0` всё равно квантует в int16-регистр, misalignment только гироскоп; T-014: патч 0019 меняет yaw PID по умолчанию в host-HAL на `P=I=20` (дефолт BF 45/80 даёт bang-bang автоколебания из-за момента сопротивления пропеллеров в `core_physics`; другие оси и дефолты не тронуты), `T_HOVER=1242` мкс подобрано под 5"/Betaflight, горизонтальный дрейф ~100 м за 60 с — штатный rate-режим без position hold, golden `hover_bf` снят с `platform=windows-gcc-local`, платформо-независимость подтверждена зелёным `det_hover_bf` на Linux CI; `hover_bf` доступен только в betaflight-сборке (cleanroom/stub — `unknown scenario`) | Принято; yaw-тюнинг и границы модели IMU отразить в описании продукта/ADR при необходимости; спектральные тесты — пост-MVP |
 | D-16 | T-018 | MSP DisplayPort — реальный `displayport_msp.c` через виртуальный USART3/MSP-порт, host-парсер MSP v1 собирает канву 30×16 из `MSP_DISPLAYPORT` (WRITE_STRING/CLEAR_SCREEN/DRAW_SCREEN/SYS), `fc_osd_frame` заполняется из неё (cleanroom OSD по-прежнему не рендерит содержимое — пустая канва `0x20`/attr 0); шрифт MAX7456 — собственный оригинальный 12×18 2 бит/пиксель, 256×54 Б (MIT, `tools/gen_osd_font.py`), R-12 закрыт без сторонних `.mcm`; W25Q capacity — поддерживаются геометрии 1/2/4/8/16 МиБ, иной `flash_kb` округляется вниз до степени двойки; `H Firmware date`/`version` фиксированы `Dec 16 2026 00:00:00` при `FC_SITL_VIRTUAL_CLOCK` (детерминизм `.bbl` между сборками) | Принято; поведение полёта/golden не изменилось (determinism 6/6, ctest 19/19 + betaflight 25/25); патч 0020 |
 | D-17 | T-017 | Windows betaflight-бэкенд поддерживается только на clang-cl + lld-link (MSVC link.exe сливает `bf_data/bf_bss`, отклоняется в CMake; cleanroom MSVC cl не изменён); COFF-переименование секций — `scripts/coff_rename_sections.py` на POST_BUILD; strict-FP для clang-cl — `/clang:-ffp-contract=off` и др. + `#pragma STDC FP_CONTRACT OFF`; патч-сет — `scripts/betaflight_patchset.py` (GNU patch с закрытым stdin/таймаутом, `git apply` фолбэк, CRLF→LF); патч 0021 — atomic barriers без inline asm для single-thread, `bf_host_strtol/strtoul/atoi` против UCRT, POSIX-шимы; Windows LLVM-версия не пиннится (D-12), fallback `choco install llvm`; `betaflight-windows` CI (windows-latest, ctest 25/25, check_flags 131 clang-cl, check_symbols 7/108859) | Принято (ADR-027); A-002 закрыт, golden `hover_bf` совпадает на Windows clang-cl |
+| D-18 | T-019 | MSP-мост `fc_e2e_bridge` (TCP 127.0.0.1:5761 + serial/COM) и тест `fc_sitl_bf_bridge` — только betaflight-сборка; TCP-путь проверен автотестом/CI (26/26 Linux и Windows clang-cl), serial/COM-путь только компилируется и проверяется вручную (com0com/PTY); ручной GUI e2e Configurator 10.x/Blackbox Explorer не выполнен (нет среды и приложений) — A-001 остаётся open; `--arm` при входе в CLI — проверить вручную, для CLI рекомендуется disarmed | Принято как выполненная автоматизируемая часть carry-over; ручной e2e — отдельный остаток до закрытия A-001 (после установки clang-cl/VS Build Tools и приложений или на Linux) |
+| D-19 | T-020 | Шейдерный конвейер: один `char[]`-блоб на вариант/диалект с маркером `//#stage fragment` (будущий `rr_shader` делит по маркеру); `//#include` относительно каталога включающего файла в пределах `shaders/src/`; `#if` допускает скобки/hex; VS-бюджеты `decal` (5 vec4) и `debug_line` (4) выше целевых из-за `mat4`, лимиты WebGL1 не затронуты; 4 референсных исходника скопированы с исходными BOM/CRLF; GLSL-валидация только структурная (`glslangValidator`/ANGLE/GL отсутствуют), компиляция всех 25 GLSL 120 — опционально при наличии glslangValidator, ветка ES100 — в следующем срезе/CI | Принято для среза 2; GL-компиляция/кэш шейдеров, ES100-валидация и GPU-бюджеты — следующие срезы Stage 3 |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -330,8 +338,68 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-016 | Carry-over AUDIT-006: ручной e2e GUI Betaflight Configurator (`diff all` через MSP/TCP bridge) и Blackbox Explorer (`.bbl`), сохранение betaflight perf-harness/лога, чистка оставшихся устаревших доков/комментариев (A-001/A-004/A-005) | Dev-C/Dev-G | done (A-001: протокольный e2e/транскрипт; ручной GUI e2e — остаток до Stage 4/6) | PR #18 (merged `5a9abf6`); ветка `task/T-016-audit006-carryover` |
 | T-017 | Windows clang-cl host-HAL (`MT_FC_BACKEND=betaflight` на Windows) (A-002) | Dev-C | done | PR #20 (merged `84f5861`); ветка `task/T-017-windows-clang-cl-betaflight`; ADR-027, D-17, job `betaflight-windows` |
 | T-018 | MSP DisplayPort (`FC_OSD_MODE_MSP_DP`), лицензионно чистый шрифт MAX7456 `.mcm` (R-12), W25Q128 capacity по `flash_kb`, детерминизм `H Firmware date` в `.bbl` (A-003) | Dev-C | done | PR #19 (merged `efc12b7`); ветка `task/T-018-msp-dp-osd-font-flash`; патч 0020, `src/fc_sitl/fonts/fc_osd_font_data.*`, `tools/gen_osd_font.py`, D-16 |
+| T-019 | Carry-over перед Stage 4 (AUDIT-006 A-001): TCP/serial MSP-мост от виртуального VCP betaflight-бэкенда к Betaflight Configurator (`fc_msp_rx`/`fc_msp_poll` ↔ TCP 127.0.0.1:5761 / виртуальный COM/PTY), CLI/цель запуска, ручной GUI e2e (`diff all`, `.bbl` → Blackbox Explorer) и фиксация лога/скриншотов | Dev-C/Dev-I (`src/fc_sitl/`, `src/app/`, `tools/`), консультация Dev-G (`tests/e2e/`, CI) | done (мост/автотест — PR #21; ручной GUI e2e — открытый остаток A-001) | PR #21 (merged `2756197`); ветка `task/T-019-msp-bridge-configurator-e2e`; `fc_e2e_bridge`, тест `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl) |
+| T-020 | Stage 3, срез 2: шейдерный конвейер `render_retro` — `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 готовых исходника из research + 8 по спецификации `shaders/README.md`/`variants.json`), `tools/shader_gen.py` (include-раскрытие, мини-препроцессор, GLSL 120 / ES 100, FNV-1a64, C-заголовки и `shader_manifest.json`, детерминизм), тесты генератора | Dev-D/Dev-H (`shaders/`, `tools/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #22 (merged `855e4c5`); ветка `task/T-020-shader-pipeline`; `shader_gen_test` (ctest 20/20 cleanroom, 19/19 stub); D-19 |
 
-## Следующий приоритет — Stage 2 «FC SITL»
+## Carry-over перед Stage 4 — T-019 (выполнена: PR #21; ручной GUI e2e — остаток A-001)
+
+**Статус:** код и автотест выполнены и слиты (PR #21, `2756197`): `fc_e2e_bridge` (TCP/serial),
+`fc_sitl_bf_bridge` (betaflight ctest 26/26 на Linux и Windows clang-cl). Ручной GUI e2e реальным
+Betaflight Configurator 10.x и Blackbox Explorer остаётся открытым остатком A-001 — нужна среда с
+betaflight-сборкой и установленными приложениями; пошаговая инструкция — в `docs/handoff/fc_sitl.md`
+(раздел T-019).
+
+**Источник:** `docs/audit/AUDIT-006-stage2-final.md` A-001 (MINOR, open); carry-over `T-016`
+(протокольный e2e сделан, ручной GUI e2e остался); `ADR-026`; `docs/handoff/fc_sitl.md`
+(«A-001 — протокольный e2e Configurator'а и честный остаток по GUI»).
+
+**Цель (одна):** закрыть A-001 — дать возможность подключить реальный Betaflight Configurator к
+виртуальному VCP betaflight-бэкенда через TCP/serial-мост и провести ручной GUI e2e (`diff all`,
+сохранение `.bbl` и открытие в Blackbox Explorer).
+
+**Объём:**
+1. TCP-мост `127.0.0.1:5761` ↔ `fc_msp_rx()`/`fc_msp_poll()` (как в `research/02_fc_sitl/osd_and_msp.md` §4)
+   и/или serial-мост: Windows — виртуальные COM-порты (com0com), Linux — `socat` PTY; Configurator
+   10.x подключается через COM/PTY. Запуск — отдельной CLI-опцией/целью `mt_sim` или
+   `fc_e2e_bridge`; headless-реплеи и их хеши не затрагиваются.
+2. Тест протокола моста (частичные кадры, reconnect/disconnect, `fc_msp_*`), отсутствие влияния
+   MSP/CLI на `fc_state_hash`/`sim_state_hash` и golden.
+3. Ручной e2e реальным Configurator (API 1.46/BTFL/SITL): `diff all`, `save`; сохранение Blackbox
+   `.bbl` и открытие в BB Explorer; приложить лог/скриншоты в отчёт и `docs/handoff/fc_sitl.md`.
+4. Обновить STATUS/handoff/журнал; A-001 перевести в `fixed-verified` после проверки (или
+   повторного аудита).
+
+**Зона/владельцы:** Dev-C (`src/fc_sitl/`) + Dev-I (`src/app/`), при необходимости Dev-G
+(`tests/e2e/`, CI). Не менять `include/mt_api/` без ADR; новые зависимости/сетевой слой — только
+через ADR и вне `core_*`/`fc_sitl` core (DAG). Детерминизм R1–R15/M8 и бюджеты сохраняются.
+
+**Приёмка (факт):** unit/integration-тест моста + `ctest` cleanroom 19/19, stub 18/18, betaflight
+**26/26** (Linux и Windows clang-cl); `check_deps`/`check_flags`/`check_symbols` PASS; golden-хеши
+не изменились; ветка `task/T-019-msp-bridge-configurator-e2e`, PR #21. Ручной e2e-лог/скриншоты —
+остаток A-001 (см. статус выше).
+
+**Зависимости/риски:** не блокирует Stage 3; выполнить как carry-over до старта Stage 4
+(допускается в начале Stage 4, но до desktop-UI/релиза Stage 6). Для Windows-сборки betaflight
+нужны clang-cl + lld-link + VS Build Tools/Windows SDK и инициализированный submodule; на текущей
+машине их нет. Betaflight Configurator 10.x и Blackbox Explorer должны быть установлены (на этой
+машине не найдены; на прежней был Configurator 10.9.0, BB Explorer — нет).
+
+## Открытые находки аудитов (реестр на 2026-12-16)
+
+Статусы в старых отчётах `docs/audit/` не редактируются (архив аудитора); ниже — фактическое
+состояние с учётом закрывающих задач.
+
+| Находка | Severity | Статус | Комментарий / задача |
+|---|---|---|---|
+| AUDIT-006 A-001 | MINOR | open (мост готов) | TCP/serial MSP-мост и автотест `fc_sitl_bf_bridge` — T-019 (PR #21); протокольный e2e — T-016; остаётся ручной GUI e2e реальным Betaflight Configurator/Blackbox Explorer (нет среды/приложений) |
+| AUDIT-006 A-007 | INFO | open (намеренно отложено) | Упрощения D-13…D-15: FFT/Allan-стенды, физический DShot bit-bang/DMA, CRSF-телеметрия, `MSP_DATAFLASH_READ`, baro/mag/GPS, angle/horizon, FIFO BMI270 и др. — пост-MVP/Stage 4+; часть D-14 закрыта T-018 |
+| AUDIT-006 A-008 | INFO | open | `fc_outputs.loop_rate_hz` — единицы/комментарий в `include/mt_api/` только через отдельный ADR (append-only) |
+| AUDIT-006 A-009 | INFO | open | Ограничения web в описании продукта (B5, Stage 4); юр. review GPL до релиза; `research/` содержит устаревший `spin_dir` (архив не редактируется); независимая перепроверка позы hover/step после T-006 не выполнялась |
+| AUDIT-004 A-010 | INFO | open | Открытые API-вопросы ADR-020 (spawn-поза в `cp_desc`, `CP_STATE_FLAG_*`, `turbulence_seed`, `pt_out.err_count`) — отдельный ADR |
+| AUDIT-001 A-003 | MINOR | закрыта по существу | golden `free_fall.hashes` снят на `windows-gcc-local`, но совпадение подтверждено на всех платформах CI (T-007); перегенерация заголовка не выполнялась |
+| AUDIT-006 A-002/A-003/A-004/A-005/A-006; AUDIT-005 A-001…A-008/A-012; AUDIT-004 A-001…A-003; AUDIT-001/002/003 MAJOR A-001/A-002 | — | closed | Закрыты T-007, T-001, L-016, T-010, L-026, T-016, T-017, T-018, ADR-026/ADR-027; открытых BLOCKER/MAJOR нет |
+
+## Ход работ и следующий приоритет (Stage 2 закрыт; идёт Stage 3)
 - Web-часть (T-003/T-004/T-006) и CI (T-007) закрыты; WASM/Linux/ARM64/MSVC гейты зелёные.
 - **T-005 (срез 1) закрыта (PR #7):** submodule Betaflight 4.5.1, патч-сет 0001, host-HAL каркас,
   фасад `fc_betaflight.c`, сборка и smoke на Linux CI (`betaflight-desktop`). Реальный цикл
@@ -353,10 +421,15 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
   (ADR-026); carry-over закрыт: **T-016** (PR #18 `5a9abf6`), **T-018** (PR #19 `efc12b7`),
   **T-017** (PR #20 `84f5861`, ADR-027); открытый остаток A-001 — ручной GUI e2e Configurator/
   Blackbox Explorer до Stage 4/6.
-- **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (шейдеры, upload, render_frame,
-  capture — сейчас GL-заглушки), ассетные секции `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и
-  полный валидатор, `rr_ref` + golden-кадры, лайтмапы/PVS/LOD, уровни `race_ring`/`bando`,
-  headless/llvmpipe/WebGL1 smoke и перф-замеры.
+- **T-020 (done, PR #22 `855e4c5`):** Stage 3 срез 2 — шейдерный конвейер (`shaders/` 12
+  программ/25 вариантов, `tools/shader_gen.py`, манифест, 50 заголовков, `shader_gen_test`).
+- **T-019 (done, PR #21 `2756197`):** TCP/serial MSP-мост `fc_e2e_bridge` и автотест
+  `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl); ручной GUI e2e
+  Configurator/Blackbox Explorer — открытый остаток AUDIT-006 A-001 (D-18).
+- **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (`rr_init`/загрузка и компиляция
+  шейдеров/upload уровня/`rr_render_frame`/`rr_capture` — сейчас GL-заглушки), ассетные секции
+  `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и полный валидатор, `rr_ref` + golden-кадры,
+  лайтмапы/PVS/LOD, уровни `race_ring`/`bando`, headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
