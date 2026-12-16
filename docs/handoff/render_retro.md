@@ -1,4 +1,4 @@
-# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро слой 1 (T-024), CPU `rr_ref`/`mt_ref_render` (T-026), BSP/PVS (T-027)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро (T-024/T-028), CPU `rr_ref`/`mt_ref_render` (T-026), BSP/PVS (T-027), OCTR/GRID/LOD (T-030), `mtbake` (T-029)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
 `tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
@@ -17,10 +17,14 @@ material class/флагам, разбиение блоба по `//#stage fragme
 (`src/render/ref/rr_ref.c`, T-026), CLI `mt_ref_render` (собственный stdlib PNG-энкодер) и
 `mtool preview --renderer ref` (выбор `auto`/`ref`/`map`, `--ref-renderer`/`MT_REF_RENDER`), а
 также (з) `BSPL`/`LEAF`/`PVSD` и `geometry_mode=bsp` в компиляторе `.mtlvl` и CPU-загрузчике
-(T-027: осевое BSP-деление, консервативный PVS, приватные read-only view). Реальный
-GL-загрузчик (`glad`/WebGL1) и окно, upload уровня/ресурсов/`rr_render_frame`/`rr_capture`,
-GPU-пассы/постобработка, рекурсивные `OCTR`, `SURF→GRID`, реальный lightmap bake, golden SSIM
-против GPU и оставшиеся проверки V-05…V-21 — следующие срезы.
+(T-027: осевое BSP-деление, консервативный PVS, приватные read-only view), (и) GL-ядро слой 2a —
+upload текстур/мешей/уровня через `rr_gl_api` (T-028, mock-GL), (к) рекурсивный `OCTR`,
+`SURF→GRID` с heightfield-LOS `PVSD` и каноническая LOD-таблица `.mtmesh` (T-030) и (л) C11
+`mtbake` (T-029: `.mtbs` v1, BVH, прямой свет/небо/AO, dilate 2, skyline, RGB565/overbright,
+`lm_index`/`bake_report`; `bounce>0`/hero/потоки отложены). Реальный GL-загрузчик
+(`glad`/WebGL1) и окно, `rr_render_frame`/`rr_capture`/frame-пассы, GPU-пассы/постобработка,
+`mtbake` radiosity/hero, golden SSIM против GPU и оставшиеся проверки V-05…V-21 — следующие
+срезы.
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -90,7 +94,7 @@ BOM, без переводов строк (компактно). `xxHash64` (seed
 Заголовок: magic `MTLVL\0\0\0`, version 1, header_size 128, flags `0x7` (LE | NAVG | GRID),
 build_tool_version `0x00010000`, `level_id` = xxHash32(`meta.id`), `mesh_count=16`,
 `texture_count=0`, `lightmap_count=0`, `tri_count=0`, `section_table_offset=128`.
-Хеши примера: `source_hash=0xe60c85054bfe1557`, `content_hash=0xe5294f8db7436ff4`.
+Хеши примера (актуально после T-030; исторические значения T-009/T-025 — `0xe5294f8db7436ff4` и 11128 Б): `source_hash=0xe60c85054bfe1557`, `content_hash=0x7a2a3b5f73850db7`, файл 15816 Б, 17 секций (`flags=0xF`).
 
 Секции, требующие ассетов/бейка, в этом срезе **не генерируются** и честно отсутствуют:
 `MESD`, `TEXI`, `TEXD`, `LMPI`, `LMPD`, `BSPL/LEAF/PVSD` (для `geometry_mode=bsp` компилятор
@@ -186,7 +190,7 @@ box — точный OBB (обратный кватернион, slab), convex �
 ### Тесты
 
 - `mtlvl_unit` (`tests/unit/test_render_retro_level.c`): загрузка фикстуры, golden-хеши
-  (`content_hash=0xe5294f8db7436ff4`, `source_hash=0xe60c85054bfe1557`), поля `rr_level_info`,
+  (актуально после T-030: `content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`), поля `rr_level_info`,
   детерминизм повторной загрузки/`info_get`, независимость от буфера вызывающего, CPU-пробы
   (`col_ground` id=3, t≈5, surface=dirt), негативные кейсы (NULL/size, magic, version,
   header_size, file_size, flags, section_count, `header_hash`, uuid, elem_size/offset/overflow
@@ -203,7 +207,7 @@ box — точный OBB (обратный кватернион, slab), convex �
 Фикстуры (закоммичены, ~11 КБ бинарь — тест-ассет):
 - `tests/fixtures/mtlvl/example_level.json` — копия `research/05_graphics_levels/example_level.json`;
 - `tests/fixtures/mtlvl/example_level.mtlvl` — сгенерирован `tools/mtlvl_build.py compile`
-  (11128 байт, `content_hash=0xe5294f8db7436ff4`, `source_hash=0xe60c85054bfe1557`).
+  (после T-030: 15816 байт, `content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`).
 
 Проверено локально (Windows GCC 16.2.0, strict-FP; T-009 + актуализация T-010):
 - default cleanroom: сборка OK, `ctest` **19/19 PASS** (`mtlvl_unit`, `mtool_mtlvl`,
@@ -664,8 +668,9 @@ RGB565 страницы, overbright q8=512, по одной на bake-повер
 `--synthetic-lightmaps`. Заполняются `mesh_count/texture_count/lightmap_count/tri_count`,
 `SURF.lightmap_page/rect`, `banner_tex`; бюджеты: tri ≤400000, меши ≤4096, текстуры ≤2048,
 лайтмапы ≤16, геометрия ≤24 МиБ, текстуры ≤64 МиБ (exit 2). Без новых параметров фикстура
-компилируется байт-в-байт (11128 Б, `content_hash 0xe5294f8db7436ff4`, `source_hash
-0xe60c85054bfe1557`); `info --json` дополнен `geometry_bytes/texture_bytes/lightmap_bytes`.
+компилируется байт-в-байт (на момент T-025: 11128 Б, `content_hash 0xe5294f8db7436ff4`, `source_hash
+0xe60c85054bfe1557`; после T-030 фикстура обновлена — см. раздел T-030); `info --json` дополнен
+`geometry_bytes/texture_bytes/lightmap_bytes`.
 
 **CPU-загрузчик:** в `rr_level_internal.h`/`rr_level_sections.c` — приватные `rr__mesh_view`,
 `rr__texture_view`, `rr__lightmap_view` и `rr__level_{mesh,texture,lightmap}_{count,get}`
@@ -691,8 +696,10 @@ upload — следующие срезы; заголовочные флаги п
 `tests/tooling/test_mt_ref_render.py` (ctest `mt_ref_render_test`),
 `tests/tooling/test_mtool_preview.py` (обновлён: 166 проверок с реальным `mt_ref_render`, без
 инструмента — по-прежнему exit 3 `MT-E-TOOL-MISSING`), `tests/fixtures/rr_ref/
-synthetic_assets.mtlvl` (152 760 Б, генерируется `tests/fixtures/rr_ref/make_synthetic.py` через
-`tools/mtlvl_build.py` + патч `MATL.diffuse_tex`/`SURF.index_count` с пересчётом хешей),
+synthetic_assets.mtlvl` (152 760 Б; после T-030 SHA-256
+`fd5b72be4056ee930d56d2dfecb9f2115138ad2ab4b4a2797aa842ee7f2e5bab`, генерируется
+`tests/fixtures/rr_ref/make_synthetic.py` через `tools/mtlvl_build.py` + патч
+`MATL.diffuse_tex`/`SURF.index_count` с пересчётом хешей),
 `CMakeLists.txt` (`rr_ref`, `mt_ref_render`, тесты; WASM-линковка `test_rr_ref`), docs.
 
 **Публичный API (`include/mt_api/render_retro.h`, не менялся):**
@@ -818,9 +825,9 @@ stored blocks (0x78 0x01, блоки ≤65535) + CRC32/Adler32, только `IH
   `071785b04d5c04f408be08c039feaa2c648a56ae741f424497f8a82610431339`, `content_hash
   0x0d090d50f7e2c406`, `source_hash 0x498776ff9fd7d673`; `check: OK ... bsp=63 leaves=32
   pvs_bytes=64`; негативные мутации RLE/ссылок/заголовка отвергаются.
-- golden grid не изменился: 11128 Б, SHA-256
+- golden grid на момент T-027 не изменился: 11128 Б, SHA-256
   `2906698851fcdd2162cafb1c69e54cc17e5ff0c9a1b370c0cee876eac6ca2962`, `content_hash
-  0xe5294f8db7436ff4`, `source_hash 0xe60c85054bfe1557`.
+  0xe5294f8db7436ff4`, `source_hash 0xe60c85054bfe1557` (в T-030 фикстура обновлена — см. T-030).
 - `mtool_mtlvl` 1063 проверки, `mtlvl_unit` 959 проверок; cleanroom 23/23 и stub 22/22 в ветке
   T-027; после объединения с T-026 cleanroom 25/25, stub 24/24; `check_deps` OK (14),
   `check_flags` OK (23 gcc в ветке; 24 gcc в combined main), `check_symbols` OK (6 библиотек /
@@ -829,19 +836,104 @@ stored blocks (0x78 0x01, блоки ≤65535) + CRC32/Adler32, только `IH
 **Ограничения T-027:** рекурсивный `OCTR`, привязка `SURF→GRID`, реальный lightmap bake и GPU
 upload — следующие срезы; BSP/PVS — осевое разбиение пространства и консервативная видимость,
 не polygon-CSG и не точная occlusion-геометрия. Уровни `race_ring`/`bando` не создавались
-(on hold).
+(on hold). (На момент T-027 фикстура grid была без изменений; в T-030 она обновлена — см. ниже.)
+
+## GL upload T-028 (Stage 3, срез 10, PR #32)
+
+**Файлы:** `src/render/rr_core.c/.h`, `src/render/rr_cpu_api.c`, `src/render/rr_gl.h`,
+`tests/unit/test_rr_core.c`; `src/render/rr_level.c` — только удаление старых заглушек
+`rr_upload_level`/`rr_level_unload`/`rr_level_id` (логика CPU-загрузчика не менялась).
+
+**Что реализовано:** `rr_upload_texture`/`rr_release_texture` (валидация дескриптора, мипы,
+`row_pitch`, форматы R8/RGBA8/RGB565/DXT1/DXT5/ETC1/ASTC при наличии caps; `ETC1_ALPHA` —
+`RR_ERR_UNSUPPORTED`; `RR_TEX_OWN_DATA` — рендерер копирует payload в CPU-память и освобождает
+копию, исходный указатель не освобождается); `rr_upload_mesh`/`rr_release_mesh` (форматы
+WORLD/PROP/SPRITE, вершины/индексы в VBO/IBO, проверка индексов/AABB/LOD-метаданных, non-indexed
+и indexed); `rr_upload_level`/`rr_level_unload`/`rr_level_id` (preflight, загрузка текстур/мешей/
+лайтмапов через `rr_gl_api`, собственная копия активного уровня для будущего кадра,
+идемпотентность по тому же handle, освобождение старого уровня, стабильный id, бюджеты 64 МБ
+текстур / 24 МБ геометрии, 2048 текстур / 4096 мешей / 16 лайтмапов / ≤60000 вершин, атомарная
+очистка при ошибках). В `rr_stats` обновляются `texture_bytes`/`buffer_bytes`; приватный
+`rr__core_resource_stats_get` и `rr__core_mesh_info_get`. В `rr_gl_api` в конец добавлен
+`compressed_tex_image2d` (первые 47 полей сохранены), валидация и mock-таблица обновлены.
+
+**Тесты/гейты:** `render_retro_core_unit` **842 проверки**; cleanroom 25/25, stub 24/24 в ветке
+(combined main — 26/26 и 25/25); WASM собирает `test_rr_core` и проходит выбранные тесты, но
+фикстурные level-тесты под `__EMSCRIPTEN__` пропущены (нет NODERAWFS в CMake);
+`check_deps`/`check_flags`/`check_symbols` PASS (Windows 7 библиотек / 39 697 инструкций в ветке).
+**Ограничение:** только mock-GL; реальный GL-загрузчик, `rr_render_frame` и `rr_capture` —
+следующие срезы (D-27).
+
+## `mtbake` T-029 (Stage 3, срез 11, PR #31)
+
+**Файлы:** `tools/mtbake/{mtbake.h,mtbake.c,mtb_math.c,mtb_json.c,mtb_scene.c,mtb_bake.c,mtb_report.c}`,
+`tests/tooling/test_mtbake.py`, `CMakeLists.txt` (цель `mtbake` host-only + ctest
+`mtbake_core_test`). **CLI:** `mtbake --scene <scene.mtbs> --out <dir> [--quality fast|normal|high]
+[--bounce 0..2] [--jobs N] [--report PATH] [--no-hero] [--bench]`, коды 0/1/2/3/4.
+
+**Реализовано:** `.mtbs` v1 (surface 48 Б, triangle 64 Б, chart 84 Б — в research §3 заявлено
+80 Б, но перечисленные поля дают 84 Б), минимальный JSON-парсер настроек, binned-SAH BVH
+(12 корзин, leaf ≤4, pre-order), Мёллер–Трумбор, растеризация чартов в люксели, прямой свет
+(Hammersley-диск, 8/16/32 сэмплов), небо/ambient + AO (16/32/64 сэмплов), собственные
+`sin/cos/pow`, dilate 2 BFS, skyline-упаковка страниц 256…2048 (тесты на 512²), RGB565 LE с
+`overbright_scale`/q8, `lm_index.json` (`mt_lm_index-1.0`) и `bake_report.json`
+(`mt_bake_report-1.0`, `tool.implementation="c11"`), атомарная запись.
+
+**Ограничения среза 1 (D-28):** `bounce=0` only (`--bounce 1/2` → exit 1 `MT-E-ARG`;
+`lightmap.bounce>0` без `--bounce 0` → exit 1 `MT-E-FORMAT`), hero/радиосити отложены;
+однопоточное выполнение (`--jobs` 1..64 валидируется, байты страниц и `lm_index` от jobs не
+зависят, отчёт отличается только `settings.jobs`/`report_hash`); только `format=rgb565`,
+`sky.kind=gradient`, один чарт на bake-поверхность; `input_hash` без канонического алгоритма
+(проверяется на ненулевость/целостность), `lightmap_key` = xxh64(le64(input_hash ^
+xxh64("mtbake 1.0.0"))); `level_id`/`mesh_uris` — необязательные поля JSON. `mtbake_core_test`
+**131 проверка**, ctest ~0,8–1,3 с; в combined main cleanroom 26/26, stub 25/25.
+
+## OCTR/GRID/LOD T-030 (Stage 3, срез 12, PR #30)
+
+**Файлы:** `tools/mtlvl_build.py`, `src/render/rr_level_internal.h`, `rr_level_sections.c`,
+`rr_level.c`, `tests/tooling/test_mtlvl_build.py`, `tests/unit/test_render_retro_level.c`,
+`tests/fixtures/mtlvl/example_level.mtlvl`, `tests/fixtures/rr_ref/synthetic_assets.mtlvl`.
+
+**Реализовано:**
+- **OCTR:** BFS-раскладка узлов (дети подряд по октантам; биты `+X/+Y/+Z`), куб от
+  `world.bounds` с расширением до позиций пропов, лист ≤8 пропов, глубина 0..7; `PROP`
+  переупорядочен по листьям с сохранением `prop_id`; внутренние узлы имеют нулевой диапазон;
+  загрузчик проверяет BFS-связность/циклы/глубину/границы/геометрию parent→child; view
+  `rr__level_octr_*`, `rr__level_prop_*`.
+- **SURF→GRID и PVS:** `SURF` группируются по ячейкам `GRID` по `static_geometry.transform.position`
+  (работает без MESD), диапазоны непрерывны; `pvs_mode=heightfield` — консервативный LOS между
+  центрами ячеек на высоте 1.5 м с упрощённой ground/box/convex-окклюзией, сэмпл 2 м, ≤512 ячеек
+  (выше — all-visible); `vis_offset=0` = видит всё; `pvs_compress="none"` → пары RLE
+  `run_len=1`; `GRID`/PVSD валидируются, legacy-grid с пустыми диапазонами принимается; view
+  `rr__level_grid_*`, `rr__level_surf_*`. BSP/T-027 не затронут.
+- **LOD `.mtmesh`:** каноническая 16-байтная LOD-таблица `{first_index,index_count,
+  target_ratio_q16,reserved}`, проверки границ/непересечения/флагов/индексов; в `MESD`
+  экспортируется LOD0; `MESI.lod_next`/`lod_distance_m` — цепочка по `lod.meshes`/`distances_m`,
+  проверки self/циклов/отрицательной дистанции. Полей `first_vertex/vertex_count/lod_distance_m`
+  в LOD-таблице канон не содержит.
+
+**Фикстуры и проверки:** `example_level.mtlvl` — **15816 Б**, 17 секций, `flags=0xF`,
+`content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`; `synthetic_assets.mtlvl`
+перегенерирована (`152760 Б`, SHA-256 `fd5b72be4056ee930d56d2dfecb9f2115138ad2ab4b4a2797aa842ee7f2e5bab`,
+`content_hash=0x24579457bc416759`, `source_hash=0x2395a5c16b39de7a`). `mtool_mtlvl` **1254
+проверки**, `mtlvl_unit` **1150**, combined cleanroom 26/26 / stub 25/25; `check_deps` OK (14),
+`check_flags` OK (24 gcc), `check_symbols` OK (7 библиотек / 40 721 инструкция). Открытый вопрос:
+`world.grid.pvs_compress` не описан в JSON-схеме (только `world.bsp`), поддерживается через
+API/`compile_level` (D-29).
 
 ## Что отложено (следующие срезы)
 
-- Golden-кадры `rr_ref` (9 ракурсов × уровни) и SSIM `rr_ref` против реального GPU/llvmpipe;
-  реальный GL-загрузчик: заполнение расширенного `rr_gl_api` GL 2.1/glad (desktop) и WebGL1
-  (web), привязка и окно/процедурный резолвер, интеграция `rr_shader_use_material/uniform_loc`
-  в проходы, текстуры/меши GPU, `rr_upload_level`, `rr_render_frame`, `rr_capture`, OSD/UI/пост.
-- Оставшиеся ассеты/формат: рекурсивные `OCTR`, привязка `SURF` к ячейкам `GRID`, реальный
-  lightmap bake (`mtbake`) — `MESD/TEXI/TEXD/LMPI/LMPD` реализованы в T-025, `BSPL/LEAF/PVSD`
-  и `geometry_mode=bsp` — в T-027.
-- Оставшиеся проверки валидатора (нужны ассеты/текстуры): V-05…V-10, V-13…V-19, V-23…V-29,
-  V-31/V-32, V-41; полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
+- `rr_render_frame`/`rr_capture` (реальный frame-пайплайн: PVS/GRID/frustum/distance cull, LOD,
+  батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, draw-list, stats, mock-GL), реальный
+  GL 2.1/glad + WebGL1-загрузчик и окно/контекст, интеграция `rr_shader_use_material/uniform_loc`
+  в проходы, решение по алиасам `a_ca/a_uv/a_col`, OSD/UI/пост (Stage 4).
+- `rr_ref` golden-кадры (9 ракурсов × уровни) и SSIM `rr_ref` против реального GPU/llvmpipe;
+  llvmpipe smoke и WebGL1-совместимость; перф-замеры draw calls/tris/60 FPS/VRAM.
+- `mtbake`: `bounce>0` (радиосити/hero), потоки/`--jobs` с фиксированным слиянием, интеграция
+  `mtool bake-lightmaps`/`bake-level` и реальная производительность на большой сцене.
+- `SURF→GRID`/PVS для >512 ячеек (пока all-visible), полная схема/валидатор `pvs_compress`,
+  оставшиеся проверки валидатора (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41);
+  полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
 - Уровни MVP `race_ring`/`bando` (`levels/`), генераторы `mtool gen-*` — **on hold: отдельный
   ресерч** (не запускать до результатов; шаблоны research/09 не утверждены и содержат расхождения
@@ -849,10 +941,10 @@ upload — следующие срезы; BSP/PVS — осевое разбие�
 
 ## Следующий шаг
 
-GL-ядро, слой 2: реальный загрузчик GL 2.1/glad (desktop) и WebGL1 (web) с `rr__core_bind_gl`,
-окно/контекст из `mt_platform`; upload уровня/ресурсов (текстуры/меши/буферы через уже
-расширенную таблицу), `rr_render_frame` (порядок кадра research §5.1, `rr_shader_use_material/
-uniform_loc`), `rr_capture`; golden-кадры `rr_ref` и SSIM против GPU после появления реального
-рендера; затем рекурсивные `OCTR`, `SURF→GRID`, реальный lightmap bake (`mtbake`) и оставшиеся
-проверки валидатора в CI; уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см.
+T-031: `rr_render_frame`/`rr_capture` + draw-list/stats на mock-GL (PVS/GRID/frustum/distance
+cull, LOD, батчинг, проходы WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, единый стиль с T-028).
+T-032: реальный GL 2.1/glad + WebGL1-загрузчик через `rr__core_bind_gl`, окно/контекст
+`mt_platform` (нужен ADR на зависимость/загрузчик), llvmpipe smoke и перф-замеры. После —
+golden-кадры `rr_ref`/SSIM, `mtbake` bounce/hero, `mtool bake-*` и оставшиеся проверки
+валидатора; уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см.
 `docs/STATUS.md`).
