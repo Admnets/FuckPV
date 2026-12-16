@@ -1,13 +1,15 @@
-# handoff: render_retro — Stage 3: `.mtlvl` (T-009) и шейдерный конвейер (T-020)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
 `tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
 `.mtlvl` в модуле `render_retro` (`src/render/`, C17, без GL/окна/glad/SDL) по замороженному
 `include/mt_api/render_retro.h` (v0.2) и канону
-`research/05_graphics_levels/binary_format_mtlvl.md` (v1, LE), и (в) офлайн-конвейер шейдеров
+`research/05_graphics_levels/binary_format_mtlvl.md` (v1, LE), (в) офлайн-конвейер шейдеров
 `shaders/` + `tools/shader_gen.py` (T-020, 12 программ, 25 вариантов × 2 диалекта = 50
-заголовков). GL-рендерер (`rr_init`/компиляция и кэш шейдеров/`rr_render_frame`), `rr_ref`,
-полные ассеты/лайтмапы и проверки V-05…V-21/G6/G8/G9 — следующие срезы (T-021+).
+заголовков) и (г) детерминированное PNG-превью уровня без GPU `tools/mtool.py preview`
+(T-021, `--renderer map`/`auto`, `--mode map|top`). GL-рендерер
+(`rr_init`/компиляция и кэш шейдеров/`rr_render_frame`), `rr_ref`/`mt_ref_render`,
+полные ассеты/лайтмапы и проверки V-05…V-21/G6/G8/G9 — следующие срезы (T-022+).
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -278,7 +280,63 @@ cleanroom `ctest` 20/20, stub 19/19; `check_deps`/`check_flags`/`check_symbols` 
   web-префиксом (в ES повторное объявление precision допустимо);
 - `glslangValidator`/ANGLE-проверка ветки 100 — в CI/следующем срезе, локально PENDING.
 
-## Что отложено (T-021+)
+## `mtool preview` (T-021, Stage 3 срез 3)
+
+**Файлы:** `tools/mtool.py` (Python 3.11+, только stdlib: `argparse/json/math/os/struct/sys/zlib/
+hashlib/pathlib`, без numpy/time/random), `tests/tooling/test_mtool_preview.py` (ctest
+`mtool_preview_test`, 129 проверок). C-модули, `include/mt_api/`, `shaders/`, `research/` и
+`tools/mtlvl_*.py` не менялись.
+
+```text
+python tools/mtool.py preview <level.json|file.mtlvl> --out <out.png>
+       [--renderer auto|map|ref] [--mode map|top]
+       [--overlay gates,corridors,colliders,spawn,nav,labels,grid]
+       [--width W] [--height H] [--report mt_output.json] [--mtlvl PATH]
+       [--camera start|preview|<name>|x,y,z,yaw,pitch[,fov]] [--force]
+```
+
+- **Вход:** `level.json` (читает `meta`, `world.bounds/grid`, `gates`, `checkpoints`,
+  `colliders`, `props[].collider`, `spawn_points`, `nav`) или `.mtlvl` v1 (заголовок/границы,
+  `INFO`/`STRT` для имени, `GRID`, `GATE`, `CKPT`, `SPWN`, `COLL`, `PROP`, `NAVG`; convex-хвост
+  без per-collider смещений из канона не разбирается — convex рисуется по `half_extents`).
+  Ассетных секций нет — превью честно схемное, без текстур. `--mtlvl PATH` с JSON-субъектом
+  принимается и проверяется на magic/version v1 (для будущего `ref`; `map` рисует JSON).
+- **Рендереры/режимы:** `--renderer auto` → `map` (тихо); `--renderer ref` → exit 3
+  `MT-E-TOOL-MISSING` без создания/перезаписи `--out` (пока нет `rr_ref`/`mt_ref_render`);
+  `--mode map` — схема с рамкой мира, сеткой, коллайдерами (повёрнутый контур box, выпуклая
+  проекция convex, маркер trimesh, коллайдеры пропов), воротами (окружность/створ, номер `CPn`,
+  стрелка `pass_direction`), коридорами (`radius_m` окружность + `approach_m`/`exit_m`
+  штриховые), спавном (треугольник направления), nav-графом, подписями встроенным 5×7
+  ASCII-шрифтом (A–Z, 0–9, пунктуация; lowercase → uppercase) и легендой; `--mode top` —
+  орто-карта высот по верхним Y коллайдеров с цветовой шкалой и легендой (без terrain-меша).
+- **Overlay:** по умолчанию все 7 (`gates,corridors,colliders,spawn,nav,labels,grid`);
+  выключение любого меняет PNG; порядок в отчёте канонический. `labels` управляет id
+  коллайдеров/спавнов/nav-узлов и координатной строкой.
+- **Размеры:** 320…2560 по W и H (по умолчанию 640×360); иное → exit 1 `MT-E-ARG`.
+- **PNG:** собственный энкодер (`zlib`+`struct`), 8-bit RGB, filter 0, только чанки
+  `IHDR/IDAT/IEND`, без `tIME`/текстовых чанков. Два прогона на одной машине побайтово равны.
+  Golden зафиксирован по SHA-256 распакованных пикселей
+  (`a21dd861…dbb906c`, `example_level.json`, map 640×360): сжатие zlib различается между
+  сборками (Python 3.13 zlib 1.3.1 → 8172 Б, Python 3.15 zlib-ng → 8174 Б, пиксели совпали);
+  байтовый PNG-детерминизм проверяется между двумя прогонами на одной машине.
+- **Отчёт `--report` (`mt_output-1.0`):** `tool`, `subject` (kind/path/sha256/size_bytes/
+  level_id; для `.mtlvl` — `source_hash`/`content_hash`), `renderer`, `mode`, `width/height`,
+  `bounds`, `overlays`, `overlay_lists` (gates/corridors/colliders/spawn/nav/grid/props по
+  включённым overlay), `png` (path/size_bytes/sha256), `camera` только при наличии. Без
+  timestamp/абсолютных путей, UTF-8 LF, детерминирован. `--camera` валидируется
+  (`start|preview|<name>|5/6 чисел`) и попадает в отчёт, но на map-рендер не влияет (камера —
+  будущий `ref`); это ограничение среза.
+- **Запись/коды:** атомарно (`<target>.tmp` + `os.replace`), существующий `--out`/`--report`
+  без `--force` → exit 3 `MT-E-IO-EXISTS` до записи; при ошибке файлы не создаются/не
+  меняются. Коды: 0 успех; 1 ошибка входа/формата/аргументов/пустой `world.bounds`/нечего
+  рендерить; 3 IO/`ref`/`MT-E-TOOL-MISSING`; 4 внутренняя ошибка.
+- **Ограничения среза:** только 2D `map`/`top` (без GL/SDL/окна), нет `persp`/`wire`, `ref`,
+  `rr_ref`, 3D-камеры/текстур/лайтмапов; `top` использует top-Y коллайдеров (не terrain-меш);
+  нижний регистр подписей отображается заглавными (5×7 ASCII-шрифт); `.mtlvl` convex-хвост
+  не читается по-элементно (AABB-box-приближение по `half_extents`). `rr_ref`/`mt_ref_render`
+  и `--renderer ref` — следующий срез.
+
+## Что отложено (T-022+)
 
 - `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; GL-рендерер: `rr_init`,
   загрузка/компиляция/кэш сгенерированных шейдеров (`rr_shader.c`), текстуры/меши GPU,
@@ -294,8 +352,9 @@ cleanroom `ctest` 20/20, stub 19/19; `check_deps`/`check_flags`/`check_symbols` 
 
 ## Следующий шаг
 
-GL-путь `render_retro`: загрузка `shader_manifest.json`/сгенерированных заголовков и
-компиляция/кэш 12 программ (25 вариантов) под `rr_shader_dialect` (`GLSL120`/`ES100`),
-затем `rr_init`/upload уровня/`rr_render_frame`/`rr_capture`, `rr_ref` CPU-рендер с
-golden-кадрами и загрузка реальных мешей/текстур/лайтмапов в `.mtlvl` (MESD/TEXD/LMPD),
-затем уровни `race_ring`/`bando` и валидатор в CI (следующие срезы Stage 3).
+`rr_ref`/`mt_ref_render` (CPU-растеризатор и `mtool preview --renderer ref --camera ...` с
+честным рендером вместо `MT-E-TOOL-MISSING`), GL-путь `render_retro`: загрузка
+`shader_manifest.json`/сгенерированных заголовков и компиляция/кэш 12 программ (25 вариантов)
+под `rr_shader_dialect` (`GLSL120`/`ES100`), затем `rr_init`/upload уровня/`rr_render_frame`/
+`rr_capture`, загрузка реальных мешей/текстур/лайтмапов в `.mtlvl` (MESD/TEXD/LMPD), затем
+уровни `race_ring`/`bando` и валидатор в CI (следующие срезы Stage 3).

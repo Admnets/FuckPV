@@ -598,6 +598,13 @@ if(MT_BUILD_TESTS)
             --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"
             --shaders "${CMAKE_SOURCE_DIR}/shaders")
 
+  add_test(NAME mtool_preview_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtool_preview.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+            --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+            --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_preview")
+
   add_test(NAME check_symbols_selftest
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_check_symbols.py"
             --script "${CMAKE_SOURCE_DIR}/scripts/check_symbols.py")
