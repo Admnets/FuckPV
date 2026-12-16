@@ -1,12 +1,15 @@
 /* mtbake.h — private declarations for the deterministic C11 lightmap baker.
  *
- * Task T-029 (slice 1): .mtbs v1 input, deterministic BVH, chart rasterisation,
+ * T-029 (slice 1): .mtbs v1 input, deterministic BVH, chart rasterisation,
  * direct sun + sky/ambient + AO, 2-texel dilate, skyline packing, RGB565 LE,
  * lm_index.json (LMPI-compatible) and bake_report.json.
+ * T-033 (slice 15): 1/2-bounce radiosity (patches, patch-patch, 3-NN transfer,
+ * top-N hero luxels) per research/09_ai_tooling/lightmap_baker.md §7.
  *
- * Slice 1 limitations (documented): bounce > 0 is rejected (bounce == 0 only),
- * execution is single-threaded (--jobs is validated and recorded in the report,
- * but pages bytes do not depend on it), hero luxels are not produced.
+ * Execution stays single-threaded: --jobs is validated (1..64) and recorded in
+ * the report, but page bytes and lm_index.json never depend on it. Patch order
+ * is (surface_id, patch_row, patch_col); patch-pair summation is ascending j
+ * for each target i; hero top-N sums are emitted in ascending patch_id order.
  *
  * .mtbs v1 on-disk layout (little-endian, zero padding), matching
  * research/09_ai_tooling/lightmap_baker.md §3 with explicit record sizes:
@@ -171,6 +174,8 @@ typedef struct MtbSettings {
     float ao_radius_m;
     float patch_size_m;
     float bounce_radius_m;
+    float hero_share;
+    int hero_luxel_limit;
     int samples_sun;
     int samples_ao;
     int samples_hero;
@@ -294,7 +299,10 @@ typedef struct MtbBakeResult {
     uint64_t pages_hash;
     uint64_t rays_sun;
     uint64_t rays_ao;
+    uint64_t bounce_patch_pairs; /* patch-patch visibility rays actually cast */
+    uint64_t bounce_hero_rays;   /* hero top-N visibility rays actually cast */
     uint64_t total_rays;
+    uint32_t patch_count;
     uint32_t luxels_total;
     uint32_t luxels_hero;
     uint32_t triangles_raycast;

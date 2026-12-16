@@ -40,11 +40,13 @@ static void settings_defaults(MtbSettings* st) {
     st->max_pages = 8;
     st->default_luxels_per_meter = 8.0f;
     st->overbright_scale = 2.0f;
-    st->bounce = 0;
+    st->bounce = 1;
     st->quality = MTB_QUALITY_NORMAL;
     st->ao_radius_m = 2.0f;
     st->patch_size_m = 1.0f;
     st->bounce_radius_m = 30.0f;
+    st->hero_share = 0.10f;
+    st->hero_luxel_limit = 30000;
     st->no_hero = 0;
     st->jobs = 1;
     mtb_quality_profile(st->quality, &st->samples_sun, &st->samples_ao, &st->samples_hero);
@@ -398,9 +400,11 @@ static int parse_settings(MtbScene* scene, const char* json, size_t len, MtbErr*
             }
             double d = 0.0;
             if (ok && !get_num(bk, "hero_share", "settings.bake.hero_share", 0, 0.0, 1.0, &d, err)) ok = 0;
+            else if (ok && mtb_json_obj_get(bk, "hero_share")) st->hero_share = (float)d;
             int iv = 0;
             if (ok && !get_int(bk, "hero_luxel_limit", "settings.bake.hero_luxel_limit", 0,
                                0, 100000000, &iv, err)) ok = 0;
+            else if (ok && mtb_json_obj_get(bk, "hero_luxel_limit")) st->hero_luxel_limit = iv;
             if (ok) {
                 d = 2.0;
                 if (!get_num(bk, "ao_radius_m", "settings.bake.ao_radius_m", 0,

@@ -279,11 +279,11 @@ int mtb_build_bake_report(MtbScene* scene, const MtbBakeResult* res,
     mtb_jb_puts(&body, "{\n");
     {
         int f = 1;
-        kv_key(&body, 2, &f, "count"); mtb_jb_put_int(&body, 0);
+        kv_key(&body, 2, &f, "count"); mtb_jb_put_u64(&body, res->patch_count);
         kv_key(&body, 2, &f, "sun_rays"); mtb_jb_put_u64(&body, res->rays_sun);
         kv_key(&body, 2, &f, "ao_rays"); mtb_jb_put_u64(&body, res->rays_ao);
-        kv_key(&body, 2, &f, "bounce_patch_pairs"); mtb_jb_put_int(&body, 0);
-        kv_key(&body, 2, &f, "bounce_hero_rays"); mtb_jb_put_int(&body, 0);
+        kv_key(&body, 2, &f, "bounce_patch_pairs"); mtb_jb_put_u64(&body, res->bounce_patch_pairs);
+        kv_key(&body, 2, &f, "bounce_hero_rays"); mtb_jb_put_u64(&body, res->bounce_hero_rays);
         kv_key(&body, 2, &f, "total_rays"); mtb_jb_put_u64(&body, res->total_rays);
         mtb_jb_puts(&body, "\n");
         indent(&body, 1);

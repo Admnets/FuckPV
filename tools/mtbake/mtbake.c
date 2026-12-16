@@ -12,8 +12,9 @@ static void usage(FILE* out) {
         "              [--bounce 0..2] [--jobs N] [--report PATH] [--no-hero] [--bench]\n"
         "       mtbake --version | --help\n"
         "\n"
-        "Slice 1: bounce=0 only (bounce>0 is rejected with exit 1), single-threaded\n"
-        "execution (--jobs is validated and recorded, bytes do not depend on it).\n");
+        "bounce defaults to settings.lightmap.bounce (or 1 when omitted). Execution is\n"
+        "single-threaded: --jobs is validated and recorded, page bytes and lm_index do\n"
+        "not depend on it.\n");
 }
 
 static int fail(const MtbErr* err) {
@@ -139,14 +140,6 @@ int main(int argc, char** argv) {
         mtb_err_set(&e, 1, "MT-E-ARG", "required arguments: --scene PATH --out DIR");
         return fail(&e);
     }
-    if (bounce_cli && bounce_value > 0) {
-        MtbErr e;
-        mtb_err_clear(&e);
-        mtb_err_set(&e, 1, "MT-E-ARG",
-                    "bounce=%d is not supported in mtbake slice 1 (only bounce=0)", bounce_value);
-        return fail(&e);
-    }
-
     MtbErr err;
     mtb_err_clear(&err);
     MtbScene scene;
@@ -164,13 +157,6 @@ int main(int argc, char** argv) {
     st->no_hero = no_hero;
     st->bench = bench;
     if (st->no_hero) st->samples_hero = 0;
-
-    if (st->bounce != 0) {
-        mtb_err_set(&err, 1, bounce_cli ? "MT-E-ARG" : "MT-E-FORMAT",
-                    "bounce=%d is not supported in mtbake slice 1 (only bounce=0)", st->bounce);
-        mtb_scene_free(&scene);
-        return fail(&err);
-    }
     if (!mtb_scene_finalize(&scene, &err)) {
         mtb_scene_free(&scene);
         return fail(&err);

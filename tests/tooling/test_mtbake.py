@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""test_mtbake.py - ctest driver for the mtbake CLI (T-029 slice 1).
+"""test_mtbake.py - ctest driver for the mtbake CLI (T-029 slice 1, T-033 slice 15).
 
 Builds synthetic .mtbs v1 scenes (see tools/mtbake/mtbake.h for the exact
 layout), runs mtbake and checks determinism, lm_index/bake_report hashes,
 RGB565/overbright/dilate values, page budget (exit 2, no files), --jobs
-invariance of pages, bounce rejection, argument/format errors (exit 1/3).
+invariance of pages, bounce=0/1/2 radiosity (patches, patch-patch rays, 3-NN,
+hero top-N luxels, --no-hero, defaults/CLI overrides), argument/format errors
+(exit 1/3).
 """
 from __future__ import annotations
 
@@ -218,6 +220,54 @@ def standard_scene_bytes(**kw):
     return build_mtbs(settings, surfaces, triangles, charts)
 
 
+def corridor_scene_bytes(bounce="omit", hero_share=0.1, hero_luxel_limit=30000,
+                         overbright_scale=2.0, patch_size_m=1.0,
+                         floor_albedo=(0.8, 0.8, 0.8),
+                         wall_albedo=(0.8, 0.8, 0.8)):
+    """Small corridor: sunlit floor between two facing walls (10 patches).
+
+    Floor (x 0..1, z -1..1) gets direct sun; wall A (x=0, normal +x) and
+    wall B (x=1, normal -x) face each other across 1 m. Floor->wall bounce is
+    a first bounce, wall->floor / wall->wall is a second bounce, so bounce=0/1/2
+    all yield distinct pages; hero top-N differs from 3-NN on the same scene.
+    """
+    settings = base_settings(**{
+        "sun.direction": [0.0, 1.0, 0.0],
+        "sun.intensity": 2.0,
+        "lightmap.overbright_scale": overbright_scale,
+        "bake.hero_share": hero_share,
+        "bake.hero_luxel_limit": hero_luxel_limit,
+        "bake.patch_size_m": patch_size_m,
+    })
+    if bounce == "omit":
+        settings["lightmap"].pop("bounce", None)
+    else:
+        settings["lightmap"]["bounce"] = bounce
+    settings["mesh_uris"] = ["mesh://floor", "mesh://wall_a", "mesh://wall_b"]
+    n_up = (0.0, 1.0, 0.0)
+    n_a = (1.0, 0.0, 0.0)
+    n_b = (-1.0, 0.0, 0.0)
+    triangles = [
+        ((0, 0, -1), (1, 0, -1), (1, 0, 1), n_up, 0),
+        ((0, 0, -1), (1, 0, 1), (0, 0, 1), n_up, 0),
+        ((0, 0, -1), (0, 2, -1), (0, 2, 1), n_a, 1),
+        ((0, 0, -1), (0, 2, 1), (0, 0, 1), n_a, 1),
+        ((1, 0, -1), (1, 2, -1), (1, 2, 1), n_b, 2),
+        ((1, 0, -1), (1, 2, 1), (1, 0, 1), n_b, 2),
+    ]
+    surfaces = [
+        (0, 3, floor_albedo, 0.0, 8.0, 0, 2, 1),
+        (1, 3, wall_albedo, 0.0, 8.0, 2, 2, 1),
+        (2, 3, wall_albedo, 0.0, 8.0, 4, 2, 1),
+    ]
+    charts = [
+        (0, 0, 0, (0, 0, 0), (0, 0, 1), (1, 0, 0), (-1, 0), (2, 1), 8.0, 16, 8, 0, 2),
+        (1, 1, 0, (0, 0, 0), (0, 0, 1), (0, 1, 0), (-1, 0), (2, 2), 8.0, 16, 16, 2, 2),
+        (2, 2, 0, (1, 0, 0), (0, 0, 1), (0, 1, 0), (-1, 0), (2, 2), 8.0, 16, 16, 4, 2),
+    ]
+    return build_mtbs(settings, surfaces, triangles, charts)
+
+
 def budget_scene_bytes(page_size=256, max_pages=1, chart_w=200, chart_h=200):
     settings = base_settings(**{
         "lightmap.page_size": page_size,
@@ -326,25 +376,14 @@ def main() -> int:
             out = base / f"o_{label}"
             check_no_files(out, label)
 
-        # bounce > 0 is rejected in slice 1
-        for b in ("1", "2"):
-            out = base / f"o_bounce{b}"
-            r = run_tool(tool, ["--scene", str(scene_ok), "--out", str(out),
-                                "--bounce", b])
-            check(r.returncode == 1 and "MT-E-ARG" in r.stderr and "bounce" in r.stderr,
-                  f"--bounce {b}: exit1 MT-E-ARG bounce (got {r.returncode}): {r.stderr.strip()}")
-            check_no_files(out, f"--bounce {b}")
-
-        # scene bounce=1 without CLI override -> exit 1 MT-E-FORMAT
-        scene_b1 = base / "bounce1.mtbs"
-        scene_b1.write_bytes(standard_scene_bytes(bounce=1))
-        r = run_tool(tool, ["--scene", str(scene_b1), "--out", str(base / "o_sb1")])
-        check(r.returncode == 1 and "MT-E-FORMAT" in r.stderr and "bounce" in r.stderr,
-              f"scene bounce=1: exit1 MT-E-FORMAT (got {r.returncode}): {r.stderr.strip()}")
-        check_no_files(base / "o_sb1", "scene bounce=1")
+        # T-033: --bounce 1/2 are accepted; scene bounce=1 runs without error.
+        scene_b1_std = base / "bounce1_std.mtbs"
+        scene_b1_std.write_bytes(standard_scene_bytes(bounce=1))
+        r = run_tool(tool, ["--scene", str(scene_b1_std), "--out", str(base / "o_sb1")])
+        check(r.returncode == 0, f"scene bounce=1 accepted: {r.stderr.strip()}")
         # CLI --bounce 0 overrides scene bounce=1
         out_override = base / "run_bounce_override"
-        r = run_tool(tool, ["--scene", str(scene_b1), "--out", str(out_override),
+        r = run_tool(tool, ["--scene", str(scene_b1_std), "--out", str(out_override),
                             "--bounce", "0"])
         check(r.returncode == 0, f"--bounce 0 overrides scene bounce=1: {r.stderr.strip()}")
 
@@ -718,6 +757,183 @@ def main() -> int:
         check(r.returncode == 3 and "MT-E-IO-NOTFOUND" in r.stderr,
               f"missing scene: exit3 MT-E-IO-NOTFOUND (got {r.returncode}): {r.stderr.strip()}")
         check_no_files(base / "o_missing", "missing scene")
+
+        # 10. T-033: 1/2 bounce radiosity, defaults, hero luxels, --no-hero
+        corr = {}
+        for label, kw in (
+            ("b0", {"bounce": 0}),
+            ("b1", {"bounce": 1}),
+            ("b2", {"bounce": 2}),
+            ("def", {"bounce": "omit"}),
+            ("lim1", {"bounce": 1, "hero_luxel_limit": 1, "hero_share": 0.5}),
+            ("share001", {"bounce": 1, "hero_share": 0.01}),
+        ):
+            pth = base / f"corr_{label}.mtbs"
+            pth.write_bytes(corridor_scene_bytes(**kw))
+            corr[label] = pth
+
+        def run_corr(label, extra=None, out_name=None):
+            out_dir = base / (out_name or f"out_corr_{label}")
+            argv = ["--scene", str(corr[label]), "--out", str(out_dir)]
+            if extra:
+                argv += extra
+            rr = run_tool(tool, argv)
+            rep = None
+            pages = None
+            lm = None
+            if rr.returncode == 0:
+                rep = json.loads((out_dir / "bake_report.json").read_text(encoding="utf-8"))
+                pages = (out_dir / "lightmaps" / "page_000.bin").read_bytes()
+                lm = json.loads((out_dir / "lightmaps" / "lm_index.json").read_text(encoding="utf-8"))
+            return rr, out_dir, rep, pages, lm
+
+        r_cb0, out_cb0, rep_cb0, page_cb0, lm_cb0 = run_corr("b0")
+        check(r_cb0.returncode == 0, f"corridor bounce=0 exit0: {r_cb0.stderr.strip()}")
+        r_cb1, out_cb1, rep_cb1, page_cb1, lm_cb1 = run_corr("b1")
+        check(r_cb1.returncode == 0, f"corridor bounce=1 exit0: {r_cb1.stderr.strip()}")
+        r_cb2, out_cb2, rep_cb2, page_cb2, lm_cb2 = run_corr("b2")
+        check(r_cb2.returncode == 0, f"corridor bounce=2 exit0: {r_cb2.stderr.strip()}")
+        if rep_cb0 and rep_cb1 and rep_cb2:
+            check(rep_cb0["settings"]["bounce"] == 0, "bounce=0 settings.bounce")
+            p0 = rep_cb0["patches"]
+            check(p0["count"] == 0 and p0["bounce_patch_pairs"] == 0
+                  and p0["bounce_hero_rays"] == 0 and p0["sun_rays"] == 128 * 16
+                  and p0["ao_rays"] == 640 * 32
+                  and p0["total_rays"] == p0["sun_rays"] + p0["ao_rays"],
+                  f"bounce=0 patches block: {p0}")
+            check(rep_cb0["stats"]["luxels_total"] == 640
+                  and rep_cb0["stats"]["luxels_hero"] == 0, "bounce=0 stats")
+
+            p1 = rep_cb1["patches"]
+            s1 = rep_cb1["stats"]
+            check(rep_cb1["settings"]["bounce"] == 1
+                  and rep_cb1["settings"]["samples_hero"] == 64,
+                  f"bounce=1 settings: {rep_cb1['settings']}")
+            check(p1["count"] == 10, f"bounce=1 patch count: {p1['count']}")
+            check(p1["sun_rays"] == 128 * 16 and p1["ao_rays"] == 640 * 32,
+                  f"bounce=1 sun/ao rays unchanged by patch lighting: {p1}")
+            check(p1["bounce_patch_pairs"] == 64, f"bounce=1 patch pairs: {p1['bounce_patch_pairs']}")
+            check(0 < p1["bounce_hero_rays"] <= 64 * 64,
+                  f"bounce=1 hero rays: {p1['bounce_hero_rays']}")
+            check(p1["total_rays"] == p1["sun_rays"] + p1["ao_rays"]
+                  + p1["bounce_patch_pairs"] + p1["bounce_hero_rays"],
+                  f"bounce=1 total_rays sum: {p1}")
+            check(s1["luxels_total"] == 640 and s1["luxels_hero"] == 64,
+                  f"bounce=1 stats: {s1}")
+            check(rep_cb1["status"] == "ok" and rep_cb1["errors"] == [],
+                  "bounce=1 status/errors")
+            check(page_cb1 != page_cb0 and lm_cb1["pages_hash"] != lm_cb0["pages_hash"],
+                  "bounce=1 page differs from bounce=0")
+
+            p2 = rep_cb2["patches"]
+            check(rep_cb2["settings"]["bounce"] == 2, "bounce=2 settings.bounce")
+            check(p2["count"] == p1["count"]
+                  and p2["bounce_patch_pairs"] == 2 * p1["bounce_patch_pairs"],
+                  f"bounce=2 runs the patch-patch pass twice: {p2}")
+            check(p2["total_rays"] == p2["sun_rays"] + p2["ao_rays"]
+                  + p2["bounce_patch_pairs"] + p2["bounce_hero_rays"],
+                  f"bounce=2 total_rays sum: {p2}")
+            check(rep_cb2["stats"]["luxels_total"] == 640
+                  and rep_cb2["stats"]["luxels_hero"] == 64, "bounce=2 stats")
+            check(page_cb2 != page_cb1 and lm_cb2["pages_hash"] != lm_cb1["pages_hash"],
+                  "bounce=2 page differs from bounce=1")
+
+            # settings.lightmap.bounce omitted -> default 1
+            r_def, out_def, rep_def, page_def, lm_def = run_corr("def")
+            check(r_def.returncode == 0, f"corridor default bounce exit0: {r_def.stderr.strip()}")
+            if rep_def:
+                check(rep_def["settings"]["bounce"] == 1, "omitted bounce defaults to 1")
+                check(page_def == page_cb1
+                      and (out_def / "lightmaps" / "lm_index.json").read_bytes() ==
+                          (out_cb1 / "lightmaps" / "lm_index.json").read_bytes(),
+                      "default bounce=1 matches explicit bounce=1 page/lm_index")
+                check((out_def / "bake_report.json").read_bytes() ==
+                      (out_cb1 / "bake_report.json").read_bytes(),
+                      "default bounce=1 report matches explicit bounce=1")
+            # CLI --bounce overrides settings (including omitted default)
+            r_d0, out_d0, rep_d0, page_d0, _ = run_corr("def", ["--bounce", "0"], "out_corr_def_b0")
+            check(r_d0.returncode == 0 and rep_d0
+                  and rep_d0["settings"]["bounce"] == 0 and page_d0 == page_cb0,
+                  "--bounce 0 overrides default bounce=1")
+            r_d2, out_d2, rep_d2, page_d2, _ = run_corr("def", ["--bounce", "2"], "out_corr_def_b2")
+            check(r_d2.returncode == 0 and rep_d2
+                  and rep_d2["settings"]["bounce"] == 2 and page_d2 == page_cb2,
+                  "--bounce 2 overrides default bounce=1")
+            r_b10, out_b10, rep_b10, page_b10, _ = run_corr("b1", ["--bounce", "0"], "out_corr_b1_b0")
+            check(r_b10.returncode == 0 and rep_b10
+                  and rep_b10["settings"]["bounce"] == 0 and page_b10 == page_cb0,
+                  "--bounce 0 overrides scene bounce=1")
+
+            # --no-hero: no hero rays/luxels, 3-NN transfer only; report/page change
+            r_nh, out_nh, rep_nh, page_nh, _ = run_corr("b1", ["--no-hero"], "out_corr_b1_nh")
+            check(r_nh.returncode == 0 and rep_nh, f"--no-hero corridor exit0: {r_nh.stderr.strip()}")
+            if rep_nh:
+                pn = rep_nh["patches"]
+                check(rep_nh["settings"]["samples_hero"] == 0, "--no-hero samples_hero=0")
+                check(rep_nh["stats"]["luxels_hero"] == 0, "--no-hero luxels_hero=0")
+                check(pn["count"] == 10 and pn["bounce_patch_pairs"] == p1["bounce_patch_pairs"]
+                      and pn["bounce_hero_rays"] == 0, f"--no-hero patches: {pn}")
+                check(pn["total_rays"] == pn["sun_rays"] + pn["ao_rays"]
+                      + pn["bounce_patch_pairs"], "--no-hero total_rays")
+                check(page_nh != page_cb1, "--no-hero changes page vs hero top-N")
+
+            # hero_luxel_limit and hero_share caps
+            r_lim, _, rep_lim, _, _ = run_corr("lim1")
+            check(r_lim.returncode == 0 and rep_lim
+                  and rep_lim["stats"]["luxels_hero"] == 1
+                  and 0 < rep_lim["patches"]["bounce_hero_rays"] <= 64,
+                  f"hero_luxel_limit=1 honored: {rep_lim['stats'] if rep_lim else None}")
+            r_sh, _, rep_sh, _, _ = run_corr("share001")
+            check(r_sh.returncode == 0 and rep_sh
+                  and rep_sh["stats"]["luxels_hero"] == 6
+                  and 0 < rep_sh["patches"]["bounce_hero_rays"] <= 6 * 64,
+                  f"hero_share=0.01 of 640 -> 6 luxels: {rep_sh['stats'] if rep_sh else None}")
+
+            # quality profile changes samples_hero and whether hero step runs
+            r_fast, _, rep_fast, _, _ = run_corr("b1", ["--quality", "fast"], "out_corr_b1_fast")
+            check(r_fast.returncode == 0 and rep_fast, f"fast bounce exit0: {r_fast.stderr.strip()}")
+            if rep_fast:
+                pf = rep_fast["patches"]
+                check(rep_fast["settings"]["samples_hero"] == 0
+                      and rep_fast["stats"]["luxels_hero"] == 0
+                      and pf["bounce_hero_rays"] == 0
+                      and pf["count"] == 10 and pf["bounce_patch_pairs"] == p1["bounce_patch_pairs"],
+                      f"fast profile disables hero only: {pf}")
+            r_high, _, rep_high, _, _ = run_corr("b1", ["--quality", "high"], "out_corr_b1_high")
+            check(r_high.returncode == 0 and rep_high, f"high bounce exit0: {r_high.stderr.strip()}")
+            if rep_high:
+                ph = rep_high["patches"]
+                check(rep_high["settings"]["samples_hero"] == 128
+                      and rep_high["stats"]["luxels_hero"] == 64
+                      and 0 < ph["bounce_hero_rays"] <= 64 * 128
+                      and ph["total_rays"] == ph["sun_rays"] + ph["ao_rays"]
+                      + ph["bounce_patch_pairs"] + ph["bounce_hero_rays"],
+                      f"high profile hero top-128: {ph}")
+
+            # determinism on bounce scene and --jobs invariance
+            r_r2, out_r2, rep_r2, page_r2, _ = run_corr("b1", None, "out_corr_b1_repeat")
+            check(r_r2.returncode == 0 and page_r2 == page_cb1
+                  and (out_r2 / "lightmaps" / "lm_index.json").read_bytes() ==
+                      (out_cb1 / "lightmaps" / "lm_index.json").read_bytes()
+                  and (out_r2 / "bake_report.json").read_bytes() ==
+                      (out_cb1 / "bake_report.json").read_bytes()
+                  and r_r2.stdout == r_cb1.stdout,
+                  "bounce=1 deterministic across runs")
+            r_j2, out_j2, rep_j2, page_j2, _ = run_corr("b1", ["--jobs", "2"], "out_corr_b1_j2")
+            check(r_j2.returncode == 0 and rep_j2 and page_j2 == page_cb1
+                  and (out_j2 / "lightmaps" / "lm_index.json").read_bytes() ==
+                      (out_cb1 / "lightmaps" / "lm_index.json").read_bytes()
+                  and rep_j2["settings"]["jobs"] == 2
+                  and rep_j2["pages_hash"] == rep_cb1["pages_hash"],
+                  "--jobs 2 pages/lm_index invariant on bounce scene")
+            if rep_j2:
+                r1_no = json.loads(json.dumps(rep_cb1))
+                rj_no = json.loads(json.dumps(rep_j2))
+                r1_no.pop("report_hash", None)
+                rj_no.pop("report_hash", None)
+                r1_no["settings"].pop("jobs", None)
+                rj_no["settings"].pop("jobs", None)
+                check(r1_no == rj_no, "bounce report equal across --jobs except settings.jobs")
 
         # no .tmp leftovers
         leftovers = sorted(p.name for p in base.rglob("*.tmp"))
