@@ -739,6 +739,16 @@ if(MT_BUILD_TESTS)
             --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
             --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")
 
+  add_test(NAME mtool_gen_texture_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_gen_texture.py"
+            --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_gen_texture")
+
+  add_test(NAME mtool_gen_mesh_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_gen_mesh.py"
+            --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_gen_mesh")
+
   add_test(NAME shader_gen_test
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_shader_gen.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"
