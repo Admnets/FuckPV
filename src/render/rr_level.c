@@ -2,8 +2,9 @@
  *
  * Public API implemented here:
  *   rr_level_load, rr_level_free, rr_level_info_get,
- *   rr_upload_level (stub RR_ERR_GL), rr_level_unload, rr_level_id,
  *   rr_level_raycast, rr_level_overlap_sphere.
+ * GPU upload/active-level state (rr_upload_level, rr_level_unload,
+ * rr_level_id) lives in rr_core.c (T-028).
  * Image is copied on load; rr_level_free releases it.
  */
 #include "mt_api/render_retro.h"
@@ -109,24 +110,6 @@ mt_status rr_level_info_get(const rr_level_gpu* lvl, rr_level_info* out) {
     *out = lvl->info;
     out->struct_size = (uint32_t)sizeof(rr_level_info);
     return (mt_status)RR_OK;
-}
-
-mt_status rr_upload_level(const rr_level_gpu* lvl) {
-    rr__clear_error();
-    if (!lvl) {
-        rr__set_error("rr_upload_level: NULL level");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_upload_level: GL renderer not implemented (T-009 slice 1)");
-    return (mt_status)RR_ERR_GL;
-}
-
-void rr_level_unload(void) {
-    rr__clear_error();
-}
-
-uint32_t rr_level_id(void) {
-    return 0u;
 }
 
 /* ------------------------------------------------------------- CPU probes */

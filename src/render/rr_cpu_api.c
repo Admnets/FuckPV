@@ -2,9 +2,10 @@
  *
  * T-009 slice 1 implements the CPU .mtlvl loader/validator (rr_level.c).
  * T-024 moved lifecycle/caps/render-target/quality/stats state to rr_core.c.
- * All GPU resource/frame entry points below are deliberate minimal stubs
- * returning RR_ERR_GL (or RR_ERR_STATE where a renderer would have to be
- * initialized first); they are implemented by later render slices.
+ * T-028 moves texture/mesh/level GPU upload and lifetime to rr_core.c.
+ * The remaining frame/OSD/draw-list/capture entry points below are deliberate
+ * minimal stubs returning RR_ERR_GL (or RR_ERR_STATE where a renderer would
+ * have to be initialized first); they are implemented by later render slices.
  * rr_ref_* symbols are not defined here: they belong to the separate rr_ref
  * library (src/render/ref, modules.json).
  */
@@ -49,32 +50,6 @@ const char* rr_status_string(rr_status st) {
         case RR_ERR_BUDGET: return "budget exceeded";
         default: return "unknown status";
     }
-}
-
-mt_status rr_upload_texture(const rr_texture_desc* d, mt_id_t* out_id) {
-    if (!d || !out_id || d->struct_size != (uint32_t)sizeof(rr_texture_desc)) {
-        rr__set_error("rr_upload_texture: invalid descriptor");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_upload_texture: GL renderer not implemented (T-009 slice 1)");
-    return (mt_status)RR_ERR_GL;
-}
-
-void rr_release_texture(mt_id_t id) {
-    (void)id;
-}
-
-mt_status rr_upload_mesh(const rr_mesh_desc* d, mt_id_t* out_id) {
-    if (!d || !out_id || d->struct_size != (uint32_t)sizeof(rr_mesh_desc)) {
-        rr__set_error("rr_upload_mesh: invalid descriptor");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_upload_mesh: GL renderer not implemented (T-009 slice 1)");
-    return (mt_status)RR_ERR_GL;
-}
-
-void rr_release_mesh(mt_id_t id) {
-    (void)id;
 }
 
 mt_status rr_render_frame(const rr_frame_desc* f) {

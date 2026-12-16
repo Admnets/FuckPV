@@ -1,4 +1,4 @@
-/* rr_gl.h — private minimal OpenGL 2.1 API table for render_retro (T-023/T-024).
+/* rr_gl.h — private minimal OpenGL 2.1 API table for render_retro (T-023/T-024/T-028).
  *
  * No GL headers or GL libraries are included: the runtime only calls the
  * function pointers supplied in rr_gl_api by the future GL core (glad/WebGL
@@ -8,8 +8,10 @@
  *
  * T-024 extends the original shader-only table (15 pointers, first fields kept
  * unchanged for rr_shader.c) with the minimal state/texture/FBO/buffer/query
- * subset needed by the GL core slice 1. rr_shader_init checks its 15 shader
- * pointers only; rr__core_bind_gl validates the full table and struct_size.
+ * subset needed by the GL core slice 1. T-028 appends compressed texture upload
+ * (compressed_tex_image2d) for DXT/ETC1/ASTC resources; earlier fields keep
+ * their positions. rr_shader_init checks its 15 shader pointers only;
+ * rr__core_bind_gl validates the full table and struct_size.
  */
 #ifndef RR_GL_H
 #define RR_GL_H
@@ -75,6 +77,26 @@ typedef float         rr_gl_float;
 #define RR_GL_TEXTURE_WRAP_T          0x2803u
 #define RR_GL_UNPACK_ALIGNMENT        0x0CF5u
 #define RR_GL_PACK_ALIGNMENT          0x0D05u
+
+/* Texture upload formats / filters / wraps (T-028, GL 2.1 + WebGL1). */
+#define RR_GL_ALPHA                     0x1906u
+#define RR_GL_LUMINANCE                 0x1909u
+#define RR_GL_RGB                       0x1907u
+#define RR_GL_RGB565                    0x8D62u
+#define RR_GL_RGBA4                     0x8056u
+#define RR_GL_UNSIGNED_SHORT_5_6_5      0x8363u
+#define RR_GL_UNSIGNED_SHORT_4_4_4_4    0x8033u
+#define RR_GL_REPEAT                    0x2901u
+#define RR_GL_MIRRORED_REPEAT           0x8370u
+#define RR_GL_NEAREST_MIPMAP_NEAREST    0x2700u
+#define RR_GL_LINEAR_MIPMAP_LINEAR      0x2703u
+
+/* Compressed texture formats (DXT/ETC1/ASTC). */
+#define RR_GL_COMPRESSED_RGB_S3TC_DXT1_EXT       0x83F0u
+#define RR_GL_COMPRESSED_RGBA_S3TC_DXT1_EXT      0x83F1u
+#define RR_GL_COMPRESSED_RGBA_S3TC_DXT5_EXT      0x83F3u
+#define RR_GL_ETC1_RGB8_OES                      0x8D64u
+#define RR_GL_COMPRESSED_RGBA_ASTC_4x4_KHR       0x93B0u
 
 /* Buffers (GL 2.1 VBO/IBO). */
 #define RR_GL_ARRAY_BUFFER         0x8892u
@@ -174,6 +196,12 @@ typedef struct rr_gl_api {
     /* --- queries (T-024) --- */
     const rr_gl_char* (*get_string)(rr_gl_enum name);
     void (*get_integer)(rr_gl_enum pname, rr_gl_int* data);
+    /* --- compressed texture upload (T-028, appended after T-024 fields) --- */
+    void (*compressed_tex_image2d)(rr_gl_enum target, rr_gl_int level,
+                                   rr_gl_enum internalformat,
+                                   rr_gl_sizei width, rr_gl_sizei height,
+                                   rr_gl_int border, rr_gl_sizei image_size,
+                                   const void* data);
 } rr_gl_api;
 
 #ifdef __cplusplus
