@@ -1,0 +1,75 @@
+{
+  "_comment": "ИССЛЕДОВАТЕЛЬСКИЙ ШАБЛОН заявки на генерацию примеров-PNG (01_levels_common для 02/03). Заявка передаётся оркестратору; генераторы пишут агенты-разработчики (stdlib Python, MIT, только собственная генерация). Поля соответствуют research/09_ai_tooling/procedural_textures.md §4/§11, но без numpy и без внешних ассетов. Это не заказ, а формат.",
+  "schema": "mt_texture_request-1.0-draft",
+  "request_id": "01_levels_common-examples-2026-12-16",
+  "license": "MIT",
+  "generator_constraints": {
+    "runtime": "Python 3.11+ stdlib only (no numpy/PIL/third-party)",
+    "determinism": "same spec+seed -> byte-identical PNG and .mttex; no time/random/getrandom/os.urandom; explicit seed; sorted keys; own PNG writer (zlib+struct, no tIME)",
+    "formats": ["png (source)", "mttex (format=2 dxt1 or 1 rgb565; mip chain; xxHash64 trailer)"],
+    "sizes": [256, 512],
+    "style": "low-poly + retro 2000-2005; limited palette; ordered dithering; no external textures"
+  },
+  "items": [
+    {
+      "id": "shared/concrete_worn",
+      "output_png": "textures/shared_concrete_worn_512.png",
+      "generator": "concrete",
+      "seed": 101,
+      "size": [512, 512],
+      "tileable": true,
+      "quantize": { "mode": "rgb565", "dither": "bayer4" },
+      "format": "dxt1",
+      "mips": true,
+      "palette_note": "холодный серый бетон с опалубочными швами; 1 тайл = 2.0 м",
+      "params": {
+        "base_color": [0.52, 0.54, 0.53],
+        "mottle": 0.16,
+        "seams": { "count": 4, "strength": 0.14 },
+        "pores": { "density": 0.006, "radius_px": 2 },
+        "cracks": { "count": 2, "length_px": 140, "strength": 0.22 }
+      },
+      "budget": { "mttex_bytes_estimate": 174776, "seam_check_required": true, "psnr_min_db": 30 }
+    },
+    {
+      "id": "shared/metal_painted_rust",
+      "output_png": "textures/shared_metal_painted_rust_512.png",
+      "generator": "metal",
+      "seed": 202,
+      "size": [512, 512],
+      "tileable": true,
+      "quantize": { "mode": "rgb565", "dither": "bayer4" },
+      "format": "dxt1",
+      "mips": true,
+      "palette_note": "крашеная сталь с ржавчиной; 1 тайл = 2.0 м",
+      "params": {
+        "style": "painted",
+        "base_color": [0.36, 0.40, 0.38],
+        "painted": { "wear_edges": 0.25 },
+        "rust": { "amount": 0.18, "threshold": 0.82, "colors": [[0.34, 0.17, 0.08], [0.46, 0.24, 0.10]] },
+        "rivets": { "grid_px": 64, "radius_px": 3, "inset": 4 }
+      },
+      "budget": { "mttex_bytes_estimate": 174776, "seam_check_required": true, "psnr_min_db": 30 }
+    },
+    {
+      "id": "shared/gate_frame",
+      "output_png": "textures/shared_gate_frame_256.png",
+      "generator": "metal",
+      "seed": 303,
+      "size": [256, 256],
+      "tileable": true,
+      "quantize": { "mode": "rgb565", "dither": "bayer4" },
+      "format": "dxt1",
+      "mips": true,
+      "palette_note": "светлая крашенная рама ворот с полосами; 1 тайл = 1.0 м",
+      "params": {
+        "style": "painted",
+        "base_color": [0.72, 0.74, 0.78],
+        "painted": { "wear_edges": 0.12 },
+        "rust": { "amount": 0.05, "threshold": 0.9, "colors": [[0.35, 0.2, 0.1], [0.45, 0.26, 0.12]] },
+        "rivets": { "grid_px": 32, "radius_px": 2, "inset": 2 }
+      },
+      "budget": { "mttex_bytes_estimate": 43704, "seam_check_required": true, "psnr_min_db": 30 }
+    }
+  ]
+}
