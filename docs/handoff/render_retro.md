@@ -1,4 +1,4 @@
-# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро слой 1 (T-024)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
 `tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
@@ -7,13 +7,15 @@
 `research/05_graphics_levels/binary_format_mtlvl.md` (v1, LE), (в) офлайн-конвейер шейдеров
 `shaders/` + `tools/shader_gen.py` (T-020, 12 программ, 25 вариантов × 2 диалекта = 50
 заголовков; с T-023 — ещё C-каталог `shader_catalog.h/.c`), (г) детерминированное PNG-превью
-уровня без GPU `tools/mtool.py preview` (T-021, `--renderer map`/`auto`, `--mode map|top`) и
+уровня без GPU `tools/mtool.py preview` (T-021, `--renderer map`/`auto`, `--mode map|top`),
 (д) рантайм шейдеров `rr_shader.c/.h` + приватный `rr_gl.h` (T-023: выбор программы/варианта по
 material class/флагам, разбиение блоба по `//#stage fragment` с префиксом fragment, компиляция/
-линковка/кэш/униформы через таблицу `rr_gl_api`, mock-GL тест). GL-ядро
-(`rr_init`/upload уровня/`rr_render_frame`/`rr_capture`, реальный GL-контекст и `glad`/WebGL1),
-`rr_ref`/`mt_ref_render`, полные ассеты/лайтмапы и оставшиеся проверки V-05…V-21 — следующие
-срезы (T-024+).
+линковка/кэш/униформы через таблицу `rr_gl_api`, mock-GL тест) и (е) GL-ядро слой 1 в
+`rr_core.c/.h` (T-024: привязка расширенной таблицы `rr_gl_api`, `rr_init`/`rr_shutdown`/
+`rr_resize`, `rr_get_caps`, RT/FBO, профили качества, статистика и интеграция `rr_shader_init`;
+только mock-GL, без реального GL/окна). Реальный GL-загрузчик (`glad`/WebGL1) и окно,
+upload уровня/ресурсов/`rr_render_frame`/`rr_capture`, `rr_ref`/`mt_ref_render`, полные
+ассеты/лайтмапы и оставшиеся проверки V-05…V-21 — следующие срезы.
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -489,16 +491,173 @@ live shaders/programs = 0); cleanup при shutdown; детерминизм вх
   запросу, а не все 12 в `rr_init` — распределение стоимости компиляции решит GL-ядро.
 - Лог компиляции ограничен 512 Б, `rr_last_error()` — 256 Б (общий буфер `rr_cpu_api.c`).
 
-## Что отложено (T-024+)
+## GL-ядро T-024 (Stage 3, срез 6, слой 1, без реального GL)
+
+**Файлы:** `src/render/rr_gl.h` (расширенная приватная таблица GL 2.1), новые
+`src/render/rr_core.h` и `src/render/rr_core.c`, точечно сокращён `src/render/rr_cpu_api.c`
+(удалены заглушки `rr_init`/`rr_shutdown`/`rr_resize`/`rr_get_caps`/`rr_set_quality`/
+`rr_get_quality`/`rr_set_debug_flags`/`rr_get_stats`/`rr_reset_stats`/`rr_set_stats_enabled` —
+теперь они в `rr_core.c`; остальные заглушки сохранены), `tests/unit/test_rr_core.c`
+(ctest `render_retro_core_unit`, **402 проверки**), `CMakeLists.txt` (`rr_core.c` в
+`render_retro`, тест, WASM link-флаги как у `test_rr_shader`), `docs/handoff/render_retro.md`,
+`docs/perf/render_retro.md`. `include/mt_api/`, `research/`, `rr_level*`, `rr_shader.c/.h`,
+`tools/mtlvl*`, `tools/shader_gen.py`, `shaders/`, `levels/` и чужие зоны не менялись.
+
+### Таблица GL (`rr_gl.h`, `rr__core_bind_gl`)
+
+- `rr_gl_api` дополнен до **47 указателей**: первые 15 (shader, T-023) сохранены в том же
+  порядке/типах; добавлены 15 state (`enable/disable/viewport/clear_color/clear_depth/clear/
+  depth_func/depth_mask/cull_face/front_face/blend_func/color_mask/pixel_storei/read_pixels/
+  get_error`), 11 texture/FBO (`gen_textures/bind_texture/tex_image2d/tex_parameteri/
+  delete_textures/gen_framebuffers/bind_framebuffer/framebuffer_texture2d/
+  check_framebuffer_status/delete_framebuffers`), 4 buffer (`gen_buffers/bind_buffer/buffer_data/
+  delete_buffers`) и 2 query (`get_string/get_integer`). Типы/константы — с префиксом `rr_gl_`;
+  GL-заголовки/библиотеки не подключаются. `rr_shader_init` по-прежнему проверяет свой
+  `struct_size == sizeof(rr_gl_api)` и 15 shader-указателей, поэтому `test_rr_shader` компилируется
+  и проходит без изменений (`make_mock_gl` заполняет shader-подмножество, остальные поля нулевые —
+  это допустимо для shader-runtime, но не для ядра).
+- **Привязка таблицы:** внутренний хук `rr_status rr__core_bind_gl(const rr_gl_api*)`
+  (`rr_core.h`) — для будущего реального загрузчика (`glad`/WebGL1) и mock-тестов; публичный API
+  не менялся. Проверяет `NULL`, `struct_size == sizeof(rr_gl_api)` и наличие **всех 47**
+  указателей (ошибка называет отсутствующую функцию), копирует таблицу к себе. Повторная
+  привязка/привязка при инициализированном ядре → `RR_ERR_STATE`;
+  `rr__core_unbind_gl()` возвращает `RR_ERR_STATE` пока ядро инициализировано, после shutdown —
+  `RR_OK` (идемпотентно); `rr__core_gl()` отдаёт копию/NULL. `rr_init` при отсутствии
+  привязанной таблицы возвращает `RR_ERR_GL` (контракт CPU-теста `rr_init(&zero_cfg) ==
+  RR_ERR_GL` сохранён).
+- Константы GL 2.1 (значения стандартные): `RGBA8/RGBA/UNSIGNED_BYTE`,
+  `DEPTH_COMPONENT16/DEPTH_COMPONENT/UNSIGNED_SHORT`, `FRAMEBUFFER/COLOR_ATTACHMENT0/DEPTH_ATTACHMENT`,
+  `FRAMEBUFFER_COMPLETE`, `LINEAR/NEAREST/CLAMP_TO_EDGE`, state-константы и pname лимитов.
+  `clear_depth` принимает `float` (desktop-адаптер кастует в `GLdouble`, WebGL `clearDepth` —
+  `float`), чтобы strict-FP модуль не использовал `double`.
+
+### `rr_init` / caps / RT / качество
+
+- Валидация `rr_config`: `struct_size`, `dialect` (`GLSL120|ES100`), `quality`
+  (`LOW|MEDIUM|HIGH`), `width/height` (≥0, ≤16384; `0/0` → дефолт профиля: LOW 960×540,
+  MEDIUM/HIGH 1280×720; один нулевой размер выводится из другого по 16:9 через
+  `(other*16+8)/9` / `(other*9+8)/16`), `internal_scale_pct` (0 → дефолт профиля: LOW 75,
+  MEDIUM 100, HIGH 125 (SSAA); явный диапазон 25…200; иное → `RR_ERR_INVALID`). Поля
+  `window`/`gl`/`alloc` не используются (окно/процедурный резолвер — следующий слой).
+- **Caps** заполняются один раз в `rr_init`: `renderer/gl_version/glsl_version` из
+  `get_string`, лимиты из `get_integer` (`MAX_TEXTURE_SIZE`, `MAX_TEXTURE_IMAGE_UNITS`,
+  `MAX_VERTEX_ATTRIBS`, `MAX_VARYING_FLOATS/4`, `MAX_VERTEX_UNIFORM_COMPONENTS/4`,
+  `MAX_FRAGMENT_UNIFORM_COMPONENTS/4`; обязательные лимиты ≤0 или компоненты <4 → `RR_ERR_GL`).
+  Флаги (упрощения зафиксированы):
+  - `FBO` — версия ≥2.0, подстрока `framebuffer_object` или диалект `ES100`;
+  - `VAO` — `vertex_array_object` или версия ≥3.0; `S3TC` — `s3tc`;
+    `ETC1` — `ETC1`; `ASTC` — `compression_astc`; `ANISO` — `texture_filter_anisotropic` и
+    запрос `MAX_TEXTURE_MAX_ANISOTROPY_EXT > 1` (иначе `max_aniso=1`, флаг снят);
+    `TIMER_QUERY` — `timer_query`; `NPOT` — версия ≥2.0 или
+    `texture_non_power_of_two`/`OES_texture_npot`; `FLOAT_TEXTURE` — `texture_float`/
+    `texture_half_float`; `CUBE_MAP` — версия ≥1.3 или `texture_cube_map`; `WEBGL` — диалект
+    `ES100` или `OpenGL ES` в строке версии; `HALF_FLOAT_VBO` — `vertex_half_float`/
+    `half_float_vertex`.
+  - Разбор версии берёт первое число в строке (работает и для `"2.1 ..."`, и для
+    `"OpenGL ES 2.0 ..."`). Список сжатых форматов GL не запрашивается — флаги S3TC/ETC1/ASTC
+    отражают только наличие расширения, фактическая загрузка форматов не проверялась.
+- **Render target:** внутренний размер `round(backbuffer * scale_pct / 100)` (минимум 1);
+  превышение `caps.max_texture_size` → `RR_ERR_UNSUPPORTED` до создания GL-объектов.
+  Создаются: `gen_textures(3)` → color0/color1 `RGBA8/RGBA/UNSIGNED_BYTE` с `NULL`-данными
+  (`LINEAR/CLAMP_TO_EDGE`), depth `DEPTH_COMPONENT16/DEPTH_COMPONENT/UNSIGNED_SHORT`
+  (`NEAREST/CLAMP_TO_EDGE`), `bind_texture(0)`, `gen_framebuffers(2)`: `scene` = color0+depth,
+  `post` = color1 (без depth); `check_framebuffer_status == FRAMEBUFFER_COMPLETE` для обоих
+  (иначе `RR_ERR_GL`, сообщение `scene/post framebuffer incomplete (status 0x…)`), затем
+  `bind_framebuffer(0)` и один `get_error()` (не 0 → `RR_ERR_GL`). Перед созданием —
+  `pixel_storei(UNPACK_ALIGNMENT, 1)`.
+- **Порядок init:** `rr_shader_init(&g_gl, dialect)` (без GL-вызовов) → создание RT → при
+  ошибке RT частичные объекты удаляются, вызывается `rr_shader_shutdown`, исходное сообщение
+  об ошибке сохраняется → `reset_state`: `viewport(0,0,w,h)`, `DEPTH_TEST` on/`LEQUAL`/
+  `depth_mask(TRUE)`, `CULL_FACE` on/`BACK`, `front_face(CCW)`, `BLEND` off,
+  `blend_func(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)`, `clear_color(0,0,0,1)`,
+  `clear_depth(1)`, `color_mask(TRUE×4)`, `bind_framebuffer(0)`. `clear()`/`read_pixels()`/
+  `*_buffers()` в этом срезе не вызываются (только обязательны в таблице). Итого happy-path
+  init делает ровно **55 GL-вызовов** (зафиксировано тестом).
+- `rr_resize(w,h)`: требует init (`RR_ERR_STATE`), `1..16384` (`RR_ERR_INVALID`), проверяет
+  лимит текстуры (`RR_ERR_UNSUPPORTED`); создаёт **новый** RT, при успехе удаляет старый
+  (атомарно: при ошибке новый частичный RT чистится, старый остаётся), обновляет viewport,
+  размеры backbuffer и `vram_estimate_kb`; качество/диалект/caps/шейдерный рантайм сохраняются.
+- `rr_set_quality(q)`: валидирует; до init просто запоминает; при init и смене качества
+  пересоздаёт RT с дефолтным `internal_scale_pct` нового профиля (backbuffer/viewport не
+  меняются), та же ошибка/отказ → старый RT и качество сохраняются; повтор того же качества —
+  no-op; невалидное значение игнорируется с записью в `rr_last_error`. `rr_get_quality`
+  возвращает текущее (после `rr_shutdown` — `MEDIUM`). `rr_set_debug_flags` запоминает флаги.
+- `rr_get_caps(out)`: проверяет `out`/`struct_size` (`RR_ERR_INVALID`), до init —
+  `RR_ERR_STATE`, после — копия сохранённых caps.
+- **Stats:** базовая реализация без GPU-замеров: `rr_get_stats` валидирует `out`/`struct_size`
+  и отдаёт сохранённую структуру; `vram_estimate_kb = ceil(rt_w * rt_h * 10 / 1024)` (2×RGBA8 +
+  D16), счётчики нулевые; `rr_reset_stats` обнуляет и пересчитывает VRAM при init;
+  `rr_set_stats_enabled(0)` сбрасывает счётчики и выключает флаг.
+- **`rr_shutdown`:** идемпотентен; `bind_framebuffer(0)`, `delete_framebuffers(2)` +
+  `delete_textures(3)`, `rr_shader_shutdown()`, сброс caps/флагов/размеров/quality/stats;
+  привязанная таблица GL остаётся до `rr__core_unbind_gl`.
+
+### Что пока заглушки
+
+- `rr_upload_texture`/`rr_release_texture`, `rr_upload_mesh`/`rr_release_mesh`,
+  `rr_upload_level`/`rr_level_unload`/`rr_level_id` (→ `RR_ERR_GL`/0), `rr_render_frame`
+  (→ `RR_ERR_GL`), `rr_capture` (→ `RR_ERR_STATE`), `rr_draw_list_*` (NULL/`RR_ERR_STATE`),
+  `rr_osd_*` (валидация, upload=0), `rr_debug_*` (no-op) — `rr_cpu_api.c`. CPU-загрузчик
+  `rr_level_*` работает как в T-009. `rr_ref_*` не экспортируются.
+
+### Тесты и гейты T-024
+
+`tests/unit/test_rr_core.c` (ctest `render_retro_core_unit`, **402 проверки**) с полным
+mock-GL: mock таблица считает вызовы в фиксированном порядке, проверяет аргументы/хендлы,
+ведёт live-текстуры/FBO/буферы и умеет инжектировать сбои (`get_integer`, статус FBO, `get_error`,
+нулевые id, ошибочный `gen_textures/gen_framebuffers`). Покрытие: привязка таблицы
+(NULL/struct_size/отсутствующие указатели/повтор/rebind при init), init/shutdown/повторный
+init, caps (лимиты, расширения, ES100/WebGL, GL 3.0, анизотропия, кастомные лимиты),
+дефолты профилей и `internal_scale_pct` (LOW/MEDIUM/HIGH, явные 50/75/25/200, частичные
+размеры 16:9), точный размер RT/FBO/форматы/параметры/привязки, дефолтное state, stats
+(VRAM, валидация, reset, disable), `rr_set_quality` до/после init и пересоздание RT,
+`rr_resize` (успех, невалидные размеры, лимит текстуры, сбои check_framebuffer_status на
+scene/post, сбой `get_error`, атомарность и отсутствие утечек), ошибки `rr_init`
+(NULL/struct_size/dialect/quality/negative/scale/get_integer/oversize/FBO/get_error/gen_*),
+интеграция `rr_shader_init` (`rr_shader_is_initialized` и компиляция `ui_quad/solid` через
+таблицу, удаление программ при `rr_shutdown`), детерминированная последовательность 55 вызовов
+двумя прогонами. Проверено локально (Windows GCC 16.2.0 w64devkit, strict-FP; Python 3.15.2):
+
+- cleanroom: build OK, `ctest` **23/23 PASS** (`render_retro_core_unit` 402/402,
+  `render_retro_shader_unit` 1624/1624);
+- stub: build OK, `ctest` **22/22 PASS**;
+- WASM (Emscripten 7.0.5, Node 24.19.0, wabt 1.0.42): build OK, `ctest` **23/23 PASS**;
+- `check_deps.py`: OK (14 модулей); `check_flags.py`: OK (cleanroom 23, stub 21, WASM 23
+  детерминированных файла); `check_symbols.py`: OK — Windows 6 библиотек / 32064 инструкции
+  (`render_retro` 7371, 0 нарушений), WASM 6 библиотек / 66806 инструкций.
+
+### Отклонения и открытые вопросы T-024
+
+- Реальный GL/контекст/драйвер, `glad`/WebGL1-загрузчик, окно/SDL и процедурный резолвер не
+  подключались: таблица привязывается только внутренним `rr__core_bind_gl`; `rr_config.window/
+  gl/alloc` пока игнорируются. Реальная компиляция GLSL/ANGLE/llvmpipe не проверялась.
+- Caps определяются по строкам версии/расширений (подстрочный матчинг, документирован выше),
+  без запроса `GL_COMPRESSED_TEXTURE_FORMATS`; фактическая поддержка DXT/ETC1/ASTC-форматов не
+  проверяется. `glsl_version` копируется как строка без валидации.
+- `internal_scale_pct` по умолчанию: LOW 75 (в заголовке упомянуты 75/50; 50 доступен явно),
+  MEDIUM 100, HIGH 125 (трактовка «1.25x SSAA» как линейного множителя 1600×900 при 720p).
+  Дефолтный backbuffer без окна: LOW 960×540, MEDIUM/HIGH 1280×720.
+- `DEPTH_COMPONENT16/RS` выбраны для GL 2.1/WebGL1-совместимости; на реальном драйвере
+  глубинная текстура/FBO-комплектность требует проверки (возможно, понадобится
+  `EXT_depth_texture`/`GL_DEPTH_COMPONENT24` или renderbuffer — решение в GL-загрузчике).
+- `clear_depth` в таблице — `float` (адаптер desktop кастует в `GLdouble`); `clear/read_pixels/
+  buffers` в слое 1 не вызываются. Реальные `rr_set_quality`/`rr_resize` при сбое сохраняют
+  старый RT (атомарность), но GPU-память и пиксели не проверялись.
+- Публичный `rr_init` без привязанной таблицы по-прежнему возвращает `RR_ERR_GL` (совместимо с
+  CPU-тестом T-009); реальный загрузчик должен вызвать `rr__core_bind_gl` до `rr_init`.
+- Отдельный вопрос из T-023 (алиас-биндинги `a_ca/a_uv/a_col` для референсных шейдеров) остаётся
+  открытым для GL-слоя проходов.
+
+## Что отложено (следующие срезы)
 
 - `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; `mt_ref_render` и
-  `mtool preview --renderer ref`; GL-ядро: заполнение `rr_gl_api` реальным GL 2.1/glad и
-  WebGL1, вызов `rr_shader_init` из `rr_init`, интеграция `rr_shader_use_material/uniform_loc`
-  в проходы, текстуры/меши GPU, `rr_upload_level`, `rr_render_frame`, `rr_capture`,
-  OSD/UI/пост.
+  `mtool preview --renderer ref`; реальный GL-загрузчик: заполнение расширенного `rr_gl_api`
+  GL 2.1/glad (desktop) и WebGL1 (web), привязка и окно/процедурный резолвер, интеграция
+  `rr_shader_use_material/uniform_loc` в проходы, текстуры/меши GPU, `rr_upload_level`,
+  `rr_render_frame`, `rr_capture`, OSD/UI/пост.
 - Реальные ассеты: `.mtmesh`/текстуры/лайтмапы → секции MESD/TEXI/TEXD/LMPI/LMPD, BSP/PVS для
   `geometry_mode=bsp`, рекурсивные OCTR/BSPL/LEAF/PVSD, привязка SURF к ячейкам GRID, lightmap
-  bake (`mtbake`).
+  bake (`mtbake`) — параллельно ведётся T-025.
 - Оставшиеся проверки валидатора (нужны ассеты/текстуры): V-05…V-10, V-13…V-19, V-23…V-29,
   V-31/V-32, V-41; полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
@@ -508,10 +667,9 @@ live shaders/programs = 0); cleanup при shutdown; детерминизм вх
 
 ## Следующий шаг
 
-GL-ядро `render_retro`: заполнить `rr_gl_api` реальным GL 2.1/glad (desktop) и WebGL1 (web),
-вызвать `rr_shader_init` из `rr_init`, подключить `rr_shader_use_material`/`rr_shader_uniform_loc`
-к базовым проходам и реализовать `rr_render_frame`/`rr_capture`/upload уровня; параллельно
-`rr_ref`/`mt_ref_render` (CPU-растеризатор и `mtool preview --renderer ref --camera ...` с
-честным рендером вместо `MT-E-TOOL-MISSING`), загрузка ассетных секций `.mtlvl`
-(MESD/TEXD/LMPD/BSPL/LEAF/PVSD), затем оставшиеся проверки валидатора в CI и уровни
-`race_ring`/`bando` — **on hold до отдельного ресерча** (см. `docs/STATUS.md`).
+GL-ядро, слой 2: реальный загрузчик GL 2.1/glad (desktop) и WebGL1 (web) с `rr__core_bind_gl`,
+окно/контекст из `mt_platform`; upload уровня/ресурсов (текстуры/меши/буферы через уже
+расширенную таблицу), `rr_render_frame` (порядок кадра research §5.1, `rr_shader_use_material/
+uniform_loc`), `rr_capture`; параллельно `rr_ref`/`mt_ref_render` и `mtool preview --renderer
+ref --camera ...`, ассетные секции `.mtlvl` (T-025), затем оставшиеся проверки валидатора в CI;
+уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см. `docs/STATUS.md`).

@@ -1,13 +1,14 @@
 # render_retro — производительность и бюджеты
 
-**Статус на 2026-12-16:** Stage 3, срезы 1–5. Реализованы CPU-путь `.mtlvl` без GL (T-009),
+**Статус на 2026-12-16:** Stage 3, срезы 1–6. Реализованы CPU-путь `.mtlvl` без GL (T-009),
 офлайн-генератор шейдеров `tools/shader_gen.py` (T-020), детерминированное PNG-превью
-`tools/mtool.py preview` (T-021, `map`/`top` без GPU), расширенный валидатор уровня (T-022) и
-рантайм шейдеров `rr_shader.c` с C-каталогом и mock-GL тестом (T-023). Реальный GL-рендерер
-(`rr_init` с GL-контекстом, компиляция шейдеров реальным драйвером, `rr_render_frame`,
-`rr_capture`) ещё не реализован — GPU/FPS/draw-call бюджеты и SSIM `rr_ref` ниже **PENDING** до
-следующих срезов Stage 3/4; время mock-GL и генератора не является замером реальной
-GPU-компиляции/кадра.
+`tools/mtool.py preview` (T-021, `map`/`top` без GPU), расширенный валидатор уровня (T-022),
+рантайм шейдеров `rr_shader.c` с C-каталогом и mock-GL тестом (T-023) и GL-ядро слой 1
+`rr_core.c` (T-024: жизненный цикл, caps, RT/FBO, качество, stats, интеграция `rr_shader_init`;
+только mock-GL). Реальный GL-рендерер (`rr_init` с реальным GL-контекстом/загрузчиком,
+компиляция шейдеров реальным драйвером, `rr_render_frame`, `rr_capture`) ещё не реализован —
+GPU/FPS/draw-call бюджеты и SSIM `rr_ref` ниже **PENDING** до следующих срезов Stage 3/4;
+время mock-GL и генератора не является замером реальной GPU-компиляции/кадра.
 
 ## 1. Шейдерный генератор (T-020, offline)
 
@@ -102,3 +103,33 @@ wall-clock, включая старт процесса): **13,6 / 9,5 / 7,1 / 9,
 из таблицы и запись/сверка строк, а не парсинг GLSL. Стоимость `glCompileShader`/`glLinkProgram`
 12–25 программ на реальном GPU, а также GPU/FPS/draw-call бюджеты и SSIM `rr_ref` остаются
 **PENDING** до GL-ядра/следующих срезов Stage 3 и не подменяются этими числами.
+
+## 6. GL-ядро T-024 (mock-GL, без реального GL)
+
+Машина: Windows 10 x64, Intel Core i5-7500 (4 ядра, 3,4 ГГц), Windows GCC 16.2.0 (w64devkit),
+strict-FP, Release; Python 3.15.2 для CMake-генерации каталога. Таблица `rr_gl_api`
+подменяется полным mock-GL в `tests/unit/test_rr_core.c` (никакой GL-библиотеки/контекста/окна
+нет). Замер — прямой запуск `test_rr_core.exe` (5 прогонов, wall-clock, включая старт процесса):
+**35,9 / 13,1 / 12,9 / 16,6 / 8,3 мс** (первый — холодный); в ctest `render_retro_core_unit`
+~0,01 с (cleanroom), ~0,06 с (stub), ~0,08 с (WASM/Node).
+
+Что реально измерено/проверено:
+- **402 проверки, 0 FAIL**; happy-path `rr_init` выполняет ровно **55 mock-GL вызовов**
+  (`get_string`×4, `get_integer`×7, `pixel_storei`×1, `gen_textures`×1, `bind_texture`×4,
+  `tex_image2d`×3, `tex_parameteri`×12, `gen_framebuffers`×1, `bind_framebuffer`×4,
+  `framebuffer_texture2d`×3, `check_framebuffer_status`×2, `get_error`×1, state-reset×13);
+  последовательность и счётчики совпадают между двумя прогонами.
+- В `rr_core.c` нет аллокаций памяти, нет `double`/libm/`time`/`rand` (проверяется
+  `check_symbols.py`: `render_retro` на Windows — 7371 инструкция, на WASM — 18685, нарушений
+  нет); caps/RT/FBO/состояние — целочисленная логика и вызовы указателей таблицы. Шейдеры в
+  `rr_init` не компилируются (только `rr_shader_init` — копирование таблицы/валидация, без GL).
+- Оценка VRAM в `rr_stats.vram_estimate_kb` — арифметическая
+  (`ceil(w*h*10/1024)`, 2×RGBA8 + D16), **не** замер GPU: для 1280×720 = 9000 КБ, 640×360 =
+  2250 КБ; `rr_resize`/`rr_set_quality` пересчитывают её при пересоздании RT.
+
+**Честное ограничение:** реальный GL-контекст, драйвер/ANGLE/llvmpipe, `glad`/WebGL1-загрузчик
+и окно на машине не запускались; mock-FBO/текстуры — это записи в массивах мока, а не выделение
+GPU-памяти, а `check_framebuffer_status`/`get_error` возвращают заранее заданные значения.
+Стоимость `rr_init` ~3–6 мс (компиляция 12 программ + RT на GPU), время `rr_resize`/
+`rr_set_quality` на реальном драйвере, GPU/FPS/draw-call бюджеты и SSIM `rr_ref` остаются
+**PENDING** до реального GL-загрузчика/следующих срезов Stage 3 и не подменяются mock-числами.

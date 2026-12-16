@@ -1,14 +1,20 @@
-/* rr_gl.h — private minimal OpenGL 2.1 shader API table for render_retro (T-023).
+/* rr_gl.h — private minimal OpenGL 2.1 API table for render_retro (T-023/T-024).
  *
  * No GL headers or GL libraries are included: the runtime only calls the
  * function pointers supplied in rr_gl_api by the future GL core (glad/WebGL
  * glue) or by the mock table in tests. Types/constants use the rr_gl_ prefix
  * to avoid colliding with real GL headers in the translation unit that builds
  * the table.
+ *
+ * T-024 extends the original shader-only table (15 pointers, first fields kept
+ * unchanged for rr_shader.c) with the minimal state/texture/FBO/buffer/query
+ * subset needed by the GL core slice 1. rr_shader_init checks its 15 shader
+ * pointers only; rr__core_bind_gl validates the full table and struct_size.
  */
 #ifndef RR_GL_H
 #define RR_GL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -19,9 +25,13 @@ typedef unsigned int  rr_gl_enum;
 typedef unsigned int  rr_gl_uint;
 typedef int           rr_gl_int;
 typedef int           rr_gl_sizei;
+typedef ptrdiff_t     rr_gl_sizeiptr;
+typedef unsigned int  rr_gl_bitfield;
 typedef char          rr_gl_char;
 typedef unsigned char rr_gl_boolean;
+typedef float         rr_gl_float;
 
+/* Shader objects/parameters (T-023). */
 #define RR_GL_VERTEX_SHADER      0x8B31u
 #define RR_GL_FRAGMENT_SHADER    0x8B30u
 #define RR_GL_COMPILE_STATUS     0x8B81u
@@ -31,11 +41,68 @@ typedef unsigned char rr_gl_boolean;
 #define RR_GL_FALSE              0
 #define RR_GL_NO_PROGRAM         0u
 
-/* Function-pointer table covering the GL 2.1 shader minimum. Every pointer
- * must be non-NULL; rr_shader_init validates the table and copies it.
+/* State / clear. */
+#define RR_GL_COLOR_BUFFER_BIT   0x00004000u
+#define RR_GL_DEPTH_BUFFER_BIT   0x00000100u
+#define RR_GL_DEPTH_TEST         0x0B71u
+#define RR_GL_CULL_FACE          0x0B44u
+#define RR_GL_BLEND              0x0BE2u
+#define RR_GL_LEQUAL             0x0203u
+#define RR_GL_CCW                0x0901u
+#define RR_GL_BACK               0x0405u
+#define RR_GL_SRC_ALPHA          0x0302u
+#define RR_GL_ONE_MINUS_SRC_ALPHA 0x0303u
+
+/* Textures / framebuffer objects. */
+#define RR_GL_TEXTURE_2D              0x0DE1u
+#define RR_GL_FRAMEBUFFER             0x8D40u
+#define RR_GL_COLOR_ATTACHMENT0       0x8CE0u
+#define RR_GL_DEPTH_ATTACHMENT        0x8D00u
+#define RR_GL_RGBA8                   0x8058u
+#define RR_GL_RGBA                    0x1908u
+#define RR_GL_DEPTH_COMPONENT16       0x81A5u
+#define RR_GL_DEPTH_COMPONENT         0x1902u
+#define RR_GL_UNSIGNED_BYTE           0x1401u
+#define RR_GL_UNSIGNED_SHORT          0x1403u
+#define RR_GL_UNSIGNED_INT            0x1405u
+#define RR_GL_FRAMEBUFFER_COMPLETE    0x8CD5u
+#define RR_GL_LINEAR                  0x2601u
+#define RR_GL_NEAREST                 0x2600u
+#define RR_GL_CLAMP_TO_EDGE           0x812Fu
+#define RR_GL_TEXTURE_MIN_FILTER      0x2801u
+#define RR_GL_TEXTURE_MAG_FILTER      0x2800u
+#define RR_GL_TEXTURE_WRAP_S          0x2802u
+#define RR_GL_TEXTURE_WRAP_T          0x2803u
+#define RR_GL_UNPACK_ALIGNMENT        0x0CF5u
+#define RR_GL_PACK_ALIGNMENT          0x0D05u
+
+/* Buffers (GL 2.1 VBO/IBO). */
+#define RR_GL_ARRAY_BUFFER         0x8892u
+#define RR_GL_ELEMENT_ARRAY_BUFFER 0x8893u
+#define RR_GL_STATIC_DRAW          0x88E4u
+#define RR_GL_DYNAMIC_DRAW         0x88E8u
+
+/* Queries / strings. */
+#define RR_GL_VENDOR                            0x1F00u
+#define RR_GL_RENDERER                          0x1F01u
+#define RR_GL_VERSION                           0x1F02u
+#define RR_GL_EXTENSIONS                        0x1F03u
+#define RR_GL_SHADING_LANGUAGE_VERSION          0x8B8Cu
+#define RR_GL_MAX_TEXTURE_SIZE                  0x0D33u
+#define RR_GL_MAX_TEXTURE_IMAGE_UNITS           0x8872u
+#define RR_GL_MAX_VERTEX_ATTRIBS                0x8869u
+#define RR_GL_MAX_VARYING_FLOATS                0x8B4Bu
+#define RR_GL_MAX_VERTEX_UNIFORM_COMPONENTS     0x8B4Au
+#define RR_GL_MAX_FRAGMENT_UNIFORM_COMPONENTS   0x8B49u
+#define RR_GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT    0x84FFu
+
+/* Function-pointer table covering the GL 2.1 shader + core slice-1 minimum.
+ * The first 15 shader pointers are unchanged from T-023. All core pointers
+ * are validated by rr__core_bind_gl before rr_init uses them.
  */
 typedef struct rr_gl_api {
     uint32_t struct_size; /* must be sizeof(rr_gl_api) */
+    /* --- shader runtime (T-023, unchanged order) --- */
     rr_gl_uint (*create_shader)(rr_gl_enum type);
     void (*shader_source)(rr_gl_uint shader, rr_gl_sizei count,
                           const rr_gl_char* const* string,
@@ -59,6 +126,54 @@ typedef struct rr_gl_api {
     void (*delete_program)(rr_gl_uint program);
     rr_gl_int (*get_uniform_location)(rr_gl_uint program,
                                       const rr_gl_char* name);
+    /* --- state (T-024) --- */
+    void (*enable)(rr_gl_enum cap);
+    void (*disable)(rr_gl_enum cap);
+    void (*viewport)(rr_gl_int x, rr_gl_int y, rr_gl_int w, rr_gl_int h);
+    void (*clear_color)(rr_gl_float r, rr_gl_float g, rr_gl_float b,
+                        rr_gl_float a);
+    /* float parameter: desktop binders cast to GLdouble; WebGL takes float. */
+    void (*clear_depth)(rr_gl_float depth);
+    void (*clear)(rr_gl_bitfield mask);
+    void (*depth_func)(rr_gl_enum func);
+    void (*depth_mask)(rr_gl_boolean flag);
+    void (*cull_face)(rr_gl_enum mode);
+    void (*front_face)(rr_gl_enum mode);
+    void (*blend_func)(rr_gl_enum sfactor, rr_gl_enum dfactor);
+    void (*color_mask)(rr_gl_boolean r, rr_gl_boolean g, rr_gl_boolean b,
+                       rr_gl_boolean a);
+    void (*pixel_storei)(rr_gl_enum pname, rr_gl_int param);
+    void (*read_pixels)(rr_gl_int x, rr_gl_int y, rr_gl_int w, rr_gl_int h,
+                        rr_gl_enum format, rr_gl_enum type, void* pixels);
+    rr_gl_enum (*get_error)(void);
+    /* --- textures / FBO (T-024) --- */
+    void (*gen_textures)(rr_gl_sizei n, rr_gl_uint* textures);
+    void (*bind_texture)(rr_gl_enum target, rr_gl_uint texture);
+    void (*tex_image2d)(rr_gl_enum target, rr_gl_int level,
+                        rr_gl_int internalformat, rr_gl_sizei width,
+                        rr_gl_sizei height, rr_gl_int border,
+                        rr_gl_enum format, rr_gl_enum type,
+                        const void* pixels);
+    void (*tex_parameteri)(rr_gl_enum target, rr_gl_enum pname,
+                           rr_gl_int param);
+    void (*delete_textures)(rr_gl_sizei n, const rr_gl_uint* textures);
+    void (*gen_framebuffers)(rr_gl_sizei n, rr_gl_uint* framebuffers);
+    void (*bind_framebuffer)(rr_gl_enum target, rr_gl_uint framebuffer);
+    void (*framebuffer_texture2d)(rr_gl_enum target, rr_gl_enum attachment,
+                                  rr_gl_enum textarget, rr_gl_uint texture,
+                                  rr_gl_int level);
+    rr_gl_enum (*check_framebuffer_status)(rr_gl_enum target);
+    void (*delete_framebuffers)(rr_gl_sizei n,
+                                const rr_gl_uint* framebuffers);
+    /* --- buffers (T-024) --- */
+    void (*gen_buffers)(rr_gl_sizei n, rr_gl_uint* buffers);
+    void (*bind_buffer)(rr_gl_enum target, rr_gl_uint buffer);
+    void (*buffer_data)(rr_gl_enum target, rr_gl_sizeiptr size,
+                        const void* data, rr_gl_enum usage);
+    void (*delete_buffers)(rr_gl_sizei n, const rr_gl_uint* buffers);
+    /* --- queries (T-024) --- */
+    const rr_gl_char* (*get_string)(rr_gl_enum name);
+    void (*get_integer)(rr_gl_enum pname, rr_gl_int* data);
 } rr_gl_api;
 
 #ifdef __cplusplus

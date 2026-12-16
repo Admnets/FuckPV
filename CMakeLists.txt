@@ -75,9 +75,11 @@ add_custom_command(
 
 # render_retro: T-009 slice 1 — CPU .mtlvl loader/validator + GL stubs (no GL/glad/SDL).
 # T-023 adds the shader runtime + generated catalog (no GL libraries linked).
+# T-024 adds the GL core slice 1 (lifecycle/caps/RT/FBO/quality, no GL libraries).
 mt_add_deterministic_module(render_retro SOURCES
   src/render/rr_hash.c
   src/render/rr_cpu_api.c
+  src/render/rr_core.c
   src/render/rr_level.c
   src/render/rr_level_validate.c
   src/render/rr_level_sections.c
@@ -623,6 +625,20 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME render_retro_shader_unit COMMAND test_rr_shader)
 
+  # T-024: mock-GL GL-core test (lifecycle/caps/RT/FBO/quality/shader init,
+  # mock table supplies all GL calls, no real GL).
+  add_executable(test_rr_core tests/unit/test_rr_core.c)
+  target_include_directories(test_rr_core PRIVATE
+    src/render "${MT_SHADER_GEN_DIR}")
+  target_link_libraries(test_rr_core PRIVATE render_retro)
+  set_target_properties(test_rr_core PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_rr_core PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME render_retro_core_unit COMMAND test_rr_core)
+
   add_test(NAME mtool_mtlvl
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtlvl_build.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
@@ -692,7 +708,8 @@ if(EMSCRIPTEN)
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456
       -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
   endforeach()
-  foreach(tgt test_detmath test_core_math_extra test_headers test_rr_shader)
+  foreach(tgt test_detmath test_core_math_extra test_headers test_rr_shader
+          test_rr_core)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
   endforeach()
   foreach(tgt test_core_body test_core_powertrain test_core_physics test_core_physics_refs)

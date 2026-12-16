@@ -1,8 +1,10 @@
-/* rr_cpu_api.c — non-GL part of render_retro: status/error + GL stubs.
+/* rr_cpu_api.c — non-GL part of render_retro: status/error and remaining stubs.
  *
  * T-009 slice 1 implements the CPU .mtlvl loader/validator (rr_level.c).
- * All GPU/GL entry points are deliberate minimal stubs returning RR_ERR_GL
- * (or RR_ERR_STATE where a renderer would have to be initialized first).
+ * T-024 moved lifecycle/caps/render-target/quality/stats state to rr_core.c.
+ * All GPU resource/frame entry points below are deliberate minimal stubs
+ * returning RR_ERR_GL (or RR_ERR_STATE where a renderer would have to be
+ * initialized first); they are implemented by later render slices.
  * rr_ref_* symbols are not defined here: they belong to the separate rr_ref
  * library (src/render/ref, modules.json).
  */
@@ -14,7 +16,6 @@
 #include <string.h>
 
 static char g_last_error[256] = "";
-static rr_quality g_quality = RR_QUALITY_MEDIUM;
 
 void rr__clear_error(void) {
     g_last_error[0] = '\0';
@@ -48,49 +49,6 @@ const char* rr_status_string(rr_status st) {
         case RR_ERR_BUDGET: return "budget exceeded";
         default: return "unknown status";
     }
-}
-
-mt_status rr_get_caps(rr_caps* out) {
-    if (!out || out->struct_size != (uint32_t)sizeof(rr_caps)) {
-        rr__set_error("rr_get_caps: invalid out/struct_size");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_get_caps: GL renderer not implemented (T-009 slice 1, CPU loader only)");
-    return (mt_status)RR_ERR_STATE;
-}
-
-mt_status rr_init(const rr_config* cfg) {
-    if (!cfg || cfg->struct_size != (uint32_t)sizeof(rr_config)) {
-        rr__set_error("rr_init: invalid cfg/struct_size");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_init: GL renderer not implemented (T-009 slice 1, CPU loader only)");
-    return (mt_status)RR_ERR_GL;
-}
-
-void rr_shutdown(void) {
-    rr__clear_error();
-}
-
-mt_status rr_resize(int width, int height) {
-    if (width <= 0 || height <= 0) {
-        rr__set_error("rr_resize: invalid dimensions %d x %d", width, height);
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_resize: renderer not initialized (GL path is T-010+)");
-    return (mt_status)RR_ERR_STATE;
-}
-
-void rr_set_quality(rr_quality q) {
-    if ((int)q >= RR_QUALITY_LOW && (int)q <= RR_QUALITY_HIGH) g_quality = q;
-}
-
-rr_quality rr_get_quality(void) {
-    return g_quality;
-}
-
-void rr_set_debug_flags(uint32_t flags) {
-    (void)flags;
 }
 
 mt_status rr_upload_texture(const rr_texture_desc* d, mt_id_t* out_id) {
@@ -195,22 +153,6 @@ void rr_osd_set_enabled(uint8_t enabled) {
 uint32_t rr_osd_upload(const fc_osd_frame* frame) {
     (void)frame;
     return 0u;
-}
-
-void rr_get_stats(rr_stats* out) {
-    if (!out || out->struct_size != (uint32_t)sizeof(rr_stats)) {
-        rr__set_error("rr_get_stats: invalid out/struct_size");
-        return;
-    }
-    memset(out, 0, sizeof(*out));
-    out->struct_size = (uint32_t)sizeof(*out);
-}
-
-void rr_reset_stats(void) {
-}
-
-void rr_set_stats_enabled(uint8_t enabled) {
-    (void)enabled;
 }
 
 void rr_debug_line(const float a[3], const float b[3], uint32_t rgba) {
