@@ -418,6 +418,9 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-031 | Stage 3, срез 13: `rr_render_frame` и `rr_capture` на mock-GL — реальный frame-пайплайн (PVS/GRID, frustum/distance cull, LOD, сортировка/батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, uniforms/attribs/draw, stats/capture) | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | done | PR #34 (merged `316ceb4`); ветка `task/T-031-render-frame`; `render_retro_core_unit` 1132 проверки; `rr_gl_api` 63 поля; cleanroom 27/27, stub 26/26 combined; D-30 |
 | T-032 | Stage 3, срез 14: реальный GL 2.1 loader/headless-контекст (Win32 WGL, Linux EGL/GLX dlopen, Emscripten-заглушка), `mt_platform`, `mt_gl_smoke` и ctest smoke | Dev-D/Dev-G (`src/platform/`, `src/render/rr_gl_loader.*`, `tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `CMakeLists.txt`) | done | PR #35 (merged `5a2e775`); ADR-028; ветка `task/T-032-gl-loader`; `mt_gl_smoke_test` 62 проверки, локально RX 550 GL 4.6; Linux/llvmpipe не запускался; D-30 |
 | T-033 | Stage 3, срез 15: `mtbake` radiosity `bounce=1/2` и hero-люксели по канону (`patch_size_m`, patch-patch, 3-NN, top-64/128, отчёты/тесты); потоки/`--jobs` оставлены однопоточными с отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`) | done | PR #33 (merged `b8e2f43`); ветка `task/T-033-mtbake-bounce`; `mtbake_core_test` 171 проверка; cleanroom 27/27, stub 26/26 combined; D-30 |
+| T-034 | Stage 3, срез 16: golden-ракурсы `rr_ref` (9×640×360) и SSIM-инструмент/тест против реального GL (`mt_gl_smoke`) | Dev-D/Dev-G (`tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`, `tests/fixtures/rr_ref/golden_*`, при необходимости `tools/mt_gl_smoke.c`) | pending | ветка `task/T-034-render-golden-ssim`; рендереры не переписывать без отдельного решения |
+| T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | pending | ветка `task/T-035-render-perf`; после T-034 |
+| T-036 | Stage 3, срез 18: оставшиеся проверки валидатора уровня (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41) | Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `docs/handoff/render_retro.md`) | pending | ветка `task/T-036-validator-checks`; не ломать G6/G8/G9/V-11/V-12/V-20/V-21/V-37/V-39 |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -746,6 +749,56 @@ hero_luxel_limit` в схему `mt_bake_report-1.0` не входят; `bounce_
 
 **Приёмка:** `mtbake_core_test` PASS, cleanroom/stub ctest PASS, `check_deps/flags/symbols` PASS;
 ветка `task/T-033-mtbake-bounce`, PR `[T-033] ...`.
+
+## Stage 3, срез 16 — T-034 «golden-кадры `rr_ref` и SSIM против реального GL»
+
+**Цель (одна):** зафиксировать 9 эталонных ракурсов `rr_ref` 640×360 и дать инструмент/тест
+сравнения CPU-эталона с реальным GPU-кадром (`mt_gl_smoke`) по канонической SSIM (luma, окна
+8×8, C1=(0.01·255)², C2=(0.03·255)², порог ≥0.98, доля пикселей |Δ|>8/255 ≤0.5 %).
+
+**Объём:** `tests/fixtures/rr_ref/golden_cameras.json` — 9 детерминированных ракурсов
+(`preview`/`start` + ручные числовые камеры вокруг `synthetic_assets.mtlvl`); `golden_hashes.json`
+— `rr_ref_hash` каждого ракурса (PNG-эталоны не коммитить: CPU-эталон генерируется на лету);
+`tools/mt_ssim.py` — pure Python stdlib, luma BT.601, SSIM 8×8, среднее по окнам, отчёт JSON;
+`tests/tooling/test_render_golden.py` — (1) два прогона `mt_ref_render` по каждому ракурсу
+воспроизводят золотые хеши, (2) на desktop с реальным GL `mt_gl_smoke` рендерит те же ракурсы,
+SSIM и порог пикселей проверяются против `rr_ref` (при отсутствии GL/GPU — ctest SKIP, код 77),
+(3) ошибки аргументов/PNG. Использовать существующие CLI `mt_ref_render`/`mt_gl_smoke` без
+переписывания рендереров; если SSIM <0.98 из-за отличий реализаций — зафиксировать фактические
+значения и причины в `docs/perf/render_retro.md` и вернуть как отдельное предложение, не
+подгонять тест.
+
+**Приёмка:** `test_render_golden` PASS (или честный SKIP на машине без GL), cleanroom/stub ctest
+PASS, `check_deps/flags/symbols` PASS; ветка `task/T-034-render-golden-ssim`, PR `[T-034] ...`.
+
+## Stage 3, срез 17 — T-035 «перф-замеры и бюджеты `render_retro`»
+
+**Цель (одна):** измерить реальную производительность кадра `render_retro` на доступном GPU и
+зафиксировать соответствие бюджетам Stage 3 (≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ).
+
+**Объём:** `tools/mt_gl_smoke.c` — режим `--bench N` (прогрев + N кадров, wall-clock мс/кадр,
+FPS, stats), поддержка 1280×720; `tests/tooling/test_mt_gl_smoke.py` — тесты разбора `--bench`
+и детерминированности stats; `docs/perf/render_retro.md` — раздел с фактическими числами
+(Windows RX 550, 640×360 и 1280×720), отдельно CPU-`rr_ref` 720p и оговорка, что CI без GPU
+не измеряет FPS/VRAM. Не симулировать perf-числа при отсутствии GL.
+
+**Приёмка:** `mt_gl_smoke_test` PASS, cleanroom/stub ctest PASS, `check_*` PASS; ветка
+`task/T-035-render-perf`, PR `[T-035] ...`. Зависит от T-034 только по зоне `mt_gl_smoke.c`.
+
+## Stage 3, срез 18 — T-036 «оставшиеся проверки валидатора уровня»
+
+**Цель (одна):** закрыть отложенные проверки `mtlvl_schema.py`: V-05…V-10, V-13…V-19,
+V-23…V-29, V-31/V-32, V-41 по канону `research/05_graphics_levels/report.md` §6.4–6.5 и
+`research/09_ai_tooling/tool_specs.md`.
+
+**Объём:** `tools/mtlvl_schema.py` — реализовать проверки с каноническими кодами/severity,
+не ломая G6/G8/G9/V-11/V-12/V-20/V-21/V-37/V-39; для проверок, требующих ассетов (бюджеты
+мешей/текстур), использовать synthetic-данные/чёткие предупреждения; `tests/tooling/test_mtlvl_build.py`
+— позитивные/негативные тесты на каждую проверку; `docs/handoff/render_retro.md` — обновить
+список закрытых/отложенных проверок. V-20 warning на `example_level.json` сохранить.
+
+**Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS, cleanroom/stub ctest PASS, `check_*` PASS; ветка
+`task/T-036-validator-checks`, PR `[T-036] ...`.
 
 ## Приостановлено до отдельного ресерча — задачи по уровням
 
