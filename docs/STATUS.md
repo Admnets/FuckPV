@@ -353,6 +353,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-020 | Stage 3, срез 2: шейдерный конвейер `render_retro` — `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 готовых исходника из research + 8 по спецификации `shaders/README.md`/`variants.json`), `tools/shader_gen.py` (include-раскрытие, мини-препроцессор, GLSL 120 / ES 100, FNV-1a64, C-заголовки и `shader_manifest.json`, детерминизм), тесты генератора | Dev-D/Dev-H (`shaders/`, `tools/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #22 (merged `855e4c5`); ветка `task/T-020-shader-pipeline`; `shader_gen_test` (ctest 20/20 cleanroom, 19/19 stub); D-19 |
 | T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #23 (merged `ac13419`); ветка `task/T-021-mtool-preview`; `mtool_preview_test` (129 проверок; ctest 21/21 cleanroom, 20/20 stub); D-20 |
 | T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | done | PR #24 (merged `8b1133d`); ветка `task/T-022-level-validator`; `mtool_mtlvl` 90 проверок; D-21 (V-20 warning на фикстуре) |
+| T-023 | Stage 3, срез 5: рантайм шейдеров `render_retro` — каталог/выбор 12 программ/25 вариантов по material class/flags, разбиение блоба по `//#stage fragment` и применение префикса к fragment, компиляция/линковка/кэш через абстракцию GL-вызовов (mock-GL в тестах, без реального GL/glad), отчёт об ошибках, unit-тесты и интеграция в сборку | Dev-D (`shaders/`, `tools/shader_gen.py`, `src/render/`, `tests/unit/`, `CMakeLists.txt`) | todo | ветка `task/T-023-shader-runtime` |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -419,6 +420,55 @@ frustum по доступным коллайдерам), **V-20** (отрезо�
 **Приёмка:** `python tools/mtlvl_build.py validate tests/fixtures/mtlvl/example_level.json` — exit 0
 (или зафиксированное согласованное нарушение); `mtool_mtlvl` ctest PASS; cleanroom 20/20, stub
 19/19, `check_*` PASS; ветка `task/T-022-level-validator`, PR `[T-022] ...`.
+
+## Stage 3, срез 5 (запланирован) — T-023 «рантайм шейдеров render_retro»
+
+**Источник:** `docs/handoff/render_retro.md` (T-020: контракт блоба `//#stage fragment`),
+`shaders/README.md`, `research/05_graphics_levels/report.md` §4/5, `research/01_engine_stack/report.md`
+§5.1; следующий шаг после шейдерного конвейера T-020.
+
+**Цель (одна):** реализовать рантайм-загрузчик/компилятор/кэш шейдеров `render_retro` по
+сгенерированному каталогу T-020 без зависимости от реального GL/окна/glad в тестах.
+
+**Объём:**
+1. `tools/shader_gen.py`: детерминированно дополнительно генерировать C-каталог (например
+   `shader_catalog.h`): метаданные 12 программ/25 вариантов/диалектов (имя, defines, hash,
+   длина/данные blob, материал/вариант), плюс сами сгенерированные заголовки в `build/gen/shaders`;
+   не ломать существующие 50 заголовков/манифест/`shader_gen_test`.
+2. `src/render/rr_shader.c/.h` (+ приватный `rr_gl.h` с типами/константами/таблицей функций):
+   выбор программы по `rr_material_class`/флагам материала, разбиение blob по маркеру
+   `//#stage fragment` (префикс `#version/#define/precision` применяется к обеим стадиям),
+   компиляция/линковка/линковка атрибутов (`glBindAttribLocation` 0..4) через переданную
+   таблицу GL-функций, кэш программ по (program, variant, dialect), униформы/самплеры,
+   обработка ошибок компиляции/линковки, `rr_shader_shutdown`/освобождение, без GL-вызовов
+   вне таблицы; `rr_init`/`rr_render_frame` пока не трогать (GL-ядро — следующий срез).
+3. Тесты `tests/unit/test_rr_shader.c` с mock-GL: проверить разбиение всех 25×2 шейдеров,
+   префикс fragment, выбор программы/варианта для классов/флагов, вызовы
+   create/source/compile/link/bindAttribLocation/useProgram, кэш/повторное использование,
+   ошибки компиляции/линковки, отсутствие утечек/детерминизм; зарегистрировать в CTest
+   (cleanroom и stub; WASM-сборка тоже должна собираться, mock-GL не требует GL).
+4. Документация: `docs/handoff/render_retro.md`, `docs/perf/render_retro.md` (раздел T-023).
+5. Ограничения: `include/mt_api/*`, `research/`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`,
+   `docs/adr/`, чужие зоны не трогать; новых зависимостей/GL-библиотек нет; C17, `-Wall -Wextra
+   -Werror`, strict-FP-модуль, без malloc в горячем пути/кадра.
+
+**Приёмка:** ctest cleanroom/ stub с новым тестом; `check_deps`/`check_flags`/`check_symbols`
+PASS; генератор детерминирован; тест mock-GL проверяет все 50 шейдеров; ветка
+`task/T-023-shader-runtime`, PR `[T-023] ...`.
+
+## Приостановлено до отдельного ресерча — задачи по уровням
+
+Следующие задачи **не запускаются** в текущих волнах Stage 3 — по ним будет проведён отдельный
+ресерч (шаблоны `research/09_ai_tooling` не утверждены как продуктовая реализация, содержат
+расхождения с MVP, например race/timer-поля при свободном полёте; нужна отдельная проработка
+геометрии/контента/бюджетов):
+- создание `levels/race_ring` и `levels/bando` (`level.json`, `.mtlvl`, наполнение);
+- `mtool gen-level` и шаблоны уровней, генераторы контента уровней/ассетов уровней;
+- любые задачи по конкретным уровням MVP до результатов ресерча.
+
+Renderer-срезы Stage 3 (рантайм шейдеров `render_retro`, GL-ядро, `rr_ref`/CPU-растеризатор,
+ассетные секции формата) не входят в приостановку и продолжаются. Задача на внедрение уровней
+будет заведена отдельно после ресерча.
 
 ## Carry-over перед Stage 4 — T-019 (выполнена: PR #21; ручной GUI e2e — остаток A-001)
 
@@ -509,11 +559,15 @@ betaflight-сборкой и установленными приложениям
   без Windows-сборки); 21/21 cleanroom, 20/20 stub; D-20.
 - **T-022 (done, PR #24 `8b1133d`):** расширенный валидатор (G6/G8/G9/V-11/V-12/V-20/V-21/V-37/
   V-39); V-20 warning на фикстуре; D-21.
-- **Следующий приоритет — Stage 3:** `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref`
-  (CPU-растеризатор с golden-кадрами), GL-ядро `render_retro` (`rr_init`/загрузка и компиляция
-  шейдеров/upload уровня/`rr_render_frame`/`rr_capture` — сейчас GL-заглушки), ассетные секции
-  `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и оставшиеся проверки (нужны ассеты), лайтмапы/PVS/LOD,
-  уровни `race_ring`/`bando`, headless/llvmpipe/WebGL1 smoke и перф-замеры.
+- **T-023 (todo):** Stage 3 срез 5 — рантайм шейдеров `render_retro` (каталог, разбиение blob,
+  компиляция/кэш через таблицу GL-функций, mock-GL тесты).
+- **Приостановлено до отдельного ресерча:** уровни `race_ring`/`bando`, `mtool gen-level` и
+  шаблоны/генераторы контента уровней (не запускать; см. раздел «Приостановлено…»).
+- **Следующий приоритет — Stage 3:** T-023 рантайм шейдеров; затем GL-ядро `render_retro`
+  (`rr_init`/RT/upload уровня/`rr_render_frame`/`rr_capture`), `rr_ref`/`mt_ref_render` +
+  `mtool preview --renderer ref` (CPU-растеризатор с golden-кадрами), ассетные секции `.mtlvl`
+  (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и оставшиеся проверки (нужны ассеты), лайтмапы/PVS/LOD,
+  headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.

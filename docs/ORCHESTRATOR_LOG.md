@@ -424,3 +424,12 @@
 - decisions: PR #23 (merged ac13419) и PR #24 (merged 8b1133d) приняты и слиты; D-20 (preview только map/top, ref→exit 3, golden по пикселям, convex/terrain приближения), D-21 (V-20 warning на фикстуре CP2→CP3 × col_warehouse_02, V-21 порог ≤1, G8 15 м, V-12 race-only, отложенные проверки требуют ассетов)
 - next: Stage 3 — `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref`, GL-ядро `render_retro`, ассетные секции `.mtlvl`, уровни race_ring/bando; отдельное решение по V-20 фикстуры
 - refs: PR #23; merge ac13419; PR #24; merge 8b1133d; T-021; T-022; D-20; D-21
+
+## L-044 — 2026-12-16 — Задачи по уровням приостановлены до отдельного ресерча; запланирован T-023 (рантайм шейдеров)
+- actor: orchestrator (current model, T3)
+- task: по указанию product-owner отметить в STATUS/handoff приостановку задач по уровням (race_ring/bando, mtool gen-level/шаблоны/контент уровней) до отдельного ресерча; запланировать T-023 — рантайм шейдеров `render_retro` (каталог T-020, разбиение blob, компиляция/кэш через таблицу GL-функций, mock-GL тесты)
+- files: docs/STATUS.md, docs/handoff/render_retro.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs review → PASS; сборки/тесты не запускались (docs-only)
+- decisions: уровни/генерация контента уровней — on hold до отдельного ресерча; renderer-срезы Stage 3 продолжаются; T-023 заведён (Dev-D, ветка task/T-023-shader-runtime) без новых GL-зависимостей
+- next: запуск субагента T-023; после приёмки — GL-ядро `render_retro` / `rr_ref` / ассетные секции; уровни — после ресерча
+- refs: 62a3e43; d77a014; T-021; T-022; T-023; research/09_ai_tooling/ai_agent_workflow.md §7
