@@ -460,3 +460,12 @@
 - decisions: PR #26 (merged 8ff75e8) и PR #27 (merged 5bbbda0) приняты и слиты; D-23 (GL-ядро только mock-GL, реальный GL/glad/окно/upload/render_frame и алиасы атрибутов — следующие срезы), D-24 (`--synthetic-lightmaps` не bake, BSP/PVS/OCTR/lightmap bake/GPU upload — следующие срезы); уровни по-прежнему on hold до отдельного ресерча
 - next: Stage 3 — реальный GL-загрузчик/окно/upload/render_frame/capture, rr_ref/mt_ref_render + preview ref, BSPL/LEAF/PVSD + geometry_mode=bsp, lightmap bake, оставшиеся проверки, smoke/perf; уровни — после ресерча
 - refs: PR #26; merge 8ff75e8; PR #27; merge 5bbbda0; T-024; T-025; D-23; D-24
+
+## L-048 — 2026-12-16 — Запланированы параллельные T-026 (rr_ref/mt_ref_render/preview ref) и T-027 (BSPL/LEAF/PVSD)
+- actor: orchestrator (current model, T3)
+- task: по указанию product-owner запустить следующую волну Stage 3: T-026 — CPU-растеризатор `rr_ref` без GL/SDL, `mt_ref_render` CLI (PNG), `mtool preview --renderer ref`, детерминированный `rr_ref_hash`, synthetic asset-тесты; T-027 — `BSPL`/`LEAF`/`PVSD` и `geometry_mode=bsp` в компиляторе `.mtlvl` и CPU-загрузчике, synthetic-bsp тесты; уровни остаются on hold до отдельного ресерча
+- files: docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs review → PASS; сборки/тесты не запускались (docs-only)
+- decisions: T-026 и T-027 заведены и разведены по файлам (T-026 — `src/render/ref/`, `tools/mt_ref_render.c`, `tools/mtool.py`, CMake, docs; T-027 — `tools/mtlvl_build.py`, `src/render/rr_level*`, tests/tooling, tests/unit без CMake/доков); новые GL/SDL/внешние зависимости не добавляются; уровни on hold
+- next: запуск субагентов T-026 и T-027 параллельно; после приёмки — GL-ядро слой 2 (реальный GL-загрузчик/upload/render_frame), lightmap bake/PVS/LOD, smoke/perf
+- refs: 6245c2b; T-024; T-025; T-026; T-027; research/05_graphics_levels/binary_format_mtlvl.md §4.9-4.11; research/09_ai_tooling/tool_specs.md §3.7

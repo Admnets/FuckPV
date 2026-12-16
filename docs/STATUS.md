@@ -373,6 +373,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-023 | Stage 3, срез 5: рантайм шейдеров `render_retro` — каталог/выбор 12 программ/25 вариантов по material class/flags, разбиение блоба по `//#stage fragment` и применение префикса к fragment, компиляция/линковка/кэш через абстракцию GL-вызовов (mock-GL в тестах, без реального GL/glad), отчёт об ошибках, unit-тесты и интеграция в сборку | Dev-D (`shaders/`, `tools/shader_gen.py`, `src/render/`, `tests/unit/`, `CMakeLists.txt`) | done | PR #25 (merged `56a7344`); ветка `task/T-023-shader-runtime`; `render_retro_shader_unit` 1624 проверки; ctest 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22 |
 | T-024 | Stage 3, срез 6: GL-ядро `render_retro`, слой 1 — жизненный цикл (`rr_init`/`rr_shutdown`/`rr_resize`), `rr_get_caps`, RT/FBO и профили качества, расширение таблицы GL-функций и интеграция `rr_shader_init`; mock-GL тесты, без реальных GL-библиотек/новых зависимостей | Dev-D (`src/render/`, `tests/unit/`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`) | done | PR #27 (merged `5bbbda0`); ветка `task/T-024-gl-core`; `rr_core.c/.h`, `rr_gl.h` 47 указателей; `render_retro_core_unit` 402 проверки; ctest 23/23 cleanroom, 22/22 stub, 23/23 WASM; D-23 |
 | T-025 | Stage 3, срез 7: ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компиляция из `.mtmesh`/`.mttex` / lightmap-ресурсов (по research), детерминизм, загрузка/валидация в CPU-загрузчике `render_retro`, тесты; golden существующей фикстуры не меняется | Dev-D/Dev-H (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | done | PR #26 (merged `8ff75e8`); ветка `task/T-025-level-assets`; `mtool_mtlvl` 227 проверок, `mtlvl_unit` 96; фикстура без изменений (11128 Б); D-24 |
+| T-026 | Stage 3, срез 8: `rr_ref` CPU-растеризатор (`src/render/ref`, без GL/SDL) + `mt_ref_render` CLI (PNG) + `mtool preview --renderer ref`; детерминированный `rr_ref_hash`, synthetic asset-тесты; BSP/PVS не трогать | Dev-D/Dev-H (`src/render/ref/`, `tools/mt_ref_render.c`, `tools/mtool.py`, `tests/unit/`, `tests/tooling/`, `CMakeLists.txt`) | todo | ветка `task/T-026-rr-ref` |
+| T-027 | Stage 3, срез 9: `BSPL`/`LEAF`/`PVSD` и `geometry_mode=bsp` в компиляторе `.mtlvl` и CPU-загрузчике; детерминизм, synthetic-bsp тесты, golden-фикстура grid без изменений | Dev-H/Dev-D (`tools/mtlvl_build.py`, `tools/mtlvl_schema.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | todo | ветка `task/T-027-bsp-pvs` |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -532,6 +534,26 @@ CPU-загрузчик `rr_level_sections.c`/`rr_level.c` разбором/ва�
 BSPL/LEAF/PVSD, `geometry_mode=bsp`, рекурсивные OCTR и `rr_ref` — следующие срезы. Не менять
 `include/mt_api/*`, research, CMake, docs/handoff/perf, чужие зоны (заметку вернуть в отчёте).
 
+## Stage 3, срез 8 (запланирован) — T-026 «rr_ref CPU-растеризатор, mt_ref_render и preview ref»
+
+**Цель (одна):** реализовать эталонный CPU-рендер `rr_ref` без GL/SDL и подключить его к `mt_ref_render`/`mtool preview --renderer ref` для детерминированных кадров и визуализации без GPU/Windows-сборки.
+
+**Объём:**
+1. `src/render/ref/` (модуль `rr_ref` уже в `modules.json`, путь `src/render/ref`): статическая библиотека без GL/SDL/окон, публичные `rr_ref_create/destroy/render/hash` из `include/mt_api/render_retro.h`; использовать read-only данные `rr_level_gpu` (секции MESD/TEXI/TEXD/LMPI/LMPD/MESI/SURF/PROP/GATE/SPAWN, приватные view-функции T-025; `rr_level_internal.h` не менять — T-027 работает с `rr_level*`), детерминированный растеризатор: clear, z-buffer, world-треугольники с трансформами/UV (минимально: flat/vertex shading + базовая текстура/лайтмап по доступным данным; точный набор честно описать), проекция камеры `rr_camera`/`rr_frame_desc`, `rr_image` RGBA8/RGB8; `rr_ref_hash` — xxHash64 пиксельного блока; никаких GL-символов/зависимостей, без `malloc` в `rr_ref_render` (только create по контракту), strict-FP, детерминизм между прогонами.
+2. `mt_ref_render` CLI (C, отдельная цель сборки): `--level <.mtlvl> --camera <spec/json> --width W --height H --out <PNG>`, детерминированный PNG без внешних библиотек (собственный энкодер, без `tIME`/текстовых чанков) или честная документированная альтернатива при ограничениях; коды 0/1/3/4; тест на synthetic `.mtlvl` с ассетами (генерировать в temp через `tools/mtlvl_build.py`, существующую фикстуру/golden не трогать).
+3. `tools/mtool.py preview --renderer ref`: вызов `mt_ref_render` (путь через опцию/переменную/поиск рядом; в `mtool_preview_test` передать путь к цели или проверить честный exit 3 `MT-E-TOOL-MISSING` без неё), `--camera`/`--mtlvl`/`--out`/`--report`; `auto` при наличии `.mtlvl` + `mt_ref_render` идёт в `ref`, иначе `map` (как в research §3.7); обновить/расширить `tests/tooling/test_mtool_preview.py` и `CMakeLists.txt`.
+4. Тесты: new C-тест `render_retro_ref_unit` (mock/без GL): create/destroy, кадр/размеры/форматы, стабильность `rr_ref_hash` двух прогонов, synthetic mesh/текстура, ошибки NULL/невалидный уровень/камера; тест `mt_ref_render` CLI (PNG сигнатура/детерминизм/коды); регистрация в CTest; cleanroom/stub/WASM сборка (rr_ref без GL), `check_deps/flags/symbols` — если для покрытия `rr_ref` гейтами нужна минимальная правка `scripts/check_flags.py`/`check_symbols.py` (добавить rr_ref) — вернуть вопрос или внести минимально с обоснованием; фикстуры/golden существующие не менять.
+5. Обновить `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`; `include/mt_api/*`, research, уровни, чужие зоны не трогать; новых зависимостей нет.
+
+**Приёмка:** cleanroom ctest + новые тесты (ориентир 24–25/25), stub, WASM (если применимо), `check_*` PASS; `python tools/mtool.py preview <synthetic.mtlvl> --renderer ref --out x.png` даёт детерминированный PNG через `mt_ref_render`; ветка `task/T-026-rr-ref`, PR `[T-026] ...`.
+
+## Stage 3, срез 9 (запланирован) — T-027 «BSPL/LEAF/PVSD и geometry_mode=bsp»
+
+**Цель (одна):** поддержать в компиляторе `.mtlvl` и CPU-загрузчике `geometry_mode=bsp` с секциями `BSPL`/`LEAF`/`PVSD` (канон `research/05_graphics_levels/binary_format_mtlvl.md` §4.9–4.11/§5), не меняя существующую grid-фикстуру и её golden.
+
+**Объём:** в `tools/mtlvl_build.py` реализовать детерминированное построение BSP/листьев/PVS для `geometry_mode="bsp"` из доступных данных уровня/коллайдеров/геометрии (алгоритм и раскладка секций — по канону и отчёту 05; допустимые упрощения честно задокументировать), запись `BSPL` (32 Б), `LEAF` (48 Б), `PVSD` RLE-битсетов, флаги/счётчики/границы/выравнивание; в `src/render/rr_level_sections.c`/`rr_level_internal.h`/`rr_level.c` дополнить загрузку/валидацию/доступ (границы индексов, RLE run_len≠0 и сумма == ceil(leaf_count/8), ссылки LEAF→BSP/GRID/SURF); `tools/mtlvl_schema.py` — проверки, если нужны; тесты в `tests/tooling/test_mtlvl_build.py` и `tests/unit/test_render_retro_level.c` на synthetic bsp-уровне (два прогона побайтово, негативные повреждения RLE/ссылок, C-загрузчик принимает, grid-фикстура без изменений); CMake/docs/handoff/perf не менять (заметку вернуть в отчёте); рекурсивные `OCTR`/реальный `mtbake` — следующие срезы; уровни `race_ring`/`bando` не создавать.
+**Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS (расширенные), cleanroom 23/23? (в ветке без T-026 — 23/23, stub 22/22; после объединения учитывать оба набора), `check_deps/flags/symbols` PASS; ветка `task/T-027-bsp-pvs`, PR `[T-027] ...`.
+
 ## Приостановлено до отдельного ресерча — задачи по уровням
 
 Следующие задачи **не запускаются** в текущих волнах Stage 3 — по ним будет проведён отдельный
@@ -643,14 +665,17 @@ betaflight-сборкой и установленными приложениям
   23/23 cleanroom, 22/22 stub, 23/23 WASM; D-23.
 - **T-025 (done, PR #26 `8ff75e8`):** ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/
   `LMPD` в компиляторе и CPU-загрузчике; `mtool_mtlvl` 227 проверок; D-24.
+- **T-026 (todo):** `rr_ref` CPU-растеризатор + `mt_ref_render` CLI + `mtool preview --renderer
+  ref`, детерминированный `rr_ref_hash`, synthetic asset-тесты.
+- **T-027 (todo):** `BSPL`/`LEAF`/`PVSD` и `geometry_mode=bsp` в компиляторе/CPU-загрузчике,
+  детерминизм и synthetic-bsp тесты; grid-фикстура без изменений.
 - **Приостановлено до отдельного ресерча:** уровни `race_ring`/`bando`, `mtool gen-level` и
   шаблоны/генераторы контента уровней (не запускать; см. раздел «Приостановлено…»).
-- **Следующий приоритет — Stage 3:** GL-ядро, слой 2 — реальный GL 2.1/glad + WebGL1-загрузчик
-  через `rr__core_bind_gl`, окно/контекст из `mt_platform`, upload ресурсов/уровня
-  (`rr_upload_texture/mesh/level`), `rr_render_frame`/`rr_capture`, решение по алиасам
-  `a_ca/a_uv/a_col`; параллельно `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref`
-  (CPU-растеризатор), `BSPL/LEAF/PVSD` + `geometry_mode=bsp`, реальный lightmap bake (`mtbake`),
-  лайтмапы/PVS/LOD, оставшиеся проверки (нужны ассеты), headless/llvmpipe/WebGL1 smoke и перф-замеры.
+- **Следующий приоритет — Stage 3:** T-026 + T-027 параллельно; затем GL-ядро, слой 2 —
+  реальный GL 2.1/glad + WebGL1-загрузчик через `rr__core_bind_gl`, окно/контекст из
+  `mt_platform`, upload ресурсов/уровня (`rr_upload_texture/mesh/level`), `rr_render_frame`/
+  `rr_capture`, решение по алиасам `a_ca/a_uv/a_col`; реальный lightmap bake (`mtbake`),
+  лайтмапы/PVS/LOD, оставшиеся проверки, headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
