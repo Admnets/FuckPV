@@ -648,6 +648,35 @@ scene/post, сбой `get_error`, атомарность и отсутствие
 - Отдельный вопрос из T-023 (алиас-биндинги `a_ca/a_uv/a_col` для референсных шейдеров) остаётся
   открытым для GL-слоя проходов.
 
+## Ассетные секции T-025 (Stage 3, срез 7, PR #26)
+
+**Компилятор (`tools/mtlvl_build.py` 1.1):** добавлена детерминированная компиляция `MESD`
+(вершины/индексы LOD0 из `.mtmesh` v1, 16-aligned), `TEXI`/`TEXD` (мип-цепочки из `.mttex` v1,
+проверка xxHash64/формата), `LMPI`/`LMPD` (`--synthetic-lightmaps`: детерминированные 256×256
+RGB565 страницы, overbright q8=512, по одной на bake-поверхность); CLI `compile` получил
+`--asset-dir PATH` (URI `mesh://…`/`tex://….mttex` разрешаются только внутри каталога, запрет
+`..`/абсолютных путей/`\\`/выхода; нет файла → exit 3, битый формат → exit 1) и
+`--synthetic-lightmaps`. Заполняются `mesh_count/texture_count/lightmap_count/tri_count`,
+`SURF.lightmap_page/rect`, `banner_tex`; бюджеты: tri ≤400000, меши ≤4096, текстуры ≤2048,
+лайтмапы ≤16, геометрия ≤24 МиБ, текстуры ≤64 МиБ (exit 2). Без новых параметров фикстура
+компилируется байт-в-байт (11128 Б, `content_hash 0xe5294f8db7436ff4`, `source_hash
+0xe60c85054bfe1557`); `info --json` дополнен `geometry_bytes/texture_bytes/lightmap_bytes`.
+
+**CPU-загрузчик:** в `rr_level_internal.h`/`rr_level_sections.c` — приватные `rr__mesh_view`,
+`rr__texture_view`, `rr__lightmap_view` и `rr__level_{mesh,texture,lightmap}_{count,get}`
+(указатели внутрь копии образа, без аллокаций), проверки границ/16-alignment/конечности
+вершин/диапазона индексов/резервных полей и бюджетов; `rr_level_free` очищает указатели;
+`rr_level_info` заполняет `tri_count/vertex_count/texture_bytes/geometry_bytes/lightmap_bytes/
+lightmap_pages`. Тесты: `mtool_mtlvl` 227 проверок (synthetic `.mtmesh/.mttex`, два прогона
+побайтово, ошибки/бюджеты/C-загрузчик), `mtlvl_unit` 96 проверок.
+
+**Ограничения/вопросы:** `--synthetic-lightmaps` — не `mtbake`; `BSPL/LEAF/PVSD`,
+`geometry_mode=bsp`, рекурсивные `OCTR`, реальный lightmap bake, привязка `SURF` к `GRID` и GPU
+upload — следующие срезы; заголовочные флаги присутствия ассетных секций каноном не заданы;
+`.mttex.flags` (`tileable/atlas/has_alpha`) отображены на `TEXI.flags` (`MIPMAP` при
+`mip_count>1`, `WRAP_CLAMP` при `tileable=false`); LOD-таблица `.mtmesh` трактуется как
+непрерывная (`first_index` — накопленное число индексов).
+
 ## Что отложено (следующие срезы)
 
 - `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; `mt_ref_render` и
@@ -655,9 +684,9 @@ scene/post, сбой `get_error`, атомарность и отсутствие
   GL 2.1/glad (desktop) и WebGL1 (web), привязка и окно/процедурный резолвер, интеграция
   `rr_shader_use_material/uniform_loc` в проходы, текстуры/меши GPU, `rr_upload_level`,
   `rr_render_frame`, `rr_capture`, OSD/UI/пост.
-- Реальные ассеты: `.mtmesh`/текстуры/лайтмапы → секции MESD/TEXI/TEXD/LMPI/LMPD, BSP/PVS для
-  `geometry_mode=bsp`, рекурсивные OCTR/BSPL/LEAF/PVSD, привязка SURF к ячейкам GRID, lightmap
-  bake (`mtbake`) — параллельно ведётся T-025.
+- Оставшиеся ассеты/формат: `BSPL/LEAF/PVSD`, `geometry_mode=bsp`, рекурсивные `OCTR`,
+  привязка `SURF` к ячейкам `GRID`, реальный lightmap bake (`mtbake`) — `MESD/TEXI/TEXD/LMPI/
+  LMPD` реализованы в T-025 (synthetic lightmaps).
 - Оставшиеся проверки валидатора (нужны ассеты/текстуры): V-05…V-10, V-13…V-19, V-23…V-29,
   V-31/V-32, V-41; полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).

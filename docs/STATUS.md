@@ -243,6 +243,14 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
   разбиение blob по `//#stage fragment`, компиляция/линковка/кэш/униформы через таблицу GL,
   обработка ошибок); тест `render_retro_shader_unit` (mock-GL, 1624 проверки); cleanroom ctest
   22/22, stub 21/21, WASM 22/22; `glslangValidator`/реальный GL не проверялись; D-22.
+- **T-024 (PR #27, merged `5bbbda0`)** — Stage 3, срез 6: GL-ядро `render_retro`, слой 1 —
+  `rr_gl_api` (47 указателей), `rr_core.c/.h` (`rr__core_bind_gl`, `rr_init`/`rr_shutdown`/
+  `rr_resize`/`rr_get_caps`, RT/FBO, профили качества, stats, `rr_shader_init`); mock-GL тест
+  `render_retro_core_unit` 402 проверки; cleanroom 23/23, stub 22/22, WASM 23/23; D-23.
+- **T-025 (PR #26, merged `8ff75e8`)** — Stage 3, срез 7: ассетные секции `.mtlvl`
+  `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` в компиляторе (`--asset-dir`, `--synthetic-lightmaps`,
+  бюджеты) и CPU-загрузчике (view-структуры/валидация); фикстура без ассетов байт-в-байт
+  (11128 Б), `mtool_mtlvl` 227 проверок, `mtlvl_unit` 96; D-24.
 
 ## Исправления по AUDIT-005 (T-010, PR #11, merged `ad78d57`)
 - **A-001/A-002/A-012:** `check_symbols.py` считает распознанные инструкции (сводка по модулям/
@@ -294,6 +302,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-20 | T-021 | `mtool preview`: только 2D `map`/`top` (без GL/SDL/окна), `--renderer ref` → exit 3 `MT-E-TOOL-MISSING` до `rr_ref`/`mt_ref_render`; `--camera` валидируется, но на map не влияет; overlay по умолчанию включает все 7 флагов (включая `nav`); `.mtlvl` convex-хвост не разбирается по-элементно (AABB-box-приближение), `top` по top-Y коллайдеров (terrain-меша нет); golden сверяется по SHA-256 распакованных пикселей, байтовый PNG-детерминизм — между двумя прогонами на одной машине (zlib Python 3.13/3.15 даёт 8172/8174 Б при совпадающих пикселях); exit 4 — перехват исключений без отдельного теста | Принято для среза 3; `rr_ref`/`mt_ref_render` и 3D-`ref` — следующий срез; превью работает без Windows-сборки и GPU |
 | D-21 | T-022 | Валидатор уровня: G6 — 16-гранная призма вокруг цилиндра, convex — world-AABB; G8 — дистанция решения 15 м (пример §6.4); G9 — 3 точки подхода `approach_m×{1/3,2/3,1}`, cam tilt +25°; V-12 — только race-спавны; V-20 — прямой 3D-отрезок CP→CP (без вертикального расширения ±2 м), на фикстуре находит пересечение `checkpoint 2->3` с `col_warehouse_02` (t=0.55) и выдаётся **warning**, чтобы не менять фикстуру/golden; V-21 — error только при `>1` нарушении (§6.5); V-37 — только box/convex-коллайдеры; trimesh/меш-дубликаты и V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41 отложены (нужны ассеты/текстуры) | Принято для среза 4; реальное нарушение V-20 в `example_level.json` зафиксировано для отдельного решения/исправления фикстуры; severity V-20 пересмотреть при обновлении фикстуры |
 | D-22 | T-023 | Рантайм шейдеров: введены внутренние биты флагов материала `RR_SHADER_MATF_*` (8…12) для `detail/wind/no_clouds/cutout/fog_exp2`, т.к. в канонических `MATL.flags` их нет — GL-ядру выставлять их из материала/SURF/прохода; референсные исходники используют `a_ca`/`a_uv`/`a_col`, а рантайм привязывает 5 канонических имён 0..4 (`a_pos,a_nrm,a_uv0,a_uv1,a_color`) — требуется решение GL-ядра (алиас-биндинги или переименование отдельным PR); проверка только mock-GL (реальный GL/GLSL/ANGLE/glslangValidator не запускался); программы компилируются лениво, кэш фиксированный 64 записи без `malloc`, смена диалекта требует `shutdown`+`init`, лог компиляции 512 Б / `rr_last_error` 256 Б; `rr_init`/`rr_render_frame` пока не подключены (GL-ядро — следующий срез) | Принято для среза 5; реальная GL-компиляция и алиасы атрибутов — в GL-ядре/валидации GLSL |
+| D-23 | T-024 | GL-ядро слой 1: таблица `rr_gl_api` расширена до 47 указателей, таблица привязывается внутренним `rr__core_bind_gl` (реальный GL/`glad`/WebGL1-загрузчик, окно и `rr_config.window/gl/alloc` пока не подключены; `rr_init` без привязанной таблицы → `RR_ERR_GL`); caps по строкам версии/расширений через подстрочный матчинг без запроса compressed-форматов; `internal_scale_pct` LOW 75 / MEDIUM 100 / HIGH 125 (SSAA как линейный множитель), дефолт backbuffer LOW 960×540, MEDIUM/HIGH 1280×720; depth-текстура `DEPTH_COMPONENT16`/`UNSIGNED_SHORT` требует проверки на реальном драйвере; `clear_depth` как float; `rr_upload_*`/`rr_render_frame`/`rr_capture`/OSD/draw_list остаются заглушками; реальный GL/GLSL/llvmpipe не проверялись — только mock-GL (402 проверки) | Принято для слоя 1; реальный GL-загрузчик/контекст/upload/frame и алиасы `a_ca/a_uv/a_col` — следующие срезы |
+| D-24 | T-025 | Ассетные секции `.mtlvl`: `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` компилируются из `.mtmesh` v1/`.mttex` v1 по `--asset-dir` (разрешение URI внутри каталога, без `..`/абсолютных путей/`\`), `--synthetic-lightmaps` даёт детерминированные 256×256 RGB565 страницы (overbright q8=512) — не полноценный `mtbake`; для `geometry_mode=bsp`/BSPL/LEAF/PVSD/рекурсивных OCTR и привязки SURF к GRID не реализовано; заголовочные флаги присутствия ассетных секций каноном не заданы (счётчики и таблица секций используются); `.mttex.flags` (`tileable/atlas/has_alpha`) отображены на `TEXI.flags` (`MIPMAP` при mip_count>1, `WRAP_CLAMP` при tileable=false); LOD-таблица `.mtmesh` трактуется как непрерывная; фикстура без ассетов компилируется байт-в-байт (11128 Б, `content_hash 0xe5294f8db7436ff4`) | Принято для среза 7; BSP/PVS/реальный lightmap bake/GPU upload — следующие срезы |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -361,8 +371,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #23 (merged `ac13419`); ветка `task/T-021-mtool-preview`; `mtool_preview_test` (129 проверок; ctest 21/21 cleanroom, 20/20 stub); D-20 |
 | T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | done | PR #24 (merged `8b1133d`); ветка `task/T-022-level-validator`; `mtool_mtlvl` 90 проверок; D-21 (V-20 warning на фикстуре) |
 | T-023 | Stage 3, срез 5: рантайм шейдеров `render_retro` — каталог/выбор 12 программ/25 вариантов по material class/flags, разбиение блоба по `//#stage fragment` и применение префикса к fragment, компиляция/линковка/кэш через абстракцию GL-вызовов (mock-GL в тестах, без реального GL/glad), отчёт об ошибках, unit-тесты и интеграция в сборку | Dev-D (`shaders/`, `tools/shader_gen.py`, `src/render/`, `tests/unit/`, `CMakeLists.txt`) | done | PR #25 (merged `56a7344`); ветка `task/T-023-shader-runtime`; `render_retro_shader_unit` 1624 проверки; ctest 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22 |
-| T-024 | Stage 3, срез 6: GL-ядро `render_retro`, слой 1 — жизненный цикл (`rr_init`/`rr_shutdown`/`rr_resize`), `rr_get_caps`, RT/FBO и профили качества, расширение таблицы GL-функций и интеграция `rr_shader_init`; mock-GL тесты, без реальных GL-библиотек/новых зависимостей | Dev-D (`src/render/`, `tests/unit/`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`) | todo | ветка `task/T-024-gl-core` |
-| T-025 | Stage 3, срез 7: ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компиляция из `.mtmesh`/`.mttex` / lightmap-ресурсов (по research), детерминизм, загрузка/валидация в CPU-загрузчике `render_retro`, тесты; golden существующей фикстуры не меняется | Dev-D/Dev-H (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | todo | ветка `task/T-025-level-assets` |
+| T-024 | Stage 3, срез 6: GL-ядро `render_retro`, слой 1 — жизненный цикл (`rr_init`/`rr_shutdown`/`rr_resize`), `rr_get_caps`, RT/FBO и профили качества, расширение таблицы GL-функций и интеграция `rr_shader_init`; mock-GL тесты, без реальных GL-библиотек/новых зависимостей | Dev-D (`src/render/`, `tests/unit/`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`) | done | PR #27 (merged `5bbbda0`); ветка `task/T-024-gl-core`; `rr_core.c/.h`, `rr_gl.h` 47 указателей; `render_retro_core_unit` 402 проверки; ctest 23/23 cleanroom, 22/22 stub, 23/23 WASM; D-23 |
+| T-025 | Stage 3, срез 7: ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компиляция из `.mtmesh`/`.mttex` / lightmap-ресурсов (по research), детерминизм, загрузка/валидация в CPU-загрузчике `render_retro`, тесты; golden существующей фикстуры не меняется | Dev-D/Dev-H (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | done | PR #26 (merged `8ff75e8`); ветка `task/T-025-level-assets`; `mtool_mtlvl` 227 проверок, `mtlvl_unit` 96; фикстура без изменений (11128 Б); D-24 |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -469,7 +479,11 @@ cleanroom 22/22, stub 21/21, WASM 22/22; D-22.
 PASS; генератор детерминирован; тест mock-GL проверяет все 50 шейдеров; ветка
 `task/T-023-shader-runtime`, PR `[T-023] ...`.
 
-## Stage 3, срез 6 (запланирован) — T-024 «GL-ядро render_retro, слой 1»
+## Stage 3, срез 6 (выполнен: PR #27) — T-024 «GL-ядро render_retro, слой 1»
+
+**Статус:** выполнено и слито (PR #27, `5bbbda0`): `rr_gl_api` расширен до 47 указателей,
+`rr_core.c/.h` (жизненный цикл, caps, RT/FBO, качество, stats, интеграция `rr_shader_init`),
+mock-GL тест 402 проверки; cleanroom 23/23, stub 22/22, WASM 23/23; D-23.
 
 **Цель (одна):** запустить GL-ядро `render_retro` без реальной GL-библиотеки в тестах: жизненный
 цикл (`rr_init`/`rr_shutdown`/`rr_resize`), `rr_get_caps`, render target/FBO, профили качества,
@@ -492,7 +506,11 @@ state/buffers/textures/FBO/viewport/clear/draw — по необходимост
 `check_deps/flags/symbols`. Обновить handoff/perf. Без `include/mt_api/*`, research, новых
 зависимостей, без изменения файлов `rr_level*`/`tools/mtlvl*` (их ведёт T-025).
 
-## Stage 3, срез 7 (запланирован) — T-025 «ассетные секции .mtlvl MESD/TEXI/TEXD/LMPI/LMPD»
+## Stage 3, срез 7 (выполнен: PR #26) — T-025 «ассетные секции .mtlvl MESD/TEXI/TEXD/LMPI/LMPD»
+
+**Статус:** выполнено и слито (PR #26, `8ff75e8`): `tools/mtlvl_build.py` 1.1 (`--asset-dir`,
+`--synthetic-lightmaps`, секции MESD/TEXI/TEXD/LMPI/LMPD, бюджеты), приватные view-функции и
+проверки в CPU-загрузчике; фикстура/golden без изменений; `mtool_mtlvl` 227 проверок; D-24.
 
 **Цель (одна):** научить компилятор `.mtlvl` и CPU-загрузчик реальным ассетным секциям
 `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` (меши/текстуры/лайтмапы) без изменения существующей фикстуры
@@ -620,15 +638,18 @@ betaflight-сборкой и установленными приложениям
 - **T-023 (done, PR #25 `56a7344`):** Stage 3 срез 5 — рантайм шейдеров `render_retro`
   (каталог 50 шейдеров, разбиение blob, компиляция/кэш через таблицу GL-функций, mock-GL тест
   1624 проверки); 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22.
-- **T-024 (todo):** GL-ядро `render_retro` слой 1 — жизненный цикл/капсы/RT/FBO/качество,
-  расширение `rr_gl_api`, интеграция `rr_shader_init`, mock-GL тесты.
-- **T-025 (todo):** ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компилятор и
-  CPU-загрузчик, synthetic fixtures/тесты, golden фикстуры без изменений.
+- **T-024 (done, PR #27 `5bbbda0`):** GL-ядро `render_retro` слой 1 — `rr_init`/`rr_shutdown`/
+  `rr_resize`/`rr_get_caps`, RT/FBO, профили качества, `rr_shader_init`, mock-GL 402 проверки;
+  23/23 cleanroom, 22/22 stub, 23/23 WASM; D-23.
+- **T-025 (done, PR #26 `8ff75e8`):** ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/
+  `LMPD` в компиляторе и CPU-загрузчике; `mtool_mtlvl` 227 проверок; D-24.
 - **Приостановлено до отдельного ресерча:** уровни `race_ring`/`bando`, `mtool gen-level` и
   шаблоны/генераторы контента уровней (не запускать; см. раздел «Приостановлено…»).
-- **Следующий приоритет — Stage 3:** T-024/T-025 (параллельно); затем реальный GL-загрузчик/
-  окно/upload уровня/`rr_render_frame`/`rr_capture`, `rr_ref`/`mt_ref_render` + `mtool preview
-  --renderer ref` (CPU-растеризатор с golden-кадрами), `BSPL/LEAF/PVSD` и `geometry_mode=bsp`,
+- **Следующий приоритет — Stage 3:** GL-ядро, слой 2 — реальный GL 2.1/glad + WebGL1-загрузчик
+  через `rr__core_bind_gl`, окно/контекст из `mt_platform`, upload ресурсов/уровня
+  (`rr_upload_texture/mesh/level`), `rr_render_frame`/`rr_capture`, решение по алиасам
+  `a_ca/a_uv/a_col`; параллельно `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref`
+  (CPU-растеризатор), `BSPL/LEAF/PVSD` + `geometry_mode=bsp`, реальный lightmap bake (`mtbake`),
   лайтмапы/PVS/LOD, оставшиеся проверки (нужны ассеты), headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)

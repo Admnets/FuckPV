@@ -451,3 +451,12 @@
 - decisions: T-024 и T-025 заведены и разведены по файлам (T-024 — `src/render/rr_core*`, `rr_gl.h`, `rr_cpu_api.c`, CMake, docs; T-025 — `tools/mtlvl_build.py`, `src/render/rr_level*`, tests/tooling, tests/unit без CMake/доков), запускаются параллельно; новые GL-зависимости не добавляются
 - next: запуск субагентов T-024 и T-025 параллельно; после приёмки — реальный GL-загрузчик/upload/render_frame, rr_ref, BSP/PVS
 - refs: 0d9dabb; T-023; T-024; T-025; research/05_graphics_levels/binary_format_mtlvl.md §4.5-4.8; research/09_ai_tooling/procedural_meshes.md §13
+
+## L-047 — 2026-12-16 — Приняты T-024 (GL-ядро, слой 1, PR #27) и T-025 (ассетные секции .mtlvl, PR #26)
+- actor: orchestrator (current model, T3) + subagents Dev-D (T-024), Dev-D/Dev-H (T-025)
+- task: параллельная волна Stage 3: T-024 — `rr_gl_api` 47 указателей, `rr_core.c/.h` (rr_init/shutdown/resize/get_caps, RT/FBO, качество, stats, rr_shader_init), mock-GL 402 проверки; T-025 — MESD/TEXI/TEXD/LMPI/LMPD в `tools/mtlvl_build.py` (`--asset-dir`, `--synthetic-lightmaps`, бюджеты) и CPU-загрузчике (view-структуры/валидация), фикстура/golden без изменений
+- files: `src/render/rr_gl.h`, `src/render/rr_core.c/.h`, `src/render/rr_cpu_api.c`, `tests/unit/test_rr_core.c`, `tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/test_mtlvl_build.py`, `tests/unit/test_render_retro_level.c`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`
+- checks: локально Windows GCC 16.2.0 fresh: cleanroom ctest 23/23 (T-024) и 22/22 (T-025), stub 22/22/21/21, WASM (T-024 ветка) 23/23; итоговый main cleanroom 23/23, stub 22/22; check_deps OK (14); check_flags OK (23 cleanroom/21 stub, gcc; WASM 23 emcc); check_symbols OK (Windows 6 библиотек/32684 инструкции, WASM 6/66806); CI PR #26/#27: ci (4 платформы) + betaflight-desktop/windows PASS
+- decisions: PR #26 (merged 8ff75e8) и PR #27 (merged 5bbbda0) приняты и слиты; D-23 (GL-ядро только mock-GL, реальный GL/glad/окно/upload/render_frame и алиасы атрибутов — следующие срезы), D-24 (`--synthetic-lightmaps` не bake, BSP/PVS/OCTR/lightmap bake/GPU upload — следующие срезы); уровни по-прежнему on hold до отдельного ресерча
+- next: Stage 3 — реальный GL-загрузчик/окно/upload/render_frame/capture, rr_ref/mt_ref_render + preview ref, BSPL/LEAF/PVSD + geometry_mode=bsp, lightmap bake, оставшиеся проверки, smoke/perf; уровни — после ресерча
+- refs: PR #26; merge 8ff75e8; PR #27; merge 5bbbda0; T-024; T-025; D-23; D-24
