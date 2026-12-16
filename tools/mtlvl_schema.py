@@ -12,16 +12,38 @@ Implements:
     quaternion norm (V-36), collider geometry duplicates V-37, nav connectivity
     (V-38), nav edges vs colliders V-39, audio radius (V-40).
 
-Checks that need real assets (.mtmesh vertices, textures, lightmaps) are intentionally
-not implemented here: V-05..V-10, V-13..V-19, V-23..V-29, V-31/V-32, V-41. Trimesh
-colliders without mesh data and mesh-based V-37 signatures are reported as explicit
-warnings/skips.
+T-036 additions (canon research/05_graphics_levels/report.md §6.5):
+  * V-05..V-08: collider-mesh closure/degenerate/normals/self-intersection.
+    Triangle meshes are not present in level.json (trimesh colliders reference
+    .mtmesh assets); these checks verify the available box/convex proxies and
+    emit explicit warning skips for trimesh colliders.
+  * V-09: collider-vs-collider penetration depth > 1 mm (OBB SAT, merge-tag
+    exempt), V-10: downward raycast from 200 race-path points (30 m).
+  * V-23/V-24/V-27/V-28/V-29: triangle/texture/geometry/vertex budgets need
+    .mtmesh/.mttex metadata; reported as conservative warnings while mesh/tex
+    references exist.
+  * V-25: conservative draw-call estimate from JSON materials/props/gates.
+  * V-26: declared lightmap.max_pages <= 8 (error); actual page count needs mesh
+    surface areas (warning).
+  * V-31: build determinism — two in-memory compile_level runs must agree
+    (content_hash); runs when full=True or an explicit build module is supplied
+    (tool_specs --full semantics; default validate stays fast). V-32: .mtlvl ->
+    JSON round-trip is not available in the validator and is reported as a
+    warning skip.
+  * V-41: known VRAM (declared lightmap pages + 8 MiB fixed buffers) <= 96 MiB
+    (error above limit; warning when textures/geometry bytes are unavailable).
+
+V-13..V-19 are reserved by the canonical numbering
+(research/09_ai_tooling/report.md): no rules exist for them and no findings are
+emitted.
 """
 from __future__ import annotations
 
 import json
 import math
 import re
+import struct
+import sys
 from pathlib import Path
 
 RR_DRONE_ENVELOPE_R = 0.16
@@ -39,6 +61,19 @@ CLIMB_LIMIT_DEG = 35.0
 CLIMB_ALLOWED_VIOLATIONS = 1
 DUPLICATE_GEOMETRY_LIMIT_PCT = 5.0
 CYLINDER_PRISM_SEGMENTS = 16
+COLLIDER_OVERLAP_MIN_M = 0.001
+FLOOR_RAY_MAX_M = 30.0
+FLOOR_PATH_SAMPLES = 200
+DRAW_CALL_LIMIT = 250
+TRI_LEVEL_LIMIT = 400000
+TRI_FRAME_LIMIT = 150000
+LIGHTMAP_PAGE_LIMIT = 8
+TEXTURE_BYTES_LIMIT = 64 * 1024 * 1024
+GEOMETRY_BYTES_LIMIT = 24 * 1024 * 1024
+MESH_VERTEX_LIMIT = 60000
+VRAM_LIMIT_BYTES = 96 * 1024 * 1024
+VRAM_FIXED_BUFFERS_BYTES = 8 * 1024 * 1024
+RESERVED_V_CODES = tuple(f"V-{i:02d}" for i in range(13, 20))
 RES_REF_RE = re.compile(r"^(mesh|tex|mat|snd|prefab)://[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -478,7 +513,141 @@ def _walk_dicts(node, path, cb):
             _walk_dicts(v, f"{path}[{i}]", cb)
 
 
-def semantic_validate(doc: dict) -> list:
+def _collect_resource_refs(doc, scheme: str) -> list:
+    found = set()
+    prefix = scheme + "://"
+
+    def walk(node):
+        if isinstance(node, str):
+            if node.startswith(prefix):
+                found.add(node)
+        elif isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(doc)
+    return sorted(found)
+
+
+def _is_merge_collider(item) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if item.get("merge") is True or item.get("merge_tag") is True:
+        return True
+    flags = item.get("flags")
+    if isinstance(flags, list):
+        return any(isinstance(f, str) and f.lower() == "merge" for f in flags)
+    return False
+
+
+def _obb_penetration_depth(geom_a, geom_b) -> float:
+    """Minimum translation overlap along SAT axes; 0.0 when separated/touching."""
+    axes = []
+    for geom in (geom_a, geom_b):
+        rot = geom["rot"]
+        for unit in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)):
+            axes.append(_quat_rotate(rot, unit))
+    base = list(axes)
+    for ax in base:
+        for bx in base:
+            c = _vcross(ax, bx)
+            if _vdot(c, c) > 1e-12:
+                axes.append(_vnorm(c))
+    corners_a = geom_a["corners"]
+    corners_b = geom_b["corners"]
+    min_overlap = None
+    for axis in axes:
+        if _vdot(axis, axis) < 1e-12:
+            continue
+        axis = _vnorm(axis)
+        alo, ahi = _project_extent(corners_a, axis)
+        blo, bhi = _project_extent(corners_b, axis)
+        overlap = min(ahi, bhi) - max(alo, blo)
+        if overlap <= 0.0:
+            return 0.0
+        if min_overlap is None or overlap < min_overlap:
+            min_overlap = overlap
+    return 0.0 if min_overlap is None else min_overlap
+
+
+def _ray_down_distance(origin, geom, max_dist: float):
+    """Distance along -Y from origin to geom OBB, or None if no hit within max_dist."""
+    local = _geom_local_point(geom, origin)
+    inv = geom["inv_rot"]
+    direction = _quat_rotate(inv, (0.0, -1.0, 0.0))
+    half = geom["half"]
+    tmin, tmax = 0.0, max_dist
+    for i in range(3):
+        if abs(direction[i]) < 1e-12:
+            if local[i] < -half[i] - 1e-9 or local[i] > half[i] + 1e-9:
+                return None
+        else:
+            ta = (-half[i] - local[i]) / direction[i]
+            tb = (half[i] - local[i]) / direction[i]
+            if ta > tb:
+                ta, tb = tb, ta
+            tmin = max(tmin, ta)
+            tmax = min(tmax, tb)
+            if tmin > tmax + 1e-9:
+                return None
+    if tmax < 0.0:
+        return None
+    return max(0.0, tmin)
+
+
+def _resolve_build_module():
+    mod = sys.modules.get("mtlvl_build")
+    if mod is not None and hasattr(mod, "compile_level"):
+        return mod
+    main = sys.modules.get("__main__")
+    if main is not None and hasattr(main, "compile_level"):
+        main_file = str(getattr(main, "__file__", "") or "")
+        if main_file.replace("\\", "/").endswith("tools/mtlvl_build.py"):
+            return main
+    try:
+        import mtlvl_build as mod  # noqa: PLC0415
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _v31_findings(doc, build_mod=None) -> list:
+    mod = build_mod if build_mod is not None else _resolve_build_module()
+    if mod is None or not hasattr(mod, "compile_level"):
+        return [_finding(
+            "V-31", "$",
+            "build determinism check skipped: mtlvl_build.compile_level unavailable",
+            severity="warning")]
+    try:
+        b1 = mod.compile_level(doc, 0)
+        b2 = mod.compile_level(doc, 0)
+    except Exception as exc:  # noqa: BLE001
+        return [_finding(
+            "V-31", "$",
+            f"build determinism check skipped: compile_level failed "
+            f"({type(exc).__name__}: {exc})",
+            severity="warning")]
+    if not isinstance(b1, (bytes, bytearray)) or not isinstance(b2, (bytes, bytearray)) \
+            or len(b1) < 40 or len(b2) < 40:
+        return [_finding(
+            "V-31", "$",
+            "build determinism check skipped: compile_level returned malformed output",
+            severity="warning")]
+    h1 = struct.unpack_from("<Q", b1, 32)[0]
+    h2 = struct.unpack_from("<Q", b2, 32)[0]
+    if bytes(b1) != bytes(b2) or h1 != h2:
+        return [_finding(
+            "V-31", "$",
+            f"two mtlvl_build runs differ: content_hash 0x{h1:016x} vs 0x{h2:016x}, "
+            f"sizes {len(b1)}/{len(b2)}",
+            measured=h1, limit=h2)]
+    return []
+
+
+def semantic_validate(doc: dict, build_mod=None, full: bool = False) -> list:
     issues: list = []
 
     def add(code, path, message, severity="error", measured=None, limit=None):
@@ -1259,6 +1428,240 @@ def semantic_validate(doc: dict) -> list:
         if isinstance(rad, (int, float)) and not isinstance(rad, bool) and rad <= 0:
             add("V-40", f"$.audio_emitters[{i}].radius_m",
                 f"audio radius {rad} must be > 0", measured=float(rad), limit=0.0)
+
+    # T-036: V-05..V-08 collider geometry validity (box/convex proxies available;
+    # trimesh colliders require .mtmesh assets that are absent from level.json).
+    if trimesh_ids:
+        warn_trimesh("V-05", "V-05 collider mesh closure")
+        warn_trimesh("V-06", "V-06 degenerate triangles")
+        warn_trimesh("V-07", "V-07 mesh normals")
+        warn_trimesh("V-08", "V-08 collider self-intersection")
+    for geom in geoms:
+        idx = geom["index"]
+        cid = geom["id"]
+        item = colliders[idx] if 0 <= idx < len(colliders) and isinstance(colliders[idx], dict) else {}
+        if geom["type"] == "convex":
+            verts = item.get("vertices")
+            if isinstance(verts, list):
+                seen_v = set()
+                dup_count = 0
+                for v in verts:
+                    vv = _vec3_finite(v)
+                    if vv is None:
+                        continue
+                    key = (round(vv[0], 9), round(vv[1], 9), round(vv[2], 9))
+                    if key in seen_v:
+                        dup_count += 1
+                    seen_v.add(key)
+                if dup_count > 0:
+                    add("V-06", f"$.colliders[{idx}].vertices",
+                        f"convex collider '{cid}' has {dup_count} duplicate vertex/vertices "
+                        f"(degenerate triangles)",
+                        measured=dup_count, limit=0)
+        if geom["type"] in ("box", "convex"):
+            raw_he = item.get("half_extents")
+            if isinstance(raw_he, list):
+                for ax, val in enumerate(raw_he):
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and val < 0:
+                        add("V-07", f"$.colliders[{idx}].half_extents[{ax}]",
+                            f"collider '{cid}' has negative half_extents {val}",
+                            measured=float(val), limit=0.0)
+                        break
+            half = geom["half"]
+            if any(h <= 1e-9 for h in half):
+                path_ext = "vertices" if geom["type"] == "convex" else "half_extents"
+                add("V-07", f"$.colliders[{idx}].{path_ext}",
+                    f"collider '{cid}' has degenerate geometry (zero extent along an axis; "
+                    f"normal/area invalid)",
+                    measured=[round(h, 6) for h in half], limit=0.0)
+
+    # V-09: collider-vs-collider penetration deeper than 1 mm (merge-tag exempt).
+    if solid_geoms:
+        for ai in range(len(solid_geoms)):
+            ga = solid_geoms[ai]
+            ia = ga["index"]
+            rawa = colliders[ia] if 0 <= ia < len(colliders) else None
+            if _is_merge_collider(rawa):
+                continue
+            for bi in range(ai + 1, len(solid_geoms)):
+                gb = solid_geoms[bi]
+                ib = gb["index"]
+                rawb = colliders[ib] if 0 <= ib < len(colliders) else None
+                if _is_merge_collider(rawb):
+                    continue
+                depth = _obb_penetration_depth(ga, gb)
+                if depth > COLLIDER_OVERLAP_MIN_M + 1e-9:
+                    add("V-09", f"$.colliders[{ib}]",
+                        f"collider '{gb['id']}' penetrates collider '{ga['id']}' "
+                        f"by {depth:.4f} m (> {COLLIDER_OVERLAP_MIN_M:.3f} m)",
+                        measured=round(depth, 6), limit=COLLIDER_OVERLAP_MIN_M)
+        warn_trimesh("V-09", "V-09")
+
+    # V-10: no holes in the floor under 200 race-track sample points.
+    if mode == "race" and len(cps_with_pos) >= 2 and solid_geoms:
+        n_cp = len(cps_with_pos)
+        segs = []
+        total_len = 0.0
+        for i in range(n_cp):
+            _cpa, pa = cps_with_pos[i]
+            _cpb, pb = cps_with_pos[(i + 1) % n_cp]
+            dx = pb[0] - pa[0]
+            dz = pb[2] - pa[2]
+            seg_len = math.hypot(dx, dz)
+            segs.append((pa, pb, seg_len, total_len))
+            total_len += seg_len
+        if total_len > 1e-9:
+            misses = 0
+            first_miss = None
+            for k in range(FLOOR_PATH_SAMPLES):
+                dist = total_len * (k + 0.5) / FLOOR_PATH_SAMPLES
+                chosen = segs[-1]
+                for seg in segs:
+                    if dist <= seg[3] + seg[2] + 1e-12:
+                        chosen = seg
+                        break
+                pa, pb, seg_len, base = chosen
+                if seg_len > 1e-12:
+                    t = max(0.0, min(1.0, (dist - base) / seg_len))
+                else:
+                    t = 0.0
+                sx = pa[0] + (pb[0] - pa[0]) * t
+                sz = pa[2] + (pb[2] - pa[2]) * t
+                sy = min(pa[1], pb[1])
+                hit = None
+                for geom in solid_geoms:
+                    d = _ray_down_distance((sx, sy, sz), geom, FLOOR_RAY_MAX_M)
+                    if d is not None and (hit is None or d < hit):
+                        hit = d
+                if hit is None or hit > FLOOR_RAY_MAX_M + 1e-9:
+                    misses += 1
+                    if first_miss is None:
+                        first_miss = (round(sx, 2), round(sz, 2))
+            if misses > 0:
+                add("V-10", "$.checkpoints",
+                    f"no ground hit within {FLOOR_RAY_MAX_M:.0f} m at {misses} of "
+                    f"{FLOOR_PATH_SAMPLES} race-path points (first at "
+                    f"x={first_miss[0]}, z={first_miss[1]})",
+                    measured=misses, limit=0)
+            warn_trimesh("V-10", "V-10")
+
+    mesh_refs = _collect_resource_refs(doc, "mesh")
+    tex_refs = _collect_resource_refs(doc, "tex")
+
+    # V-23/V-24/V-27/V-28/V-29: asset-dependent budgets -> conservative warnings.
+    if mesh_refs:
+        add("V-23", "$.static_geometry",
+            f"triangle budget not evaluated: .mtmesh assets unavailable "
+            f"({len(mesh_refs)} mesh reference(s) declared); compile --asset-dir "
+            f"enforces tri_count <= {TRI_LEVEL_LIMIT}",
+            severity="warning", measured=len(mesh_refs), limit=TRI_LEVEL_LIMIT)
+        add("V-24", "$.static_geometry",
+            f"in-frame triangle budget not evaluated: grid visibility and per-mesh "
+            f"triangle counts require .mtmesh assets ({len(mesh_refs)} mesh reference(s))",
+            severity="warning", measured=len(mesh_refs), limit=TRI_FRAME_LIMIT)
+        add("V-28", "$.static_geometry",
+            f"geometry byte budget not evaluated: .mtmesh vertex/index sizes unavailable "
+            f"({len(mesh_refs)} mesh reference(s))",
+            severity="warning", measured=len(mesh_refs), limit=GEOMETRY_BYTES_LIMIT)
+        add("V-29", "$.static_geometry",
+            f"per-mesh vertex limit not evaluated: .mtmesh headers unavailable "
+            f"({len(mesh_refs)} mesh reference(s); limit {MESH_VERTEX_LIMIT})",
+            severity="warning", measured=len(mesh_refs), limit=MESH_VERTEX_LIMIT)
+    if tex_refs:
+        add("V-27", "$",
+            f"texture byte budget not evaluated: .mttex dimensions/mip sizes unavailable "
+            f"({len(tex_refs)} tex:// reference(s))",
+            severity="warning", measured=len(tex_refs), limit=TEXTURE_BYTES_LIMIT)
+
+    # V-25: conservative draw-call estimate from declared materials/props/gates.
+    merge_static_props = True
+    meta_build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    if "merge_static_props" in meta_build:
+        merge_static_props = bool(meta_build.get("merge_static_props"))
+    static_mats = set()
+    for sg in static_geo:
+        if isinstance(sg, dict) and isinstance(sg.get("material"), dict):
+            m = sg["material"]
+            static_mats.add((str(m.get("id", "")), str(m.get("variant", ""))))
+    prop_mats = set()
+    dynamic_props = 0
+    own_static_props = 0
+    for pr in props:
+        if not isinstance(pr, dict):
+            continue
+        if pr.get("static", True) is False:
+            dynamic_props += 1
+        elif merge_static_props:
+            m = pr.get("material") if isinstance(pr.get("material"), dict) else {}
+            prop_mats.add((str(m.get("id", "")), str(m.get("variant", ""))))
+        else:
+            own_static_props += 1
+    draw_calls_est = (len(static_mats) + len(prop_mats) + dynamic_props
+                      + own_static_props + len(gates))
+    if draw_calls_est > DRAW_CALL_LIMIT:
+        add("V-25", "$.static_geometry",
+            f"estimated draw calls {draw_calls_est} > {DRAW_CALL_LIMIT} "
+            f"(material batches {len(static_mats) + len(prop_mats)}, dynamic props "
+            f"{dynamic_props}, own static props {own_static_props}, gates {len(gates)}; "
+            f"conservative full-scene estimate without frustum culling)",
+            measured=draw_calls_est, limit=DRAW_CALL_LIMIT)
+
+    # V-26: lightmap page budget (declared cap checked; actual pages need mesh areas).
+    lm_cfg = world.get("lightmap") if isinstance(world.get("lightmap"), dict) else {}
+    max_pages = lm_cfg.get("max_pages", LIGHTMAP_PAGE_LIMIT)
+    if (isinstance(max_pages, (int, float)) and not isinstance(max_pages, bool)
+            and max_pages > LIGHTMAP_PAGE_LIMIT):
+        add("V-26", "$.world.lightmap.max_pages",
+            f"declared lightmap.max_pages {max_pages} > {LIGHTMAP_PAGE_LIMIT}",
+            measured=float(max_pages), limit=float(LIGHTMAP_PAGE_LIMIT))
+    bake_surfaces = 0
+    for sg in static_geo:
+        if not isinstance(sg, dict):
+            continue
+        m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
+        lm = sg.get("lightmap") if isinstance(sg.get("lightmap"), dict) else {}
+        if str(m.get("variant", "")) == "lightmap" and str(lm.get("mode", "bake")) == "bake":
+            bake_surfaces += 1
+    if bake_surfaces > 0:
+        add("V-26", "$.world.lightmap",
+            f"lightmap page count not computed: surface areas require mesh data "
+            f"({bake_surfaces} bake surface(s), declared max_pages={max_pages})",
+            severity="warning", measured=bake_surfaces, limit=LIGHTMAP_PAGE_LIMIT)
+
+    # V-41: VRAM budget — known declared lightmap pages + fixed 8 MiB buffers.
+    page_size = lm_cfg.get("page_size")
+    lm_fmt = str(lm_cfg.get("format", "rgb565"))
+    bpp_map = {"rgb565": 2.0, "rgba4444": 2.0, "dxt1": 0.5}
+    known_bytes = VRAM_FIXED_BUFFERS_BYTES
+    if (isinstance(page_size, (int, float)) and not isinstance(page_size, bool)
+            and page_size > 0 and isinstance(max_pages, (int, float))
+            and not isinstance(max_pages, bool) and max_pages > 0
+            and lm_fmt in bpp_map):
+        known_bytes += int(float(max_pages) * float(page_size) * float(page_size)
+                           * bpp_map[lm_fmt])
+    known_mib = known_bytes / (1024.0 * 1024.0)
+    if known_bytes > VRAM_LIMIT_BYTES:
+        add("V-41", "$.world.lightmap",
+            f"known VRAM (lightmap pages + 8 MiB fixed buffers) {known_mib:.2f} MiB > "
+            f"{VRAM_LIMIT_BYTES // (1024 * 1024)} MiB",
+            measured=round(known_mib, 3), limit=96.0)
+    elif mesh_refs or tex_refs:
+        add("V-41", "$.world.lightmap",
+            f"VRAM budget not fully verified: known part (lightmap pages + 8 MiB "
+            f"buffers) = {known_mib:.2f} MiB; texture/geometry bytes unavailable "
+            f"(assets required)",
+            severity="warning", measured=round(known_mib, 3), limit=96.0)
+
+    # V-31: build determinism (two in-memory compile runs); --full or explicit
+    # build module only, so default validate stays fast (tool_specs §3.1).
+    if full or build_mod is not None:
+        issues.extend(_v31_findings(doc, build_mod))
+
+    # V-32: binary->JSON round-trip decoder is not part of the validator.
+    add("V-32", "$",
+        "round-trip .mtlvl -> JSON skipped: binary-to-JSON decoder is not available "
+        "in the validator (only editor_hints divergence is allowed by canon)",
+        severity="warning")
 
     return issues
 

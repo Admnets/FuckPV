@@ -23,8 +23,9 @@ upload текстур/мешей/уровня через `rr_gl_api` (T-028, moc
 `mtbake` (T-029: `.mtbs` v1, BVH, прямой свет/небо/AO, dilate 2, skyline, RGB565/overbright,
 `lm_index`/`bake_report`; `bounce>0`/hero/потоки отложены). Реальный GL-загрузчик
 (`glad`/WebGL1) и окно, `rr_render_frame`/`rr_capture`/frame-пассы, GPU-пассы/постобработка,
-`mtbake` radiosity/hero, golden SSIM против GPU и оставшиеся проверки V-05…V-21 — следующие
-срезы.
+`mtbake` radiosity/hero, golden SSIM против GPU и проверки валидатора, требующие ассетов
+(полностью V-05/08/23/24/27/28/29/32 и V-13…V-19 зарезервированы каноном) — следующие
+срезы / отдельные решения; см. раздел «Валидатор уровня T-036».
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -367,6 +368,41 @@ Trimesh без `.mtmesh` и mesh-дубликаты дают явные warning-
 Открытый вопрос: severity V-20/исправление фикстуры — решение оркестратора (D-21).
 `tests/tooling/test_mtlvl_build.py` — 90 проверок (`mtool_mtlvl` PASS); compile/хеши фикстуры
 не изменились.
+
+## Валидатор уровня T-036 (Stage 3, срез 18)
+
+`tools/mtlvl_schema.py` дополнен отложенными проверками канона
+(`research/05_graphics_levels/report.md` §6.5, `research/09_ai_tooling/tool_specs.md`);
+существующие G6/G8/G9/V-11/V-12/V-20/V-21/V-37/V-39 и их severity не менялись, warning V-20
+на `tests/fixtures/mtlvl/example_level.json` (CP2→CP3 × `col_warehouse_02`, t=0.55) сохранён,
+фикстура/golden не менялись. Коды и severity:
+
+| Код | Статус | Что сделано / причина частичности |
+|---|---|---|
+| V-05 | частично | Замкнутость тримеш-коллайдеров требует треугольников `.mtmesh` (в `level.json` их нет): на каждый trimesh-коллайдер — явный warning-пропуск `mesh data unavailable`; box/convex замкнуты по построению. |
+| V-06 | частично | Дублирующиеся вершины convex-коллайдера → error (`vertices`); треугольники trimesh недоступны → warning-пропуск. |
+| V-07 | частично | Нулевой/отрицательный экстент box/convex (вырожденная геометрия, нормали/площадь) → error; нормали trimesh-треугольников требуют `.mtmesh` → warning-пропуск. |
+| V-08 | частично | Самопересечение тримеш-коллайдера требует BVH/треугольников `.mtmesh` → warning-пропуск; box/convex выпуклы по построению. |
+| V-09 | полностью (доступные примитивы) | box/convex OBB SAT, глубина проникновения > 1 мм → error; пары с merge-тегом (`merge`/`merge_tag`/flag `merge`) исключены; trimesh → warning-пропуск. Для convex используется world-AABB (как в G6/CBVH). |
+| V-10 | полностью (по коллайдерам) | 200 точек полилинии CP→CP (race, XZ, старт на `min(y_a,y_b)`), луч вниз до 30 м по box/convex OBB; нет попадания → error; trimesh → warning-пропуск. |
+| V-23 | частично | Треугольники `.mtmesh` недоступны без `--asset-dir` → conservative warning с числом mesh-ссылок; при компиляции с ассетами бюджет `tri_count ≤ 400000` проверяет `mtlvl_build.py` (`BudgetError`, exit 2). |
+| V-24 | частично | Треугольники в кадре требуют grid-видимости и счётчиков треугольников мешей → conservative warning. |
+| V-25 | полностью (оценка) | Консервативная оценка draw calls по JSON: уникальные пары material(id,variant) static/props (с учётом `meta.build.merge_static_props`), динамические пропы, пропы без merge и ворота; `> 250` → error (бюджетный код, exit 2). Точное отсечение конусом 120°/frustum — при наличии геометрии. |
+| V-26 | частично | Явный `world.lightmap.max_pages > 8` → error (exit 2); фактическое число страниц `ceil(Σ люкселей / площадь)` требует площадей мешей → warning-пропуск. |
+| V-27 | частично | Байты текстур требуют `.mttex` (размеры/мипы) → conservative warning при наличии `tex://`-ссылок. |
+| V-28 | частично | Байты геометрии требуют `.mtmesh` (VBO+IBO) → conservative warning при наличии mesh-ссылок. |
+| V-29 | частично | `vertex_count ≤ 60000` требует заголовков `.mtmesh` → conservative warning при наличии mesh-ссылок. |
+| V-31 | полностью | Два in-memory вызова `compile_level(doc, 0)` (через `mtlvl_build`); расхождение байт/`content_hash` → error; ошибка компиляции/отсутствие модуля → warning-пропуск. По `tool_specs.md` §3.1 V-31/V-32 — `--full`-проверки: в обычном `validate` тяжёлый двойной compile не запускается (валидатор быстрый); доступны `semantic_validate(..., full=True)`/`_v31_findings(doc, build_mod)`; на фикстуре детерминизм сборки дополнительно проверяет `mtool_mtlvl` (два `compile` байт-в-байт). |
+| V-32 | отложено | Обратный декодер `.mtlvl → JSON` в валидаторе отсутствует → всегда warning-пропуск (forward-путь покрыт `source_hash`/`check-source`). |
+| V-41 | частично | Known VRAM = объявленные страницы лайтмапов (`max_pages × page_size² × bpp`: rgb565/rgba4444 = 2 Б/пиксель, dxt1 = 0.5 Б/пиксель) + 8 МиБ фиксированных буферов; `> 96 МиБ` → error (exit 2); неизвестные байты текстур/геометрии → warning при наличии ссылок. |
+| V-13…V-19 | не реализуются | Зарезервированы канонической нумерацией (`research/09_ai_tooling/report.md`: «V-13…V-19 зарезервированы»), правил в §6.5 нет — коды не выдаются, поведение не выдумывалось. |
+
+`tests/tooling/test_mtlvl_build.py` — 1309 проверок (`mtool_mtlvl` PASS): позитивные/негативные
+тесты на каждый новый код (код, severity, path), проверка сохранения V-20 warning, отсутствия
+зарезервированных V-13…V-19 и отсутствия новых ошибок на фикстуре. Синтетический obstacle в
+существующем тесте V-20 уменьшен по Y (`half_extents` 3.0 → 2.0 м), чтобы он не проникал в
+`col_ground` на 0.1 м и не давал новую (корректную) V-09-ошибку. Compile/хеши фикстуры
+(`content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`, 15816 Б) не изменились.
 
 ## Рантайм шейдеров T-023 (Stage 3, срез 5, ветка `task/T-023-shader-runtime`)
 
@@ -990,8 +1026,10 @@ ctest ~2,1 с; combined cleanroom 27/27, stub 26/26.
 - `mtbake`: потоки/`--jobs` с фиксированным слиянием, полный hero-флаг поверхности/полный
   `hero_share` в отчёте, интеграция `mtool bake-lightmaps`/`bake-level` и `mtlvl_build
   --lightmap-dir`, реальная производительность на большой сцене.
-- `SURF→GRID`/PVS для >512 ячеек (пока all-visible), полная схема/валидатор `pvs_compress`,
-  оставшиеся проверки валидатора (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41);
+- `SURF→GRID`/PVS для >512 ячеек (пока all-visible), полная схема/валидатор `pvs_compress`;
+  проверки валидатора, требующие ассетов: V-05/08 (тримеш-треугольники), V-23/V-24/V-27/V-28/V-29
+  (`.mtmesh`/`.mttex` метаданные), V-32 (декодер `.mtlvl → JSON`); V-06/V-07/V-26/V-41 проверяют
+  доступную часть, V-09/V-10/V-25/V-31 закрыты; V-13…V-19 зарезервированы каноном;
   полный движок JSON Schema 2020-12 (сейчас — подмножество под `level_schema.json`).
 - `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
 - Уровни MVP `race_ring`/`bando` (`levels/`), генераторы `mtool gen-*` — **on hold: отдельный
@@ -1002,6 +1040,7 @@ ctest ~2,1 с; combined cleanroom 27/27, stub 26/26.
 
 Golden-кадры `rr_ref` (9 ракурсов, 640×360) и SSIM ≥0.98 против реального GPU/llvmpipe;
 Linux EGL/GLX + llvmpipe smoke и WebGL1-совместимость; перф-замеры draw calls/tris/60 FPS/VRAM;
-`mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir`; оставшиеся проверки
-валидатора; затем независимый аудит Stage 3. Уровни `race_ring`/`bando` — **on hold до
+`mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir`; проверки валидатора,
+требующие ассетов (V-05/08, V-23/V-24/V-27/V-28/V-29, V-32) — при появлении `.mtmesh`/`.mttex`
+на входе валидатора; затем независимый аудит Stage 3. Уровни `race_ring`/`bando` — **on hold до
 отдельного ресерча** (см. `docs/STATUS.md`).

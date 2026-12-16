@@ -722,7 +722,7 @@ def main() -> int:
             cp0 = d["checkpoints"][0]["transform"]["position"]
             cp1 = d["checkpoints"][1]["transform"]["position"]
             mid = [(cp0[i] + cp1[i]) * 0.5 for i in range(3)]
-            add_test_box(d, "col_test_v20", mid, [2.0, 3.0, 2.0])
+            add_test_box(d, "col_test_v20", mid, [2.0, 2.0, 2.0])
         d = copy.deepcopy(doc)
         mut_v20(d)
         p20 = tmp / "v20_blocked.json"
@@ -1575,6 +1575,243 @@ def main() -> int:
                 check_c_rejects_bsp(bsp_bytes[:-1], "truncated")
         elif checker is not None:
             check(False, f"C checker not found: {checker}")
+
+        # 6b. T-036 validator checks: V-05..V-10, V-23..V-29, V-31/V-32, V-41
+        schema_mod = tool_mod.schema_mod
+
+        class _FakeBuild:
+            def __init__(self, hashes):
+                self.hashes = list(hashes)
+                self.calls = 0
+
+            def compile_level(self, level_doc, flags=0, **kwargs):
+                h = self.hashes[min(self.calls, len(self.hashes) - 1)]
+                self.calls += 1
+                buf = bytearray(40)
+                struct.pack_into("<Q", buf, 32, h)
+                return bytes(buf)
+
+        class _RaisingBuild:
+            def compile_level(self, level_doc, flags=0, **kwargs):
+                raise RuntimeError("synthetic compile failure")
+
+        r = run_tool(tool, ["validate", str(json_path), "--json"])
+        check(r.returncode == 0, f"T-036 fixture validate exit 0 (got {r.returncode}): {r.stderr}")
+        base_issues = json.loads(r.stdout) if r.stdout else []
+        base_codes = find_codes(base_issues)
+        check(not any(i.get("severity") == "error" for i in base_issues),
+              f"T-036 fixture has no errors: {[i for i in base_issues if i.get('severity') == 'error'][:3]}")
+        fixture_warn_codes = {i.get("code") for i in base_issues
+                              if i.get("severity") == "warning"}
+        for code, want_path in (
+                ("V-05", "$.colliders"), ("V-06", "$.colliders"),
+                ("V-07", "$.colliders"), ("V-08", "$.colliders"),
+                ("V-09", "$.colliders"), ("V-10", "$.colliders"),
+                ("V-23", "$.static_geometry"), ("V-24", "$.static_geometry"),
+                ("V-26", "$.world.lightmap"), ("V-27", "$"),
+                ("V-28", "$.static_geometry"), ("V-29", "$.static_geometry"),
+                ("V-32", "$"), ("V-41", "$.world.lightmap")):
+            hits = [i for i in base_issues if i.get("code") == code]
+            check(bool(hits) and all(i.get("severity") == "warning" for i in hits),
+                  f"T-036 fixture reports {code} as warning (got {hits[:1]})")
+            check(any(i.get("path") == want_path for i in hits),
+                  f"T-036 fixture {code} path {want_path} (got {[i.get('path') for i in hits]})")
+            check(any(("unavailable" in i.get("message", "")
+                       or "not evaluated" in i.get("message", "")
+                       or "skipped" in i.get("message", "")
+                       or "not computed" in i.get("message", "")
+                       or "not fully verified" in i.get("message", ""))
+                      for i in hits),
+                  f"T-036 {code} warning explains missing asset data")
+        for reserved in ("V-13", "V-14", "V-15", "V-16", "V-17", "V-18", "V-19"):
+            check(reserved not in base_codes, f"reserved code {reserved} not emitted")
+        check("V-31" not in base_codes, "V-31 deterministic build emits no finding on fixture")
+        check("V-25" not in base_codes, "V-25 draw-call estimate passes on fixture")
+        check(any(i.get("code") == "V-20" and i.get("severity") == "warning"
+                  and "col_warehouse_02" in i.get("message", "")
+                  and "checkpoint 2->3" in i.get("message", "")
+                  for i in base_issues),
+              "T-036 preserves V-20 warning (CP2->CP3 x col_warehouse_02)")
+        check(any(i.get("code") == "V-41" and "known part" in i.get("message", "")
+                  for i in base_issues), "V-41 warning reports known VRAM part")
+
+        # V-05..V-08 negative: no trimesh colliders -> no mesh-skip warnings.
+        no_trimesh = copy.deepcopy(doc)
+        no_trimesh["colliders"] = [c for c in no_trimesh["colliders"]
+                                   if c.get("type") != "trimesh"]
+        nt_issues = schema_mod.semantic_validate(no_trimesh, build_mod=_FakeBuild([7, 7]))
+        for code in ("V-05", "V-06", "V-07", "V-08"):
+            check(not any(i.get("code") == code for i in nt_issues),
+                  f"T-036 {code} not emitted without trimesh colliders")
+
+        # V-06 negative: duplicate convex vertex -> error.
+        dupv = copy.deepcopy(doc)
+        ramp = next(c for c in dupv["colliders"] if c["id"] == "col_ramp")
+        ramp["vertices"][1] = list(ramp["vertices"][0])
+        p_v06 = tmp / "t036_v06.json"
+        p_v06.write_text(json.dumps(dupv, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v06), "--json"])
+        check(r.returncode == 1, f"T-036 V-06 negative exit 1 (got {r.returncode}): {r.stderr}")
+        v06_issues = json.loads(r.stdout) if r.stdout else []
+        v06_hits = [i for i in v06_issues if i.get("code") == "V-06"
+                    and i.get("severity") == "error"]
+        check(bool(v06_hits), "T-036 V-06 duplicate convex vertex reported as error")
+        check(any(i.get("path", "").startswith("$.colliders[")
+                  and i.get("path", "").endswith(".vertices") for i in v06_hits),
+              f"T-036 V-06 error path points to collider vertices "
+              f"(got {[i.get('path') for i in v06_hits]})")
+
+        # V-07 negative: degenerate box zero extent -> error.
+        deg = copy.deepcopy(doc)
+        box = next(c for c in deg["colliders"] if c["id"] == "col_container_00")
+        box["half_extents"] = [6.1, 0.0, 2.45]
+        p_v07 = tmp / "t036_v07.json"
+        p_v07.write_text(json.dumps(deg, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v07), "--json"])
+        check(r.returncode == 1, f"T-036 V-07 negative exit 1 (got {r.returncode}): {r.stderr}")
+        v07_issues = json.loads(r.stdout) if r.stdout else []
+        v07_hits = [i for i in v07_issues if i.get("code") == "V-07"
+                    and i.get("severity") == "error"]
+        check(bool(v07_hits), "T-036 V-07 degenerate collider reported as error")
+        check(any(i.get("path", "").startswith("$.colliders[")
+                  and i.get("path", "").endswith(".half_extents") for i in v07_hits),
+              f"T-036 V-07 error path points to half_extents "
+              f"(got {[i.get('path') for i in v07_hits]})")
+
+        # V-09 negative: penetrating colliders -> error; merge tag exempts pair.
+        ov = copy.deepcopy(doc)
+        ov["colliders"].append({
+            "id": "col_test_v09_overlap",
+            "type": "box",
+            "transform": {"position": [-46.0, 1.3, 79.6743]},
+            "half_extents": [1.0, 1.0, 1.0],
+            "material": {"surface": "metal"},
+            "flags": ["solid"],
+        })
+        p_v09 = tmp / "t036_v09.json"
+        p_v09.write_text(json.dumps(ov, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v09), "--json"])
+        check(r.returncode == 1, f"T-036 V-09 negative exit 1 (got {r.returncode}): {r.stderr}")
+        v09_issues = json.loads(r.stdout) if r.stdout else []
+        v09_hits = [i for i in v09_issues if i.get("code") == "V-09"
+                    and i.get("severity") == "error"]
+        check(bool(v09_hits), "T-036 V-09 collider penetration reported as error")
+        check(any(i.get("path", "").startswith("$.colliders[")
+                  and "col_test_v09_overlap" in i.get("message", "")
+                  and "col_container_00" in i.get("message", "") for i in v09_hits),
+              f"T-036 V-09 error names both colliders and index path "
+              f"(got {[(i.get('path'), i.get('message')) for i in v09_hits]})")
+        mg = copy.deepcopy(ov)
+        mg["colliders"][-1]["merge"] = True
+        mg_issues = schema_mod.semantic_validate(mg, build_mod=_FakeBuild([7, 7]))
+        check(not any(i.get("code") == "V-09" and i.get("severity") == "error"
+                      for i in mg_issues),
+              "T-036 V-09 merge-tag collider pair is exempt")
+
+        # V-10 negative: remove floor collider -> no ground hit under track.
+        hole = copy.deepcopy(doc)
+        hole["colliders"] = [c for c in hole["colliders"] if c["id"] != "col_ground"]
+        p_v10 = tmp / "t036_v10.json"
+        p_v10.write_text(json.dumps(hole, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v10), "--json"])
+        check(r.returncode == 1, f"T-036 V-10 negative exit 1 (got {r.returncode}): {r.stderr}")
+        v10_issues = json.loads(r.stdout) if r.stdout else []
+        v10_hits = [i for i in v10_issues if i.get("code") == "V-10"
+                    and i.get("severity") == "error"]
+        check(bool(v10_hits), "T-036 V-10 missing floor reported as error")
+        check(any(i.get("path") == "$.checkpoints"
+                  and "no ground hit" in i.get("message", "") for i in v10_hits),
+              "T-036 V-10 error path/message describe missing ground hit")
+
+        # V-25 negative: too many material batches -> budget exit 2.
+        dc = copy.deepcopy(doc)
+        for k in range(260):
+            dc["static_geometry"].append({
+                "id": f"sg_t036_m{k:03d}",
+                "mesh": f"mesh://t036/m{k:03d}.mtmesh",
+                "material": {"id": f"mat://t036/m{k:03d}", "variant": "lightmap"},
+                "transform": {"position": [0.0, 0.0, 0.0]},
+            })
+        p_v25 = tmp / "t036_v25.json"
+        p_v25.write_text(json.dumps(dc, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v25), "--json"])
+        check(r.returncode == 2, f"T-036 V-25 negative exit 2 (got {r.returncode}): {r.stderr}")
+        v25_issues = json.loads(r.stdout) if r.stdout else []
+        v25_hits = [i for i in v25_issues if i.get("code") == "V-25"
+                    and i.get("severity") == "error"]
+        check(bool(v25_hits), "T-036 V-25 draw-call budget reported as error")
+        check(any(i.get("path") == "$.static_geometry"
+                  and (i.get("measured") or 0) > 250 for i in v25_hits),
+              f"T-036 V-25 error has path/measured > 250 "
+              f"(got {[(i.get('path'), i.get('measured')) for i in v25_hits]})")
+
+        # V-26 negative: declared lightmap.max_pages > 8 -> budget exit 2.
+        lp = copy.deepcopy(doc)
+        lp["world"]["lightmap"]["max_pages"] = 12
+        p_v26 = tmp / "t036_v26.json"
+        p_v26.write_text(json.dumps(lp, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v26), "--json"])
+        check(r.returncode == 2, f"T-036 V-26 negative exit 2 (got {r.returncode}): {r.stderr}")
+        v26_issues = json.loads(r.stdout) if r.stdout else []
+        check(any(i.get("code") == "V-26" and i.get("severity") == "error"
+                  and i.get("path") == "$.world.lightmap.max_pages"
+                  and i.get("measured") == 12.0 for i in v26_issues),
+              "T-036 V-26 max_pages error path/measured")
+
+        # V-27/V-28/V-29 negative: no texture/mesh refs -> no skip warnings.
+        empty_doc = {"meta": {"mode": "freestyle"}, "world": {},
+                     "static_geometry": [], "spawn_points": [], "race": {}}
+        empty_issues = schema_mod.semantic_validate(empty_doc, build_mod=_FakeBuild([7, 7]))
+        for code in ("V-23", "V-24", "V-27", "V-28", "V-29"):
+            check(not any(i.get("code") == code for i in empty_issues),
+                  f"T-036 {code} not emitted without mesh/tex refs")
+        check(any(i.get("code") == "V-32" and i.get("severity") == "warning"
+                  for i in empty_issues),
+              "T-036 V-32 remains conservative warning")
+
+        # V-31 positive/negative via injected build module.
+        real_v31 = schema_mod._v31_findings(doc, build_mod=tool_mod)
+        check(not real_v31,
+              f"T-036 V-31 real compile twice deterministic (got {real_v31})")
+        det_issues = schema_mod.semantic_validate(doc, build_mod=_FakeBuild([11, 11]))
+        check(not any(i.get("code") == "V-31" for i in det_issues),
+              "T-036 V-31 deterministic two runs emit no finding")
+        nondet_issues = schema_mod.semantic_validate(doc, build_mod=_FakeBuild([11, 22]))
+        v31_hits = [i for i in nondet_issues if i.get("code") == "V-31"]
+        check(bool(v31_hits) and all(i.get("severity") == "error" for i in v31_hits),
+              "T-036 V-31 differing content_hash reported as error")
+        check(any(i.get("path") == "$" and "differ" in i.get("message", "")
+                  for i in v31_hits),
+              "T-036 V-31 error path/message describe determinism failure")
+        skip_issues = schema_mod.semantic_validate(doc, build_mod=_RaisingBuild())
+        check(any(i.get("code") == "V-31" and i.get("severity") == "warning"
+                  and i.get("path") == "$" for i in skip_issues),
+              "T-036 V-31 compile failure reported as conservative warning")
+
+        # V-41 negative: declared lightmaps alone exceed 96 MiB -> budget exit 2.
+        vrdoc = copy.deepcopy(doc)
+        vrdoc["world"]["lightmap"]["page_size"] = 2048
+        vrdoc["world"]["lightmap"]["max_pages"] = 16
+        vrdoc["world"]["lightmap"]["format"] = "rgba4444"
+        p_v41 = tmp / "t036_v41.json"
+        p_v41.write_text(json.dumps(vrdoc, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p_v41), "--json"])
+        check(r.returncode == 2, f"T-036 V-41 negative exit 2 (got {r.returncode}): {r.stderr}")
+        v41_issues = json.loads(r.stdout) if r.stdout else []
+        v41_hits = [i for i in v41_issues if i.get("code") == "V-41"
+                    and i.get("severity") == "error"]
+        check(bool(v41_hits), "T-036 V-41 VRAM budget reported as error")
+        check(any(i.get("path") == "$.world.lightmap" and (i.get("measured") or 0) > 96.0
+                  for i in v41_hits),
+              f"T-036 V-41 error path/measured > 96 MiB "
+              f"(got {[(i.get('path'), i.get('measured')) for i in v41_hits]})")
 
     print(f"checks={checks} fails={fails}")
     return 0 if fails == 0 else 1
