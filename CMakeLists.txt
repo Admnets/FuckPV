@@ -802,6 +802,15 @@ if(MT_BUILD_TESTS)
       COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtbake.py"
               --tool "$<TARGET_FILE:mtbake>"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtbake_test_work")
+    add_test(NAME mtool_lightmap_test
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_lightmap_pipeline.py"
+              --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+              --mtlvl-build "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
+              --mtbake "$<TARGET_FILE:mtbake>"
+              --c-checker "$<TARGET_FILE:test_render_retro_level>"
+              --fixture-json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+              --fixture-mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_lightmap")
   endif()
 
   add_test(NAME check_symbols_selftest

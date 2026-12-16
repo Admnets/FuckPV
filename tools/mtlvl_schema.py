@@ -696,7 +696,7 @@ def _v31_findings(doc, build_mod=None) -> list:
 
 
 def semantic_validate(doc: dict, build_mod=None, full: bool = False,
-                      tri_count=None) -> list:
+                      tri_count=None, assets=None) -> list:
     issues: list = []
 
     def add(code, path, message, severity="error", measured=None, limit=None):
@@ -924,6 +924,8 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False,
                     add("V-33", f"{path}.{k}", f"backslash is not allowed in resource path '{v}'")
     _walk_dicts(doc, "$", check_paths)
 
+    assets_ok = (isinstance(assets, dict) and bool(assets.get("complete"))
+                 and isinstance(assets.get("tri_count"), int))
     # Gate rules G1..G5, G7
     def gate_pos(gt):
         tr = gt.get("transform") if isinstance(gt, dict) else None
@@ -1597,30 +1599,57 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False,
     mesh_refs = _collect_resource_refs(doc, "mesh")
     tex_refs = _collect_resource_refs(doc, "tex")
 
-    # V-23/V-24/V-27/V-28/V-29: asset-dependent budgets -> conservative warnings.
-    if mesh_refs:
-        add("V-23", "$.static_geometry",
-            f"triangle budget not evaluated: .mtmesh assets unavailable "
-            f"({len(mesh_refs)} mesh reference(s) declared); compile --asset-dir "
-            f"enforces tri_count <= {TRI_LEVEL_LIMIT}",
-            severity="warning", measured=len(mesh_refs), limit=TRI_LEVEL_LIMIT)
-        add("V-24", "$.static_geometry",
-            f"in-frame triangle budget not evaluated: grid visibility and per-mesh "
-            f"triangle counts require .mtmesh assets ({len(mesh_refs)} mesh reference(s))",
-            severity="warning", measured=len(mesh_refs), limit=TRI_FRAME_LIMIT)
-        add("V-28", "$.static_geometry",
-            f"geometry byte budget not evaluated: .mtmesh vertex/index sizes unavailable "
-            f"({len(mesh_refs)} mesh reference(s))",
-            severity="warning", measured=len(mesh_refs), limit=GEOMETRY_BYTES_LIMIT)
-        add("V-29", "$.static_geometry",
-            f"per-mesh vertex limit not evaluated: .mtmesh headers unavailable "
-            f"({len(mesh_refs)} mesh reference(s); limit {MESH_VERTEX_LIMIT})",
-            severity="warning", measured=len(mesh_refs), limit=MESH_VERTEX_LIMIT)
-    if tex_refs:
-        add("V-27", "$",
-            f"texture byte budget not evaluated: .mttex dimensions/mip sizes unavailable "
-            f"({len(tex_refs)} tex:// reference(s))",
-            severity="warning", measured=len(tex_refs), limit=TEXTURE_BYTES_LIMIT)
+    # V-23/V-24/V-27/V-28/V-29: real asset budgets when --asset-dir is complete,
+    # otherwise conservative warnings (T-036 behavior).
+    if assets_ok:
+        a_tris = int(assets.get("tri_count") or 0)
+        if a_tris > TRI_LEVEL_LIMIT:
+            add("V-23", "$.static_geometry",
+                f"triangle count {a_tris} > {TRI_LEVEL_LIMIT} budget",
+                measured=a_tris, limit=TRI_LEVEL_LIMIT)
+        if a_tris > TRI_FRAME_LIMIT:
+            add("V-24", "$.static_geometry",
+                f"in-frame triangle count {a_tris} > {TRI_FRAME_LIMIT} budget",
+                measured=a_tris, limit=TRI_FRAME_LIMIT)
+        a_geo = assets.get("geometry_bytes")
+        if isinstance(a_geo, int) and a_geo > GEOMETRY_BYTES_LIMIT:
+            add("V-28", "$.static_geometry",
+                f"geometry bytes {a_geo} > {GEOMETRY_BYTES_LIMIT} budget",
+                measured=a_geo, limit=GEOMETRY_BYTES_LIMIT)
+        a_maxv = assets.get("max_mesh_vertices")
+        if isinstance(a_maxv, int) and a_maxv > MESH_VERTEX_LIMIT:
+            add("V-29", "$.static_geometry",
+                f"mesh vertex_count {a_maxv} > {MESH_VERTEX_LIMIT} limit",
+                measured=a_maxv, limit=MESH_VERTEX_LIMIT)
+        a_tex = assets.get("texture_bytes")
+        if isinstance(a_tex, int) and a_tex > TEXTURE_BYTES_LIMIT:
+            add("V-27", "$",
+                f"texture bytes {a_tex} > {TEXTURE_BYTES_LIMIT} budget",
+                measured=a_tex, limit=TEXTURE_BYTES_LIMIT)
+    else:
+        if mesh_refs:
+            add("V-23", "$.static_geometry",
+                f"triangle budget not evaluated: .mtmesh assets unavailable "
+                f"({len(mesh_refs)} mesh reference(s) declared); compile --asset-dir "
+                f"enforces tri_count <= {TRI_LEVEL_LIMIT}",
+                severity="warning", measured=len(mesh_refs), limit=TRI_LEVEL_LIMIT)
+            add("V-24", "$.static_geometry",
+                f"in-frame triangle budget not evaluated: grid visibility and per-mesh "
+                f"triangle counts require .mtmesh assets ({len(mesh_refs)} mesh reference(s))",
+                severity="warning", measured=len(mesh_refs), limit=TRI_FRAME_LIMIT)
+            add("V-28", "$.static_geometry",
+                f"geometry byte budget not evaluated: .mtmesh vertex/index sizes unavailable "
+                f"({len(mesh_refs)} mesh reference(s))",
+                severity="warning", measured=len(mesh_refs), limit=GEOMETRY_BYTES_LIMIT)
+            add("V-29", "$.static_geometry",
+                f"per-mesh vertex limit not evaluated: .mtmesh headers unavailable "
+                f"({len(mesh_refs)} mesh reference(s); limit {MESH_VERTEX_LIMIT})",
+                severity="warning", measured=len(mesh_refs), limit=MESH_VERTEX_LIMIT)
+        if tex_refs:
+            add("V-27", "$",
+                f"texture byte budget not evaluated: .mttex dimensions/mip sizes unavailable "
+                f"({len(tex_refs)} tex:// reference(s))",
+                severity="warning", measured=len(tex_refs), limit=TEXTURE_BYTES_LIMIT)
 
     # V-25: conservative draw-call estimate from declared materials/props/gates.
     merge_static_props = True
@@ -1671,13 +1700,38 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False,
         lm = sg.get("lightmap") if isinstance(sg.get("lightmap"), dict) else {}
         if str(m.get("variant", "")) == "lightmap" and str(lm.get("mode", "bake")) == "bake":
             bake_surfaces += 1
-    if bake_surfaces > 0:
+    if assets_ok and bake_surfaces > 0:
+        pages_est = assets.get("lightmap_pages_est")
+        lm_err = assets.get("lightmap_error")
+        if lm_err:
+            add("V-26", "$.world.lightmap",
+                f"lightmap page count not computed: {lm_err} "
+                f"({bake_surfaces} bake surface(s), declared max_pages={max_pages})",
+                severity="warning", measured=bake_surfaces, limit=LIGHTMAP_PAGE_LIMIT)
+        elif isinstance(pages_est, int):
+            declared_cap = (int(max_pages)
+                            if isinstance(max_pages, (int, float))
+                            and not isinstance(max_pages, bool) and max_pages > 0
+                            else LIGHTMAP_PAGE_LIMIT)
+            eff_cap = min(LIGHTMAP_PAGE_LIMIT, declared_cap)
+            if pages_est > eff_cap:
+                add("V-26", "$.world.lightmap",
+                    f"estimated lightmap pages {pages_est} > limit {eff_cap} "
+                    f"(declared max_pages={max_pages}, MVP cap {LIGHTMAP_PAGE_LIMIT})",
+                    measured=pages_est, limit=eff_cap)
+        else:
+            add("V-26", "$.world.lightmap",
+                "lightmap page count not computed: asset data incomplete "
+                f"({bake_surfaces} bake surface(s), declared max_pages={max_pages})",
+                severity="warning", measured=bake_surfaces, limit=LIGHTMAP_PAGE_LIMIT)
+    elif bake_surfaces > 0:
         add("V-26", "$.world.lightmap",
             f"lightmap page count not computed: surface areas require mesh data "
             f"({bake_surfaces} bake surface(s), declared max_pages={max_pages})",
             severity="warning", measured=bake_surfaces, limit=LIGHTMAP_PAGE_LIMIT)
 
-    # V-41: VRAM budget — known declared lightmap pages + fixed 8 MiB buffers.
+    # V-41: VRAM budget — declared or asset-estimated lightmaps + fixed 8 MiB
+    # buffers (+ real texture/geometry bytes when assets are complete).
     page_size = lm_cfg.get("page_size")
     lm_fmt = str(lm_cfg.get("format", "rgb565"))
     bpp_map = {"rgb565": 2.0, "rgba4444": 2.0, "dxt1": 0.5}
@@ -1688,18 +1742,41 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False,
             and lm_fmt in bpp_map):
         known_bytes += int(float(max_pages) * float(page_size) * float(page_size)
                            * bpp_map[lm_fmt])
-    known_mib = known_bytes / (1024.0 * 1024.0)
-    if known_bytes > VRAM_LIMIT_BYTES:
-        add("V-41", "$.world.lightmap",
-            f"known VRAM (lightmap pages + 8 MiB fixed buffers) {known_mib:.2f} MiB > "
-            f"{VRAM_LIMIT_BYTES // (1024 * 1024)} MiB",
-            measured=round(known_mib, 3), limit=96.0)
-    elif mesh_refs or tex_refs:
-        add("V-41", "$.world.lightmap",
-            f"VRAM budget not fully verified: known part (lightmap pages + 8 MiB "
-            f"buffers) = {known_mib:.2f} MiB; texture/geometry bytes unavailable "
-            f"(assets required)",
-            severity="warning", measured=round(known_mib, 3), limit=96.0)
+    if assets_ok:
+        lm_bytes_est = assets.get("lightmap_bytes_est")
+        if isinstance(lm_bytes_est, int):
+            lm_bytes = lm_bytes_est
+        elif (isinstance(page_size, (int, float)) and not isinstance(page_size, bool)
+              and page_size > 0 and lm_fmt in bpp_map):
+            lm_bytes = int(float(page_size) * float(page_size) * bpp_map[lm_fmt])
+        else:
+            lm_bytes = 0
+        tex_bytes = assets.get("texture_bytes")
+        geo_bytes = assets.get("geometry_bytes")
+        total_bytes = (VRAM_FIXED_BUFFERS_BYTES + lm_bytes
+                       + (tex_bytes if isinstance(tex_bytes, int) else 0)
+                       + (geo_bytes if isinstance(geo_bytes, int) else 0))
+        total_mib = total_bytes / (1024.0 * 1024.0)
+        if total_bytes > VRAM_LIMIT_BYTES:
+            add("V-41", "$.world.lightmap",
+                f"estimated VRAM (lightmaps {lm_bytes} B + textures "
+                f"{tex_bytes if isinstance(tex_bytes, int) else 0} B + geometry "
+                f"{geo_bytes if isinstance(geo_bytes, int) else 0} B + 8 MiB buffers) "
+                f"{total_mib:.2f} MiB > {VRAM_LIMIT_BYTES // (1024 * 1024)} MiB",
+                measured=round(total_mib, 3), limit=96.0)
+    else:
+        known_mib = known_bytes / (1024.0 * 1024.0)
+        if known_bytes > VRAM_LIMIT_BYTES:
+            add("V-41", "$.world.lightmap",
+                f"known VRAM (lightmap pages + 8 MiB fixed buffers) {known_mib:.2f} MiB > "
+                f"{VRAM_LIMIT_BYTES // (1024 * 1024)} MiB",
+                measured=round(known_mib, 3), limit=96.0)
+        elif mesh_refs or tex_refs:
+            add("V-41", "$.world.lightmap",
+                f"VRAM budget not fully verified: known part (lightmap pages + 8 MiB "
+                f"buffers) = {known_mib:.2f} MiB; texture/geometry bytes unavailable "
+                f"(assets required)",
+                severity="warning", measured=round(known_mib, 3), limit=96.0)
 
     # ---- T-038: schema 1.1 checks (track layer, out_of_bounds) + product limit
     if tri_count is not None and isinstance(tri_count, int) and not isinstance(tri_count, bool):

@@ -9,7 +9,8 @@ Commands:
           [--props-dir DIR] [--asset-dir DIR]
   compile <level.json> -o <out.mtlvl> [--release] [--strip-editor]
           [--no-detail-props] [--force] [--schema PATH]
-          [--props-dir DIR] [--asset-dir DIR] [--synthetic-lightmaps]
+          [--props-dir DIR] [--asset-dir DIR] [--lightmap-dir DIR]
+          [--synthetic-lightmaps]
   info <file.mtlvl> [--json]
   check-source <level.json> <file.mtlvl>
 
@@ -43,7 +44,7 @@ from mtlvl_hash import xxh64, xxh32, fnv1a64, canonical_json, f32  # noqa: E402
 import mtlvl_schema as schema_mod  # noqa: E402
 import props_catalog  # noqa: E402
 
-TOOL_VERSION = "1.3.0"
+TOOL_VERSION = "1.4.0"
 BUILD_TOOL_VERSION = 0x00010000
 RR_LEVEL_VERSION = 1
 HEADER_SIZE = 128
@@ -55,7 +56,7 @@ TEX_MAGIC = b"MTTEX\x00\x00\x00"
 BUDGET_TRIS = 400000
 BUDGET_MESHES = 4096
 BUDGET_TEXTURES = 2048
-BUDGET_LIGHTMAPS = 16
+BUDGET_LIGHTMAPS = 8
 BUDGET_GEOMETRY_BYTES = 24 * 1024 * 1024
 BUDGET_TEXTURE_BYTES = 64 * 1024 * 1024
 LIGHTMAP_PAGE_SIZE = 256
@@ -1142,7 +1143,9 @@ def _synthetic_lightmap_page(page_id: int, w: int = LIGHTMAP_PAGE_SIZE,
 
 def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
                   synthetic_lightmaps: bool = False, source_doc=None,
-                  props_dir=None) -> bytes:
+                  props_dir=None, lightmap_dir=None) -> bytes:
+    if synthetic_lightmaps and lightmap_dir is not None:
+        raise CompileError("--lightmap-dir and --synthetic-lightmaps are mutually exclusive")
     if props_dir is not None:
         raw_doc = doc
         doc, pref_report = props_catalog.resolve_level_prefabs(doc, props_dir)
@@ -1168,6 +1171,9 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
     world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
     race = doc.get("race") if isinstance(doc.get("race"), dict) else {}
+    source_canon = canonical_json(source_doc if source_doc is not None else doc)
+    source_hash = xxh64(source_canon, 0)
+    level_id = xxh32(str(meta.get("id", "")).encode("utf-8"), 0)
     static_geo = _by_id(doc.get("static_geometry") or [])
     props = _by_id(doc.get("props") or [])
     gates = _by_id(doc.get("gates") or [])
@@ -1404,10 +1410,25 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
             flags = MAT_FLAGS.get(variant, 0)
             mclass = MAT_CLASS.get(variant, 0)
             off = i * 64
+            diffuse_tex = 0xFFFFFFFF
+            detail_tex = 0xFFFFFFFF
+            if asset_dir is not None:
+                dref = m.get("diffuse")
+                if isinstance(dref, str):
+                    if dref not in tex_id_by_ref:
+                        raise CompileError(
+                            f"material '{key[0]}': diffuse texture '{dref}' was not resolved")
+                    diffuse_tex = tex_id_by_ref[dref]
+                dref2 = m.get("detail")
+                if isinstance(dref2, str):
+                    if dref2 not in tex_id_by_ref:
+                        raise CompileError(
+                            f"material '{key[0]}': detail texture '{dref2}' was not resolved")
+                    detail_tex = tex_id_by_ref[dref2]
             _w_u32(matl, off + 0, i)
             _w_u32(matl, off + 4, mclass)
-            _w_u32(matl, off + 8, 0xFFFFFFFF)
-            _w_u32(matl, off + 12, 0xFFFFFFFF)
+            _w_u32(matl, off + 8, diffuse_tex)
+            _w_u32(matl, off + 12, detail_tex)
             _w_u32(matl, off + 16, flags)
             _w_f32(matl, off + 20, m.get("alpha_ref", 0.5))
             _w_vec4(matl, off + 24, m.get("tint", [1.0, 1.0, 1.0, 1.0]), "material.tint")
@@ -1517,12 +1538,12 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
         sections["TEXI"] = (bytes(texi), len(texture_assets), 40)
         sections["TEXD"] = (bytes(texd_payload), len(texture_assets), 0)
 
-    # LMPI / LMPD (deterministic synthetic pages, 256x256 RGB565)
+    # LMPI / LMPD: synthetic QA pages (tests) or real pages from --lightmap-dir
     lm_pages = 0
     lm_surf_page: dict = {}
+    lm_surf_rect: dict = {}
     lmpd_payload = bytearray()
     if synthetic_lightmaps:
-        page_bytes = _synthetic_lightmap_page(0)
         for i, sg in enumerate(static_geo):
             m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
             if str(m.get("variant", "")) != "lightmap":
@@ -1533,14 +1554,14 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
             if lm_pages >= BUDGET_LIGHTMAPS:
                 raise BudgetError(f"lightmap_count > {BUDGET_LIGHTMAPS} budget")
             lm_surf_page[i] = lm_pages
+            lm_surf_rect[i] = [0.0, 0.0, 1.0, 1.0]
             lm_pages += 1
-            if lm_pages > 1:
-                lmpd_payload += _synthetic_lightmap_page(lm_pages - 1)
-            else:
-                lmpd_payload += page_bytes
         if lm_pages:
-            lmpi = bytearray(32 * lm_pages)
+            lmpd_payload = bytearray()
             page_len = LIGHTMAP_PAGE_SIZE * LIGHTMAP_PAGE_SIZE * 2
+            for p in range(lm_pages):
+                lmpd_payload += _synthetic_lightmap_page(p)
+            lmpi = bytearray(32 * lm_pages)
             for p in range(lm_pages):
                 off = p * 32
                 _w_u32(lmpi, off + 0, p)
@@ -1550,6 +1571,89 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
                 _w_u64(lmpi, off + 16, p * page_len)
                 _w_u32(lmpi, off + 24, page_len)
                 _w_u32(lmpi, off + 28, LIGHTMAP_OVERBRIGHT_Q8)
+            sections["LMPI"] = (bytes(lmpi), lm_pages, 32)
+            sections["LMPD"] = (bytes(lmpd_payload), lm_pages, 0)
+    elif lightmap_dir is not None:
+        tools_dir = str(Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import mtbs_build  # noqa: E402
+        lm = mtbs_build.load_lightmap_dir(lightmap_dir)
+        lm_cfg = world.get("lightmap") if isinstance(world.get("lightmap"), dict) else {}
+        want_level_id = str(meta.get("id", ""))
+        if lm["level_id"] and want_level_id and lm["level_id"] != want_level_id:
+            raise CompileError(
+                f"lm_index level_id '{lm['level_id']}' does not match level "
+                f"'{want_level_id}'")
+        if lm["source_hash"] != source_hash:
+            raise CompileError(
+                f"lm_index source_hash 0x{lm['source_hash']:016x} does not match "
+                f"level source_hash 0x{source_hash:016x}")
+        want_ps = lm_cfg.get("page_size", 512)
+        if isinstance(want_ps, int) and not isinstance(want_ps, bool):
+            if lm["page_size"] != want_ps:
+                raise CompileError(
+                    f"lm_index page_size {lm['page_size']} != level lightmap "
+                    f"page_size {want_ps}")
+        want_fmt = str(lm_cfg.get("format", "rgb565"))
+        if want_fmt != "rgb565":
+            raise CompileError(
+                f"level lightmap format '{want_fmt}' cannot use rgb565 lightmap dir")
+        want_max = lm_cfg.get("max_pages", BUDGET_LIGHTMAPS)
+        pages = lm["pages"]
+        if len(pages) > BUDGET_LIGHTMAPS:
+            raise BudgetError(
+                f"lightmap_count {len(pages)} > {BUDGET_LIGHTMAPS} budget")
+        if isinstance(want_max, int) and not isinstance(want_max, bool) \
+                and want_max > 0 and len(pages) > want_max:
+            raise BudgetError(
+                f"lightmap_count {len(pages)} > declared max_pages {want_max}")
+        for sid in lm["surfaces"]:
+            if sid >= len(static_geo):
+                raise CompileError(
+                    f"lm_index references unknown surface_id {sid} "
+                    f"(level has {len(static_geo)} static_geometry entries)")
+        for i, sg in enumerate(static_geo):
+            if not mtbs_build.is_bake_surface(sg):
+                continue
+            entry = lm["surfaces"].get(i)
+            if entry is None:
+                raise CompileError(
+                    f"lm_index has no surface entry for bake surface "
+                    f"'{sg.get('id', i)}' (surface_id={i})")
+            if entry["mode"] != "bake":
+                raise CompileError(
+                    f"lm_index surface {i} ('{sg.get('id', i)}') mode "
+                    f"'{entry['mode']}' != bake")
+            pid = entry["page_id"]
+            if not (0 <= pid < len(pages)):
+                raise CompileError(
+                    f"lm_index surface {i} page_id {pid} out of range")
+            lm_surf_page[i] = pid
+            lm_surf_rect[i] = list(entry["rect_uv"])
+        lm_pages = len(pages)
+        if lm_pages:
+            ob_q8 = lm["overbright_scale_q8"]
+            lmpi = bytearray(32 * lm_pages)
+            cursor = 0
+            for idx, pg in enumerate(pages):
+                cursor = align16(cursor)
+                doff = cursor
+                data = pg["data"]
+                lmpd_payload += data
+                cursor += len(data)
+                pad = align16(cursor) - cursor
+                if pad:
+                    lmpd_payload += b"\x00" * pad
+                    cursor += pad
+                off = idx * 32
+                _w_u32(lmpi, off + 0, pg["page_id"])
+                _w_u32(lmpi, off + 4, pg["width"])
+                _w_u32(lmpi, off + 8, pg["height"])
+                _w_u32(lmpi, off + 12, 0)  # rgb565
+                _w_u64(lmpi, off + 16, doff)
+                _w_u32(lmpi, off + 24, pg["size_bytes"])
+                _w_u32(lmpi, off + 28, ob_q8)
             sections["LMPI"] = (bytes(lmpi), lm_pages, 32)
             sections["LMPD"] = (bytes(lmpd_payload), lm_pages, 0)
 
@@ -1594,9 +1698,13 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
             _w_u32(surf, off + 0, new_i)
             _w_u32(surf, off + 4, mid_mesh)
             struct.pack_into("<H", surf, off + 8, mid & 0xFFFF)
-            lm_page = lm_surf_page.get(orig_i, 0xFFFF) if synthetic_lightmaps else 0xFFFF
+            if synthetic_lightmaps or lightmap_dir is not None:
+                lm_page = lm_surf_page.get(orig_i, 0xFFFF)
+            else:
+                lm_page = 0xFFFF
             struct.pack_into("<H", surf, off + 10, lm_page & 0xFFFF)
-            lm_rect = [0.0, 0.0, 1.0, 1.0] if lm_page != 0xFFFF else [0.0, 0.0, 0.0, 0.0]
+            lm_rect = (list(lm_surf_rect.get(orig_i, [0.0, 0.0, 1.0, 1.0]))
+                       if lm_page != 0xFFFF else [0.0, 0.0, 0.0, 0.0])
             for k in range(4):
                 struct.pack_into("<f", surf, off + 12 + 4 * k, lm_rect[k])
             _w_u32(surf, off + 28, 0)
@@ -1980,10 +2088,7 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
     nsec = len(ordered)
     if nsec > 32:
         raise CompileError("section_count > 32")
-    source_canon = canonical_json(source_doc if source_doc is not None else doc)
-    source_hash = xxh64(source_canon, 0)
-    level_id = xxh32(str(meta.get("id", "")).encode("utf-8"), 0)
-    uuid = struct.pack("<QQ", xxh64(source_canon, 0),
+    uuid = struct.pack("<QQ", source_hash,
                        xxh64(source_canon, 0x9E3779B97F4A7C15))
 
     data_start = align16(HEADER_SIZE + SECTION_ENTRY_SIZE * nsec)
@@ -2157,39 +2262,150 @@ def _print_issues(issues, as_json: bool):
     print(f"validate: {'OK' if errs == 0 else 'FAILED'} ({errs} errors, {warns} warnings)")
 
 
-def _count_mesh_triangles(doc, asset_dir):
-    """Count LOD0 triangles over unique mesh:// refs using .mtmesh assets.
+def _collect_mesh_refs(doc) -> list:
+    usage = set()
+    for sg in doc.get("static_geometry") or []:
+        if not isinstance(sg, dict):
+            continue
+        if sg.get("mesh"):
+            usage.add(str(sg["mesh"]))
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        for lm in lod.get("meshes") or []:
+            usage.add(str(lm))
+    for pr in doc.get("props") or []:
+        if isinstance(pr, dict) and pr.get("mesh"):
+            usage.add(str(pr["mesh"]))
+    for co in doc.get("colliders") or []:
+        if isinstance(co, dict) and co.get("mesh"):
+            usage.add(str(co["mesh"]))
+    world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
+    detail = (world.get("detail_props")
+              if isinstance(world.get("detail_props"), dict) else {})
+    for rule in detail.get("rules") or []:
+        if isinstance(rule, dict) and rule.get("mesh"):
+            usage.add(str(rule["mesh"]))
+    return sorted(usage)
 
-    Returns None when the asset directory or any mesh is unavailable (the
-    validator then keeps its conservative warning skips as in T-036).
+
+def _raw_mesh_counts(data: bytes, uri: str) -> tuple:
+    """Lenient header/LOD0 summary (used to report V-29 over vertex limits)."""
+    if len(data) < 88 or data[0:8] != MESH_MAGIC:
+        raise CompileError(f"mtmesh '{uri}': invalid header")
+    version, header_size, flags, vfmt, vc, lod_count = struct.unpack_from(
+        "<6I", data, 8)
+    if version != 1 or header_size != 64:
+        raise CompileError(f"mtmesh '{uri}': bad version/header_size")
+    if not (1 <= lod_count <= 3):
+        raise CompileError(f"mtmesh '{uri}': bad lod_count")
+    if 64 + 16 > len(data):
+        raise CompileError(f"mtmesh '{uri}': LOD table truncated")
+    _fi, index_count, _ratio, res = struct.unpack_from("<4I", data, 64)
+    if res != 0 or index_count == 0 or (index_count % 3) != 0:
+        raise CompileError(f"mtmesh '{uri}': invalid LOD0")
+    return vc, index_count
+
+
+def _collect_asset_info(doc, asset_dir):
+    """Collect real asset budgets for validate --asset-dir (T-039).
+
+    Returns None when the asset directory is missing (the validator then
+    keeps its T-036 warning skips). Otherwise returns a dict with parsed
+    mesh/texture budgets, asset errors and estimated lightmap usage.
     """
+    root = Path(asset_dir)
+    if not root.is_dir():
+        return None
+    mesh_refs = _collect_mesh_refs(doc)
+    tex_refs = _collect_tex_refs(doc)
+    errors: list = []
+    mesh_stats: dict = {}
+    mesh_cache: dict = {}
+    for ref in mesh_refs:
+        try:
+            path = _resolve_asset_path(root, ref, "mesh")
+            data = _read_asset(path, ref)
+            try:
+                asset = _parse_mtmesh(data, ref)
+            except CompileError as exc:
+                msg = str(exc)
+                if "vertex_count" in msg and "out of range" in msg:
+                    vc, ic = _raw_mesh_counts(data, ref)
+                    mesh_stats[ref] = {"vertex_count": vc, "index_count": ic}
+                    continue
+                raise
+            mesh_stats[ref] = {"vertex_count": asset["vertex_count"],
+                               "index_count": asset["index_count"]}
+            mesh_cache[ref] = asset
+        except (CompileError, OSError, ValueError) as exc:
+            errors.append({"kind": "mesh", "uri": ref, "message": str(exc)})
+    tex_refs = [ref for ref in tex_refs if ref.lower().endswith(".mttex")]
+    tex_count = len(tex_refs)
+    texture_bytes = 0
+    for ref in tex_refs:
+        try:
+            path = _resolve_asset_path(root, ref, "tex")
+            data = _read_asset(path, ref)
+            tex = _parse_mttex(data, ref)
+            texture_bytes = align16(texture_bytes) + tex["data_size"]
+        except (CompileError, OSError, ValueError) as exc:
+            errors.append({"kind": "texture", "uri": ref, "message": str(exc)})
+    complete = not errors
+    tri_total = None
+    vert_total = 0
+    geo_bytes = 0
+    max_v = 0
+    if len(mesh_stats) == len(mesh_refs):
+        tri_total = 0
+        for ref in mesh_refs:
+            st = mesh_stats[ref]
+            vc = st["vertex_count"]
+            ic = st["index_count"]
+            tri_total += ic // 3
+            vert_total += vc
+            if vc > max_v:
+                max_v = vc
+            geo_bytes = align16(geo_bytes) + vc * 32
+            geo_bytes = align16(geo_bytes) + ic * 2
+    lm_est = {"bake_surfaces": 0, "pages_est": 0, "bytes_est": 0,
+              "page_size": 512, "error": None}
+    if complete:
+        try:
+            tools_dir = str(Path(__file__).resolve().parent)
+            if tools_dir not in sys.path:
+                sys.path.insert(0, tools_dir)
+            import mtbs_build  # noqa: E402
+            lm_est = mtbs_build.estimate_lightmap_usage(
+                doc, asset_dir, mesh_cache=mesh_cache)
+        except (CompileError, OSError, ValueError) as exc:
+            lm_est = {"bake_surfaces": 0, "pages_est": None, "bytes_est": None,
+                      "page_size": 512, "error": str(exc)}
+    return {
+        "complete": complete,
+        "errors": errors,
+        "mesh_count": len(mesh_refs),
+        "tri_count": tri_total if complete else None,
+        "vertex_count": vert_total,
+        "geometry_bytes": geo_bytes if len(mesh_stats) == len(mesh_refs) else None,
+        "max_mesh_vertices": max_v,
+        "texture_count": tex_count,
+        "texture_bytes": texture_bytes if not any(
+            e["kind"] == "texture" for e in errors) else None,
+        "lightmap_pages_est": lm_est.get("pages_est"),
+        "lightmap_bytes_est": lm_est.get("bytes_est"),
+        "lightmap_page_size": lm_est.get("page_size", 512),
+        "lightmap_bake_surfaces": lm_est.get("bake_surfaces", 0),
+        "lightmap_error": lm_est.get("error"),
+    }
+
+
+def _count_mesh_triangles(doc, asset_dir):
+    """Count LOD0 triangles over unique mesh:// refs using .mtmesh assets."""
     try:
         root = Path(asset_dir)
         if not root.is_dir():
             return None
-        usage = set()
-        for sg in doc.get("static_geometry") or []:
-            if not isinstance(sg, dict):
-                continue
-            if sg.get("mesh"):
-                usage.add(str(sg["mesh"]))
-            lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
-            for lm in lod.get("meshes") or []:
-                usage.add(str(lm))
-        for pr in doc.get("props") or []:
-            if isinstance(pr, dict) and pr.get("mesh"):
-                usage.add(str(pr["mesh"]))
-        for co in doc.get("colliders") or []:
-            if isinstance(co, dict) and co.get("mesh"):
-                usage.add(str(co["mesh"]))
-        world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
-        detail = (world.get("detail_props")
-                  if isinstance(world.get("detail_props"), dict) else {})
-        for rule in detail.get("rules") or []:
-            if isinstance(rule, dict) and rule.get("mesh"):
-                usage.add(str(rule["mesh"]))
         total = 0
-        for ref in sorted(usage):
+        for ref in _collect_mesh_refs(doc):
             path = _resolve_asset_path(root, ref, "mesh")
             asset = _parse_mtmesh(_read_asset(path, ref), ref)
             total += asset["index_count"] // 3
@@ -2230,12 +2446,16 @@ def _load_validate(doc_path: Path, schema_path=None, schema: dict | None = None,
     sc_errs = schema_mod.schema_validate(raw_doc, schema)
     for path, msg in sc_errs:
         issues.append(schema_mod._finding("V-01", path, msg))
-    tri_count = None
+    assets = None
     if asset_dir:
-        tri_count = _count_mesh_triangles(resolved_doc, asset_dir)
+        assets = _collect_asset_info(resolved_doc, asset_dir)
+    tri_count = None
+    if isinstance(assets, dict) and isinstance(assets.get("tri_count"), int):
+        tri_count = assets["tri_count"]
     if tri_count is None:
         tri_count = pref_report.get("triangles_estimate")
-    issues.extend(schema_mod.semantic_validate(resolved_doc, tri_count=tri_count))
+    issues.extend(schema_mod.semantic_validate(
+        resolved_doc, tri_count=tri_count, assets=assets))
     code = 0
     if schema_mod.has_budget_error(issues):
         code = 2
@@ -2295,7 +2515,8 @@ def cmd_compile(args) -> int:
     try:
         binary = compile_level(resolved_doc, flags, asset_dir=args.asset_dir,
                                synthetic_lightmaps=args.synthetic_lightmaps,
-                               source_doc=raw_doc)
+                               source_doc=raw_doc,
+                               lightmap_dir=getattr(args, "lightmap_dir", None))
     except CompileError as exc:
         exit_code = int(getattr(exc, "exit_code", 1))
         tag = "MT-E-RULES"
@@ -2414,6 +2635,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="root directory for mesh:// and tex://*.mttex resources")
     p.add_argument("--synthetic-lightmaps", action="store_true",
                    help="generate deterministic 256x256 RGB565 lightmap pages for bake surfaces")
+    p.add_argument("--lightmap-dir", default=None, metavar="DIR",
+                   help="embed real lm_index.json + page_NNN.bin lightmaps from DIR")
     p.set_defaults(func=cmd_compile)
 
     p = sub.add_parser("info", help="inspect .mtlvl header/sections/hashes")
