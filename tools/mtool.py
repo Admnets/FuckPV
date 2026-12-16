@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""mtool.py - T-021 slice: deterministic level preview (Python stdlib only).
+"""mtool.py - FuckPV content tooling CLI (Python stdlib only).
 
-Overview
---------
+Commands (T-038): ``validate``, ``compile``, ``info`` and ``check-source`` are
+thin delegating wrappers over ``tools/mtlvl_build.py`` (same exit codes and
+stdout; options such as ``--schema``, ``--props-dir``, ``--asset-dir``,
+``--json``, ``--report``, ``-o/--out`` and ``--force`` are passed through).
+``preview`` (T-021) renders deterministic PNG previews; see below.
+
 ``mtool preview SUBJECT --out PNG`` renders a deterministic PNG preview of a
 level without GPU, window or native Windows build.  Two subjects are accepted:
 
@@ -43,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -53,7 +58,8 @@ import sys
 import zlib
 from pathlib import Path
 
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.1.0"
+BUILD_COMMANDS = ("validate", "compile", "info", "check-source")
 MAGIC_MTLVL = b"MTLVL\x00\x00\x00"
 GATE_KIND_NAMES = {0: "race", 1: "freestyle", 2: "start_finish"}
 SPAWN_KIND_NAMES = {0: "race", 1: "freestyle", 2: "respawn"}
@@ -1833,10 +1839,18 @@ class _ArgParser(argparse.ArgumentParser):
 def build_parser():
     parser = _ArgParser(
         prog="mtool",
-        description="FuckPV content tooling (T-021 slice: mtool preview).",
+        description="FuckPV content tooling: level validate/compile/info/check-source "
+                    "(mtlvl_build delegation) and deterministic preview.",
     )
     parser.add_argument("--version", action="version", version=f"mtool {TOOL_VERSION}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+    for name, helptext in (
+            ("validate", "validate level.json (schema + semantic checks)"),
+            ("compile", "compile level.json to .mtlvl"),
+            ("info", "inspect .mtlvl header/sections/hashes"),
+            ("check-source", "check .mtlvl source_hash against level.json")):
+        delegated = sub.add_parser(name, help=helptext, add_help=False)
+        delegated.add_argument("args", nargs=argparse.REMAINDER)
     prev = sub.add_parser("preview", help="deterministic PNG level preview (no GPU)")
     prev.add_argument("subject", metavar="SUBJECT",
                       help="level.json or .mtlvl file")
@@ -1863,12 +1877,32 @@ def build_parser():
     return parser
 
 
+def _delegate_build(argv) -> int:
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    build = importlib.import_module("mtlvl_build")
+    return build.main(argv)
+
+
 def main(argv=None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    argv = list(argv)
+    if argv and argv[0] in BUILD_COMMANDS:
+        try:
+            return _delegate_build(argv)
+        except SystemExit:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: MT-E-INTERNAL: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 4
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command != "preview":
         parser.print_help(sys.stderr)
-        print("error: MT-E-ARG: command required (preview)", file=sys.stderr)
+        print("error: MT-E-ARG: command required "
+              "(preview|validate|compile|info|check-source)", file=sys.stderr)
         return 1
     try:
         return cmd_preview(args)
