@@ -1,0 +1,173 @@
+# shaders/ — набор программ render_retro
+
+Один источник GLSL на все платформы. Генератор `tools/shader_gen.py` (Python 3.11+, только
+стандартная библиотека) читает `variants.json`, раскрывает `//#include`, выполняет
+мини-препроцессор, подставляет `#version 120` (desktop) либо `#version 100` + блок `precision`
+(WebGL1), считает FNV-1a64 и пишет заголовки в `build/gen/shaders/`. Исходник обязан оставаться
+в общем подмножестве GLSL 1.20 / GLSL ES 1.00.
+
+Две стадии в одном файле разделяются строкой-маркером `//#stage fragment`
+(`stage_split_marker` в `variants.json`). До маркера — vertex, после — fragment.
+
+## 1. Состав
+
+| # | Программа | Проход | Назначение | VS vec4 | FS vec4 | FS tex | FS ALU | Статус |
+|---|---|---|---|---:|---:|---:|---:|---|
+| 1 | `world_lightmap` | WORLD | BSP/сетка, diffuse × (lightmap + ambient) × CAO | 6 | 4 | 3 | 26 | исходник (референс) |
+| 2 | `prop_vertexlit` | PROPS | статические/динамические пропы, vertex light + 1 направленный | 9 | 5 | 1 | 18 | исходник |
+| 3 | `alpha_test` | ALPHA_TEST | листва, баннеры, сетки: discard, две стороны, ветер | 8 | 5 | 1 | 24 | исходник (референс) |
+| 4 | `sky` | SKY | fullscreen-квад: градиент, солнце, процедурные облака | 1 | 8 | 2 | 48 | исходник |
+| 5 | `sprite_gate` | TRANSPARENT | билборды: номера ворот, маркеры КП, диски пропеллеров | 6 | 4 | 1 | 14 | исходник |
+| 6 | `particle` | TRANSPARENT | конфетти, пыль, брызги (CPU-симуляция, 4 верт/частицу) | 4 | 3 | 1 | 10 | исходник |
+| 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот | 3 | 3 | 1 | 12 | исходник |
+| 8 | `osd_glyph` | OSD | глифы 12×18 из R8-атласа 256×512 | 1 | 4 | 1 | 9 | исходник (референс) |
+| 9 | `ui_quad` | UI | меню/гараж: текст и панели через `rr_draw_list` | 1 | 3 | 1 | 6 | исходник |
+| 10 | `post_distort` | POST A | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация, виньетка | 0 | 2 | 4 | 20 | исходник (референс) |
+| 11 | `post_grade` | POST B | lift/gamma/gain, насыщенность, dither 16 бит, скан-линии, композит OSD | 1 | 9 | 3 | 34 | исходник |
+| 12 | `debug_line` | DEBUG | линии/боксы коллайдеров и коридоров ворот | 1 | 1 | 0 | 3 | исходник |
+
+Всего 25 линкуемых программ (12 базовых × варианты), ×2 диалекта = 50 `char[]`-блобов.
+Четыре референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`, `osd_glyph.glsl`,
+`post_distort.glsl`) перенесены из `research/05_graphics_levels/shaders/src/` байт-в-байт
+(в исходниках остались UTF-8 BOM и CRLF — генератор нормализует их в LF без BOM).
+`variants.json` — копия канона из research.
+
+Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
+`MAX_VARYING_VECTORS = 8`, `MAX_VERTEX_ATTRIBS = 8`, `MAX_TEXTURE_IMAGE_UNITS = 8`.
+Таблица `VS vec4`/`FS vec4` — целевые оценки из `variants.json`; фактические объявления
+в исходниках: FS не выходит за 9 vec4 (максимум `post_grade` — 7 vec4 + 3 сэмплера);
+`decal` (VS: `u_mvp` + `u_decal` = 5 vec4) и `debug_line` (VS: `u_view_proj` = 4 vec4)
+превышают целевые 3/1 vec4 на 1–3 vec4 (далеко от лимита 128); `sky` — `mat4 u_inv_vp`
++ 4 vec4 = 8 vec4. Это отмечено в handoff как отклонение среза.
+
+## 2. Атрибуты и раскладка вершин
+
+Индексы фиксированы и привязываются `glBindAttribLocation` до линковки, чтобы один
+`glVertexAttribPointer`-набор работал на всех программах.
+
+| Индекс | Имя | Тип | Формат вершины |
+|---:|---|---|---|
+| 0 | `a_pos` | vec3 f32 (vec2 для fullscreen/UI/OSD) | все |
+| 1 | `a_nrm` | vec3 i8 normalized | `RR_VF_WORLD`, `RR_VF_PROP` |
+| 2 | `a_uv0` | vec2 f32 | `RR_VF_WORLD`, `RR_VF_PROP`, `RR_VF_SPRITE` |
+| 3 | `a_uv1` | vec2 f32 | `RR_VF_WORLD` (lightmap) |
+| 4 | `a_color` | vec4 u8 normalized | `RR_VF_PROP` |
+
+`RR_VF_WORLD` = 32 B: `pos` 12, `nrm` 4 (3 + 1 pad), `uv0` 8, `uv1` 8.
+`RR_VF_PROP` = 32 B: `pos` 12, `nrm` 4, `color` 4, `uv0` 8, pad 4.
+`RR_VF_SPRITE` = 20 B: `pos` 12, `uv` 8.
+
+## 3. Состояние по проходам
+
+| Проход | Blend | Depth test | Depth write | Cull | Порядок |
+|---|---|---|---|---|---|
+| WORLD | off | LEQUAL | on | back | material → lightmap page, front-to-back |
+| PROPS | off | LEQUAL | on | back | material, front-to-back |
+| ALPHA_TEST | off (discard) | LEQUAL | on | none | по кластерам, front-to-back |
+| SKY | off | LEQUAL | off | none | последним в opaque-фазе, `z = w` |
+| TRANSPARENT | SRC_ALPHA / ONE_MINUS_SRC_ALPHA | LEQUAL | off | none | back-to-front по центру |
+| PARTICLE | SRC_ALPHA / ONE (additive) | LEQUAL | off | none | без сортировки |
+| DECAL | SRC_ALPHA / ONE_MINUS_SRC_ALPHA | LEQUAL | off | none | после opaque, polygon offset −1 |
+| OSD | SRC_ALPHA / ONE_MINUS_SRC_ALPHA | off | off | none | в отдельный RT |
+| UI | SRC_ALPHA / ONE_MINUS_SRC_ALPHA | off | off | none | painter order (`layer`) |
+| POST A/B | off | off | off | none | fullscreen |
+
+Небо рисуется **последним** среди opaque: при `z = w` и `depthFunc(LEQUAL)` оно закрывает
+только незанятые пиксели.
+
+## 4. Ограничения GL 2.1 / ES 1.00 и как они сняты
+
+| Ограничение | Решение |
+|---|---|
+| Нет `textureLod` | LOD bias через `texture2D(t, uv, bias)` — только desktop; на web bias не используется |
+| Нет VAO в core 2.1 | `ARB_vertex_array_object` если есть, иначе `glVertexAttribPointer` на каждый draw |
+| Нет integer-арифметики | все индексы и сравнения — float; `step`/`mix` вместо ветвлений |
+| Нет MRT | один color attachment; OSD и UI — отдельные проходы |
+| `gl_FragDepth` дорог | не пишется нигде; decal — polygon offset |
+| `discard` ломает early-Z | alpha-test идёт после opaque и сортируется front-to-back |
+| `MAX_FRAGMENT_UNIFORM_VECTORS = 16` | максимум 9 vec4 (post_grade), остальное — константы и атрибуты |
+| Нет `precision` в GLSL 1.20 | блок `precision` только в web-ветке префикса (и в референсных web-блоках) |
+| `sin/exp` в шейдере | разрешены (детерминизм кадра не требуется) |
+| Динамические циклы запрещены в ES | циклов в шейдерах нет вообще |
+
+## 5. Материалы → программы
+
+`rr_material_class` в `.mtlvl` — прямой индекс программы:
+
+| `rr_material_class` | Программа | Вариант по флагам материала |
+|---|---|---|
+| 0 `RR_MAT_WORLD_LIGHTMAP` | `world_lightmap` | `two_sided`→cull off; `detail`→`RR_DETAIL` |
+| 1 `RR_MAT_PROP_VERTEXLIT` | `prop_vertexlit` | `emissive`→`RR_EMISSIVE` |
+| 2 `RR_MAT_ALPHA_TEST` | `alpha_test` | `wind`→`RR_WIND`, `two_sided`→`RR_TWOSIDED` |
+| 3 `RR_MAT_EMISSIVE` | `prop_vertexlit` (`RR_EMISSIVE`) | без освещения, `u_emissive` в overbright |
+| 4 `RR_MAT_SKY` | `sky` | `clouds=false`→`RR_NO_CLOUDS` |
+| 5 `RR_MAT_SPRITE` | `sprite_gate` | `additive`→`RR_ADDITIVE` |
+| 6 `RR_MAT_PARTICLE` | `particle` | `additive`/alpha |
+| 7 `RR_MAT_DECAL` | `decal` | `cutout`→`RR_CUTOUT` |
+
+## 6. Атрибуты и униформы (новые программы)
+
+| Программа | Атрибуты | Униформы VS | Униформы FS | Варианты (defines) |
+|---|---|---|---|---|
+| `prop_vertexlit` | `a_pos`, `a_nrm`, `a_uv0`, `a_color` | `u_mvp`, `u_normal`, `u_fog` | `u_albedo`, `u_sun`, `u_sun_color`, `u_ambient`, `u_emissive` (`RR_EMISSIVE`), `u_fog_color` | `base`, `RR_EMISSIVE`, `RR_FOG_EXP2` |
+| `sky` | `a_pos` (vec2) | — | `u_inv_vp`, `u_cam_pos`, `u_sun`, `u_sun_color`, `u_zenith`, `u_noise` (кроме `RR_NO_CLOUDS`) | `base`, `RR_NO_CLOUDS` |
+| `sprite_gate` | `a_pos`, `a_uv0` | `u_mvp`, `u_color`, `u_fade` | `u_atlas`, `u_tint`, `u_params` | `base`, `RR_ADDITIVE` |
+| `particle` | `a_pos`, `a_uv0`, `a_color` | `u_mvp` | `u_particle`, `u_tint`, `u_params` | `alpha`, `RR_ADDITIVE` |
+| `decal` | `a_pos`, `a_uv0` | `u_mvp`, `u_decal` | `u_mask`, `u_color`, `u_params` | `blob`, `RR_CUTOUT` |
+| `ui_quad` | `a_pos`, `a_uv0`, `a_color` | `u_ortho` | `u_tex` (кроме `RR_UNLIT`), `u_tint`, `u_params` | `RR_UNLIT` (solid), `textured` |
+| `post_grade` | `a_pos` (vec2) | — | `u_scene`, `u_osd`, `u_dither`, `u_lift`, `u_gamma`, `u_gain`, `u_scan`, `u_osd_params`, `u_dither_params` | `base`, `RR_NO_SCANLINES` |
+| `debug_line` | `a_pos`, `a_color` | `u_view_proj` | `u_color` | `base` |
+
+Референсные программы (`world_lightmap`, `alpha_test`, `osd_glyph`, `post_distort`) не
+изменялись; их имена униформов — в комментариях заголовков исходников.
+
+## 7. Генератор `tools/shader_gen.py`
+
+```text
+python tools/shader_gen.py [--shaders shaders] [--out build/gen/shaders]
+                           [--manifest build/gen/shaders/shader_manifest.json]
+```
+
+Коды возврата: `0` — успех, `1` — ошибка (нет файла, битый JSON, выход `#include` за
+`shaders/src`, ошибка препроцессора, запрещённая конструкция, ошибка записи). При ошибке
+заголовки не пишутся: сначала формируются все выходы в памяти, затем запись.
+
+Шаги для каждого варианта и диалекта:
+1. `//#include "..."` раскрывается рекурсивно (путь относительно включающего файла, только
+   внутри `shaders/src/`; `..`, абсолютные пути, `\` и циклы запрещены; `#pragma once`
+   пропускает повторное включение).
+2. Текст нормализуется: BOM удаляется, CRLF/CR → LF.
+3. Мини-препроцессор: `#define` (object-like), `#undef`, `#ifdef`/`#ifndef`/`#if`/`#elif`/
+   `#else`/`#endif`, `#error`, `#pragma once`. В `#if` допустимы только `defined(X)`, целые
+   литералы, `!`, `&&`, `||`, `==`, `!=` и скобки. `//#include` внутри неактивной ветки
+   пропускается.
+4. Выход: desktop — `#version 120\n#define MT_DESKTOP 1\n` + тело; web — `#version 100\n
+   #define MT_WEBGL 1\n` + блок `precision` из research §5.1 + тело.
+5. FNV-1a64 считается по UTF-8 байтам: `dialect=<d>\n` + отсортированные строки
+   `define=<name>\n` + `---\n` + итоговый текст. Хеш — 16 hex-символов.
+6. Заголовок `build/gen/shaders/<program>_<variant>.<dialect>.<hash>.h` содержит
+   `static const char rr_shader_<program>_<variant>_<dialect>_src[] = { ... , 0x00 };`
+   (NUL-terminated). Stage-маркер сохраняется в теле: рендерер делит блоб по нему и
+   компилирует стадии отдельно, подставляя тот же префикс (`#version`/`#define`/`precision`)
+   к fragment-части (в одном массиве лежит общий префикс + обе стадии).
+7. `build/gen/shaders/shader_manifest.json`: `format_version` (1), `generator`
+   (`tools/shader_gen.py 1.0`), `variants[]` → `name`, `program`, `variant`, `defines`,
+   `dialects.glsl120|es100` → `{file, hash}`. Файлы и JSON детерминированы (два прогона
+   байт-в-байт); сгенерированные заголовки — артефакт сборки, в репозиторий не коммитятся.
+
+Запрещённые конструкции (проверяются по коду без комментариев, ошибка с файлом/строкой):
+`in`/`out`, `texture(`, `textureLod(`, `texture2DLod(`, `textureCubeLod(`, `layout(`,
+`gl_FragData`, `gl_FragDepth`, производные `dFdx`/`dFdy`/`fwidth`, `uint`, `uvec*`,
+конструкторы `ivec*`.
+
+## 8. Что важно не потерять при генерации
+
+1. `#version` и `precision` добавляет генератор; в исходнике их нет (кроме референсного
+   web-блока в 4 перенесённых файлах).
+2. Порядок `uniform`-ов не влияет на ABI, но имена фиксированы — рендерер кэширует
+   `glGetUniformLocation` по имени и падает с `RR_ERR_GL` при `-1` в debug-сборке.
+3. Любая правка текста шейдера меняет hash → инвалидирует кэш. Правки только через PR.
+4. Валидация: `tests/tooling/test_shader_gen.py` (ctest `shader_gen_test`) проверяет
+   структуру, препроцессор, запреты и детерминизм; при наличии `glslangValidator` в PATH
+   дополнительно компилирует ветку GLSL 120. На машине без `glslangValidator`/ANGLE
+   (GL/библиотек нет) валидация только структурная — проверка ANGLE/WebGL1 в CI позже.

@@ -1,11 +1,13 @@
-# handoff: render_retro — Stage 3, срез 1: формат `.mtlvl` (T-009)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009) и шейдерный конвейер (T-020)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
-`tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей) и (б) CPU-загрузчик/валидатор
+`tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
 `.mtlvl` в модуле `render_retro` (`src/render/`, C17, без GL/окна/glad/SDL) по замороженному
 `include/mt_api/render_retro.h` (v0.2) и канону
-`research/05_graphics_levels/binary_format_mtlvl.md` (v1, LE). GL-рендерер, `rr_ref`, шейдеры,
-полные ассеты/лайтмапы и проверки V-05…V-21/G6/G8/G9 — следующие срезы (T-010+).
+`research/05_graphics_levels/binary_format_mtlvl.md` (v1, LE), и (в) офлайн-конвейер шейдеров
+`shaders/` + `tools/shader_gen.py` (T-020, 12 программ, 25 вариантов × 2 диалекта = 50
+заголовков). GL-рендерер (`rr_init`/компиляция и кэш шейдеров/`rr_render_frame`), `rr_ref`,
+полные ассеты/лайтмапы и проверки V-05…V-21/G6/G8/G9 — следующие срезы (T-021+).
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -200,10 +202,87 @@ box — точный OBB (обратный кватернион, slab), convex �
   (покрытие D-11) `scripts/check_flags.py` матчит `/src/render/`, а `scripts/check_symbols.py`
   включает `render_retro` в `DET_MODULES`/`DISASM_MODULES`; нарушений в `render_retro` нет.
 
-## Что отложено (T-010+)
+## Шейдерный конвейер (T-020, Stage 3 срез 2)
+
+**Файлы:** `shaders/src/*.glsl` (12 программ: 4 референсных из
+`research/05_graphics_levels/shaders/src/` перенесены байт-в-байт + 8 новых:
+`prop_vertexlit`, `sky`, `sprite_gate`, `particle`, `decal`, `ui_quad`, `post_grade`,
+`debug_line`), `shaders/variants.json` (копия канона research),
+`shaders/README.md` (описание, униформы, формат вывода), `tools/shader_gen.py` (Python 3.11+
+stdlib), `tests/tooling/test_shader_gen.py`, тест `shader_gen_test` в `CMakeLists.txt`,
+`docs/perf/render_retro.md`. C-модули `src/render/` и `include/mt_api/` не менялись.
+
+**Генератор (`python tools/shader_gen.py [--shaders shaders] [--out build/gen/shaders]`):**
+- читает `shaders/variants.json`; для каждого варианта и диалекта (`glsl120`, `es100`)
+  раскрывает `//#include "..."` рекурсивно (путь относительно включающего файла, только
+  внутри `shaders/src/`; `..`, абсолютные пути, `\`, циклы запрещены; `#pragma once`
+  поддерживается), нормализует BOM/CRLF (CR) → LF;
+- мини-препроцессор: `#define` (object-like), `#undef`, `#ifdef`/`#ifndef`/`#if`/`#elif`/
+  `#else`/`#endif`, `#error`, `#pragma once`; `#if` — только `defined(X)`, целые литералы,
+  `!`, `&&`, `||`, `==`, `!=` (и скобки); строка `//#include` в неактивной ветке
+  пропускается;
+- префиксы: desktop `#version 120\n#define MT_DESKTOP 1\n`; web `#version 100\n
+  #define MT_WEBGL 1\n` + блок `precision` из research §5.1 (`GL_FRAGMENT_PRECISION_HIGH` →
+  highp/mediump float + `precision mediump int;`);
+- FNV-1a64: `dialect=<d>\n` + отсортированные `define=<name>\n` + `---\n` + итоговый
+  текст (UTF-8), 16 hex; пишет `build/gen/shaders/<program>_<variant>.<dialect>.<hash>.h`
+  с `static const char rr_shader_<variant>_<dialect>_src[]` (NUL-terminated, 0x00 в конце) и
+  `shader_manifest.json` (`format_version=1`, `generator="tools/shader_gen.py 1.0"`,
+  `variants[]` → `name/program/variant/defines`, `dialects.glsl120|es100` → `{file, hash}`);
+- отклоняет запрещённые общим подмножеством конструкции с файлом/строкой: `in`/`out`,
+  `texture(`, `textureLod(`, `texture2DLod(`, `textureCubeLod(`, `layout(`, `gl_FragData`,
+  `gl_FragDepth`, `dFdx`/`dFdy`/`fwidth`, `uint`, `uvec*`, конструкторы `ivec*`;
+- коды возврата 0/1; при ошибке заголовки не пишутся; повторный прогон байт-в-байт
+  идентичен (манифест SHA-256 `650cdc7b…129a17`, два прогона совпали, Python 3.13.3 и
+  3.15.2 дают одинаковый манифест); старые сгенерированные `*.h` в out-каталоге чистятся;
+- CLI-вывод: `shader_gen: generated 12 programs, 25 variants, 50 files -> ...` и путь
+  манифеста.
+
+**Контракт заголовка для будущего `rr_shader`:** один `char[]`-блоб на вариант+диалект
+содержит общий префикс (`#version`/`#define`/`precision`) и обе стадии, разделённые
+маркером `//#stage fragment` (маркер сохранён). Рендерер делит блоб по маркеру; для
+fragment-стадии к её телу подставляется тот же префикс (в одном массиве префикс один раз).
+Сгенерированные заголовки — артефакты сборки, в репозиторий не коммитятся.
+
+**Тесты (`tests/tooling/test_shader_gen.py`, ctest `shader_gen_test`):** 742 проверки —
+50 заголовков (12 программ × 25 вариантов × 2 диалекта), манифест (число вариантов,
+имена, defines, `file`/`hash`, пересчёт FNV-1a64 из payload), детерминизм двух прогонов
+байт-в-байт, препроцессор (`#if`/`defined`/`!`/`&&`/`==`/`!=`, `#ifdef`/`#ifndef`/`#elif`/
+`#else`/`#endif`, `#define` object-like, `#undef`, `#error` активный/неактивный,
+`#include` рекурсивный и `#pragma once`, цикл include), выход include за `shaders/src`,
+BOM/CRLF-нормализация (сравнение хешей CRLF+BOM и LF), отказ на `in`/`out`/`texture(`/
+`layout(`/`textureLod(` с внятным сообщением, проверка 12 исходников (маркер, скобки,
+запрещённые конструкции, 4 референса байт-в-байт равны research), опциональная
+компиляция всех 25 GLSL 120 вариантов через `glslangValidator` при наличии в PATH.
+
+**Проверки локально (Windows GCC 16.2.0, strict-FP):** см. `docs/perf/render_retro.md`
+(генератор 0,35–0,36 с/прогон; 618 068 Б на 50 заголовков; `shader_gen_test` 742/742);
+cleanroom `ctest` 20/20, stub 19/19; `check_deps`/`check_flags`/`check_symbols` OK.
+Компиляция всех 50 сгенерированных заголовков как C17 проверена отдельно GCC
+`-Wall -Wextra -Werror` (50 символов, NUL-терминация). `glslangValidator`/GL/ANGLE на
+машине отсутствуют — валидация GLSL только структурная (честно отражено в тесте/перф-доке).
+
+**Отклонения/интерфейсные уточнения T-020:**
+- один заголовок = один `char[]` с общим префиксом и маркером стадии (а не два массива
+  VS/FS); будущий `rr_shader` обязан делить по `//#stage fragment` и применять префикс к
+  обеим стадиям;
+- `//#include` разрешается относительно каталога включающего файла (в пределах
+  `shaders/src/`), а не только от корня `src/`;
+- `#if` дополнительно допускает скобки и hex-литералы (сверх минимального списка), голые
+  идентификаторы и функции-макросы запрещены с ошибкой;
+- VS-бюджеты `decal` (5 vec4 при целевых 3) и `debug_line` (4 при 1) превышены на 1–3
+  vec4 из-за `mat4` (`u_mvp`/`u_view_proj`), FS в пределах ≤9 vec4; лимит WebGL1 VS 128
+  vec4 не затронут;
+- референсные 4 исходника скопированы с исходными BOM/CRLF (research не трогался);
+  нормализация происходит только на генерации; `precision`-блок в них дублируется с
+  web-префиксом (в ES повторное объявление precision допустимо);
+- `glslangValidator`/ANGLE-проверка ветки 100 — в CI/следующем срезе, локально PENDING.
+
+## Что отложено (T-021+)
 
 - `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; GL-рендерер: `rr_init`,
-  шейдеры/программы, текстуры/меши GPU, `rr_upload_level`, `rr_render_frame`, OSD/UI/пост.
+  загрузка/компиляция/кэш сгенерированных шейдеров (`rr_shader.c`), текстуры/меши GPU,
+  `rr_upload_level`, `rr_render_frame`, OSD/UI/пост.
 - Реальные ассеты: `.mtmesh`/текстуры/лайтмапы → секции MESD/TEXI/TEXD/LMPI/LMPD, BSP/PVS для
   `geometry_mode=bsp`, рекурсивные OCTR/BSPL/LEAF/PVSD, привязка SURF к ячейкам GRID, lightmap
   bake (`mtbake`).
@@ -215,7 +294,8 @@ box — точный OBB (обратный кватернион, slab), convex �
 
 ## Следующий шаг
 
-GL-путь `render_retro` (контекст/шейдеры/upload уровня/кадр) + `rr_ref` CPU-рендер с
+GL-путь `render_retro`: загрузка `shader_manifest.json`/сгенерированных заголовков и
+компиляция/кэш 12 программ (25 вариантов) под `rr_shader_dialect` (`GLSL120`/`ES100`),
+затем `rr_init`/upload уровня/`rr_render_frame`/`rr_capture`, `rr_ref` CPU-рендер с
 golden-кадрами и загрузка реальных мешей/текстур/лайтмапов в `.mtlvl` (MESD/TEXD/LMPD),
-затем уровни `race_ring`/`bando` и валидатор в CI (следующие срезы Stage 3; T-010 закрыл
-покрытие `src/render` гейтами и исправления AUDIT-005).
+затем уровни `race_ring`/`bando` и валидатор в CI (следующие срезы Stage 3).

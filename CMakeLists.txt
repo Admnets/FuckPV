@@ -593,6 +593,11 @@ if(MT_BUILD_TESTS)
             --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
             --c-checker "$<TARGET_FILE:test_render_retro_level>")
 
+  add_test(NAME shader_gen_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_shader_gen.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"
+            --shaders "${CMAKE_SOURCE_DIR}/shaders")
+
   add_test(NAME check_symbols_selftest
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_check_symbols.py"
             --script "${CMAKE_SOURCE_DIR}/scripts/check_symbols.py")

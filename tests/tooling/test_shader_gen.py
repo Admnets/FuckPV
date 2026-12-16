@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""test_shader_gen.py - ctest driver for tools/shader_gen.py (T-020).
+
+Checks: 12 programs / 25 variants x 2 dialects = 50 headers, determinism of two runs,
+manifest consistency and hashes, preprocessor (#if/defined/#include/#pragma once),
+include path confinement, BOM/CRLF normalization, forbidden construct rejection,
+checked-in source sanity and optional glslangValidator compilation of GLSL 120.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+checks = 0
+fails = 0
+
+FNV64_OFFSET = 0xCBF29CE484222325
+FNV64_PRIME = 0x100000001B3
+MASK64 = 0xFFFFFFFFFFFFFFFF
+
+STAGE_MARKER = "//#stage fragment"
+DESKTOP_PREFIX = "#version 120\n#define MT_DESKTOP 1\n"
+WEB_PREFIX = (
+    "#version 100\n"
+    "#define MT_WEBGL 1\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "precision mediump int;\n"
+)
+
+FORBIDDEN_RAW = [
+    (re.compile(r"\btexture\s*\("), "texture("),
+    (re.compile(r"\btextureLod\s*\("), "textureLod("),
+    (re.compile(r"\blayout\s*\("), "layout("),
+    (re.compile(r"\b(in|out)\b"), "in/out"),
+    (re.compile(r"\bgl_FragData\b"), "gl_FragData"),
+    (re.compile(r"\bgl_FragDepth\b"), "gl_FragDepth"),
+]
+
+
+def check(cond, msg):
+    global checks, fails
+    checks += 1
+    if not cond:
+        fails += 1
+        print(f"FAIL: {msg}")
+
+
+def run_tool(tool: Path, args):
+    env = dict(**__import__("os").environ)
+    env["PYTHONUTF8"] = "1"
+    return subprocess.run(
+        [sys.executable, str(tool)] + args,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def fnv1a64(data: bytes) -> int:
+    value = FNV64_OFFSET
+    for byte in data:
+        value ^= byte
+        value = (value * FNV64_PRIME) & MASK64
+    return value
+
+
+def expected_hash(dialect: str, defines, text: str) -> str:
+    buf = bytearray()
+    buf.extend(f"dialect={dialect}\n".encode("utf-8"))
+    for name in sorted(set(defines)):
+        buf.extend(f"define={name}\n".encode("utf-8"))
+    buf.extend(b"---\n")
+    buf.extend(text.encode("utf-8"))
+    return f"{fnv1a64(bytes(buf)):016x}"
+
+
+def parse_header(path: Path):
+    text = path.read_text(encoding="utf-8")
+    match = re.search(
+        r"static const char (rr_shader_\w+)\[\] = \{(.*?)\};", text, re.S
+    )
+    if not match:
+        return None
+    symbol = match.group(1)
+    raw = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", match.group(2)))
+    if not raw or raw[-1] != 0:
+        return symbol, raw, None
+    if raw.find(b"\x00") != len(raw) - 1:
+        return symbol, raw, None
+    try:
+        decoded = raw[:-1].decode("utf-8")
+    except UnicodeDecodeError:
+        return symbol, raw, None
+    return symbol, raw, decoded
+
+
+def strip_comments(text: str) -> str:
+    out = []
+    i = 0
+    n = len(text)
+    in_line = False
+    in_block = False
+    while i < n:
+        ch = text[i]
+        if in_line:
+            if ch == "\n":
+                in_line = False
+                out.append(ch)
+            else:
+                out.append(" ")
+            i += 1
+        elif in_block:
+            if text.startswith("*/", i):
+                in_block = False
+                out.append("  ")
+                i += 2
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+        elif text.startswith("//", i):
+            in_line = True
+            out.append("  ")
+            i += 2
+        elif text.startswith("/*", i):
+            in_block = True
+            out.append("  ")
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def write_fixture(root: Path, source_text: str, extra_files=None, eol="\n", bom=False):
+    src = root / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    if bom:
+        source_text = "\ufeff" + source_text
+    if eol != "\n":
+        source_text = source_text.replace("\n", eol)
+    (src / "main.glsl").write_bytes(source_text.encode("utf-8"))
+    for rel, content in (extra_files or {}).items():
+        p = src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if bom:
+            content = "\ufeff" + content
+        if eol != "\n":
+            content = content.replace("\n", eol)
+        p.write_bytes(content.encode("utf-8"))
+    variants = {
+        "generator": "test",
+        "stage_split_marker": STAGE_MARKER,
+        "programs": [
+            {
+                "name": "pp",
+                "source": "src/main.glsl",
+                "variants": [{"id": "base", "defines": ["FEATURE"]}],
+            }
+        ],
+    }
+    (root / "variants.json").write_text(
+        json.dumps(variants, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def generate_single(tool: Path, fixture: Path, out: Path):
+    result = run_tool(tool, ["--shaders", str(fixture), "--out", str(out)])
+    manifest_path = out / "shader_manifest.json"
+    manifest = None
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return result, manifest
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tool", required=True)
+    ap.add_argument("--shaders", required=True)
+    args = ap.parse_args()
+
+    tool = Path(args.tool).resolve()
+    shaders_dir = Path(args.shaders).resolve()
+    repo_root = shaders_dir.parent
+
+    # ---- 1. checked-in sources sanity -------------------------------------
+    variants_doc = json.loads(
+        (shaders_dir / "variants.json").read_text(encoding="utf-8-sig")
+    )
+    programs = variants_doc["programs"]
+    check(len(programs) == 12, f"variants.json has 12 programs (got {len(programs)})")
+    expected_variants = {}
+    source_names = set()
+    for program in programs:
+        src_name = Path(program["source"]).name
+        source_names.add(src_name)
+        for variant in program["variants"]:
+            vname = f"{program['name']}_{variant['id']}"
+            expected_variants[vname] = (program["name"], variant["id"],
+                                        list(variant.get("defines", [])))
+    check(len(expected_variants) == 25,
+          f"variants.json has 25 variants (got {len(expected_variants)})")
+
+    src_files = sorted((shaders_dir / "src").glob("*.glsl"))
+    check(len(src_files) == 12, f"shaders/src has 12 .glsl files (got {len(src_files)})")
+    check({p.name for p in src_files} == source_names,
+          "shaders/src files match variants.json sources")
+    for src in src_files:
+        text = src.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        check(text.count(STAGE_MARKER) == 1,
+              f"{src.name}: exactly one stage marker")
+        check(text.count("{") == text.count("}"), f"{src.name}: balanced braces")
+        code = strip_comments(text)
+        for pattern, label in FORBIDDEN_RAW:
+            check(pattern.search(code) is None,
+                  f"{src.name}: forbidden construct '{label}' in source")
+
+    # The four reference sources are byte copies of the research archive.
+    research_src = repo_root / "research" / "05_graphics_levels" / "shaders" / "src"
+    if research_src.is_dir():
+        for name in ("world_lightmap.glsl", "alpha_test.glsl",
+                     "osd_glyph.glsl", "post_distort.glsl"):
+            check(
+                (shaders_dir / "src" / name).read_bytes()
+                == (research_src / name).read_bytes(),
+                f"{name}: identical to research reference source",
+            )
+
+    with tempfile.TemporaryDirectory(prefix="shader_gen_test_") as td:
+        tmp = Path(td)
+        out1 = tmp / "out1"
+        out2 = tmp / "out2"
+
+        # ---- 2. full generation: 50 headers + manifest -------------------
+        r = run_tool(tool, ["--shaders", str(shaders_dir), "--out", str(out1)])
+        check(r.returncode == 0, f"generator exit 0: {r.stderr}")
+        check("12 programs" in r.stdout and "25 variants" in r.stdout
+              and "50 files" in r.stdout,
+              f"CLI summary mentions 12/25/50: {r.stdout!r}")
+        headers = sorted(out1.glob("*.h"))
+        check(len(headers) == 50, f"50 headers generated (got {len(headers)})")
+        manifest_path = out1 / "shader_manifest.json"
+        check(manifest_path.is_file(), "shader_manifest.json written")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        check(manifest.get("format_version") == 1,
+              f"manifest format_version 1 (got {manifest.get('format_version')})")
+        check(isinstance(manifest.get("generator"), str)
+              and "shader_gen" in manifest["generator"],
+              f"manifest generator present: {manifest.get('generator')}")
+        mvariants = manifest.get("variants", [])
+        check(len(mvariants) == 25, f"manifest lists 25 variants (got {len(mvariants)})")
+        check({v.get("name") for v in mvariants} == set(expected_variants),
+              "manifest variant names match variants.json")
+
+        seen_files = set()
+        for entry in mvariants:
+            vname = entry["name"]
+            program_name, variant_id, defines = expected_variants[vname]
+            check(entry.get("defines") == defines,
+                  f"{vname}: manifest defines match ({entry.get('defines')} != {defines})")
+            dialects = entry.get("dialects", {})
+            check(set(dialects) == {"glsl120", "es100"},
+                  f"{vname}: manifest has both dialects")
+            for dialect in ("glsl120", "es100"):
+                info = dialects.get(dialect, {})
+                hash16 = info.get("hash", "")
+                filename = info.get("file", "")
+                check(re.fullmatch(r"[0-9a-f]{16}", hash16) is not None,
+                      f"{vname}/{dialect}: 16-hex hash (got {hash16!r})")
+                check(filename == f"{vname}.{dialect}.{hash16}.h",
+                      f"{vname}/{dialect}: filename matches hash (got {filename!r})")
+                header_path = out1 / filename
+                check(header_path.is_file(), f"{filename}: file exists")
+                seen_files.add(filename)
+                parsed = parse_header(header_path) if header_path.is_file() else None
+                check(parsed is not None, f"{filename}: valid NUL-terminated char[]")
+                if parsed is None:
+                    continue
+                symbol, raw, text = parsed
+                check(symbol == f"rr_shader_{vname}_{dialect}_src",
+                      f"{filename}: symbol name")
+                check(text is not None, f"{filename}: UTF-8 payload")
+                if text is None:
+                    continue
+                check("\r" not in text and "\ufeff" not in text,
+                      f"{filename}: LF only, no BOM")
+                check(text.count(STAGE_MARKER) == 1,
+                      f"{filename}: stage marker preserved")
+                if dialect == "glsl120":
+                    check(text.startswith(DESKTOP_PREFIX),
+                          f"{filename}: desktop prefix")
+                    check("MT_WEBGL" not in text.split(STAGE_MARKER)[0]
+                          or "precision" not in text.split(STAGE_MARKER)[0],
+                          f"{filename}: desktop has no web precision block")
+                else:
+                    check(text.startswith(WEB_PREFIX),
+                          f"{filename}: web prefix + precision block")
+                check(expected_hash(dialect, defines, text) == hash16,
+                      f"{filename}: manifest hash matches payload")
+        check(len(seen_files) == 50, f"manifest references 50 unique files (got {len(seen_files)})")
+        check({p.name for p in headers} == seen_files,
+              "no unreferenced headers in output directory")
+
+        # ---- 3. determinism: second run byte-for-byte ---------------------
+        r2 = run_tool(tool, ["--shaders", str(shaders_dir), "--out", str(out2)])
+        check(r2.returncode == 0, f"second generator run exit 0: {r2.stderr}")
+        files1 = sorted(p.name for p in out1.iterdir())
+        files2 = sorted(p.name for p in out2.iterdir())
+        check(files1 == files2, "two runs produce the same file list")
+        identical = True
+        for name in files1:
+            if (out1 / name).read_bytes() != (out2 / name).read_bytes():
+                identical = False
+                break
+        check(identical, "two runs are byte-for-byte identical")
+
+        # ---- 4. preprocessor + include + pragma once + normalization -----
+        pp_source = (
+            "//#include \"inc/a.glsl\"\n"
+            "//#include \"inc/a.glsl\"\n"
+            "//#include \"inc/b.glsl\"\n"
+            "#define SCALE 2.0\n"
+            "#define FLAG 1\n"
+            "#undef FLAG\n"
+            "#if defined(FEATURE) && !defined(FLAG)\n"
+            "float ok_feature = 1.0;\n"
+            "#elif defined(FEATURE)\n"
+            "float bad_elif = 1.0;\n"
+            "#else\n"
+            "float bad_else = 1.0;\n"
+            "#endif\n"
+            "#if defined(FEATURE) && (1 == 1) && (2 != 3)\n"
+            "float ok_if = 1.0;\n"
+            "#else\n"
+            "float bad_if = 1.0;\n"
+            "#endif\n"
+            "#ifdef FLAG\n"
+            "float bad_undef = 1.0;\n"
+            "#endif\n"
+            "#ifdef NOT_DEFINED\n"
+            "#error must not fire\n"
+            "#endif\n"
+            "#ifndef FEATURE\n"
+            "float bad_ifndef = 1.0;\n"
+            "#else\n"
+            "float ok_ifndef = 1.0;\n"
+            "#endif\n"
+            "float scaled = SCALE * 3.0;\n"
+            "// SCALE stays in a comment\n"
+            + STAGE_MARKER + "\n"
+            "void main() { gl_FragColor = vec4(scaled, 0.0, 0.0, 1.0); }\n"
+        )
+        inc_a = (
+            "#pragma once\n"
+            "//#include \"c.glsl\"\n"
+            "float from_a = 1.0;\n"
+        )
+        inc_b = "float from_b = 1.0;\n"
+        inc_c = "float from_c = 1.0;\n"
+        fx1 = tmp / "pp_crlf_bom"
+        write_fixture(
+            fx1, pp_source,
+            {"inc/a.glsl": inc_a, "inc/b.glsl": inc_b, "inc/c.glsl": inc_c},
+            eol="\r\n", bom=True,
+        )
+        out_pp = tmp / "out_pp"
+        r, manifest_pp = generate_single(tool, fx1, out_pp)
+        check(r.returncode == 0, f"preprocessor fixture generation exit 0: {r.stderr}")
+        if r.returncode == 0 and manifest_pp is not None:
+            entry = manifest_pp["variants"][0]
+            for dialect in ("glsl120", "es100"):
+                info = entry["dialects"][dialect]
+                parsed = parse_header(out_pp / info["file"])
+                check(parsed is not None, f"pp/{dialect}: header parses")
+                if parsed is None:
+                    continue
+                _, _, text = parsed
+                check(text is not None and "\r" not in text and "\ufeff" not in text,
+                      f"pp/{dialect}: CRLF and BOM normalized")
+                if text is None:
+                    continue
+                check("ok_feature" in text, f"pp/{dialect}: #if defined/!/&& true branch")
+                check("bad_elif" not in text and "bad_else" not in text,
+                      f"pp/{dialect}: #elif/#else skipped")
+                check("ok_if" in text and "bad_if" not in text,
+                      f"pp/{dialect}: #if equality operators")
+                check("bad_undef" not in text, f"pp/{dialect}: #undef works")
+                check("must not fire" not in text,
+                      f"pp/{dialect}: #error in inactive branch ignored")
+                check("ok_ifndef" in text and "bad_ifndef" not in text,
+                      f"pp/{dialect}: #ifndef/#else works")
+                check(text.count("from_a") == 1 and text.count("from_c") == 1,
+                      f"pp/{dialect}: #pragma once + recursive include")
+                check(text.count("from_b") == 1,
+                      f"pp/{dialect}: include expansion")
+                check("2.0 * 3.0" in text, f"pp/{dialect}: object-like #define expansion")
+                check("// SCALE stays in a comment" in text,
+                      f"pp/{dialect}: macros not substituted inside comments")
+                check(info["hash"] == expected_hash(dialect, ["FEATURE"], text),
+                      f"pp/{dialect}: hash matches")
+
+        # LF/no-BOM variant produces the same normalized text/hash
+        fx2 = tmp / "pp_lf"
+        write_fixture(
+            fx2, pp_source,
+            {"inc/a.glsl": inc_a, "inc/b.glsl": inc_b, "inc/c.glsl": inc_c},
+            eol="\n", bom=False,
+        )
+        out_pp2 = tmp / "out_pp2"
+        r, manifest_pp2 = generate_single(tool, fx2, out_pp2)
+        check(r.returncode == 0, f"LF fixture generation exit 0: {r.stderr}")
+        if manifest_pp is not None and manifest_pp2 is not None:
+            for dialect in ("glsl120", "es100"):
+                h1 = manifest_pp["variants"][0]["dialects"][dialect]["hash"]
+                h2 = manifest_pp2["variants"][0]["dialects"][dialect]["hash"]
+                check(h1 == h2, f"BOM/CRLF normalization keeps {dialect} hash")
+
+        # ---- 5. include path confinement ---------------------------------
+        escape_source = (
+            "//#include \"../evil.glsl\"\n"
+            "//#include \"sub/../../evil.glsl\"\n"
+            "void main() { gl_Position = vec4(0.0); }\n"
+        )
+        fx3 = tmp / "pp_escape"
+        write_fixture(fx3, escape_source, eol="\n")
+        (fx3 / "evil.glsl").write_text("float evil = 1.0;\n", encoding="utf-8")
+        out_escape = tmp / "out_escape"
+        r, _ = generate_single(tool, fx3, out_escape)
+        check(r.returncode == 1,
+              f"include escaping shaders/src rejected (got {r.returncode})")
+        check("escapes" in r.stderr.lower() or "invalid include" in r.stderr.lower(),
+              f"escape error message clear: {r.stderr!r}")
+        check(not list(out_escape.glob("*.h")) if out_escape.exists() else True,
+              "failed generation writes no headers")
+
+        # active #error must fail the generator with a clear message
+        fx_err = tmp / "pp_error"
+        write_fixture(fx_err, "#error boom\n" + STAGE_MARKER + "\n", eol="\n")
+        r, _ = generate_single(tool, fx_err, tmp / "out_err")
+        check(r.returncode == 1 and "boom" in r.stderr,
+              f"active #error fails with message: {r.stderr!r}")
+
+        # include cycle must be rejected
+        fx_cycle = tmp / "pp_cycle"
+        write_fixture(
+            fx_cycle,
+            "//#include \"a.glsl\"\n" + STAGE_MARKER + "\n",
+            {"a.glsl": "//#include \"b.glsl\"\n", "b.glsl": "//#include \"a.glsl\"\n"},
+            eol="\n",
+        )
+        r, _ = generate_single(tool, fx_cycle, tmp / "out_cycle")
+        check(r.returncode == 1 and "cycle" in r.stderr.lower(),
+              f"include cycle rejected: {r.stderr!r}")
+
+        # ---- 6. forbidden constructs rejection ---------------------------
+        forbidden_cases = [
+            ("in_vec", "attribute vec3 a; in vec3 b; void main() {}", "in/out"),
+            ("out_vec", "out vec4 o; void main() {}", "in/out"),
+            ("texture_call",
+             "uniform sampler2D s; varying vec2 v; void main() { texture(s, v); }",
+             "texture("),
+            ("layout",
+             "layout(location = 0) in vec3 p; void main() {}", "layout("),
+            ("texturelod",
+             "uniform sampler2D s; varying vec2 v; void main() { textureLod(s, v, 0.0); }",
+             "textureLod("),
+        ]
+        for name, body, expected_msg in forbidden_cases:
+            fx = tmp / f"bad_{name}"
+            src_text = (
+                "void vertex() {}\n"
+                + STAGE_MARKER + "\n"
+                + body + "\n"
+            )
+            write_fixture(fx, src_text, eol="\n")
+            out_bad = tmp / f"out_bad_{name}"
+            r, _ = generate_single(tool, fx, out_bad)
+            check(r.returncode == 1, f"forbidden {name}: exit 1 (got {r.returncode})")
+            check(expected_msg in r.stderr,
+                  f"forbidden {name}: message mentions {expected_msg!r}: {r.stderr!r}")
+            check("forbidden construct" in r.stderr,
+                  f"forbidden {name}: message says 'forbidden construct'")
+
+        # ---- 7. optional glslangValidator check for GLSL 120 ------------
+        glslang = shutil.which("glslangValidator")
+        if glslang:
+            checked = 0
+            for entry in mvariants:
+                info = entry["dialects"]["glsl120"]
+                parsed = parse_header(out1 / info["file"])
+                if parsed is None or parsed[2] is None:
+                    check(False, f"glslang: cannot parse {info['file']}")
+                    continue
+                text = parsed[2]
+                vs_body, fs_body = text.split(STAGE_MARKER, 1)
+                vert = tmp / f"{entry['name']}.vert"
+                frag = tmp / f"{entry['name']}.frag"
+                vert.write_text(DESKTOP_PREFIX + vs_body, encoding="utf-8")
+                frag.write_text(DESKTOP_PREFIX + fs_body, encoding="utf-8")
+                for stage, path in (("vert", vert), ("frag", frag)):
+                    gr = subprocess.run(
+                        [glslang, "-S", stage, str(path)],
+                        capture_output=True, text=True, encoding="utf-8",
+                        errors="replace",
+                    )
+                    check(gr.returncode == 0,
+                          f"glslangValidator {entry['name']} {stage}: {gr.stdout}{gr.stderr}")
+                checked += 1
+            check(checked == 25,
+                  f"glslangValidator checked 25 GLSL 120 variants (got {checked})")
+        else:
+            print(
+                "INFO: glslangValidator not found in PATH; GLSL compilation validation "
+                "skipped, structural checks only (no GL/ANGLE on this machine)."
+            )
+
+    print(f"checks={checks} fails={fails}")
+    return 0 if fails == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

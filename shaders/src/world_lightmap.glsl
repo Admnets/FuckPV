@@ -1,0 +1,103 @@
+﻿// shaders/src/world_lightmap.glsl
+// rr_world_lightmap вЂ” opaque world surfaces: diffuse * (baked lightmap + ambient) * corner AO.
+//
+// Build: tools/shader_gen injects "#version 120" or "#version 100" + precision block.
+// Variants (see variants.json): RR_DETAIL, RR_FOG_EXP2, RR_TWOSIDED.
+//
+// Attributes (fixed indices, bound by the renderer before link):
+//   0 a_pos  vec3   12 B
+//   1 a_nrm  vec3    4 B  (normalized signed bytes)
+//   2 a_uv0  vec2    8 B  (diffuse, tiled; may exceed 1.0)
+//   3 a_uv1  vec2    8 B  (lightmap atlas, 0..1, already page-normalised)
+//   4 a_ca   float   1 B  (baked corner occlusion, 0..1 -> normalized byte)
+// Uniform budget: VS 6 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.
+
+#ifdef MT_WEBGL
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+#endif
+
+attribute vec3 a_pos;
+attribute vec3 a_nrm;
+attribute vec2 a_uv0;
+attribute vec2 a_uv1;
+attribute float a_ca;
+
+uniform mat4 u_mvp;
+uniform vec4 u_fog;      // x: start_m, y: end_m, z: density, w: mode 0=none 1=linear 2=exp2
+uniform vec4 u_ambient;  // rgb: global ambient (linear), a: ambient intensity
+
+varying vec2  v_uv0;
+varying vec2  v_uv1;
+varying float v_fog;
+varying vec4  v_light;   // rgb: ambient*ca, a: ca
+
+void main() {
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+
+    // For a standard GL perspective matrix clip.w == -z_view, so this is the
+    // view-space distance without a second matrix multiply.
+    float dist = gl_Position.w;
+
+    float f = 0.0;
+    if (u_fog.w > 0.5) {
+        if (u_fog.w < 1.5) {
+            f = (dist - u_fog.x) / max(u_fog.y - u_fog.x, 0.001);
+        } else {
+            float d = u_fog.z * dist;
+            f = 1.0 - exp(-d * d);
+        }
+    }
+    v_fog = clamp(f, 0.0, 1.0);
+
+    // Lightmap carries the sun + one bounce; ambient is the only runtime term,
+    // which lets time-of-day tint the level without re-baking.
+    v_light = vec4(u_ambient.rgb * u_ambient.a * a_ca, a_ca);
+
+    v_uv0 = a_uv0;
+    v_uv1 = a_uv1;
+}
+
+//#stage fragment
+// ---------------------------------------------------------------------------
+
+#ifdef MT_WEBGL
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+#endif
+
+uniform sampler2D u_diffuse;
+uniform sampler2D u_lightmap;
+#ifdef RR_DETAIL
+uniform sampler2D u_detail;
+#endif
+uniform vec4 u_lm;         // x: overbright scale, y: detail tiling, z: unused, w: unused
+uniform vec4 u_fog_color;  // rgb: fog colour
+
+varying vec2  v_uv0;
+varying vec2  v_uv1;
+varying float v_fog;
+varying vec4  v_light;
+
+void main() {
+    vec3 albedo = texture2D(u_diffuse, v_uv0).rgb;
+
+#ifdef RR_DETAIL
+    // Two-tap detail: the classic 2002-2005 trick to hide 256px tiling.
+    vec3 det = texture2D(u_detail, v_uv0 * u_lm.y).rgb;
+    albedo *= det * 2.0;
+#endif
+
+    // RGB565 lightmap stores radiance / overbright_scale; multiply it back.
+    vec3 lm = texture2D(u_lightmap, v_uv1).rgb * u_lm.x;
+    vec3 c = albedo * (lm * v_light.a + v_light.rgb);
+
+    c = mix(c, u_fog_color.rgb, v_fog);
+    gl_FragColor = vec4(c, 1.0);
+}

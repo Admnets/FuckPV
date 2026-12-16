@@ -1,0 +1,205 @@
+{
+  "generator": "tools/shader_gen",
+  "stage_split_marker": "//#stage fragment",
+  "note": "Four programs ship as complete reference sources in this folder: world_lightmap, alpha_test, osd_glyph, post_distort. The rest are specified here (uniform/instruction budget, variants, attribute set) and are written in stage 2 against the same skeleton; their 'source' path is the planned location, not an existing file.",
+  "implemented": ["world_lightmap", "alpha_test", "osd_glyph", "post_distort"],
+  "attrib_bindings": {
+    "a_pos": 0,
+    "a_nrm": 1,
+    "a_uv0": 2,
+    "a_uv1": 3,
+    "a_color": 4,
+    "a_uv": 2
+  },
+  "programs": [
+    {
+      "name": "world_lightmap",
+      "source": "src/world_lightmap.glsl",
+      "used_by": "RR_MAT_WORLD_LIGHTMAP",
+      "vs_uniform_vec4": 6,
+      "fs_uniform_vec4": 4,
+      "fs_samplers": 3,
+      "varyings": 4,
+      "fs_alu": 26,
+      "fs_tex": 3,
+      "vs_alu": 22,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "detail", "defines": ["RR_DETAIL"] },
+        { "id": "fog_exp2", "defines": ["RR_FOG_EXP2"] }
+      ]
+    },
+    {
+      "name": "prop_vertexlit",
+      "source": "src/prop_vertexlit.glsl",
+      "used_by": "RR_MAT_PROP_VERTEXLIT",
+      "vs_uniform_vec4": 9,
+      "fs_uniform_vec4": 5,
+      "fs_samplers": 2,
+      "varyings": 5,
+      "fs_alu": 18,
+      "fs_tex": 1,
+      "vs_alu": 30,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "emissive", "defines": ["RR_EMISSIVE"] },
+        { "id": "fog_exp2", "defines": ["RR_FOG_EXP2"] }
+      ]
+    },
+    {
+      "name": "alpha_test",
+      "source": "src/alpha_test.glsl",
+      "used_by": "RR_MAT_ALPHA_TEST",
+      "vs_uniform_vec4": 8,
+      "fs_uniform_vec4": 5,
+      "fs_samplers": 2,
+      "varyings": 5,
+      "fs_alu": 24,
+      "fs_tex": 1,
+      "vs_alu": 36,
+      "variants": [
+        { "id": "base", "defines": ["RR_TWOSIDED"] },
+        { "id": "wind", "defines": ["RR_TWOSIDED", "RR_WIND"] },
+        { "id": "wind_fog", "defines": ["RR_TWOSIDED", "RR_WIND", "RR_FOG_EXP2"] }
+      ]
+    },
+    {
+      "name": "sky",
+      "source": "src/sky.glsl",
+      "used_by": "RR_MAT_SKY",
+      "vs_uniform_vec4": 1,
+      "fs_uniform_vec4": 8,
+      "fs_samplers": 1,
+      "varyings": 2,
+      "fs_alu": 48,
+      "fs_tex": 2,
+      "vs_alu": 6,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "no_clouds", "defines": ["RR_NO_CLOUDS"] }
+      ]
+    },
+    {
+      "name": "sprite_gate",
+      "source": "src/sprite_gate.glsl",
+      "used_by": "RR_MAT_SPRITE",
+      "vs_uniform_vec4": 6,
+      "fs_uniform_vec4": 4,
+      "fs_samplers": 1,
+      "varyings": 4,
+      "fs_alu": 14,
+      "fs_tex": 1,
+      "vs_alu": 14,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "additive", "defines": ["RR_ADDITIVE"] }
+      ]
+    },
+    {
+      "name": "particle",
+      "source": "src/particle.glsl",
+      "used_by": "RR_MAT_PARTICLE",
+      "vs_uniform_vec4": 4,
+      "fs_uniform_vec4": 3,
+      "fs_samplers": 1,
+      "varyings": 3,
+      "fs_alu": 10,
+      "fs_tex": 1,
+      "vs_alu": 10,
+      "variants": [
+        { "id": "alpha", "defines": [] },
+        { "id": "additive", "defines": ["RR_ADDITIVE"] }
+      ]
+    },
+    {
+      "name": "decal",
+      "source": "src/decal.glsl",
+      "used_by": "RR_MAT_DECAL",
+      "vs_uniform_vec4": 3,
+      "fs_uniform_vec4": 3,
+      "fs_samplers": 1,
+      "varyings": 3,
+      "fs_alu": 12,
+      "fs_tex": 1,
+      "vs_alu": 8,
+      "variants": [
+        { "id": "blob", "defines": [] },
+        { "id": "cutout", "defines": ["RR_CUTOUT"] }
+      ]
+    },
+    {
+      "name": "osd_glyph",
+      "source": "src/osd_glyph.glsl",
+      "used_by": "RR_OSD",
+      "vs_uniform_vec4": 1,
+      "fs_uniform_vec4": 4,
+      "fs_samplers": 1,
+      "varyings": 3,
+      "fs_alu": 9,
+      "fs_tex": 1,
+      "vs_alu": 4,
+      "variants": [{ "id": "base", "defines": [] }]
+    },
+    {
+      "name": "ui_quad",
+      "source": "src/ui_quad.glsl",
+      "used_by": "RR_MAT_UI",
+      "vs_uniform_vec4": 1,
+      "fs_uniform_vec4": 3,
+      "fs_samplers": 1,
+      "varyings": 3,
+      "fs_alu": 6,
+      "fs_tex": 1,
+      "vs_alu": 4,
+      "variants": [
+        { "id": "solid", "defines": ["RR_UNLIT"] },
+        { "id": "textured", "defines": [] }
+      ]
+    },
+    {
+      "name": "post_distort",
+      "source": "src/post_distort.glsl",
+      "used_by": "RR_POST_A",
+      "vs_uniform_vec4": 0,
+      "fs_uniform_vec4": 2,
+      "fs_samplers": 2,
+      "varyings": 1,
+      "fs_alu": 20,
+      "fs_tex": 4,
+      "vs_alu": 3,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "no_ca", "defines": ["RR_NO_CA"] }
+      ]
+    },
+    {
+      "name": "post_grade",
+      "source": "src/post_grade.glsl",
+      "used_by": "RR_POST_B",
+      "vs_uniform_vec4": 1,
+      "fs_uniform_vec4": 9,
+      "fs_samplers": 3,
+      "varyings": 1,
+      "fs_alu": 34,
+      "fs_tex": 3,
+      "vs_alu": 3,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "no_scan", "defines": ["RR_NO_SCANLINES"] }
+      ]
+    },
+    {
+      "name": "debug_line",
+      "source": "src/debug_line.glsl",
+      "used_by": "RR_PASS_DEBUG",
+      "vs_uniform_vec4": 1,
+      "fs_uniform_vec4": 1,
+      "fs_samplers": 0,
+      "varyings": 1,
+      "fs_alu": 3,
+      "fs_tex": 0,
+      "vs_alu": 3,
+      "variants": [{ "id": "base", "defines": [] }]
+    }
+  ]
+}

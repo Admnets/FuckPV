@@ -1,0 +1,850 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""shader_gen.py - T-020: offline shader pipeline for render_retro (Python stdlib only).
+
+Reads ``shaders/variants.json`` and ``shaders/src/*.glsl`` (one source per program,
+vertex and fragment stages separated by the ``//#stage fragment`` marker), expands
+``//#include`` directives restricted to ``shaders/src``, runs a small object-like
+preprocessor and emits two dialects from the same source:
+
+* ``glsl120`` (desktop OpenGL 2.1): ``#version 120`` + ``#define MT_DESKTOP 1``;
+* ``es100`` (WebGL 1.0): ``#version 100`` + ``#define MT_WEBGL 1`` + precision block.
+
+Outputs:
+* ``<out>/<variant>.<dialect>.<hash16>.h`` - NUL-terminated ``static const char[]``
+  with the generated source (the stage marker is preserved for the renderer);
+* ``<out>/shader_manifest.json`` - format_version, generator, variants -> dialects
+  {file, hash}.
+
+Hash: FNV-1a 64 over ``dialect=<d>\\n`` + sorted ``define=<name>\\n`` lines +
+``---\\n`` + generated text (UTF-8). Text is normalized to LF without BOM.
+
+Exit code: 0 on success, 1 on any validation/generation/IO error.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+GENERATOR_ID = "tools/shader_gen.py 1.0"
+MANIFEST_FORMAT_VERSION = 1
+FNV64_OFFSET = 0xCBF29CE484222325
+FNV64_PRIME = 0x100000001B3
+MASK64 = 0xFFFFFFFFFFFFFFFF
+
+DIALECTS = ("glsl120", "es100")
+DIALECT_MACRO = {"glsl120": "MT_DESKTOP", "es100": "MT_WEBGL"}
+DESKTOP_PREFIX = "#version 120\n#define MT_DESKTOP 1\n"
+WEB_PREFIX = (
+    "#version 100\n"
+    "#define MT_WEBGL 1\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "precision mediump int;\n"
+)
+
+
+class ShaderGenError(Exception):
+    """User-facing generation error (bad source, forbidden construct, bad include)."""
+
+
+# ---------------------------------------------------------------- normalization
+
+
+def normalize_text(text: str) -> str:
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_normalized(path: Path) -> str:
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ShaderGenError(f"cannot read {path}: {exc}") from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ShaderGenError(f"{path}: not valid UTF-8: {exc}") from exc
+    return normalize_text(text)
+
+
+# ------------------------------------------------------------ common-subset lint
+
+
+def mask_comments(text: str) -> str:
+    """Replace comments with spaces, keeping newlines (line numbers stay valid)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_line = False
+    in_block = False
+    while i < n:
+        ch = text[i]
+        if in_line:
+            if ch == "\n":
+                in_line = False
+                out.append(ch)
+            else:
+                out.append(" ")
+            i += 1
+        elif in_block:
+            if text.startswith("*/", i):
+                in_block = False
+                out.append("  ")
+                i += 2
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+        else:
+            if text.startswith("//", i):
+                in_line = True
+                out.append("  ")
+                i += 2
+            elif text.startswith("/*", i):
+                in_block = True
+                out.append("  ")
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+FORBIDDEN_PATTERNS = [
+    (re.compile(r"\btextureLod\s*\("), "textureLod()"),
+    (re.compile(r"\btexture2DLod\s*\("), "texture2DLod()"),
+    (re.compile(r"\btextureCubeLod\s*\("), "textureCubeLod()"),
+    (re.compile(r"\btexture\s*\("), "texture()"),
+    (re.compile(r"\blayout\s*\("), "layout()"),
+    (re.compile(r"\b(in|out)\b"), "in/out qualifier"),
+    (re.compile(r"\bgl_FragData\b"), "gl_FragData"),
+    (re.compile(r"\bgl_FragDepth\b"), "gl_FragDepth"),
+    (re.compile(r"\b(?:dFdx|dFdy|fwidth)\s*\("), "derivatives"),
+    (re.compile(r"\buint\b"), "uint"),
+    (re.compile(r"\buvec[234]\b"), "uvec"),
+    (re.compile(r"\bivec[234]\s*\("), "integer vector constructor"),
+]
+
+
+def validate_common_subset(text: str, where: str) -> None:
+    masked = mask_comments(text)
+    for pattern, label in FORBIDDEN_PATTERNS:
+        match = pattern.search(masked)
+        if match:
+            line = masked.count("\n", 0, match.start()) + 1
+            token = match.group(0).strip()
+            raise ShaderGenError(
+                f"{where}:{line}: forbidden construct '{token}' ({label}); "
+                "source must stay in the common GLSL 1.20 / GLSL ES 1.00 subset"
+            )
+
+
+# ------------------------------------------------------------ mini-preprocessor
+
+
+IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+INCLUDE_RE = re.compile(r'^\s*//#include\s+"([^"]+)"\s*$')
+DIRECTIVE_RE = re.compile(r"^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)(.*)$")
+DEFINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)(.*)$")
+
+
+def is_ident(name: str) -> bool:
+    return bool(IDENT_RE.fullmatch(name))
+
+
+def mask_comments_line(line: str, in_block: bool) -> tuple[str, bool]:
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    in_line = False
+    while i < n:
+        ch = line[i]
+        if in_line:
+            out.append(" ")
+            i += 1
+        elif in_block:
+            if line.startswith("*/", i):
+                in_block = False
+                out.append("  ")
+                i += 2
+            else:
+                out.append(" ")
+                i += 1
+        else:
+            if line.startswith("//", i):
+                in_line = True
+                out.append("  ")
+                i += 2
+            elif line.startswith("/*", i):
+                in_block = True
+                out.append("  ")
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out), in_block
+
+
+def expand_identifiers(segment: str, macros: dict[str, str], seen: frozenset[str]) -> str:
+    def repl(match: re.Match[str]) -> str:
+        name = match.group(0)
+        if name in macros and name not in seen:
+            return expand_identifiers(macros[name], macros, seen | {name})
+        return name
+
+    return IDENT_RE.sub(repl, segment)
+
+
+def expand_line_macros(line: str, in_block: bool, macros: dict[str, str]) -> tuple[str, bool]:
+    parts: list[str] = []
+    code: list[str] = []
+
+    def flush() -> None:
+        if code:
+            parts.append(expand_identifiers("".join(code), macros, frozenset()))
+            code.clear()
+
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block:
+            j = line.find("*/", i)
+            if j < 0:
+                parts.append(line[i:])
+                return "".join(parts), True
+            parts.append(line[i:j + 2])
+            i = j + 2
+            in_block = False
+        elif line.startswith("//", i):
+            flush()
+            parts.append(line[i:])
+            return "".join(parts), False
+        elif line.startswith("/*", i):
+            flush()
+            j = line.find("*/", i + 2)
+            if j < 0:
+                parts.append(line[i:])
+                return "".join(parts), True
+            parts.append(line[i:j + 2])
+            i = j + 2
+        else:
+            code.append(line[i])
+            i += 1
+    flush()
+    return "".join(parts), False
+
+
+class IfExprParser:
+    """Parser for #if expressions: defined(X), integers, !, &&, ||, ==, !=, ()."""
+
+    def __init__(self, text: str, macros: dict[str, str], where: str) -> None:
+        self.where = where
+        self.macros = macros
+        self.tokens = self._tokenize(text)
+        self.pos = 0
+
+    def _tokenize(self, text: str) -> list[tuple[str, object]]:
+        tokens: list[tuple[str, object]] = []
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch.isspace():
+                i += 1
+                continue
+            two = text[i:i + 2]
+            if two in ("&&", "||", "==", "!="):
+                tokens.append(("OP", two))
+                i += 2
+                continue
+            if ch in "()!":
+                tokens.append(("OP", ch))
+                i += 1
+                continue
+            if ch.isdigit():
+                j = i
+                base = 10
+                if text.startswith(("0x", "0X"), i):
+                    base = 16
+                    j = i + 2
+                    while j < n and text[j] in "0123456789abcdefABCDEF":
+                        j += 1
+                    if j == i + 2:
+                        raise ShaderGenError(f"{self.where}: bad hex literal in #if")
+                else:
+                    while j < n and text[j].isdigit():
+                        j += 1
+                tokens.append(("INT", int(text[i:j], base)))
+                i = j
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    j += 1
+                tokens.append(("ID", text[i:j]))
+                i = j
+                continue
+            raise ShaderGenError(
+                f"{self.where}: unsupported token in #if expression near '{text[i:]}'"
+            )
+        return tokens
+
+    def _peek_op(self, op: str) -> bool:
+        return self.pos < len(self.tokens) and self.tokens[self.pos] == ("OP", op)
+
+    def _expect_op(self, op: str) -> None:
+        if not self._peek_op(op):
+            raise ShaderGenError(f"{self.where}: expected '{op}' in #if expression")
+        self.pos += 1
+
+    def evaluate(self) -> int:
+        if not self.tokens:
+            raise ShaderGenError(f"{self.where}: empty #if expression")
+        value = self._parse_or()
+        if self.pos != len(self.tokens):
+            raise ShaderGenError(f"{self.where}: trailing tokens in #if expression")
+        return value
+
+    def _parse_or(self) -> int:
+        value = self._parse_and()
+        while self._peek_op("||"):
+            self.pos += 1
+            rhs = self._parse_and()
+            value = 1 if (value != 0 or rhs != 0) else 0
+        return value
+
+    def _parse_and(self) -> int:
+        value = self._parse_eq()
+        while self._peek_op("&&"):
+            self.pos += 1
+            rhs = self._parse_eq()
+            value = 1 if (value != 0 and rhs != 0) else 0
+        return value
+
+    def _parse_eq(self) -> int:
+        value = self._parse_unary()
+        while self._peek_op("==") or self._peek_op("!="):
+            op = self.tokens[self.pos][1]
+            self.pos += 1
+            rhs = self._parse_unary()
+            value = int(value == rhs) if op == "==" else int(value != rhs)
+        return value
+
+    def _parse_unary(self) -> int:
+        if self._peek_op("!"):
+            self.pos += 1
+            return 1 if self._parse_unary() == 0 else 0
+        return self._parse_primary()
+
+    def _parse_primary(self) -> int:
+        if self.pos >= len(self.tokens):
+            raise ShaderGenError(f"{self.where}: unexpected end of #if expression")
+        kind, value = self.tokens[self.pos]
+        if kind == "INT":
+            self.pos += 1
+            return int(value)  # type: ignore[arg-type]
+        if kind == "OP" and value == "(":
+            self.pos += 1
+            result = self._parse_or()
+            self._expect_op(")")
+            return result
+        if kind == "ID" and value == "defined":
+            self.pos += 1
+            self._expect_op("(")
+            if self.pos >= len(self.tokens) or self.tokens[self.pos][0] != "ID":
+                raise ShaderGenError(f"{self.where}: defined() expects a macro name")
+            name = str(self.tokens[self.pos][1])
+            self.pos += 1
+            self._expect_op(")")
+            return 1 if name in self.macros else 0
+        raise ShaderGenError(
+            f"{self.where}: unsupported #if expression (allowed: defined(X), integers, "
+            "!, &&, ||, ==, !=)"
+        )
+
+
+class Preprocessor:
+    def __init__(self, src_root: Path, initial_defines: dict[str, str]) -> None:
+        self.src_root = src_root.resolve()
+        self.macros: dict[str, str] = dict(initial_defines)
+        self.once_files: set[Path] = set()
+        self.include_stack: list[Path] = []
+        self.out_lines: list[str] = []
+
+    def process_file(self, path: Path, is_root: bool = False) -> None:
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError as exc:
+            raise ShaderGenError(f"cannot resolve {path}: {exc}") from exc
+        if is_root:
+            try:
+                resolved.relative_to(self.src_root)
+            except ValueError as exc:
+                raise ShaderGenError(
+                    f"{path}: source must live inside shaders/src"
+                ) from exc
+        try:
+            display = resolved.relative_to(self.src_root).as_posix()
+        except ValueError:
+            display = str(resolved)
+        text = read_normalized(resolved)
+        validate_common_subset(text, display)
+        self.include_stack.append(resolved)
+        try:
+            self._process_text(text, resolved, display)
+        finally:
+            self.include_stack.pop()
+
+    def _process_text(self, text: str, current_file: Path, display: str) -> None:
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        cond_stack: list[dict[str, object]] = []
+        mask_block = False
+        expand_block = False
+        for lineno, raw_line in enumerate(lines, 1):
+            where = f"{display}:{lineno}"
+            was_block = mask_block
+            masked_line, mask_block = mask_comments_line(raw_line, mask_block)
+            expanded_line, expand_block = expand_line_macros(
+                raw_line, expand_block, self.macros
+            )
+            active = self._is_active(cond_stack)
+
+            include_match = INCLUDE_RE.match(raw_line) if not was_block else None
+            if include_match is not None:
+                if active:
+                    self._handle_include(include_match.group(1), where)
+                continue
+
+            stripped = masked_line.strip()
+            if stripped.startswith("#"):
+                self._handle_directive(
+                    stripped, cond_stack, active, current_file, where
+                )
+                continue
+
+            if active:
+                self.out_lines.append(expanded_line)
+
+        if cond_stack:
+            raise ShaderGenError(f"{display}: unterminated conditional (missing #endif)")
+
+    @staticmethod
+    def _is_active(cond_stack: list[dict[str, object]]) -> bool:
+        return bool(cond_stack[-1]["active"]) if cond_stack else True
+
+    def _handle_directive(
+        self,
+        line: str,
+        cond_stack: list[dict[str, object]],
+        active: bool,
+        current_file: Path,
+        where: str,
+    ) -> None:
+        match = DIRECTIVE_RE.match(line)
+        if not match:
+            raise ShaderGenError(f"{where}: malformed preprocessor directive")
+        name = match.group(1)
+        rest = match.group(2).strip()
+
+        if name in ("ifdef", "ifndef"):
+            macro = rest.strip()
+            if not is_ident(macro):
+                raise ShaderGenError(f"{where}: #{name} expects a macro name")
+            parent = active
+            cond = parent and (
+                (macro in self.macros) if name == "ifdef" else (macro not in self.macros)
+            )
+            cond_stack.append(
+                {"parent": parent, "active": cond, "taken": cond, "else": False}
+            )
+            return
+
+        if name == "if":
+            parent = active
+            cond = bool(self._eval_if(rest, where)) if parent else False
+            cond_stack.append(
+                {"parent": parent, "active": cond, "taken": cond, "else": False}
+            )
+            return
+
+        if name == "elif":
+            if not cond_stack:
+                raise ShaderGenError(f"{where}: #elif without matching #if")
+            frame = cond_stack[-1]
+            if frame["else"]:
+                raise ShaderGenError(f"{where}: #elif after #else")
+            if frame["parent"] and not frame["taken"]:
+                cond = bool(self._eval_if(rest, where))
+                frame["active"] = cond
+                if cond:
+                    frame["taken"] = True
+            else:
+                frame["active"] = False
+            return
+
+        if name == "else":
+            if not cond_stack:
+                raise ShaderGenError(f"{where}: #else without matching #if")
+            frame = cond_stack[-1]
+            if frame["else"]:
+                raise ShaderGenError(f"{where}: duplicate #else")
+            frame["else"] = True
+            frame["active"] = bool(frame["parent"]) and not bool(frame["taken"])
+            frame["taken"] = True
+            return
+
+        if name == "endif":
+            if not cond_stack:
+                raise ShaderGenError(f"{where}: #endif without matching #if")
+            cond_stack.pop()
+            return
+
+        if not active:
+            if name in ("define", "undef", "error", "pragma"):
+                return
+            raise ShaderGenError(f"{where}: unsupported preprocessor directive '#{name}'")
+
+        if name == "define":
+            define_match = DEFINE_RE.match(rest)
+            if not define_match:
+                raise ShaderGenError(f"{where}: malformed #define")
+            macro = define_match.group(1)
+            tail = define_match.group(2)
+            if tail.startswith("("):
+                raise ShaderGenError(
+                    f"{where}: function-like macro '{macro}' is not supported"
+                )
+            value = tail.strip()
+            if macro in self.macros and self.macros[macro] != value:
+                raise ShaderGenError(f"{where}: redefinition of macro '{macro}'")
+            self.macros[macro] = value
+            return
+
+        if name == "undef":
+            macro = rest.strip()
+            if not is_ident(macro):
+                raise ShaderGenError(f"{where}: #undef expects a macro name")
+            self.macros.pop(macro, None)
+            return
+
+        if name == "error":
+            raise ShaderGenError(f"{where}: #error {rest}")
+
+        if name == "pragma":
+            if rest == "once":
+                self.once_files.add(current_file)
+                return
+            raise ShaderGenError(f"{where}: unsupported #pragma {rest}")
+
+        raise ShaderGenError(f"{where}: unsupported preprocessor directive '#{name}'")
+
+    def _eval_if(self, expression: str, where: str) -> int:
+        return IfExprParser(expression, self.macros, where).evaluate()
+
+    def _handle_include(self, rel: str, where: str) -> None:
+        if not rel or "\\" in rel or rel.startswith("/") or Path(rel).is_absolute():
+            raise ShaderGenError(
+                f"{where}: invalid include path '{rel}' (paths stay inside shaders/src)"
+            )
+        if re.match(r"^[A-Za-z]:", rel):
+            raise ShaderGenError(
+                f"{where}: include path escapes shaders/src: '{rel}'"
+            )
+        parts = rel.split("/")
+        if any(part in ("", "..") for part in parts):
+            raise ShaderGenError(
+                f"{where}: include path escapes shaders/src: '{rel}'"
+            )
+        base_dir = self.include_stack[-1].parent if self.include_stack else self.src_root
+        candidate = base_dir / rel
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError as exc:
+            raise ShaderGenError(f"{where}: included file not found: '{rel}'") from exc
+        try:
+            resolved.relative_to(self.src_root)
+        except ValueError as exc:
+            raise ShaderGenError(
+                f"{where}: include path escapes shaders/src: '{rel}'"
+            ) from exc
+        if not resolved.is_file():
+            raise ShaderGenError(f"{where}: included file not found: '{rel}'")
+        if resolved in self.once_files:
+            return
+        if resolved in self.include_stack:
+            raise ShaderGenError(f"{where}: include cycle involving '{rel}'")
+        if len(self.include_stack) >= 32:
+            raise ShaderGenError(f"{where}: include nesting too deep")
+        self.process_file(resolved)
+
+
+# ---------------------------------------------------------------------- variants
+
+
+def load_variants(shaders_dir: Path) -> dict:
+    path = shaders_dir / "variants.json"
+    if not path.is_file():
+        raise ShaderGenError(f"variants file not found: {path}")
+    try:
+        data = json.loads(read_normalized(path))
+    except json.JSONDecodeError as exc:
+        raise ShaderGenError(f"{path}: invalid JSON: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("programs"), list):
+        raise ShaderGenError(f"{path}: expected object with a 'programs' array")
+    seen_programs: set[str] = set()
+    seen_variants: set[str] = set()
+    for program in data["programs"]:
+        if not isinstance(program, dict):
+            raise ShaderGenError(f"{path}: program entry is not an object")
+        pname = program.get("name")
+        source = program.get("source")
+        variants = program.get("variants")
+        if not isinstance(pname, str) or not pname:
+            raise ShaderGenError(f"{path}: program has no name")
+        if pname in seen_programs:
+            raise ShaderGenError(f"{path}: duplicate program name '{pname}'")
+        seen_programs.add(pname)
+        if not isinstance(source, str) or not source:
+            raise ShaderGenError(f"{path}: program '{pname}' has no source")
+        if not isinstance(variants, list) or not variants:
+            raise ShaderGenError(f"{path}: program '{pname}' has no variants")
+        for variant in variants:
+            if not isinstance(variant, dict):
+                raise ShaderGenError(f"{path}: variant of '{pname}' is not an object")
+            vid = variant.get("id")
+            defines = variant.get("defines", [])
+            if not isinstance(vid, str) or not vid or not re.fullmatch(
+                r"[A-Za-z0-9_]+", vid
+            ):
+                raise ShaderGenError(f"{path}: invalid variant id for '{pname}'")
+            if not isinstance(defines, list) or not all(
+                isinstance(d, str) and is_ident(d) for d in defines
+            ):
+                raise ShaderGenError(
+                    f"{path}: variant '{pname}/{vid}' defines must be macro names"
+                )
+            vname = f"{pname}_{vid}"
+            if vname in seen_variants:
+                raise ShaderGenError(f"{path}: duplicate variant name '{vname}'")
+            seen_variants.add(vname)
+    return data
+
+
+# ----------------------------------------------------------------------- outputs
+
+
+def fnv1a64(data: bytes) -> int:
+    value = FNV64_OFFSET
+    for byte in data:
+        value ^= byte
+        value = (value * FNV64_PRIME) & MASK64
+    return value
+
+
+def shader_hash(dialect: str, defines: list[str], text: str) -> str:
+    buf = bytearray()
+    buf.extend(f"dialect={dialect}\n".encode("utf-8"))
+    for name in sorted(set(defines)):
+        buf.extend(f"define={name}\n".encode("utf-8"))
+    buf.extend(b"---\n")
+    buf.extend(text.encode("utf-8"))
+    return f"{fnv1a64(bytes(buf)):016x}"
+
+
+def render_header(
+    program: str,
+    variant_id: str,
+    variant_name: str,
+    dialect: str,
+    defines: list[str],
+    hash16: str,
+    text: str,
+) -> str:
+    symbol = f"rr_shader_{variant_name}_{dialect}_src"
+    guard = f"MT_GEN_SHADER_{variant_name.upper()}_{dialect.upper()}_{hash16.upper()}_H"
+    data = text.encode("utf-8") + b"\x00"
+    lines = [
+        "/* Generated by tools/shader_gen.py; do not edit. */",
+        f"/* program: {program}  variant: {variant_id}  dialect: {dialect}  hash: {hash16} */",
+        f"/* defines: {' '.join(defines) if defines else '(none)'} */",
+        f"#ifndef {guard}",
+        f"#define {guard}",
+        "",
+        f"static const char {symbol}[] = {{",
+    ]
+    for offset in range(0, len(data), 12):
+        chunk = ", ".join(f"0x{b:02x}" for b in data[offset:offset + 12])
+        lines.append(f"    {chunk},")
+    lines.extend(["};", "", f"#endif /* {guard} */", ""])
+    return "\n".join(lines)
+
+
+def generate(shaders_dir: Path, out_dir: Path, manifest_path: Path) -> dict:
+    shaders_dir = shaders_dir.resolve()
+    src_root = (shaders_dir / "src").resolve()
+    data = load_variants(shaders_dir)
+
+    outputs: list[tuple[str, str]] = []
+    manifest_variants: list[dict] = []
+
+    for program in data["programs"]:
+        pname = program["name"]
+        rel_source = program["source"]
+        if (
+            not rel_source
+            or "\\" in rel_source
+            or rel_source.startswith("/")
+            or Path(rel_source).is_absolute()
+            or any(part == ".." for part in rel_source.split("/"))
+        ):
+            raise ShaderGenError(
+                f"variants.json: invalid source path '{rel_source}' for '{pname}'"
+            )
+        source_path = (shaders_dir / rel_source).resolve()
+        try:
+            source_path.relative_to(src_root)
+        except ValueError as exc:
+            raise ShaderGenError(
+                f"variants.json: source of '{pname}' must live inside shaders/src"
+            ) from exc
+        if not source_path.is_file():
+            raise ShaderGenError(
+                f"variants.json: source not found for '{pname}': {rel_source}"
+            )
+
+        for variant in program["variants"]:
+            vid = variant["id"]
+            defines = list(variant.get("defines", []))
+            vname = f"{pname}_{vid}"
+            dialects: dict[str, dict[str, str]] = {}
+            for dialect in DIALECTS:
+                initial = {name: "1" for name in defines}
+                initial[DIALECT_MACRO[dialect]] = "1"
+                pp = Preprocessor(src_root, initial)
+                pp.process_file(source_path, is_root=True)
+                body = "\n".join(pp.out_lines)
+                if body:
+                    body += "\n"
+                validate_common_subset(body, f"{rel_source} (processed {dialect})")
+                prefix = DESKTOP_PREFIX if dialect == "glsl120" else WEB_PREFIX
+                text = prefix + body
+                hash16 = shader_hash(dialect, defines, text)
+                filename = f"{vname}.{dialect}.{hash16}.h"
+                header = render_header(
+                    pname, vid, vname, dialect, defines, hash16, text
+                )
+                outputs.append((filename, header))
+                dialects[dialect] = {"file": filename, "hash": hash16}
+            manifest_variants.append(
+                {
+                    "name": vname,
+                    "program": pname,
+                    "variant": vid,
+                    "defines": defines,
+                    "dialects": dialects,
+                }
+            )
+
+    manifest = {
+        "format_version": MANIFEST_FORMAT_VERSION,
+        "generator": GENERATOR_ID,
+        "variants": manifest_variants,
+    }
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        for stale in out_dir.iterdir():
+            if stale.is_file() and re.fullmatch(
+                r".+\.(?:glsl120|es100)\.[0-9a-f]{16}\.h", stale.name
+            ):
+                stale.unlink()
+        for filename, header in outputs:
+            (out_dir / filename).write_bytes(header.encode("utf-8"))
+        manifest_path.write_bytes(manifest_text.encode("utf-8"))
+    except OSError as exc:
+        raise ShaderGenError(f"cannot write output: {exc}") from exc
+
+    return {
+        "programs": len(data["programs"]),
+        "variants": len(manifest_variants),
+        "files": len(outputs),
+        "manifest": str(manifest_path),
+        "out_dir": str(out_dir),
+    }
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Generate render_retro shader headers and manifest "
+        "(GLSL 1.20 desktop + GLSL ES 1.00 / WebGL1)."
+    )
+    parser.add_argument(
+        "--shaders",
+        metavar="DIR",
+        default=None,
+        help="directory containing variants.json and src/ (default: <repo>/shaders)",
+    )
+    parser.add_argument(
+        "--out",
+        metavar="DIR",
+        default=None,
+        help="output directory for generated headers and manifest "
+        "(default: <repo>/build/gen/shaders)",
+    )
+    parser.add_argument(
+        "--manifest",
+        metavar="FILE",
+        default=None,
+        help="manifest path (default: <out>/shader_manifest.json)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    repo_root = Path(__file__).resolve().parent.parent
+    shaders_dir = (
+        Path(args.shaders).resolve() if args.shaders else repo_root / "shaders"
+    )
+    out_dir = (
+        Path(args.out).resolve()
+        if args.out
+        else repo_root / "build" / "gen" / "shaders"
+    )
+    manifest_path = (
+        Path(args.manifest).resolve()
+        if args.manifest
+        else out_dir / "shader_manifest.json"
+    )
+    try:
+        result = generate(shaders_dir, out_dir, manifest_path)
+    except ShaderGenError as exc:
+        print(f"shader_gen: error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"shader_gen: error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"shader_gen: generated {result['programs']} programs, "
+        f"{result['variants']} variants, {result['files']} files -> {result['out_dir']}"
+    )
+    print(f"shader_gen: manifest -> {result['manifest']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
