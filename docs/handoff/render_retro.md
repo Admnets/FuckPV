@@ -1145,6 +1145,145 @@ culling изнутри коробки); stub `ctest` **26/26 PASS**; `check_deps
 используется; пиксельные различия на силуэтах — субпиксельная растеризация CPU/GPU; Linux/llvmpipe
 не проверялся (локально только Windows RX 550).
 
+## Ядро инструментов уровней T-038 (Stage 3, срез 20, PR T-038)
+
+**Файлы:** `tools/schemas/level_schema_1_1.json`, `tools/props_catalog.py`,
+`tools/mtlvl_schema.py`, `tools/mtlvl_build.py`, `tools/mtool.py`,
+`tests/tooling/test_mtlvl_1_1.py`, `CMakeLists.txt`, `docs/handoff/render_retro.md`.
+`include/mt_api/`, `research/`, `src/`, `levels/`, PNG/текстуры не менялись;
+новых зависимостей нет (stdlib Python 3.11+).
+
+**Схема 1.1 и выбор схемы.**
+- `tools/schemas/level_schema_1_1.json` — аддитивная Draft 2020-12 схема от
+  `research/05_graphics_levels/level_schema.json` (сам архив не изменён):
+  `format_version` enum `["1.0","1.1"]`; `meta.class`/`spawn_point.drone_class`/
+  `race.class` + `7inch_longrange`; `race` необязателен; опциональные `track`
+  (`id`, `name?`, `description?`, `kind` loop|slalom|freestyle_route|corridor,
+  `track_version?`, `closed`, `route.nodes[]` с `id/kind/position/pass_direction?/
+  prop?/radius_m?/tags?`, `elements[]?` с `role`, `tags?`, `extensions?`),
+  `world.out_of_bounds` (`enabled?`, `hard_wall?`, `warning_distance_m?`
+  0.5..20, `respawn_after_s?` 5..10, `respawn_point?`, `warning_message_key?`),
+  `material_ref.diffuse`/`detail` (`tex://...mttex`), формы `props[]`,
+  `static_geometry[]`, `track.elements[]` с `prefab` (без `mesh`/`material`;
+  `transform`, `material_patch?`, `collider?`, `static?`, `shadow?`,
+  `animation?`, `lod?`). 1.0-поля и `research/.../level_schema.json` не тронуты.
+- `mtlvl_schema.default_schema_path()` по-прежнему указывает на схему 1.0;
+  `select_schema_path(doc, explicit)` выбирает 1.0 для `"1.0"` и 1.1 для
+  `"1.1"` (явный `--schema` имеет приоритет). В компактный валидатор добавлен
+  `oneOf` (формы prop/static_geometry); `additionalProperties`, `$ref`,
+  `enum`/`pattern` и т.д. работают как раньше. Файл 1.0 валидируется старой
+  схемой и компилируется побайтово: `example_level.json` → 15816 Б,
+  `content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`.
+
+**Каталог props и резолвер (`tools/props_catalog.py`).**
+- Манифест `prop.json` (`mt_prop-1.0`) и индекс `catalog.json`
+  (`mt_props_catalog-1.0`) по формату ресерча 01; канонический JSON
+  (`mtlvl_hash.canonical_json`), `manifest_hash = xxHash64(canonical JSON
+  манифеста)`, `catalog_hash = xxHash64(canonical JSON индекса без
+  catalog_hash)`, сортировка записей индекса по `id`, относительные POSIX-пути
+  без `..`/`\`/абсолютных, без timestamp. Проверяются schema/format_version,
+  id/uri (совпадение `prefab://<id>`), semver, тип/лицензия, enums, габариты/
+  AABB (`bounds_min<=bounds_max`, `aabb_min<=aabb_max`), коллизия, бюджеты,
+  provenance, `files[]` (существование, размер при `size_bytes>0`, xxHash64
+  `file_hash`/`content_hash` при ненулевом значении; нулевые хеши/размер —
+  заглушки и пропускаются), сверка манифеста с записью индекса (id/uri/type/
+  version/`manifest_hash`), сверка `catalog_hash`.
+- `resolve_level_prefabs(doc, props_dir=None)` (и класс `PropsResolver`) читает
+  `props_dir/catalog.json` (если есть) и манифест (при отсутствии индекса —
+  `props_dir/<id>/prop.json`); по умолчанию `props_dir = assets/props`, если
+  каталог существует. Разворачивает `props[]` и `static_geometry[]` в
+  legacy-формы: `mesh` из `mesh.uri`, `material` из `materials[0]` (+
+  `material_patch` с проверкой `placement.allow_material_patch`), `collider`
+  из `collision` или override (`allow_collider_override`), `static/shadow/
+  animation` из `placement` или instance, `collision`/`lightmap`/`flags`/`lod`
+  статики. Для `static_geometry[]` требуется `capabilities.lightmap=true`
+  (иначе `P-02`). `track.elements[]` валидируются по каталогу, но в `.mtlvl`
+  не компилируются (MVP `track` не компилируется). Отсутствие каталога/
+  манифеста/файлов, несовпадения/битые хеши — ошибки `P-01`; ошибки резолва
+  дают exit 1 в `validate`/`compile`, `compile` без `--props-dir` (и без
+  `assets/props`) падает с `P-01`. Оценка треугольников для `V-42` без
+  ассетов считается по `mesh.triangles_lod0` уникальных mesh-URI манифестов.
+
+**Семантика 1.1 (`mtlvl_schema.py`).** Новые проверки выполняются только для
+`format_version="1.1"` (вывод/варнинги 1.0 не меняются):
+- `T-01` уникальность id между `track.id`, `static_geometry[]`, `props[]`,
+  `track.elements[]`, `track.route.nodes[]`; `T-02` `node.prop` ссылается на
+  `props[]`/`track.elements[]`; `T-03` позиции узлов в `world.bounds` (без
+  маржи +8 м); `T-04` норма `pass_direction` ∈ [0.999,1.001]; `T-05`
+  `closed=true` → ≥2 узлов; `T-06` `kind="loop"` требует `closed=true`
+  (error); `T-07` узел `kind="gate"` без `prop` — warning; `T-08`
+  `respawn_after_s` ∈ [5,10] (плюс `V-03` на несуществующий `respawn_point`);
+  `T-09` неизвестные ключи в `track`/`route`/узле/элементе — error (дублирует
+  `V-01` схемы); `T-10` поля будущей механики (в т.ч. в `extensions`) —
+  warning.
+- `F-01` пол под спавнами/узлами маршрута (луч вниз ≤30 м) — warning; `F-02`
+  стартовый коридор 10 м без коллайдеров — warning; `F-03` прямая достижимость
+  соседних узлов `track` цилиндром радиуса `radius_m` (по умолчанию 0.45) —
+  warning. Advisory-проверки не влияют на exit code.
+- Продуктовый лимит PO 2026-12-16: новый код `V-42` (в `BUDGET_CODES`,
+  exit 2 при error): `tri_count > 150000` — error, `100000 < tri_count <=
+  150000` — warning (цель 50k–100k, ниже цели warning нет). Канонические
+  `V-23` (400k) и `V-24` (150k в кадре) сохранены; `V-42` — отдельный
+  продуктовый лимит, сообщение ссылается на PO/цель/канон. В `validate`
+  `tri_count` берётся из `--asset-dir` (сумма LOD0 уникальных `.mtmesh`) или
+  из оценки резолвера по манифестам; без ассетов остаются прежние
+  warning-пропуски `V-23/V-24/...`. В `compile` `compile_level` дополнительно
+  отклоняет `mesh_tris > 150000` как `BudgetError` (exit 2), а `cmd_compile`
+  печатает warning `V-42` в stderr при 100001..150000.
+
+**Компилятор 1.1 (`mtlvl_build.py`).** `.mtlvl` остаётся v1 без новых секций;
+`track` игнорируется; развёрнутые `prefab` попадают в существующие
+`MATL/MESI/MESD/TEXI/TEXD/SURF/PROP`; `material_ref.diffuse`/`detail`
+сохраняются в материальной записи и попадают в `TEXI/TEXD` при `--asset-dir`,
+но `MATL.diffuse_tex/detail_tex` остаются `0xFFFFFFFF` (заполнение — T-039).
+`source_hash` считается по исходному (неразвёрнутому) `level.json`
+(`source_doc`), поэтому `check-source` с исходным 1.1-файлом совпадает;
+1.0-вывод побайтово прежний. `compile_level(..., props_dir=...)` умеет
+резолвить префабы и как API; неразрешённый `prefab` в документе →
+`CompileError`. Опции CLI: `validate`/`compile` получили `--props-dir`;
+`validate` — также `--asset-dir` (для подсчёта треугольников).
+`spawn_point.drone_class="7inch_longrange"` принимается схемой 1.1; в `.mtlvl`
+v1 `SPWN.drone_class` по-прежнему 0..4 (C-загрузчик отвергает >4), поэтому
+компилятор отображает неизвестный класс в 0 — бинарный формат/`src/` не
+меняются (новое значение enum — отдельный ADR/пост-MVP).
+
+**CLI `mtool.py`.** Подкоманды `validate`, `compile`, `info`, `check-source`
+— тонкие обёртки-делегаты в `mtlvl_build.main(argv)` через
+`importlib.import_module` (AST-проверка preview-теста «stdlib only» проходит);
+stdout/exit-коды и опции (`--json`, `--report`, `--schema`, `--props-dir`,
+`--asset-dir`, `-o/--out`, `--force` и т.д.) прокидываются без дублирования
+кода. `preview` не изменён. `gen-*`/`bake-*` в T-038 не реализовывались
+(вынесены в T-044/T-039).
+
+**Тесты/гейты T-038.** Новый `tests/tooling/test_mtlvl_1_1.py` (ctest
+`mtool_mtlvl_1_1`, 157 проверок): схема 1.1 позитив/негатив, T-01…T-10,
+F-01…F-03, каталог props (canonical hashes, negative-валидация), prefab-
+резолв (валидный/невалидные: нет каталога/манифеста, битые хеши, id/uri
+mismatch, `caps.lightmap`, `material_patch`, `track.elements`), `out_of_bounds`,
+`material_ref.diffuse/detail`, `7inch_longrange`, 150k error/100k warning
+(validate+compile), CLI-обёртки `mtool` (включая совпадение stdout/байтов с
+`mtlvl_build`), регрессия 1.0-фикстуры побайтово. Существующие `mtool_mtlvl`
+(1309 проверок) и `mtool_preview_test` (129) — PASS. `cleanroom ctest`,
+`check_*` — см. отчёт PR.
+
+**Отклонения/открытые вопросы T-038:**
+- `V-42` — новый код (после `V-41`), не канонический V-код; выбран, чтобы не
+  менять смысл/пороги V-23 (400k) и V-24 (150k кадр); порог 100k — целевой
+  warning (выше цели), ниже 50k warning нет (PO: искусственно не добивать).
+- `F-01..F-03` — advisory-подмножество §5.3 на доступных JSON/коллайдерах;
+  `F-04` покрыт `V-04`, `F-05` — `V-09`, `F-06` (draw calls/tris по факту) —
+  T-042/`rr_stats`; `--asset-dir` в `validate` пока считает только `tri_count`.
+- Нулевые `content_hash`/`file_hash`/`size_bytes` в `files[]` трактуются как
+  заглушки и пропускаются («хеши, если есть»); ненулевые проверяются.
+- `track.elements[]` не компилируются в `PROP` в MVP (визуал — `props[]`,
+  `track` в `.mtlvl` не компилируется); их `prefab` валидируется резолвером.
+- `7inch_longrange` в схеме 1.1 не имеет значения в v1 enum `SPWN.drone_class`
+  (0..4, C-загрузчик `rr_level_sections.c`); компилятор пишет 0. Расширение
+  бинарного enum требует ADR/изменения `src/` (вне T-038).
+- Полный аудит ассетных бюджетов (V-23/24/27/28/29/41 по реальным
+  `.mtmesh`/`.mttex`), заполнение `MATL.diffuse_tex/detail_tex`, `--lightmap-dir`,
+  `bake-*` и `gen-*` — T-039/T-044. `registry`/`diff`/`--full`/V-32 — пост-MVP.
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
