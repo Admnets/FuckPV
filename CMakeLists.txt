@@ -367,6 +367,26 @@ if(NOT EMSCRIPTEN)
   if(MT_WERROR)
     target_compile_options(mt_ref_render PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
   endif()
+
+  # T-029: deterministic C11 CPU lightmap baker (host-only, not for Emscripten).
+  add_executable(mtbake
+    tools/mtbake/mtbake.c
+    tools/mtbake/mtb_math.c
+    tools/mtbake/mtb_json.c
+    tools/mtbake/mtb_scene.c
+    tools/mtbake/mtb_bake.c
+    tools/mtbake/mtb_report.c)
+  target_include_directories(mtbake PRIVATE tools/mtbake src/core/math)
+  target_link_libraries(mtbake PRIVATE core_math mt_deterministic)
+  target_compile_definitions(mtbake PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(NOT WIN32)
+    target_link_libraries(mtbake PRIVATE m)
+  endif()
+  set_target_properties(mtbake PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(mtbake PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
 endif()
 
 add_executable(mt_sim
@@ -709,6 +729,13 @@ if(MT_BUILD_TESTS)
               --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
               --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_preview")
+  endif()
+
+  if(TARGET mtbake)
+    add_test(NAME mtbake_core_test
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtbake.py"
+              --tool "$<TARGET_FILE:mtbake>"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtbake_test_work")
   endif()
 
   add_test(NAME check_symbols_selftest
