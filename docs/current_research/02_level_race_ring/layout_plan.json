@@ -1,0 +1,303 @@
+{
+  "comment": "Research layout reference for T-040 (NOT a compiled input, NOT validated by mtlvl_build/schema 1.1 yet). Units: metres, degrees for yaw, quaternions [x,y,z,w]. World: Y-up, -Z forward. Updated 2026-12-16 for ADR-029 (schema 1.1, track, world.out_of_bounds, material_ref.diffuse, full gate-frame colliders with opening).",
+  "schema_target": "1.1",
+  "arena": {
+    "bounds_min": [-96.0, -4.0, -96.0],
+    "bounds_max": [96.0, 50.0, 96.0],
+    "playable_walls_inner_xz": 80.0,
+    "ceiling_collider_y": [45.0, 46.0],
+    "loop_length_estimate_m": 289.5
+  },
+  "world_out_of_bounds": {
+    "enabled": true,
+    "hard_wall": true,
+    "warning_distance_m": 8.0,
+    "warning_message_key": "oob.return_to_bounds",
+    "respawn_after_s": 8.0,
+    "respawn_point": "sp_respawn"
+  },
+  "track": {
+    "id": "race_ring_loop",
+    "name": "Race Ring Loop",
+    "kind": "loop",
+    "track_version": "1.0",
+    "closed": true,
+    "route": {
+      "nodes": [
+        {"id": "wp_00", "kind": "gate", "position": [0.0, 1.4, 48.0], "pass_direction": [-0.8609, 0.0, -0.5087], "prop": "pr_gate_00_start", "radius_m": 1.4, "tags": ["start"]},
+        {"id": "wp_01", "kind": "gate", "position": [-44.0, 2.2, 22.0], "pass_direction": [-0.0454, 0.0, -0.999], "prop": "pr_gate_01", "radius_m": 1.0},
+        {"id": "wp_02", "kind": "gate", "position": [-46.0, 3.4, -22.0], "pass_direction": [0.8321, 0.0, -0.5547], "prop": "pr_gate_02", "radius_m": 1.1},
+        {"id": "wp_03", "kind": "gate", "position": [-10.0, 4.3, -46.0], "pass_direction": [0.9676, 0.0, 0.2524], "prop": "pr_gate_03_tower", "radius_m": 1.0},
+        {"id": "wp_04", "kind": "gate", "position": [36.0, 3.0, -34.0], "pass_direction": [0.1713, 0.0, 0.9852], "prop": "pr_gate_04", "radius_m": 1.2},
+        {"id": "wp_05", "kind": "gate", "position": [44.0, 2.2, 12.0], "pass_direction": [-0.774, 0.0, 0.6332], "prop": "pr_gate_05", "radius_m": 1.0}
+      ]
+    },
+    "tags": ["loop", "visual_only", "mvp"]
+  },
+  "materials_expected": [
+    "mat://shared/terrain_ground",
+    "mat://shared/asphalt_worn",
+    "mat://shared/concrete_wall",
+    "mat://shared/corrugated_metal",
+    "mat://shared/metal_painted_rust",
+    "mat://shared/metal_galvanized",
+    "mat://shared/wood_planks",
+    "mat://shared/hazard_stripes",
+    "mat://shared/checker_start",
+    "mat://shared/flag_cloth_red",
+    "mat://shared/banner_start",
+    "mat://shared/sign_ring",
+    "mat://shared/gate_numbers",
+    "mat://shared/chevron_arrow",
+    "mat://shared/foliage_atlas",
+    "mat://shared/detail_noise"
+  ],
+  "spawns": [
+    {
+      "id": "sp_free_start",
+      "kind": "freestyle",
+      "drone_class": "5inch_freestyle",
+      "position": [10.331, 1.2, 54.105],
+      "rotation": [0.0, 0.4956, 0.0, 0.8685],
+      "altitude_agl_m": 1.2,
+      "note": "12 m behind gate_00 on its approach line, facing pass_direction"
+    },
+    {
+      "id": "sp_respawn",
+      "kind": "respawn",
+      "drone_class": "5inch_freestyle",
+      "position": [10.331, 2.5, 54.105],
+      "rotation": [0.0, 0.4956, 0.0, 0.8685],
+      "altitude_agl_m": 2.5
+    }
+  ],
+  "route_gates_as_props": [
+    {
+      "prop_id": "pr_gate_00_start",
+      "mesh": "mesh://levels/race_ring/meshes/gate_arch_4x2_8.mtmesh",
+      "material": "mat://shared/metal_galvanized",
+      "position": [0.0, 1.4, 48.0],
+      "rotation": [0.0, 0.4956, 0.0, 0.8685],
+      "pass_direction": [-0.8609, 0.0, -0.5087],
+      "inner_size": [4.0, 2.8],
+      "shape": "arch",
+      "feet": "none",
+      "decoration": ["banner_start", "lights"]
+    },
+    {
+      "prop_id": "pr_gate_01",
+      "mesh": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
+      "material": "mat://shared/metal_galvanized",
+      "position": [-44.0, 2.2, 22.0],
+      "rotation": [0.0, 0.0227, 0.0, 0.9997],
+      "pass_direction": [-0.0454, 0.0, -0.999],
+      "inner_size": [2.0, 2.0],
+      "shape": "square",
+      "feet": "poles",
+      "pole_length_m": 1.1
+    },
+    {
+      "prop_id": "pr_gate_02",
+      "mesh": "mesh://levels/race_ring/meshes/gate_hex_2_2.mtmesh",
+      "material": "mat://shared/metal_galvanized",
+      "position": [-46.0, 3.4, -22.0],
+      "rotation": [0.0, -0.4719, 0.0, 0.8817],
+      "pass_direction": [0.8321, 0.0, -0.5547],
+      "inner_size": [2.2, 2.2],
+      "shape": "hex",
+      "feet": "poles",
+      "pole_length_m": 2.2,
+      "split_s_flags": true
+    },
+    {
+      "prop_id": "pr_gate_03_tower",
+      "mesh": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
+      "material": "mat://shared/metal_galvanized",
+      "position": [-10.0, 4.3, -46.0],
+      "rotation": [0.0, -0.7913, 0.0, 0.6114],
+      "pass_direction": [0.9676, 0.0, 0.2524],
+      "inner_size": [2.0, 2.0],
+      "shape": "square",
+      "feet": "poles",
+      "pole_length_m": 0.6,
+      "base_prop": "pr_container_tower",
+      "base_top_y": 2.59
+    },
+    {
+      "prop_id": "pr_gate_04",
+      "mesh": "mesh://levels/race_ring/meshes/gate_hoop_2_4.mtmesh",
+      "material": "mat://shared/metal_galvanized",
+      "position": [36.0, 3.0, -34.0],
+      "rotation": [0.0, -0.9963, 0.0, 0.086],
+      "pass_direction": [0.1713, 0.0, 0.9852],
+      "inner_size": [2.4, 2.4],
+      "shape": "hoop",
+      "feet": "poles",
+      "pole_length_m": 1.7
+    },
+    {
+      "prop_id": "pr_gate_05",
+      "mesh": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
+      "material": "mat://shared/metal_galvanized",
+      "position": [44.0, 2.2, 12.0],
+      "rotation": [0.0, 0.9037, 0.0, 0.4282],
+      "pass_direction": [-0.774, 0.0, 0.6332],
+      "inner_size": [2.0, 2.0],
+      "shape": "square",
+      "feet": "poles",
+      "pole_length_m": 1.1
+    }
+  ],
+  "track_and_scenery_props": [
+    {
+      "id": "pr_flag_start_l",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "position": [1.628, 2.5, 45.245],
+      "static": false,
+      "animation": "flag"
+    },
+    {
+      "id": "pr_flag_start_r",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "position": [-1.628, 2.5, 50.755],
+      "static": false,
+      "animation": "flag"
+    },
+    {
+      "id": "pr_flag_split_a",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "position": [-45.722, 2.5, -19.781],
+      "static": false,
+      "animation": "flag"
+    },
+    {
+      "id": "pr_flag_split_b",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "position": [-47.942, 2.5, -23.11],
+      "static": false,
+      "animation": "flag"
+    },
+    {
+      "id": "pr_flag_gate04_a",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "position": [33.044, 2.5, -33.486],
+      "static": false,
+      "animation": "flag"
+    },
+    {
+      "id": "pr_flag_gate04_b",
+      "mesh": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+      "position": [38.956, 2.5, -34.514],
+      "static": false,
+      "animation": "flag"
+    },
+    {
+      "id": "pr_hurdle_01",
+      "mesh": "mesh://levels/race_ring/meshes/hurdle_panel_3x1_5.mtmesh",
+      "material": "mat://shared/hazard_stripes",
+      "position": [-45.0, 0.75, 0.0],
+      "rotation": [0.0, -0.9997, 0.0, 0.0227],
+      "size": [3.0, 1.5, 0.08],
+      "note": "midpoint gate_01 -> gate_02, panel perpendicular to route"
+    },
+    {
+      "id": "pr_hurdle_02",
+      "mesh": "mesh://levels/race_ring/meshes/hurdle_panel_3x1_5.mtmesh",
+      "material": "mat://shared/hazard_stripes",
+      "position": [13.0, 0.75, -40.0],
+      "rotation": [0.0, 0.6114, 0.0, 0.7913],
+      "size": [3.0, 1.5, 0.08],
+      "note": "midpoint gate_03 -> gate_04, panel perpendicular to route"
+    },
+    {
+      "id": "pr_container_tower",
+      "mesh": "mesh://shared/meshes/container_20ft.mtmesh",
+      "material": "mat://shared/metal_painted_rust",
+      "position": [-10.0, 1.295, -46.0],
+      "rotation": [0.0, -0.7913, 0.0, 0.6114],
+      "size": [6.06, 2.59, 2.44],
+      "collider": true
+    },
+    {
+      "id": "pr_warehouse",
+      "mesh": "mesh://levels/race_ring/meshes/warehouse_12x8x6.mtmesh",
+      "material": "mat://shared/concrete_wall",
+      "position": [0.0, 0.0, 0.0],
+      "size": [12.0, 6.0, 8.0],
+      "collider": true
+    },
+    {
+      "id": "pr_sign_ring",
+      "mesh": "mesh://levels/race_ring/meshes/quad_4x1.mtmesh",
+      "material": "mat://shared/sign_ring",
+      "position": [0.0, 4.2, 4.03],
+      "note": "south face (+Z) of warehouse, faces start straight"
+    },
+    {
+      "id": "sg_start_pad",
+      "kind": "static_geometry",
+      "mesh": "mesh://levels/race_ring/meshes/quad_24x24.mtmesh",
+      "material": "mat://shared/asphalt_worn",
+      "position": [0.0, 0.02, 54.0],
+      "rotation": [-0.7071, 0.0, 0.0, 0.7071],
+      "note": "horizontal, 24x24 m, covers spawn and start line"
+    },
+    {
+      "id": "sg_start_checker",
+      "kind": "static_geometry",
+      "mesh": "mesh://levels/race_ring/meshes/quad_4x0_8.mtmesh",
+      "material": "mat://shared/checker_start",
+      "position": [0.0, 0.03, 48.0],
+      "rotation": [-0.6142, 0.3504, 0.3504, 0.6142],
+      "note": "horizontal, 4 m across gate_00, yaw 59.42 deg"
+    },
+    {
+      "id": "pr_light_towers",
+      "count": 4,
+      "positions": [[-84.0, 0.0, -84.0], [84.0, 0.0, -84.0], [-84.0, 0.0, 84.0], [84.0, 0.0, 84.0]],
+      "note": "outside walls, decorative, no collider; poles + emissive lamp quads"
+    },
+    {
+      "id": "pr_decor_containers",
+      "count": 2,
+      "positions": [[86.0, 1.295, 18.0], [86.0, 3.885, 18.0]],
+      "note": "outside walls, decorative; no collider"
+    },
+    {
+      "id": "pr_trees_bushes",
+      "trees": 8,
+      "bushes": 12,
+      "note": "outside walls ring 82..94 m, decorative, no collider"
+    }
+  ],
+  "gate_frame_collider_rule": {
+    "note": "ADR-029 §5: full collider with opening; all boxes in colliders[] (props[].collider is ignored by compiler). Local gate axes: +X right, +Y up, -Z pass direction; t=0.09 frame thickness, d=0.12 frame depth; opening w x h free.",
+    "top_beam": {"local_center": [0.0, "h/2 + t/2", 0.0], "half_extents": ["w/2 + t", "t/2", "d/2"]},
+    "bottom_beam": {"local_center": [0.0, "-(h/2 + t/2)", 0.0], "half_extents": ["w/2 + t", "t/2", "d/2"]},
+    "left_post": {"local_center": ["-(w/2 + t/2)", 0.0, 0.0], "half_extents": ["t/2", "h/2", "d/2"]},
+    "right_post": {"local_center": ["w/2 + t/2", 0.0, 0.0], "half_extents": ["t/2", "h/2", "d/2"]},
+    "pole_left": {"local_center": ["-(w/2 + t + 0.04)", "-(h/2 + t + L/2)", 0.0], "half_extents": [0.04, "L/2", 0.04]},
+    "pole_right": {"local_center": ["w/2 + t + 0.04", "-(h/2 + t + L/2)", 0.0], "half_extents": [0.04, "L/2", 0.04]},
+    "counts": "6 gates x 4 frame segments + 5 gates with poles x 2 = 34 box colliders; segments touch by faces (no overlap > 1 mm); check V-09 and corridor clearance in T-040",
+    "layouts": [
+      {"gate": "pr_gate_00_start", "w": 4.0, "h": 2.8, "poles": false},
+      {"gate": "pr_gate_01", "w": 2.0, "h": 2.0, "poles": true, "pole_length_m": 1.1},
+      {"gate": "pr_gate_02", "w": 2.2, "h": 2.2, "poles": true, "pole_length_m": 2.2},
+      {"gate": "pr_gate_03_tower", "w": 2.0, "h": 2.0, "poles": true, "pole_length_m": 0.6},
+      {"gate": "pr_gate_04", "w": 2.4, "h": 2.4, "poles": true, "pole_length_m": 1.7},
+      {"gate": "pr_gate_05", "w": 2.0, "h": 2.0, "poles": true, "pole_length_m": 1.1}
+    ]
+  },
+  "colliders": [
+    {"id": "col_ground", "type": "box", "position": [0.0, -0.5, 0.0], "half_extents": [96.0, 0.5, 96.0], "surface": "dirt"},
+    {"id": "col_wall_n", "type": "box", "position": [0.0, 25.0, -81.0], "half_extents": [82.0, 25.0, 1.0], "surface": "concrete"},
+    {"id": "col_wall_s", "type": "box", "position": [0.0, 25.0, 81.0], "half_extents": [82.0, 25.0, 1.0], "surface": "concrete"},
+    {"id": "col_wall_w", "type": "box", "position": [-81.0, 25.0, 0.0], "half_extents": [1.0, 25.0, 80.0], "surface": "concrete"},
+    {"id": "col_wall_e", "type": "box", "position": [81.0, 25.0, 0.0], "half_extents": [1.0, 25.0, 80.0], "surface": "concrete"},
+    {"id": "col_ceiling", "type": "box", "position": [0.0, 45.5, 0.0], "half_extents": [80.0, 0.5, 80.0], "surface": "concrete"},
+    {"id": "col_warehouse", "type": "box", "position": [0.0, 3.0, 0.0], "half_extents": [6.0, 3.0, 4.0], "surface": "concrete"},
+    {"id": "col_container_tower", "type": "box", "position": [-10.0, 1.295, -46.0], "rotation": [0.0, -0.7913, 0.0, 0.6114], "half_extents": [3.03, 1.295, 1.22], "surface": "metal"},
+    {"id": "col_hurdle_01", "type": "box", "position": [-45.0, 0.75, 0.0], "rotation": [0.0, -0.9997, 0.0, 0.0227], "half_extents": [1.5, 0.75, 0.06], "surface": "metal"},
+    {"id": "col_hurdle_02", "type": "box", "position": [13.0, 0.75, -40.0], "rotation": [0.0, 0.6114, 0.0, 0.7913], "half_extents": [1.5, 0.75, 0.06], "surface": "metal"}
+  ]
+}
