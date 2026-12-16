@@ -213,3 +213,21 @@ armed/finite/hash/N≥20000), детерминизм FC не затрагива�
 1.370 / 2.430), бюджет C4 ≤60 мкс/тик соблюдён с запасом. MSP_DP-контур в bench-сценарии не
 входит (harness использует `osd.mode=NONE`/MAX7456); функциональная проверка — `fc_sitl_bf_osd_bb`
 (234 проверки) и D-14/A-003.
+
+
+---
+
+## Desktop Betaflight 4.5.1 — T-017: Windows x86_64 clang-cl
+
+**Дата:** 2026-12-16. **Окружение:** Windows 10 x64, LLVM/clang-cl 19.1.7 + lld-link 19.1.7
+(MSVC 14.32 ABI), Release + strict-FP (`mt_deterministic`: `/clang:-ffp-contract=off ... /O2`),
+CMake/Ninja, Python 3.12.4; `-DMT_FC_BACKEND=betaflight` (`bf-src` = submodule 4.5.1 + патчи
+0001–0021). **Результаты:** `ctest` **25/25** PASS (включая `det_hover_bf` 1.63 с;
+`fc_sitl_bf_bench` 0.53 с), golden `hover_bf` финальный хеш `0xe722f95daebc40a8` совпадает;
+`mt_sim --scenario hover_bf` 480 000 тиков — 1.58 с wall. `check_flags` OK (131, компиляторы
+`{'clang-cl': 131}`), `check_symbols --platform windows` OK (7 библиотек, 109338 инструкций),
+`check_deps` OK.
+
+**Bench (`test_fc_sitl_bf_bench`, `clock()/CLOCKS_PER_SEC`, N=100000):** `bf_armed_pid` 0.690,
+`bf_msp_crsf_rpm` 1.180, `bf_osd_bb` 0.990, `bf_imu_noise` 2.200 мкс/тик (checks=28/28);
+бюджет C4 ≤60 мкс/тик соблюдён с большим запасом.

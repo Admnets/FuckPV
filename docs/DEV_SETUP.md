@@ -18,7 +18,7 @@
 | Emscripten | 7.0.5 + Node 24.19.0 (`--preset` WASM-цели) | сборка WASM и `ctest` под Node |
 | wabt | 1.0.42 (`wasm-objdump.exe`) | `check_symbols.py --platform wasm` (дизассемблер) |
 | clang-format | LLVM, стиль `.clang-format` (100 колонок) | форматирование; необязательно для сборки |
-| Опционально: Linux x86_64/WSL2 (или clang-cl 18+ — отдельная задача) | — | сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`, Linux x86_64; CI `betaflight.yml`) |
+| Опционально: Linux x86_64/WSL2 или Windows x86_64 + clang-cl 19+ (`clang-cl`, `lld-link`, `llvm-nm`, `llvm-objdump`) | — | сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`); CI `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`) |
 | Опционально: исходники Betaflight 4.5.1 | тег `4.5.1` | SPIKE-W1 / будущий desktop host-HAL (в репозиторий не входит) |
 
 **Важно (Windows):** пути с кириллицей ломают `objdump`/binutils MinGW/GCC. Клонируй репозиторий
@@ -57,8 +57,35 @@ ctest --test-dir C:\dev\build-win --output-on-failure
 Ожидается (после T-010, дефолтный бэкенд `cleanroom`): `19/19` PASS (включая `det_hover_fc`,
 `fc_sitl_unit`, `det_hover`/`det_step` после T-006, `check_symbols_selftest`). Сборка
 `-DMT_FC_BACKEND=stub` — `18/18` (без `det_hover_fc`).
-Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight`
-только Linux x86_64 — см. `betaflight.yml`), `MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
+Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight` —
+Linux x86_64 GCC или Windows x86_64 clang-cl + lld-link, см. §3.1 и `betaflight.yml`),
+`MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
+
+### 3.1. Desktop Betaflight на Windows (clang-cl + lld-link)
+
+Нужны VS Build Tools/Windows SDK (`vcvars64`), LLVM (`clang-cl`, `lld-link`, `llvm-nm`,
+`llvm-objdump`) в PATH и Python 3.12. MSVC `link.exe` не подходит: он сливает секции
+`bf_data`/`bf_bss` в `.data`/`.bss`, и PE-fallback soft-reset BF не находит регионы.
+
+```powershell
+# в окружении vcvars64.bat (ilammy/msvc-dev-cmd в CI)
+$env:Path = "C:\Program Files\LLVM\bin;" + $env:Path
+cmake -S . -B C:\dev\build-win-bf -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER=clang-cl -DCMAKE_LINKER=lld-link `
+  -DMT_FC_BACKEND=betaflight -DPython3_EXECUTABLE=C:\Python312\python.exe
+cmake --build C:\dev\build-win-bf --parallel 4
+ctest --test-dir C:\dev\build-win-bf --output-on-failure
+python scripts/check_deps.py --root . --modules modules.json
+python scripts/check_flags.py --compile-commands C:\dev\build-win-bf\compile_commands.json
+python scripts/check_symbols.py --build-dir C:\dev\build-win-bf --platform windows
+```
+
+Ожидается (T-017, clang-cl 19.1.7 + lld-link 19.1.7): `ctest` **25/25** PASS (`det_hover_bf`,
+smoke/vspi/osd_bb/msp/imu_noise/bench), `check_flags: OK (131, clang-cl)`, `check_symbols: OK
+(7 библиотек, платформа windows)`, `check_deps: OK (14)`. Патч-сет применяется через
+`scripts/betaflight_patchset.py` (GNU `patch` — основной, `git apply` — фолбэк; нормализация CRLF,
+`stdin=DEVNULL` и таймаут на вызов; для патчей в `build/` `git apply` не поднимается к `.git`
+родителя), COFF-секции `.data/.bss` переименовывает `scripts/coff_rename_sections.py`.
 
 ## 4. Гейты (обязательны перед PR)
 
@@ -139,9 +166,10 @@ Golden: `tests/determinism/golden/*.hashes`.
   из §1; пути в скриптах и CMake на них не завязаны.
 - Секреты/токены в репозиторий не пишутся: авторизация `gh`/git — через `gh auth login` и
   credential storage машины.
-- Desktop-путь Betaflight SITL (`-DMT_FC_BACKEND=betaflight`, T-005/T-008) собирается на
-  Linux x86_64 (Ubuntu/WSL2) и проверяется CI `betaflight.yml`; на Windows host-HAL/clang-cl —
-  отдельная задача (ADR-025). См. `docs/handoff/fc_sitl.md`.
+- Desktop-путь Betaflight SITL (`-DMT_FC_BACKEND=betaflight`, T-005/T-008/T-017) собирается на
+  Linux x86_64 (Ubuntu/WSL2) и Windows x86_64 (clang-cl + lld-link) и проверяется CI
+  `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`). MSVC cl для betaflight не
+  поддерживается; cleanroom Windows MSVC не менялся. См. `docs/handoff/fc_sitl.md`.
 - CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
   (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`; desktop-путь —
   `.github/workflows/betaflight.yml` (`push` в `main` + `pull_request`, SHA submodule
@@ -177,3 +205,8 @@ WASM/x86/ARM и libm-список (A-002); для ARM64 `fmov` между GPR (`
 (Linux/Windows/WASM) бюджеты проверяет.
 T-010: оба workflow (`ci.yml`, `betaflight.yml`) пиннят actions на commit SHA; `betaflight.yml`
 также запускается на `push` в `main` и проверяет SHA submodule `77d01ba…`.
+Desktop-путь (`.github/workflows/betaflight.yml`): `betaflight-desktop` (ubuntu-latest, GCC,
+`MT_FC_BACKEND=betaflight`, ctest 25/25, check_deps/flags/symbols) и `betaflight-windows`
+(windows-latest, clang-cl + lld-link из LLVM/choco fallback, `ilammy/msvc-dev-cmd`, ctest 25/25,
+check_deps/flags/symbols `--platform windows`); SHA submodule `77d01ba…` проверяется в обоих
+job'ах.

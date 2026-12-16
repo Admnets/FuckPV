@@ -12,6 +12,20 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(MT_BUILD_TESTS "Собирать тесты" ON)
+# Флаги предупреждений: MSVC/clang-cl — /W4 /WX; GCC/Clang — -Wall -Wextra -Werror.
+# clang-cl трактует -Wall как MSVC /Wall (-Weverything), поэтому ему нужен /W4.
+if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(MT_WARN_AS_ERROR_FLAGS /W4 /WX)
+  if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    set(MT_TEST_WARN_AS_ERROR_FLAGS /W4 /WX)
+  else()
+    # MSVC cl: тесты исторически собираются без /W4 /WX (cleanroom CI не менять).
+    set(MT_TEST_WARN_AS_ERROR_FLAGS "$<$<BOOL:0>:-Wall>")
+  endif()
+else()
+  set(MT_WARN_AS_ERROR_FLAGS -Wall -Wextra -Werror)
+  set(MT_TEST_WARN_AS_ERROR_FLAGS -Wall -Wextra -Werror)
+endif()
 option(MT_WERROR "Предупреждения как ошибки" ON)
 option(MT_HEADLESS "Только headless-бинарь mt_sim" ON)
 set(MT_FC_BACKEND "cleanroom" CACHE STRING "betaflight | cleanroom | stub")
@@ -55,14 +69,52 @@ elseif(MT_FC_BACKEND STREQUAL "cleanroom")
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES
     src/fc_sitl/fc_cleanroom.c src/fc_sitl/fonts/fc_osd_font_data.c)
 elseif(MT_FC_BACKEND STREQUAL "betaflight")
-  # Desktop Betaflight 4.5.1 host-HAL (ADR-025, T-005). Первый срез:
+  # Desktop Betaflight 4.5.1 host-HAL (ADR-025, T-005/T-017). Первый срез:
   # submodule -> bf-src + патч-сет -> fc_sitl_bf (реальные исходники) + фасад.
-  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
-     NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  # T-017: Linux x86_64 (GCC) и Windows x86_64 (clang-cl; COFF/lld-link).
+  set(MT_BF_PLATFORM "")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+     CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      set(MT_BF_PLATFORM "linux")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+      if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+         CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set(MT_BF_PLATFORM "windows-clang-cl")
+      endif()
+    endif()
+  endif()
+  if(MT_BF_PLATFORM STREQUAL "")
     message(FATAL_ERROR
-      "MT_FC_BACKEND=betaflight (T-005) поддерживается только на Linux x86_64 "
-      "(desktop host-HAL, ADR-025). Используйте Linux/WSL2 или "
-      "-DMT_FC_BACKEND=cleanroom; сборка под clang-cl/Windows — отдельная задача.")
+      "MT_FC_BACKEND=betaflight (ADR-025) поддерживается на Linux x86_64 (GCC) "
+      "и Windows x86_64 с clang-cl (COFF/MSVC-ABI). Используйте Linux/WSL2, "
+      "Windows + clang-cl или -DMT_FC_BACKEND=cleanroom.")
+  endif()
+  if(MT_BF_PLATFORM STREQUAL "windows-clang-cl" AND
+     NOT CMAKE_LINKER MATCHES "lld-link")
+    message(FATAL_ERROR
+      "MT_FC_BACKEND=betaflight на Windows clang-cl требует lld-link "
+      "(CMAKE_LINKER=${CMAKE_LINKER}): MSVC link.exe объединяет секции bf_data/"
+      "bf_bss в .data/.bss, и soft-reset BF не находит регионы. Укажите "
+      "-DCMAKE_LINKER=<path>/lld-link.exe.")
+  endif()
+  if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(MT_BF_MSVC_FRONTEND TRUE)
+    set(MT_BF_UPSTREAM_WARN_FLAGS "/w")
+  else()
+    set(MT_BF_MSVC_FRONTEND FALSE)
+    set(MT_BF_UPSTREAM_WARN_FLAGS "-w")
+  endif()
+  set(MT_BF_HOST_WARN_FLAGS "${MT_WARN_AS_ERROR_FLAGS}")
+  if(WIN32)
+    # clang-cl/MSVC CRT: fopen/strcpy в тестах/CLI не должны давать C4996 при /WX.
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+  endif()
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(MT_BF_PLATFORM STREQUAL "windows-clang-cl" AND NOT Python3_Interpreter_FOUND)
+    message(FATAL_ERROR
+      "MT_FC_BACKEND=betaflight на Windows требует Python 3 (подготовка патчей и "
+      "переименование COFF-секций); укажите -DPython3_EXECUTABLE=...")
   endif()
   set(MT_BF_SUBMODULE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/betaflight")
   if(NOT EXISTS "${MT_BF_SUBMODULE}/src/main/target/SITL/target.h")
@@ -71,11 +123,16 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
       "git submodule update --init --recursive")
   endif()
   set(MT_BF_SRC "${CMAKE_BINARY_DIR}/bf-src")
+  set(MT_BF_PY_ARG "")
+  if(Python3_Interpreter_FOUND)
+    set(MT_BF_PY_ARG "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}")
+  endif()
   execute_process(
     COMMAND ${CMAKE_COMMAND}
       "-DBF_SUBMODULE_DIR=${MT_BF_SUBMODULE}"
       "-DBF_SRC_DIR=${MT_BF_SRC}"
       "-DBF_PATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/patches"
+      ${MT_BF_PY_ARG}
       -P "${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/prepare_betaflight.cmake"
     RESULT_VARIABLE MT_BF_PREP_RC)
   if(NOT MT_BF_PREP_RC EQUAL 0)
@@ -209,13 +266,18 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     SIMULATOR_BUILD SITL TARGET_FLASH_SIZE=2048
     __TARGET__="SITL" __REVISION__="4.5.1" __CONFIG_REVISION__="none")
   target_link_libraries(fc_sitl_bf PUBLIC mt_deterministic core_math)
-  target_compile_options(fc_sitl_bf PRIVATE
-    "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_compat.h")
+  if(MT_BF_MSVC_FRONTEND)
+    target_compile_options(fc_sitl_bf PRIVATE
+      "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_compat.h")
+  else()
+    target_compile_options(fc_sitl_bf PRIVATE
+      "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/fc_sitl/bf_host/bf_host_compat.h")
+  endif()
   foreach(src IN LISTS MT_BF_UPSTREAM_SOURCES)
-    set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "-w")
+    set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "${MT_BF_UPSTREAM_WARN_FLAGS}")
   endforeach()
   foreach(src IN LISTS MT_BF_HOST_SOURCES)
-    set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+    set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "${MT_BF_HOST_WARN_FLAGS}")
   endforeach()
   # T-018: MSP DisplayPort — штатный displayport_msp.c + PG-профиль MSP.
   # Макросы включаются точечно для этих файлов (common_pre.h видит USE_OSD
@@ -226,18 +288,32 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     PROPERTIES COMPILE_DEFINITIONS "USE_MSP_DISPLAYPORT=1;USE_OSD_SD=1")
   set_target_properties(fc_sitl_bf PROPERTIES
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS ON
-    INTERPROCEDURAL_OPTIMIZATION OFF POSITION_INDEPENDENT_CODE ON)
+    INTERPROCEDURAL_OPTIMIZATION OFF)
+  if(NOT WIN32)
+    set_target_properties(fc_sitl_bf PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  endif()
   # Детерминированный soft-reset BF (между fc_create/fc_reset): .data/.bss
-  # выносятся в секции bf_data/bf_bss (см. fc_host.c / bf_host_get_sections).
-  find_program(MT_OBJCOPY objcopy REQUIRED)
-  add_custom_command(TARGET fc_sitl_bf POST_BUILD
-    COMMAND "${MT_OBJCOPY}"
-      --rename-section .data=bf_data
-      --rename-section .bss=bf_bss
-      --rename-section .data.rel.local=bf_data_rl
-      --rename-section .data.rel=bf_data_r
-      "$<TARGET_FILE:fc_sitl_bf>"
-    VERBATIM)
+  # выносятся в секции bf_data/bf_bss (см. fc_host.c / bf_host_get_regions).
+  # Linux: GNU objcopy --rename-section (ELF); Windows clang-cl: переименование
+  # COFF-секций в .lib (llvm-objcopy не умеет --rename-section для COFF),
+  # lld-link сохраняет имена входных секций в PE section table fallback.
+  if(MT_BF_PLATFORM STREQUAL "windows-clang-cl")
+    add_custom_command(TARGET fc_sitl_bf POST_BUILD
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/coff_rename_sections.py"
+        "$<TARGET_FILE:fc_sitl_bf>"
+      VERBATIM)
+  else()
+    find_program(MT_OBJCOPY objcopy REQUIRED)
+    add_custom_command(TARGET fc_sitl_bf POST_BUILD
+      COMMAND "${MT_OBJCOPY}"
+        --rename-section .data=bf_data
+        --rename-section .bss=bf_bss
+        --rename-section .data.rel.local=bf_data_rl
+        --rename-section .data.rel=bf_data_r
+        "$<TARGET_FILE:fc_sitl_bf>"
+      VERBATIM)
+  endif()
 
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES
     src/fc_sitl/fc_betaflight.c src/fc_sitl/fonts/fc_osd_font_data.c)
@@ -263,9 +339,7 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
 endif()
 set_target_properties(mt_sim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(MT_WERROR)
-  target_compile_options(mt_sim PRIVATE
-    $<$<C_COMPILER_ID:MSVC>:/W4;/WX>
-    $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+  target_compile_options(mt_sim PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
 endif()
 
 if(MT_BUILD_TESTS)
@@ -287,7 +361,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_detmath PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_detmath PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME det_math_gate COMMAND test_detmath)
 
@@ -296,7 +370,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_core_math_extra PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_core_math_extra PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME core_math_extra COMMAND test_core_math_extra)
 
@@ -306,7 +380,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_core_body PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_core_body PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME core_body_unit COMMAND test_core_body)
 
@@ -315,7 +389,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_core_powertrain PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_core_powertrain PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME core_powertrain_unit COMMAND test_core_powertrain)
 
@@ -325,7 +399,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_core_physics PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_core_physics PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME core_physics_unit COMMAND test_core_physics)
 
@@ -335,7 +409,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_core_physics_refs PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_core_physics_refs PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME core_physics_refs COMMAND test_core_physics_refs)
 
@@ -345,7 +419,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_fc_sitl PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_fc_sitl PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   if(MT_FC_BACKEND STREQUAL "cleanroom")
     target_compile_definitions(test_fc_sitl PRIVATE MT_FC_SITL_CLEANROOM=1)
@@ -359,7 +433,7 @@ if(MT_BUILD_TESTS)
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
       target_compile_options(test_fc_sitl_bf_smoke PRIVATE
-        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_smoke COMMAND test_fc_sitl_bf_smoke)
 
@@ -370,7 +444,7 @@ if(MT_BUILD_TESTS)
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
       target_compile_options(test_fc_sitl_bf_vspi PRIVATE
-        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_vspi COMMAND test_fc_sitl_bf_vspi)
 
@@ -381,7 +455,7 @@ if(MT_BUILD_TESTS)
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
       target_compile_options(test_fc_sitl_bf_osd_bb PRIVATE
-        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_osd_bb COMMAND test_fc_sitl_bf_osd_bb)
 
@@ -392,7 +466,7 @@ if(MT_BUILD_TESTS)
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
       target_compile_options(test_fc_sitl_bf_msp PRIVATE
-        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_msp COMMAND test_fc_sitl_bf_msp
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bf_configurator_e2e_transcript.hex")
@@ -404,7 +478,7 @@ if(MT_BUILD_TESTS)
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
       target_compile_options(test_fc_sitl_bf_imu_noise PRIVATE
-        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_imu_noise COMMAND test_fc_sitl_bf_imu_noise)
 
@@ -416,7 +490,7 @@ if(MT_BUILD_TESTS)
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
       target_compile_options(test_fc_sitl_bf_bench PRIVATE
-        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_bench COMMAND test_fc_sitl_bf_bench)
   endif()
@@ -427,7 +501,7 @@ if(MT_BUILD_TESTS)
   set_target_properties(test_replay PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_replay PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME replay_v1_v2 COMMAND test_replay "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -443,7 +517,7 @@ if(MT_BUILD_TESTS)
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_presets PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME preset_loader
     COMMAND test_presets
@@ -459,7 +533,7 @@ if(MT_BUILD_TESTS)
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(test_render_retro_level PRIVATE
-      $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME mtlvl_unit COMMAND test_render_retro_level
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")

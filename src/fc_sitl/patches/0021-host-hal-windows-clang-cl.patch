@@ -1,0 +1,254 @@
+diff --git a/src/main/build/atomic.h b/src/main/build/atomic.h
+--- a/src/main/build/atomic.h
++++ b/src/main/build/atomic.h
+@@ -174,6 +174,12 @@ static inline uint8_t __basepriSetRetVal(uint8_t prio)
+ # define __UNIQL(x) __UNIQL_CONCAT(x,__LINE__)
+ #endif
+ 
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++/* fc_sitl host-HAL (T-017): single-thread — без inline asm и ObjC blocks */
++#define ATOMIC_BARRIER_ENTER(dataPtr, refStr) do { (void)sizeof(*(dataPtr)); (void)(refStr); } while (0)
++#define ATOMIC_BARRIER_LEAVE(dataPtr, refStr) do { (void)sizeof(*(dataPtr)); (void)(refStr); } while (0)
++#define ATOMIC_BARRIER(data) do { (void)sizeof(data); } while (0)
++#else
+ #define ATOMIC_BARRIER_ENTER(dataPtr, refStr)                              \
+     __asm__ volatile ("\t# barrier (" refStr ") enter\n" : "+m" (*(dataPtr)))
+ 
+@@ -196,14 +202,15 @@ static inline void __do_cleanup(__cleanup_block * b) { (*b)(); }
+ #else
+ // gcc version, uses local function for cleanup.
+ #define ATOMIC_BARRIER(data)                                            \
+-    __extension__ void  __UNIQL(__barrierEnd)(typeof(data) **__d) {     \
++    __extension__ void  __UNIQL(__barrierEnd)(__typeof__(data) **__d) { \
+          ATOMIC_BARRIER_LEAVE(*__d, #data);                             \
+     }                                                                   \
+-    typeof(data) __attribute__((__cleanup__(__UNIQL(__barrierEnd)))) *__UNIQL(__barrier) = &data; \
++    __typeof__(data) __attribute__((__cleanup__(__UNIQL(__barrierEnd)))) *__UNIQL(__barrier) = &data; \
+     ATOMIC_BARRIER_ENTER(__UNIQL(__barrier), #data);                    \
+     do {} while(0)                                                      \
+ /**/
+ #endif
++#endif /* FC_SITL_VIRTUAL_CLOCK */
+ 
+ // define these wrappers for atomic operations, using gcc builtins
+ #define ATOMIC_OR(ptr, val) __sync_fetch_and_or(ptr, val)
+diff --git a/src/main/common/strtol.c b/src/main/common/strtol.c
+--- a/src/main/common/strtol.c
++++ b/src/main/common/strtol.c
+@@ -117,6 +117,24 @@ unsigned long _strto_l(const char * str, char ** endptr, int base, int sflag)
+     return negative ? (unsigned long)(-((long)number)) : number;
+ }
+ 
++#if defined(_MSC_VER) && defined(_WIN32)
++/* fc_sitl host-HAL (T-017): отдельные имена на MSVC/clang-cl (см. strtol.h),
++ * чтобы не конфликтовать с импортом UCRT strtol/strtoul/atoi. */
++long bf_host_strtol(const char * str, char ** endptr, int base)
++{
++    return _strto_l(str, endptr, base, 1);
++}
++
++unsigned long bf_host_strtoul(const char * str, char ** endptr, int base)
++{
++    return _strto_l(str, endptr, base, 0);
++}
++
++int bf_host_atoi(const char *str)
++{
++    return bf_host_strtol(str, NULL, 10);
++}
++#else
+ long strtol(const char * str, char ** endptr, int base)
+ {
+     return _strto_l(str, endptr, base, 1);
+@@ -131,3 +149,4 @@ int atoi(const char *str)
+ {
+     return strtol(str, NULL, 10);
+ }
++#endif
+diff --git a/src/main/common/strtol.h b/src/main/common/strtol.h
+--- a/src/main/common/strtol.h
++++ b/src/main/common/strtol.h
+@@ -20,8 +20,20 @@
+ 
+ #pragma once
+ 
++#if defined(_MSC_VER) && defined(_WIN32)
++/* fc_sitl host-HAL (T-017): MSVC/clang-cl CRT импортирует strtol/strtoul/atoi
++ * из UCRT (import thunk), поэтому внутренние реализации Betaflight получают
++ * отдельные имена — иначе lld-link даёт duplicate symbol с UCRT. */
++#define strtol bf_host_strtol
++#define strtoul bf_host_strtoul
++#define atoi bf_host_atoi
++long bf_host_strtol(const char * str, char ** endptr, int base);
++unsigned long bf_host_strtoul(const char * str, char ** endptr, int base);
++int bf_host_atoi(const char *str);
++#else
+ long strtol(const char * str, char ** endptr, int base);
+ 
+ unsigned long strtoul(const char * str, char ** endptr, int base);
+ 
+ int atoi(const char *str);
++#endif
+diff --git a/src/main/common/utils.h b/src/main/common/utils.h
+--- a/src/main/common/utils.h
++++ b/src/main/common/utils.h
+@@ -98,7 +98,7 @@ http://resnet.uoregon.edu/~gurney_j/jmpc/bitwise.html
+ // non ISO variant from linux kernel; checks ptr type, but triggers 'ISO C forbids braced-groups within expressions [-Wpedantic]'
+ //  __extension__ is here to disable this warning
+ #define container_of(ptr, type, member)  ( __extension__ ({     \
+-        const typeof( ((type *)0)->member ) *__mptr = (ptr);    \
++        const __typeof__( ((type *)0)->member ) *__mptr = (ptr);    \
+         (type *)( (char *)__mptr - offsetof(type,member) );}))
+ 
+ static inline int16_t cmp16(uint16_t a, uint16_t b) { return (int16_t)(a-b); }
+diff --git a/src/main/pg/pg.c b/src/main/pg/pg.c
+--- a/src/main/pg/pg.c
++++ b/src/main/pg/pg.c
+@@ -29,6 +29,47 @@
+ 
+ #include "pg.h"
+ 
++#if defined(_MSC_VER) && defined(_WIN32)
++/* Маркеры границ секций PG для COFF/MSVC (T-017): линкер сортирует секции с
++ * суффиксами $a/$m/$z, поэтому маркеры обрамляют записи реестра/шаблоны. */
++static const pgRegistry_t fc_pg_registry_start_marker
++    __attribute__((section("pg_registry$a"), used, aligned(8))) = {
++        .pgn = 0, .length = 0, .size = 0,
++        .address = NULL, .copy = NULL, .ptr = NULL,
++        .reset = { .ptr = NULL }, .fnv_hash = NULL
++    };
++static const pgRegistry_t fc_pg_registry_end_marker
++    __attribute__((section("pg_registry$z"), used, aligned(8))) = {
++        .pgn = 0, .length = 0, .size = 0,
++        .address = NULL, .copy = NULL, .ptr = NULL,
++        .reset = { .ptr = NULL }, .fnv_hash = NULL
++    };
++static const uint8_t fc_pg_resetdata_start_marker[8]
++    __attribute__((section("pg_resetdata$a"), used, aligned(8))) = { 0 };
++static const uint8_t fc_pg_resetdata_end_marker[8]
++    __attribute__((section("pg_resetdata$z"), used, aligned(8))) = { 0 };
++
++const pgRegistry_t *fc_pg_registry_begin(void)
++{
++    return &fc_pg_registry_start_marker + 1;
++}
++
++const pgRegistry_t *fc_pg_registry_end(void)
++{
++    return &fc_pg_registry_end_marker;
++}
++
++const uint8_t *fc_pg_resetdata_begin(void)
++{
++    return fc_pg_resetdata_start_marker + sizeof(fc_pg_resetdata_start_marker);
++}
++
++const uint8_t *fc_pg_resetdata_end(void)
++{
++    return fc_pg_resetdata_end_marker;
++}
++#endif
++
+ const pgRegistry_t* pgFind(pgn_t pgn)
+ {
+     PG_FOREACH(reg) {
+@@ -49,7 +90,11 @@ void pgResetInstance(const pgRegistry_t *reg, uint8_t *base)
+     const uint16_t regSize = pgSize(reg);
+ 
+     memset(base, 0, regSize);
++#if defined(_MSC_VER) && defined(_WIN32)
++    if (reg->reset.ptr >= (void*)fc_pg_resetdata_begin() && reg->reset.ptr < (void*)fc_pg_resetdata_end()) {
++#else
+     if (reg->reset.ptr >= (void*)__start_pg_resetdata && reg->reset.ptr < (void*)__stop_pg_resetdata) {
++#endif
+         // pointer points to resetdata section, to it is data template
+         memcpy(base, reg->reset.ptr, regSize);
+     } else if (reg->reset.fn) {
+diff --git a/src/main/pg/pg.h b/src/main/pg/pg.h
+--- a/src/main/pg/pg.h
++++ b/src/main/pg/pg.h
+@@ -72,6 +72,17 @@ extern const pgRegistry_t __pg_registry_end[] __asm("section$end$__DATA$__pg_reg
+ extern const uint8_t __pg_resetdata_start[] __asm("section$start$__DATA$__pg_resetdata");
+ extern const uint8_t __pg_resetdata_end[] __asm("section$end$__DATA$__pg_resetdata");
+ #define PG_RESETDATA_ATTRIBUTES __attribute__ ((section("__DATA,__pg_resetdata"), used, aligned(2)))
++#elif defined(_MSC_VER) && defined(_WIN32)
++/* fc_sitl host-HAL (T-017): COFF/MSVC (clang-cl) — у линкера нет автосимволов
++ * __start_/__stop_ GNU ld; маркеры в секциях с $суффиксами упорядочиваются
++ * линкером ($a -> $m -> $z), границы дают функции из pg.c (fc_pg_*_begin/end). */
++const pgRegistry_t *fc_pg_registry_begin(void);
++const pgRegistry_t *fc_pg_registry_end(void);
++const uint8_t *fc_pg_resetdata_begin(void);
++const uint8_t *fc_pg_resetdata_end(void);
++#define PG_REGISTER_ATTRIBUTES __attribute__ ((section("pg_registry$m"), used, aligned(4)))
++/* Шаблоны выровнены на 8, как и маркеры resetdata $a/$z. */
++#define PG_RESETDATA_ATTRIBUTES __attribute__ ((section("pg_resetdata$m"), used, aligned(8)))
+ #else
+ /* fc_sitl host-HAL (T-008): секции без точки, чтобы GNU ld сам создал
+  * __start_/__stop_ символы (без линкер-скрипта pg.ld). */
+@@ -84,11 +95,20 @@ extern const uint8_t __stop_pg_resetdata[];
+ #define PG_RESETDATA_ATTRIBUTES __attribute__ ((section("pg_resetdata"), used, aligned(2)))
+ #endif
+ 
++#if defined(_MSC_VER) && defined(_WIN32)
++#define PG_REGISTRY_SIZE (fc_pg_registry_end() - fc_pg_registry_begin())
++#else
+ #define PG_REGISTRY_SIZE (__stop_pg_registry - __start_pg_registry)
++#endif
+ 
+ // Helper to iterate over the PG register.  Cheaper than a visitor style callback.
++#if defined(_MSC_VER) && defined(_WIN32)
++#define PG_FOREACH(_name) \
++    for (const pgRegistry_t *(_name) = fc_pg_registry_begin(); (_name) < fc_pg_registry_end(); _name++)
++#else
+ #define PG_FOREACH(_name) \
+     for (const pgRegistry_t *(_name) = __start_pg_registry; (_name) < __stop_pg_registry; _name++)
++#endif
+ 
+ // Reset configuration to default (by name)
+ #define PG_RESET(_name)                                         \
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -1427,6 +1427,42 @@ void bf_host_osd_brightness_cfg(uint8_t black, uint8_t white) {
+ #endif
+ }
+ 
++/* --------------------------------------------------------------------- */
++/* T-017: POSIX-функции CRT, которых нет в MSVC/clang-cl (upstream core.c
++ * и cli.c вызывают ffs/strtok_r; объявления — в bf_host_compat.h). */
++/* --------------------------------------------------------------------- */
++
++#if defined(_MSC_VER) && defined(_WIN32)
++int ffs(int value) {
++    unsigned int v = (unsigned int)value;
++    if (v == 0u) return 0;
++    int bit = 1;
++    while ((v & 1u) == 0u) {
++        v >>= 1;
++        bit++;
++    }
++    return bit;
++}
++
++char *strtok_r(char *str, const char *delim, char **saveptr) {
++    if (str == NULL) str = *saveptr;
++    if (str == NULL) return NULL;
++    str += strspn(str, delim);
++    if (*str == '\0') {
++        *saveptr = str;
++        return NULL;
++    }
++    char *end = str + strcspn(str, delim);
++    if (*end != '\0') {
++        *end = '\0';
++        *saveptr = end + 1;
++    } else {
++        *saveptr = end;
++    }
++    return str;
++}
++#endif
++
+ /* --------------------------------------------------------------------- */
+ /* Границы секций bf_data/bf_bss для soft-reset (ELF/PE).                 */
+ /* --------------------------------------------------------------------- */

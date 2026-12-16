@@ -91,3 +91,95 @@ jobs:
 
       - name: "Gate check_symbols (lambda: libm/threads/time/FMA)"
         run: python3 scripts/check_symbols.py --build-dir build/linux-bf --platform linux
+
+  betaflight-windows:
+    name: betaflight-windows (Windows x86_64 clang-cl)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 1
+
+      - name: Init Betaflight 4.5.1 submodule (pinned commit)
+        shell: bash
+        run: |
+          expected="77d01ba3b76a22909d5f09cb0628820141f95eaa"
+          git -c core.autocrlf=false submodule update --init --depth 1 third_party/betaflight \
+            || git -c core.autocrlf=false submodule update --init third_party/betaflight
+          actual="$(git -C third_party/betaflight rev-parse HEAD)"
+          echo "betaflight submodule SHA: $actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::betaflight submodule SHA mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          echo "betaflight submodule pinned at $expected (tag 4.5.1; shallow clone has no tags — git describe is not used, D-06)"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1 (v1.13.0)
+        with:
+          arch: x64
+
+      # Версия LLVM не закреплена (D-12): clang-cl/lld-link обычно уже есть в
+      # C:\Program Files\LLVM\bin; choco install llvm — fallback (как в ci.yml).
+      - name: Ensure LLVM/clang-cl (clang-cl, lld-link, llvm-nm, llvm-objdump) in PATH
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvm\clang-cl.exe") -or -not (Test-Path "$llvm\lld-link.exe")) {
+            choco install llvm --no-progress -y --force
+          }
+          if (-not (Test-Path "$llvm\clang-cl.exe")) {
+            Write-Error "clang-cl.exe not found in $llvm"
+            exit 1
+          }
+          if (-not (Test-Path "$llvm\lld-link.exe")) {
+            Write-Error "lld-link.exe not found in $llvm"
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $llvm
+          & "$llvm\clang-cl.exe" --version | Select-Object -First 1
+          & "$llvm\lld-link.exe" --version | Select-Object -First 1
+
+      - name: Toolchain info (informative)
+        shell: pwsh
+        run: |
+          cmake --version | Select-Object -First 1
+          ninja --version
+          clang-cl --version | Select-Object -First 1
+          lld-link --version | Select-Object -First 1
+          (Get-Command clang-cl.exe).Source
+
+      - name: Configure (MT_FC_BACKEND=betaflight, clang-cl + lld-link)
+        shell: pwsh
+        run: |
+          $clang = (Get-Command clang-cl.exe).Source
+          $lld = (Get-Command lld-link.exe).Source
+          $py = (Get-Command python).Source
+          cmake -S . -B build/win-bf -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_C_COMPILER=$clang" `
+            "-DCMAKE_LINKER=$lld" `
+            -DMT_FC_BACKEND=betaflight `
+            "-DPython3_EXECUTABLE=$py"
+
+      - name: Build (fc_sitl_bf + fc_sitl + mt_sim + tests)
+        shell: bash
+        run: cmake --build build/win-bf --parallel 4
+
+      - name: "Tests (ctest: betaflight unit + smoke + bench + determinism)"
+        shell: bash
+        run: ctest --test-dir build/win-bf --output-on-failure
+
+      - name: Gates (deps / flags / symbols)
+        shell: bash
+        run: |
+          python scripts/check_deps.py --root . --modules modules.json
+          python scripts/check_flags.py --compile-commands build/win-bf/compile_commands.json
+          python scripts/check_symbols.py --build-dir build/win-bf --platform windows

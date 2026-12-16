@@ -5,7 +5,7 @@
 осей/моторов FRD и микшер приведены к ADR-024 (задача T-006). **Бэкенд по умолчанию —
 `cleanroom`** (`CMakeLists.txt`, `MT_FC_BACKEND=cleanroom`); `stub` (`src/stubs/fc_stub.c`,
 `-DMT_FC_BACKEND=stub`) — сохраняемая заглушка для сравнения/сборки без FC; desktop-бэкенд —
-`-DMT_FC_BACKEND=betaflight` (только Linux x86_64, T-005/T-008). `fc_version_string()`
+`-DMT_FC_BACKEND=betaflight` (Linux x86_64 GCC и Windows x86_64 clang-cl + lld-link, T-005/T-008/T-017). `fc_version_string()`
 clean-room = `"fc_sitl 2.0 cleanroom (web)"`, `fc_abi_version()` = `FC_SITL_ABI_VERSION` (2).
 Актуальные сборки (T-018): default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
 `betaflight-desktop` CI — реальный цикл Betaflight 4.5.1 + vSPI/OSD/BB/MSP/CLI/CRSF/DShot/
@@ -13,6 +13,7 @@ IMU-шум/`hover_bf` (T-008, T-011…T-015), `ctest` **25/25** (включая 
 T-018 закрыл D-14/A-003: реальный MSP DisplayPort, оригинальный OSD-шрифт MIT, capacity W25Q
 по `flash_kb`, детерминированная `H Firmware date` (локальная Windows reference-сборка:
 bf-src + патчи 0001–0020, тесты betaflight PASS; см. раздел T-018 в конце).
+T-017 добавил Windows x86_64 clang-cl: `ctest` **25/25** (включая `det_hover_bf`, golden `hover_bf` `0xe722f95daebc40a8` не изменился), гейты `check_flags` (clang-cl) и `check_symbols --platform windows` PASS; CI job `betaflight-windows` (см. раздел T-017 в конце).
 
 **Канон осей/моторов FRD (ADR-024):**
 - порядок моторов: `0=FR, 1=RL, 2=FL, 3=RR`; позиции `FR(+a,+a), RL(-a,-a), FL(+a,-a),
@@ -1250,3 +1251,93 @@ submodule 4.5.1 последовательным `patch -p1 --forward --batch`).
   требование детерминизма `.bbl`; при желании можно сделать конфигурационной позже.
 - `fc_osd_upload_glyph` меняет буфер шрифта конкретного экземпляра (`font_rev`), но не
   встроенный `fc_osd_font_builtin`; тесты сравнивают встроенный шрифт до upload.
+
+
+---
+
+## T-017 — carry-over AUDIT-006 A-002: Windows x86_64 clang-cl host-HAL и CI
+
+**Состояние:** `MT_FC_BACKEND=betaflight` (реальный Betaflight 4.5.1 host-HAL: `fc_sitl_bf` + фасад)
+собирается и проходит ctest/гейты на Windows x86_64 под clang-cl (MSVC-ABI, COFF, `lld-link`);
+Linux x86_64 (GCC) путь сохранён без изменений. Golden/траектория не менялись: `hover_bf` финальный
+хеш `0xe722f95daebc40a8` совпадает, `det_hover_bf` PASS (локально и CI `betaflight-windows`),
+cleanroom golden не затронуты.
+
+### Сборка Windows clang-cl (CMakeLists.txt, cmake/)
+- Платформенная проверка: Linux x86_64 (GCC) или Windows x86_64 с clang-cl (Clang + MSVC frontend);
+  для Windows требуется `lld-link` (MSVC `link.exe` сливает `bf_data/bf_bss` в `.data/.bss`, и
+  PE-fallback soft-reset не находит регионы) — проверка в CMake с понятной ошибкой.
+- strict-FP для clang-cl в `mt_deterministic` (`cmake/DeterminismFlags.cmake`): `/FI
+  cmake/mt_fp_strict.h` + `/clang:-ffp-contract=off -fno-fast-math
+  -fno-unsafe-math-optimizations -fno-associative-math -fno-reciprocal-math
+  -fno-finite-math-only -fno-math-errno -fno-strict-aliasing -fno-lto` + `/O2`;
+  `mt_fp_strict.h` для clang-cl использует `#pragma STDC FP_CONTRACT OFF` вместо MSVC
+  `#pragma fp_contract` (clang-cl не поддерживает). `check_flags.py` распознаёт clang-cl и эти флаги.
+- Предупреждения: upstream BF-исходники — `/w` (Linux `-w`); host-HAL/фасад/библиотеки/тесты —
+  `/W4 /WX` для clang-cl (Linux `-Wall -Wextra -Werror`); `-Wall` в clang-cl означает MSVC `/Wall`,
+  поэтому не используется. `C_EXTENSIONS ON` (`gnu17`) сохранён для Linux; на clang-cl `/std:c17`
+  с совместимыми конструкциями (см. патч 0021).
+- Включение `bf_host_compat.h` через `/FI` для clang-cl (Linux `-include`), определения
+  `_CRT_SECURE_NO_WARNINGS` для Windows.
+- Soft-reset секций `bf_data/bf_bss`: Linux — GNU `objcopy --rename-section`; Windows clang-cl —
+  `scripts/coff_rename_sections.py` переименовывает `.data/.bss` во всех COFF-объектах
+  `fc_sitl_bf.lib` (inline-имена ≤8 байт; `llvm-objcopy` не умеет `--rename-section` для COFF).
+  `lld-link` сохраняет имена входных секций (`bf_data`, `bf_bss`), их находит PE section table
+  fallback в `fc_host.c`. Проверено: PE содержит `bf_data` (0x6c0) и `bf_bss` (0x1014d0c),
+  тесты детерминизма 2× проходят.
+- Патч-сет дополнен `0021-host-hal-windows-clang-cl.patch` (21 патч, порядок по имени):
+  - `pg.h`/`pg.c`: для `_MSC_VER && _WIN32` — маркеры секций `pg_registry$a/$m/$z`,
+    `pg_resetdata$a/$m/$z` и функции `fc_pg_*_begin/end` (в COFF нет GNU `__start_/__stop_`);
+    порядок `$`-секций проверен в lld-link; `PG_RESETDATA_ATTRIBUTES` выровнен на 8 под маркеры;
+  - `common/utils.h` и `build/atomic.h`: `typeof` → `__typeof__` (совместимость с `/std:c17`),
+    при `FC_SITL_VIRTUAL_CLOCK` `ATOMIC_BARRIER*` — no-op (single-thread, без inline asm/ObjC
+    blocks; на Linux path макросы в горячем пути не используются);
+  - `common/strtol.c/.h`: для MSVC/clang-cl внутренние `strtol/strtoul/atoi` переименованы в
+    `bf_host_*` (иначе `lld-link` duplicate symbol с UCRT import thunk); поведение BF-парсинга
+    сохранено;
+  - `fc_host.c`: `ffs`/`strtok_r` для MSVC/clang-cl CRT (объявления — в `bf_host_compat.h`).
+- Применение патч-сета: `src/fc_sitl/bf_host/prepare_betaflight.cmake` вызывает
+  `scripts/betaflight_patchset.py`: нормализация CRLF→LF патча и затрагиваемых файлов,
+  dry-run/`--check` до применения, `new file mode` для новых файлов. GNU `patch` — основной
+  инструмент на обеих платформах (каталоги Git for Windows/msys приоритетнее PATH, у
+  `subprocess.run` `stdin=DEVNULL` и таймаут 120 с на вызов — без этого msys `patch.exe` на
+  раннере GitHub Actions зависал на перенаправленных потоках). `git apply` — фолбэк; чтобы
+  патч-сет в `build/` не зависел от `.gitignore`/чужого `.git` родителя, для него задаётся
+  `GIT_CEILING_DIRECTORIES`. Ход применения патчей виден в логе CMake
+  (`ECHO_OUTPUT_VARIABLE`, `PYTHONUNBUFFERED=1`). При отсутствии Python — прямой вызов
+  patch/git из PATH. Проверено: все 21 патч применяются на Windows через GNU `patch` и через
+  `git apply`, в т.ч. при CRLF-файлах submodule.
+- `tests/unit/test_fc_sitl_bf_smoke.c`: для clang-cl ссылка на шим `lrintf` через asm-метку
+  (`bf_lrintf_shim` → `lrintf`), чтобы обойти `__imp_lrintf` UCRT и проверить именно
+  `bf_libm_shim.c`.
+
+### CI
+- `.github/workflows/betaflight.yml`: новый job `betaflight-windows` (windows-latest, timeout 40,
+  actions закреплены на SHA как в остальных job'ах): pinned submodule SHA (`core.autocrlf=false`),
+  Python 3.12, `ilammy/msvc-dev-cmd` x64, clang-cl/lld-link из `C:\Program Files\LLVM\bin`
+  (fallback `choco install llvm`), configure `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_LINKER=lld-link
+  -DMT_FC_BACKEND=betaflight`, build, `ctest --output-on-failure` (25/25), `check_deps`,
+  `check_flags`, `check_symbols --platform windows`.
+- Linux job `betaflight-desktop` и `ci.yml` не изменены.
+
+### Локальные проверки (Windows, clang-cl 19.1.7 + lld-link 19.1.7, Python 3.12.4)
+- `cmake -S . -B build/win-bf -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl
+  -DCMAKE_LINKER=lld-link -DMT_FC_BACKEND=betaflight`: build OK.
+- `ctest --test-dir build/win-bf --output-on-failure`: **25/25 PASS** (`det_hover_bf` PASS 1.63 с,
+  финал `0xe722f95daebc40a8`; smoke 126, vspi 136, osd_bb 234, msp 158, imu_noise 109, bench 28).
+- `check_deps.py`: OK (14 модулей); `check_flags.py`: OK (131 детерминированный файл, компиляторы
+  `{'clang-cl': 131}`); `check_symbols.py --platform windows`: OK (7 библиотек, 109338 инструкций,
+  `fc_sitl_bf` 70885).
+- `mt_sim hover_bf` 60 с (480000 тиков) локально: 1,58 с wall, финальный хеш `0xe722f95daebc40a8`.
+- Cleanroom/stub GCC 16.2.0 и MSVC `cl` cleanroom локально: `ctest` 19/19 (cleanroom), 18/18 (stub),
+  19/19 (MSVC), гейты OK — регрессий нет.
+- CI: job `betaflight-windows` и `betaflight-desktop` подтверждены в PR (номера ранов — в PR/логе).
+
+### Отклонения / открытые вопросы (T-017)
+- Windows betaflight собирается только clang-cl + lld-link (MSVC cl для betaflight не
+  поддерживается; cleanroom Windows MSVC не менялся).
+- Upstream-патч 0021 меняет `ATOMIC_BARRIER` на no-op при `FC_SITL_VIRTUAL_CLOCK` и переименовывает
+  `strtol/strtoul/atoi` только под `_MSC_VER && _WIN32`; Linux-поведение и golden не затронуты
+  (подтверждено `det_hover_bf` и Linux CI).
+- `llvm-objcopy` не поддерживает `--rename-section` для COFF — используется собственный
+  Python-скрипт (stdlib), без новых зависимостей.

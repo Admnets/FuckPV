@@ -21,6 +21,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* T-017: asm-метка lrintf обходит UCRT dllimport (__imp_lrintf) и адресует
+ * шим fc_sitl_bf (bf_libm_shim.c). */
+#if defined(_MSC_VER) && defined(_WIN32)
+long bf_lrintf_shim(float) __asm__("lrintf");
+#endif
+
 /* host-HAL шимы (bf_libm_shim.c / bf_host_clock.c), A-006. */
 extern uint64_t bf_host_tick(void);
 extern uint32_t bf_host_time_us(void);
@@ -216,7 +222,11 @@ int main(void) {
 
     /* ---- host-HAL lrintf-шим (A-006): half-to-even, отрицательные, границы ---- */
     {
+#if defined(_MSC_VER) && defined(_WIN32)
+        long (*volatile lr)(float) = bf_lrintf_shim;
+#else
         long (*volatile lr)(float) = lrintf;
+#endif
         CHECK(lr(0.0f) == 0L, "lrintf 0 -> 0");
         CHECK(lr(0.4f) == 0L, "lrintf 0.4 -> 0");
         CHECK(lr(0.5f) == 0L, "lrintf 0.5 half-to-even -> 0");
