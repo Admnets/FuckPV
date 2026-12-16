@@ -361,6 +361,8 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #23 (merged `ac13419`); ветка `task/T-021-mtool-preview`; `mtool_preview_test` (129 проверок; ctest 21/21 cleanroom, 20/20 stub); D-20 |
 | T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | done | PR #24 (merged `8b1133d`); ветка `task/T-022-level-validator`; `mtool_mtlvl` 90 проверок; D-21 (V-20 warning на фикстуре) |
 | T-023 | Stage 3, срез 5: рантайм шейдеров `render_retro` — каталог/выбор 12 программ/25 вариантов по material class/flags, разбиение блоба по `//#stage fragment` и применение префикса к fragment, компиляция/линковка/кэш через абстракцию GL-вызовов (mock-GL в тестах, без реального GL/glad), отчёт об ошибках, unit-тесты и интеграция в сборку | Dev-D (`shaders/`, `tools/shader_gen.py`, `src/render/`, `tests/unit/`, `CMakeLists.txt`) | done | PR #25 (merged `56a7344`); ветка `task/T-023-shader-runtime`; `render_retro_shader_unit` 1624 проверки; ctest 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22 |
+| T-024 | Stage 3, срез 6: GL-ядро `render_retro`, слой 1 — жизненный цикл (`rr_init`/`rr_shutdown`/`rr_resize`), `rr_get_caps`, RT/FBO и профили качества, расширение таблицы GL-функций и интеграция `rr_shader_init`; mock-GL тесты, без реальных GL-библиотек/новых зависимостей | Dev-D (`src/render/`, `tests/unit/`, `CMakeLists.txt`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`) | todo | ветка `task/T-024-gl-core` |
+| T-025 | Stage 3, срез 7: ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компиляция из `.mtmesh`/`.mttex` / lightmap-ресурсов (по research), детерминизм, загрузка/валидация в CPU-загрузчике `render_retro`, тесты; golden существующей фикстуры не меняется | Dev-D/Dev-H (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/`, `tests/unit/`) | todo | ветка `task/T-025-level-assets` |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -466,6 +468,51 @@ cleanroom 22/22, stub 21/21, WASM 22/22; D-22.
 **Приёмка:** ctest cleanroom/ stub с новым тестом; `check_deps`/`check_flags`/`check_symbols`
 PASS; генератор детерминирован; тест mock-GL проверяет все 50 шейдеров; ветка
 `task/T-023-shader-runtime`, PR `[T-023] ...`.
+
+## Stage 3, срез 6 (запланирован) — T-024 «GL-ядро render_retro, слой 1»
+
+**Цель (одна):** запустить GL-ядро `render_retro` без реальной GL-библиотеки в тестах: жизненный
+цикл (`rr_init`/`rr_shutdown`/`rr_resize`), `rr_get_caps`, render target/FBO, профили качества,
+расширение приватной таблицы `rr_gl_api` и подключение `rr_shader_init`.
+
+**Объём:** расширить `src/render/rr_gl.h` (типы/константы и указатели на минимум GL 2.1 для
+state/buffers/textures/FBO/viewport/clear/draw — по необходимости), реализовать ядро в новых
+приватных файлах (например `rr_core.c/.h`) с `rr_init`: валидация `rr_config`/диалекта/качества,
+выбор GL-таблицы (внутренний хук для таблицы; реальный загрузчик/окно — следующий слой,
+`rr_config.gl` пока не даёт proc-resolver), создание RT/FBO/текстур, caps по GL-строкам/лимитам,
+`rr_resize`/`rr_set_quality` с пересозданием RT, `rr_shutdown` с освобождением, `rr_shader_init`
+с выбранным диалектом; убрать/заменить соответствующие GL-заглушки в `rr_cpu_api.c` только для
+реализованных функций; `rr_upload_texture`/`rr_upload_mesh`/`rr_upload_level`/`rr_render_frame`/
+`rr_osd_*`/`rr_capture` пока могут оставаться заглушками (следующие срезы) — но не ломать их
+публичные сигнатуры и существующие CPU-тесты. `rr_get_caps` заполняет `rr_caps` из таблицы/мокa
+и не требует реального контекста. Тесты `tests/unit/test_rr_core.c` с расширенным mock-GL:
+успешный init/shutdown, caps/лимиты, resize/quality/power-of-two/невалидные аргументы,
+повторный init/утечки вызовов, ошибки создания шейдеров/ресурсов, детерминированная
+последовательность GL-вызовов; зарегистрировать ctest, проверить cleanroom/stub/WASM,
+`check_deps/flags/symbols`. Обновить handoff/perf. Без `include/mt_api/*`, research, новых
+зависимостей, без изменения файлов `rr_level*`/`tools/mtlvl*` (их ведёт T-025).
+
+## Stage 3, срез 7 (запланирован) — T-025 «ассетные секции .mtlvl MESD/TEXI/TEXD/LMPI/LMPD»
+
+**Цель (одна):** научить компилятор `.mtlvl` и CPU-загрузчик реальным ассетным секциям
+`MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` (меши/текстуры/лайтмапы) без изменения существующей фикстуры
+и её golden-хешей.
+
+**Объём:** изучить `research/05_graphics_levels/binary_format_mtlvl.md` §4.5–4.8,
+`research/09_ai_tooling/procedural_meshes.md` §13 (`.mtmesh` v1), `procedural_textures.md`
+(`.mttex`), `tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`; добавить детерминированную
+сборку секций из доступных ресурсов (например, `--asset-dir`/разрешение URI `mesh://`/`tex://`
+в файлы; для лайтмапов — формат/источник по research или явный детерминированный synthetic
+fixture в тестах), проверку бюджетов/границ и корректные счётчики/`tri_count`/`vertex_count`/
+`texture_bytes`/`geometry_bytes`/`lightmap_bytes` в `INFO`/`rr_level_info`; расширить
+CPU-загрузчик `rr_level_sections.c`/`rr_level.c` разбором/валидацией этих секций (уже есть
+каркас валидации — дополнить доступом/структурами по необходимости, только приватные
+заголовки); добавить позитивные/негативные тесты в `tests/tooling/test_mtlvl_build.py` и
+`tests/unit/test_render_retro_level.c` (временные synthetic `.mtmesh`/`.mttex`, два прогона
+побайтово, повреждённые границы/выравнивания/отсутствующие ресурсы → ошибка); `example_level.json`
+без ассетов должен компилироваться байт-в-байт как раньше (golden `content_hash` не меняется).
+BSPL/LEAF/PVSD, `geometry_mode=bsp`, рекурсивные OCTR и `rr_ref` — следующие срезы. Не менять
+`include/mt_api/*`, research, CMake, docs/handoff/perf, чужие зоны (заметку вернуть в отчёте).
 
 ## Приостановлено до отдельного ресерча — задачи по уровням
 
@@ -573,13 +620,16 @@ betaflight-сборкой и установленными приложениям
 - **T-023 (done, PR #25 `56a7344`):** Stage 3 срез 5 — рантайм шейдеров `render_retro`
   (каталог 50 шейдеров, разбиение blob, компиляция/кэш через таблицу GL-функций, mock-GL тест
   1624 проверки); 22/22 cleanroom, 21/21 stub, 22/22 WASM; D-22.
+- **T-024 (todo):** GL-ядро `render_retro` слой 1 — жизненный цикл/капсы/RT/FBO/качество,
+  расширение `rr_gl_api`, интеграция `rr_shader_init`, mock-GL тесты.
+- **T-025 (todo):** ассетные секции `.mtlvl` `MESD`/`TEXI`/`TEXD`/`LMPI`/`LMPD` — компилятор и
+  CPU-загрузчик, synthetic fixtures/тесты, golden фикстуры без изменений.
 - **Приостановлено до отдельного ресерча:** уровни `race_ring`/`bando`, `mtool gen-level` и
   шаблоны/генераторы контента уровней (не запускать; см. раздел «Приостановлено…»).
-- **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (`rr_init` с реальным GL/glad/WebGL1,
-  RT, upload уровня/`rr_render_frame`/`rr_capture`, решение по алиасам `a_ca/a_uv/a_col`),
-  `rr_ref`/`mt_ref_render` + `mtool preview --renderer ref` (CPU-растеризатор с golden-кадрами),
-  ассетные секции `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и оставшиеся проверки (нужны ассеты),
-  лайтмапы/PVS/LOD, headless/llvmpipe/WebGL1 smoke и перф-замеры.
+- **Следующий приоритет — Stage 3:** T-024/T-025 (параллельно); затем реальный GL-загрузчик/
+  окно/upload уровня/`rr_render_frame`/`rr_capture`, `rr_ref`/`mt_ref_render` + `mtool preview
+  --renderer ref` (CPU-растеризатор с golden-кадрами), `BSPL/LEAF/PVSD` и `geometry_mode=bsp`,
+  лайтмапы/PVS/LOD, оставшиеся проверки (нужны ассеты), headless/llvmpipe/WebGL1 smoke и перф-замеры.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.

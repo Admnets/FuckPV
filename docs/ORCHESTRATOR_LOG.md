@@ -442,3 +442,12 @@
 - decisions: PR #25 (merged 56a7344) принят и слит; D-22 (внутренние флаги материалов RR_SHADER_MATF_*, алиасы атрибутов a_ca/a_uv/a_col требуют решения GL-ядра, mock-GL, ленивая компиляция/кэш 64, смена диалекта через shutdown+init); уровни остаются on hold до ресерча
 - next: Stage 3 — GL-ядро `render_retro` (реальный GL/glad/WebGL1, rr_init/RT/upload уровня/render_frame/capture, алиасы атрибутов), `rr_ref`/`mt_ref_render`, ассетные секции `.mtlvl`; уровни — после отдельного ресерча
 - refs: PR #25; merge 56a7344; T-023; D-22
+
+## L-046 — 2026-12-16 — Запланированы параллельные T-024 (GL-ядро, слой 1) и T-025 (ассетные секции .mtlvl)
+- actor: orchestrator (current model, T3)
+- task: после T-023 завести следующую волну Stage 3: T-024 — GL-ядро `render_retro` слой 1 (rr_init/shutdown/resize, caps, RT/FBO, качество, расширение rr_gl_api, интеграция rr_shader_init, mock-GL тесты); T-025 — ассетные секции `.mtlvl` MESD/TEXI/TEXD/LMPI/LMPD (компилятор + CPU-загрузчик + synthetic-тесты, golden не меняется); уровни остаются on hold до отдельного ресерча
+- files: docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs review → PASS; сборки/тесты не запускались (docs-only)
+- decisions: T-024 и T-025 заведены и разведены по файлам (T-024 — `src/render/rr_core*`, `rr_gl.h`, `rr_cpu_api.c`, CMake, docs; T-025 — `tools/mtlvl_build.py`, `src/render/rr_level*`, tests/tooling, tests/unit без CMake/доков), запускаются параллельно; новые GL-зависимости не добавляются
+- next: запуск субагентов T-024 и T-025 параллельно; после приёмки — реальный GL-загрузчик/upload/render_frame, rr_ref, BSP/PVS
+- refs: 0d9dabb; T-023; T-024; T-025; research/05_graphics_levels/binary_format_mtlvl.md §4.5-4.8; research/09_ai_tooling/procedural_meshes.md §13
