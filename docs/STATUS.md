@@ -270,6 +270,18 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
   heightfield-LOS `PVSD`, каноническая LOD-таблица `.mtmesh`; фикстура `example_level.mtlvl`
   15816 Б (`content_hash=0x7a2a3b5f73850db7`), synthetic `rr_ref` перегенерирована
   (`fd5b72be…`); `mtool_mtlvl` 1254 проверки, `mtlvl_unit` 1150; D-29.
+- **T-031 (PR #34, merged `316ceb4`)** — Stage 3, срез 13: `rr_render_frame`/`rr_capture` на
+  mock-GL — PVS/GRID + frustum/distance cull, LOD, батчинг, WORLD/PROPS/ALPHA_TEST/SKY/
+  TRANSPARENT, uniforms/attribs/draw, stats, capture; `render_retro_core_unit` 1132 проверки;
+  D-30.
+- **T-032 (PR #35, merged `5a2e775`, ADR-028)** — Stage 3, срез 14: `src/platform/mt_platform.c`
+  (Win32 WGL, Linux EGL/GLX dlopen, Emscripten-заглушка), `rr_gl_loader` (63 поля `rr_gl_api`),
+  `mt_gl_smoke` + `mt_gl_smoke_test`; локальный реальный GL smoke на RX 550: draw_calls=3,
+  triangles=26, batches=3, hash `0x1d820dbba7be50b6`, PNG 691 678 Б; Linux/llvmpipe не
+  запускался; D-30.
+- **T-033 (PR #33, merged `b8e2f43`)** — Stage 3, срез 15: `mtbake` `bounce=1/2` радиосити,
+  3-NN перенос, hero-люксели top-64/128, отчёты/тесты; `mtbake_core_test` 171 проверка;
+  потоки по-прежнему однопоточные (D-28/D-30).
 
 ## Исправления по AUDIT-005 (T-010, PR #11, merged `ad78d57`)
 - **A-001/A-002/A-012:** `check_symbols.py` считает распознанные инструкции (сводка по модулям/
@@ -328,6 +340,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-27 | T-028 | GL-ядро слой 2a: upload идёт через `rr_gl_api` (mock-GL), реальный GL/окно и `rr_render_frame`/`rr_capture` — заглушки; `rr_gl_api` расширена append-only полем `compressed_tex_image2d`; `RR_TEX_OWN_DATA` — рендерер копирует payload в CPU-память и освобождает копию на release/shutdown, указатель вызывающего не освобождается; `RR_TEX_ETC1_ALPHA` → `RR_ERR_UNSUPPORTED`; лимиты 64 МБ текстур / 24 МБ геометрии, 2048 текстур / 4096 мешей / 16 лайтмапов, ≤60000 вершин; `rr_level.c` изменён удалением 3 старых заглушек (логика CPU-загрузчика не менялась); под `__EMSCRIPTEN__` фикстурные level-тесты `test_rr_core.c` пропускаются из-за отсутствия NODERAWFS; реальные GPU-тайминги не измерялись | Принято для среза 10; реальный GL-загрузчик/`rr_render_frame`/`rr_capture`/perf — следующие срезы |
 | D-28 | T-029 | `mtbake` срез 1: только `bounce=0` (CLI `--bounce 1/2` → exit 1 `MT-E-ARG`; `lightmap.bounce>0` без `--bounce 0` → exit 1 `MT-E-FORMAT`), hero/радиосити отложены; однопоточное выполнение (`--jobs` 1..64 валидируется, страницы/`lm_index` от jobs не зависят, отчёт отличается `settings.jobs`/`report_hash`); `.mtbs` v1: surface 48 Б и triangle 64 Б с нулевым паддингом, chart 84 Б (в research §3 заявлено 80 Б, но перечисленные поля дают 84); только `rgb565`, `sky.kind=gradient`, один чарт на bake-поверхность; `input_hash` проверяется на ненулевость/целостность, `lightmap_key` = xxh64(le64(input_hash ^ xxh64("mtbake 1.0.0"))); `level_id`/`mesh_uris` — необязательные поля JSON; `--bench` не заменяет замер реальной сцены | Принято для среза 11; bounce/hero, потоки, производительность на реальной сцене и интеграция `mtool bake-*` — следующие срезы |
 | D-29 | T-030 | `OCTR` — BFS-раскладка (дети подряд по октантам; depth 0..7, лист ≤8 пропов, куб от `world.bounds` с расширением до пропов), внутренние узлы с нулевым диапазоном; `PROP` переупорядочен по листьям с сохранением `prop_id`; `SURF→GRID` — группировка по `static_geometry.transform.position`, `heightfield`-LOS (AABB box/convex, trimesh пропускается, сэмпл 2 м, ≤512 ячеек, выше all-visible), `vis_offset=0` = видит всё, `pvs_compress="none"` → RLE `run_len=1`, `world.grid.pvs_compress` отсутствует в JSON-схеме (поддерживается только API/compile_level); legacy grid с пустыми диапазонами принимается; `.mtmesh` LOD-таблица 16 Б `{first_index,index_count,target_ratio_q16,reserved}`, полей `first_vertex/vertex_count/lod_distance_m` нет, в `MESD` экспортируется только LOD0; `example_level.mtlvl` обновлена (15816 Б, 17 секций, `content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`), `synthetic_assets.mtlvl` перегенерирована (`152760 Б`, SHA-256 `fd5b72be…`) | Принято для среза 12; `SURF→GRID` для >512 ячеек и полная схема/валидатор, `OCTR`-оптимизации, реальный GPU upload/lightmap bake — следующие срезы |
+| D-30 | T-031/T-032/T-033 | T-031: `rr_capture` без `RR_FLAG_CAPTURE` → `RR_ERR_STATE`; viewport в пикселях scene RT с GL-ориентацией, capture переворачивает строки (верхняя первой); `rr_render_frame` без GL-таблицы → `RR_ERR_GL`, без `rr_init` → `RR_ERR_STATE`; пост/OSD/UI/draw-list/частицы/декали/debug и флаги `NO_POST/OSD/UI/DEBUG/WIREFRAME/VSYNC` — заглушки Stage 4; `lightmap_rect` (кроме полной страницы), `tint/uv_scale/uv_offset`, ветер и two-sided cull не применяются; BSP-ветка PVS реализована, фикстурой покрыта только GRID. T-032: ADR-028 — встроенный GL-loader без SDL3/glad2 (Win32 WGL; Linux EGL/GLX через dlopen; Emscripten-заглушка), реальный smoke проверен только на Windows RX 550 (GL 4.6 compat; `mt_gl_smoke_test` 62 проверки, 3 draw calls / 26 tris / hash `0x1d820dbba7be50b6`), Linux/llvmpipe не запускался, WebGL1-таблица/браузерный smoke — Stage 5; `mt_platform` не покрывает HID/аудио/ФС, `d->samples>0`/`webgl` на desktop → `MT_ERR_CONFIG`; `samples`/`webgl` и `d->samples` не используются; T-033: `--jobs` однопоточный, hero-люксели выбираются по весу прямой радиации без флага hero-поверхности, в схеме `mt_bake_report-1.0` нет `hero_share/hero_luxel_limit`, `bounce_patch_pairs` считает фактические лучи | Принято для срезов 13–15; Linux/llvmpipe/WebGL1 smoke, golden/SSIM, perf-бюджеты, `mtool bake-*`, оставшиеся проверки валидатора — следующие срезы |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -402,9 +415,9 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-028 | Stage 3, срез 10: GL-ядро слой 2a — реальный upload текстур/мешей/уровня через `rr_gl_api` (mock-GL): `rr_upload_texture/mesh/level`, `rr_level_unload/id`, владение ресурсами, идемпотентность/ошибки, счётчики; без `rr_render_frame`/`rr_capture` и реального GL | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | done | PR #32 (merged `6a10e19`); ветка `task/T-028-gl-upload`; `render_retro_core_unit` 842 проверки; cleanroom 26/26, stub 25/25 combined; `compressed_tex_image2d` append-only; D-27 |
 | T-029 | Stage 3, срез 11: `mtbake` срез 1 — детерминированный C11 CPU-бейкер лайтмапов: `.mtbs` v1, BVH, люксели, солнце/небо/AO, dilate 2, skyline-упаковка 512², RGB565 + overbright q8=512, `lm_index.json`/`bake_report.json`, CLI и тесты; `bounce>0`/hero — отложены до следующего среза с честным отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`, `CMakeLists.txt`) | done | PR #31 (merged `3df2125`); ветка `task/T-029-mtbake-core`; `mtbake_core_test` 131 проверка; cleanroom 26/26, stub 25/25; D-28 |
 | T-030 | Stage 3, срез 12: рекурсивный `OCTR`, привязка `SURF→GRID` (surface ranges и `vis_offset` в `PVSD`) и корректная LOD-таблица `.mtmesh`; компилятор/CPU-загрузчик, synthetic-тесты, grid/octree golden обновлены согласованно | Dev-H/Dev-D (`tools/mtlvl_build.py`, `src/render/rr_level*.c/.h`, `tests/tooling/test_mtlvl_build.py`, `tests/unit/test_render_retro_level.c`, `tests/fixtures/mtlvl/`, `tests/fixtures/rr_ref/`) | done | PR #30 (merged `4ee9e95`; фикстура `19eac5d`); ветка `task/T-030-octr-grid-lod`; `mtool_mtlvl` 1254 проверки, `mtlvl_unit` 1150; grid-фикстура 15816 Б; D-29 |
-| T-031 | Stage 3, срез 13: `rr_render_frame` и `rr_capture` на mock-GL — реальный frame-пайплайн (PVS/GRID, frustum/distance cull, LOD, сортировка/батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, uniforms/attribs/draw, stats/capture); draw-list/OSD/UI/пост — заглушки Stage 4 | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, при необходимости `rr_shader.c/.h`, `tests/unit/test_rr_core.c`) | in-progress | ветка `task/T-031-render-frame`; CMake/docs не менять (заметку вернуть в отчёте) |
-| T-032 | Stage 3, срез 14 (ожидает T-031 и ADR по GL-загрузчику): реальный GL 2.1/WebGL1 loader и контекст/окно, привязка `rr__core_bind_gl`, llvmpipe/GL smoke и перф-замеры | Dev-D/Dev-G (`src/platform/`, `src/render/`, `tools/`, `tests/`, `CMakeLists.txt`) | pending | после T-031; нужен ADR на зависимости/загрузчик |
-| T-033 | Stage 3, срез 15: `mtbake` radiosity `bounce=1/2` и hero-люксели по канону (`patch_size_m`, patch-patch, 3-NN, top-64/128, отчёты/тесты); потоки/`--jobs` можно оставить однопоточными с отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`, при необходимости `CMakeLists.txt`) | in-progress | ветка `task/T-033-mtbake-bounce` |
+| T-031 | Stage 3, срез 13: `rr_render_frame` и `rr_capture` на mock-GL — реальный frame-пайплайн (PVS/GRID, frustum/distance cull, LOD, сортировка/батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, uniforms/attribs/draw, stats/capture) | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | done | PR #34 (merged `316ceb4`); ветка `task/T-031-render-frame`; `render_retro_core_unit` 1132 проверки; `rr_gl_api` 63 поля; cleanroom 27/27, stub 26/26 combined; D-30 |
+| T-032 | Stage 3, срез 14: реальный GL 2.1 loader/headless-контекст (Win32 WGL, Linux EGL/GLX dlopen, Emscripten-заглушка), `mt_platform`, `mt_gl_smoke` и ctest smoke | Dev-D/Dev-G (`src/platform/`, `src/render/rr_gl_loader.*`, `tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `CMakeLists.txt`) | done | PR #35 (merged `5a2e775`); ADR-028; ветка `task/T-032-gl-loader`; `mt_gl_smoke_test` 62 проверки, локально RX 550 GL 4.6; Linux/llvmpipe не запускался; D-30 |
+| T-033 | Stage 3, срез 15: `mtbake` radiosity `bounce=1/2` и hero-люксели по канону (`patch_size_m`, patch-patch, 3-NN, top-64/128, отчёты/тесты); потоки/`--jobs` оставлены однопоточными с отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`) | done | PR #33 (merged `b8e2f43`); ветка `task/T-033-mtbake-bounce`; `mtbake_core_test` 171 проверка; cleanroom 27/27, stub 26/26 combined; D-30 |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -665,7 +678,15 @@ CMake/docs не менять (заметку вернуть в отчёте); у
 **Приёмка:** `mtool_mtlvl`/`mtlvl_unit` PASS, cleanroom/stub ctest PASS, `check_deps/flags/symbols`
 PASS; ветка `task/T-030-octr-grid-lod`, PR `[T-030] ...`.
 
-## Stage 3, срез 13 (в работе) — T-031 «rr_render_frame и rr_capture на mock-GL»
+## Stage 3, срез 13 (выполнено, PR #34 `316ceb4`) — T-031 «rr_render_frame и rr_capture на mock-GL»
+
+**Итог:** `rr_render_frame` и `rr_capture` работают на mock-GL поверх ресурсов/уровня T-028:
+PVS/GRID + frustum/distance cull, выбор LOD, батчинг, проходы WORLD/PROPS/ALPHA_TEST/SKY/
+TRANSPARENT, uniforms/attribs/draw, `rr_stats`, capture RGBA8/RGB8; `rr_gl_api` расширена
+append-only до 63 полей. Пост/OSD/UI/draw-list/дебаг и флаги `NO_POST/OSD/UI/DEBUG/WIREFRAME/
+VSYNC` — заглушки Stage 4; `lightmap_rect` кроме полной страницы, `tint/uv_scale/uv_offset`,
+ветер и two-sided cull не применяются; BSP-ветка PVS есть в коде, но фикстурой покрыта только
+GRID (D-30). `render_retro_core_unit` **1132 проверки**; combined cleanroom 27/27, stub 26/26.
 
 **Цель (одна):** реализовать реальный frame-пайплайн `rr_render_frame` и чтение кадра
 `rr_capture` поверх загруженных T-028 ресурсов/уровня и `rr_gl_api` (mock-GL), без реального GL.
@@ -689,7 +710,25 @@ capacity, ориентация как у `rr_ref`/документировать
 по последовательности mock-вызовов), cleanroom/stub/WASM ctest PASS, `check_deps/flags/symbols`
 PASS; ветка `task/T-031-render-frame`, PR `[T-031] ...`.
 
-## Stage 3, срез 15 (в работе) — T-033 «mtbake bounce и hero»
+## Stage 3, срез 14 (выполнено, PR #35 `5a2e775`, ADR-028) — T-032 «реальный GL 2.1 loader и headless-контекст»
+
+**Итог:** по ADR-028 реализованы `src/platform/mt_platform.c` (Win32+WGL, Linux EGL/GLX через
+`dlopen`, Emscripten-заглушка) и `src/render/rr_gl_loader.c/.h` (63 указателя `rr_gl_api`,
+проверка GL≥2.1), инструмент `tools/mt_gl_smoke.c` и ctest `mt_gl_smoke_test` (SKIP код 77).
+`rr__core_bind_gl` получает реальную таблицу; `samples>0`/`webgl` на desktop → `MT_ERR_CONFIG`.
+Локально на Windows RX 550 (GL 4.6 compatibility): 3 draw calls, 26 треугольников, 3 батча,
+`hash=0x1d820dbba7be50b6`, PNG 640×360 — 691 678 Б. `mt_gl_smoke_test` **62 проверки**;
+combined cleanroom 27/27, stub 26/26, WASM 24/24. Linux/llvmpipe не запускался; WebGL1 —
+только компиляционная заглушка до Stage 5 (D-30).
+
+## Stage 3, срез 15 (выполнено, PR #33 `b8e2f43`) — T-033 «mtbake bounce и hero»
+
+**Итог:** `mtbake` поддерживает `bounce=0/1/2` (1-bounce радиосити: патчи `patch_size_m`,
+patch-patch по BVH, 3-NN перенос), hero-люксели top-64/128 с `--no-hero`; `--bounce` из CLI и
+`settings.bounce`; байты не зависят от `--jobs`, но `--jobs` остаётся однопоточным. Hero-
+люксели выбираются по весу прямой радиации (без флага hero-поверхности), `hero_share/
+hero_luxel_limit` в схему `mt_bake_report-1.0` не входят; `bounce_patch_pairs` считает
+фактические лучи (D-30). `mtbake_core_test` **171 проверка**; combined cleanroom 27/27, stub 26/26.
 
 **Цель (одна):** довести `mtbake` до канонического 1-bounce радиосити и hero-люкселей
 (`research/09_ai_tooling/lightmap_baker.md` §7) в C11-реализации `tools/mtbake/`.
@@ -838,11 +877,21 @@ betaflight-сборкой и установленными приложениям
   heightfield-LOS `PVSD`, LOD-таблица `.mtmesh`; обновлены `example_level.mtlvl` (15816 Б,
   `content_hash=0x7a2a3b5f73850db7`) и `synthetic_assets.mtlvl` (`fd5b72be…`); `mtool_mtlvl`
   1254, `mtlvl_unit` 1150; D-29.
-- **Следующий приоритет — Stage 3:** в работе T-031 (`rr_render_frame`/`rr_capture` на
-  mock-GL: PVS/GRID, cull, LOD, батчинг, проходы, stats, capture) и T-033 (`mtbake` bounce/hero);
-  T-032 (реальный GL 2.1/WebGL1 loader, окно/контекст, llvmpipe smoke, ADR по зависимостям) —
-  после T-031; затем golden-кадры `rr_ref`/SSIM, `mtool bake-*`, перф-замеры и оставшиеся
-  проверки валидатора.
+- **T-031 (done, PR #34 `316ceb4`):** Stage 3 срез 13 — `rr_render_frame`/`rr_capture` на
+  mock-GL (PVS/GRID, cull, LOD, батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, stats/capture);
+  `render_retro_core_unit` 1132 проверки; D-30.
+- **T-032 (done, PR #35 `5a2e775`, ADR-028):** Stage 3 срез 14 — `mt_platform` (Win32 WGL,
+  Linux EGL/GLX dlopen, Emscripten-заглушка), `rr_gl_loader`, `mt_gl_smoke`/`mt_gl_smoke_test`
+  (62 проверки); локальный smoke RX 550 GL 4.6, `hash=0x1d820dbba7be50b6`; Linux/llvmpipe не
+  запускался; D-30.
+- **T-033 (done, PR #33 `b8e2f43`):** Stage 3 срез 15 — `mtbake` `bounce=1/2`, 3-NN, hero-
+  люксели top-64/128, `--no-hero`; `mtbake_core_test` 171 проверка; `--jobs` однопоточный; D-30.
+- **Следующий приоритет — Stage 3:** golden-кадры `rr_ref` (9 ракурсов) и SSIM ≥0.98 против
+  реального GPU/llvmpipe; llvmpipe/EGL и WebGL1 smoke/совместимость; перф-замеры и бюджеты
+  (≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ); `mtool bake-lightmaps`/`bake-level` и
+  `mtlvl_build --lightmap-dir`; оставшиеся проверки валидатора (V-05…V-10, V-13…V-19,
+  V-23…V-29, V-31/V-32, V-41); затем независимый аудит Stage 3. Уровни `race_ring`/`bando` —
+  on hold до отдельного ресерча.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.

@@ -213,3 +213,32 @@ PASS; цель host-only (не собирается в Emscripten).
 `content_hash=0x24579457bc416759`. Тесты: `mtool_mtlvl` 1254 проверки, `mtlvl_unit` 1150;
 combined cleanroom 26/26, stub 25/25. Время/память компилятора на больших OCTR/GRID-уровнях и
 PVS для >512 ячеек (all-visible) не измерялись; это offline-инструмент, не бюджет кадра.
+
+## 12. `rr_render_frame`/`rr_capture` T-031 (mock-GL, без реального GL)
+
+Отдельных wall-clock замеров нет: кадр строится mock-таблицей `rr_gl_api` (63 поля), GPU-драйвер
+и реальный контекст не участвуют. `render_retro_core_unit` — **1132 проверки** (PVS/GRID +
+frustum/distance cull, LOD, батчинг, проходы WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT,
+uniforms/attribs/draw, stats, capture RGBA8/RGB8/stride/ошибки, детерминизм последовательности
+mock-вызовов). Combined cleanroom 27/27, stub 26/26. Стоимость реального кадра, FPS, VRAM и
+SSIM `rr_ref` остаются **PENDING** до реального GL/llvmpipe.
+
+## 13. Реальный GL smoke T-032 (Windows RX 550)
+
+Локальный `mt_gl_smoke` на Windows x64, скрытое окно WGL: `GL_VENDOR=ATI Technologies Inc.`,
+`GL_RENDERER=Radeon RX550/550 Series`, `GL_VERSION=4.6.0 Compatibility Profile Context
+25.8.1.250617`, `GLSL=4.60`. synthetic-уровень, кадр 640×360: `draw_calls=3`, `triangles=26`,
+`batches=3`, `state_changes=7`, `pvs_leafs=4`, `visible_leafs=4`, `objects_culled=0`,
+`objects_drawn=2`, `overflow_cmds=0`, `hash=0x1d820dbba7be50b6`, PNG **691 678 Б**.
+`mt_gl_smoke_test` — **62 проверки**; combined cleanroom 27/27, stub 26/26, WASM 24/24.
+**Честное ограничение:** это smoke корректности, а не перф-замер: FPS/VRAM и SSIM не снимались;
+Linux EGL/GLX и llvmpipe не запускались (нет Linux/llvmpipe в среде), WebGL1 — только
+компиляционная заглушка. Бюджеты ≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ — **PENDING**.
+
+## 14. `mtbake` bounce/hero T-033 (offline, synthetic-сцена)
+
+Машина: Windows x64, GCC 16.2.0 (w64devkit), strict-FP, Release; `mtbake_core_test` —
+**171 проверка**, ctest **~2,1 с** (synthetic `.mtbs`: 2 поверхности/чарта, тесты bounce=0/1/2,
+hero/`--no-hero`, детерминизм, бюджеты/коды). `--jobs` остаётся однопоточным, байты от jobs не
+зависят. Combined cleanroom 27/27, stub 26/26. Реальная большая сцена, потоки и `--bench` на
+ней не измерялись; это offline-инструмент, не бюджет кадра.
