@@ -1,0 +1,260 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://multitool.dev/schemas/mt_props_catalog-1.0.proposed.json",
+  "title": "MultiTool props catalog and prop manifest — DRAFT proposal (mt_prop-1.0 / mt_props_catalog-1.0)",
+  "description": "ИССЛЕДОВАТЕЛЬСКИЙ ПРОЕКТ (01_levels_common, 2026-12-16). Не подключён к валидатору. Описывает два документа: индекс каталога (schema=mt_props_catalog-1.0) и манифест переиспользуемого объекта (schema=mt_prop-1.0). Все hash — шестнадцатеричные строки '0x' + 16 hex (xxHash64 seed 0), если не указано иное. Временных меток и абсолютных путей нет; пути POSIX-относительные.",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_./-]{0,127}$"
+    },
+    "hash64": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{16}$"
+    },
+    "uri_prefab": {
+      "type": "string",
+      "pattern": "^prefab://[a-z0-9][a-z0-9_./-]{0,127}$"
+    },
+    "uri_mesh": {
+      "type": "string",
+      "pattern": "^mesh://[a-z0-9][a-z0-9_./-]{0,127}\\.mtmesh$"
+    },
+    "uri_tex": {
+      "type": "string",
+      "pattern": "^tex://[a-z0-9][a-z0-9_./-]{0,127}\\.mttex$"
+    },
+    "uri_mat": {
+      "type": "string",
+      "pattern": "^mat://[a-z0-9][a-z0-9_./-]{0,127}$"
+    },
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "x25519": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 сырого файла (опционально; основной хеш — xxHash64 content_hash/file_hash)."
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "format_version", "id", "uri", "version", "type", "license", "dimensions_m", "anchor", "mesh", "materials", "collision", "provenance", "files"],
+      "properties": {
+        "schema": { "const": "mt_prop-1.0" },
+        "format_version": { "enum": ["1.0"] },
+        "id": { "$ref": "#/$defs/id", "description": "Канонический id без схемы: shared/gates/gate_square_2m." },
+        "uri": { "$ref": "#/$defs/uri_prefab", "description": "prefab:// + id. Совпадает с id по суффиксу." },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "description": "Семантическая версия объекта; изменение геометрии/коллайдера/якорей = бамп версии." },
+        "type": { "enum": ["gate", "flag", "obstacle", "container", "ramp", "building", "vegetation", "marker", "decal", "kit"] },
+        "name": { "type": "string", "maxLength": 96 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "license": { "enum": ["CC0-1.0", "MIT"] },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 32, "uniqueItems": true },
+        "dimensions_m": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height", "depth"],
+          "properties": {
+            "width": { "type": "number", "minimum": 0 },
+            "height": { "type": "number", "minimum": 0 },
+            "depth": { "type": "number", "minimum": 0 },
+            "bounds_min": { "$ref": "#/$defs/vec3", "description": "Локальный AABB LOD0 с учётом pivot." },
+            "bounds_max": { "$ref": "#/$defs/vec3" }
+          }
+        },
+        "anchor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["origin", "forward_axis", "up_axis"],
+          "properties": {
+            "origin": { "enum": ["center", "bottom_center", "top_center", "custom"] },
+            "offset_m": { "$ref": "#/$defs/vec3", "description": "Смещение визуального центра/точки привязки относительно локального (0,0,0), если origin=custom или для пояснения." },
+            "forward_axis": { "enum": ["-Z"], "description": "Единая конвенция мира: -Z forward, +Y up (CONSTRAINTS §3)." },
+            "up_axis": { "enum": ["+Y"] },
+            "snap_m": { "type": "number", "minimum": 0, "maximum": 10, "default": 0.25 },
+            "rotation_step_deg": { "type": "number", "minimum": 1, "maximum": 90, "default": 15 },
+            "pass_axis": { "enum": ["-Z"], "description": "Для ворот/ориентиров: ось прохода совпадает с локальной -Z (как gate.pass_direction в 1.0)." }
+          }
+        },
+        "mesh": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uri", "vertex_format", "vertex_count", "triangles_lod0", "lods", "aabb_min", "aabb_max"],
+          "properties": {
+            "uri": { "$ref": "#/$defs/uri_mesh" },
+            "vertex_format": { "enum": ["world", "prop"] },
+            "vertex_count": { "type": "integer", "minimum": 1, "maximum": 60000 },
+            "triangles_lod0": { "type": "integer", "minimum": 1 },
+            "index_count_lod0": { "type": "integer", "minimum": 3, "multipleOf": 3 },
+            "lods": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["level", "triangles", "index_count"],
+                "properties": {
+                  "level": { "type": "integer", "minimum": 0, "maximum": 2 },
+                  "triangles": { "type": "integer", "minimum": 1 },
+                  "index_count": { "type": "integer", "minimum": 3, "multipleOf": 3 },
+                  "target_ratio_q16": { "type": "integer", "minimum": 1, "maximum": 65536 },
+                  "mesh_uri": { "$ref": "#/$defs/uri_mesh", "description": "Для отдельного .mtmesh уровня LOD (статика); для prop LOD встроены в основной .mtmesh." }
+                }
+              }
+            },
+            "aabb_min": { "$ref": "#/$defs/vec3" },
+            "aabb_max": { "$ref": "#/$defs/vec3" }
+          }
+        },
+        "materials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["slot", "id", "variant", "diffuse"],
+            "properties": {
+              "slot": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+              "id": { "$ref": "#/$defs/uri_mat" },
+              "variant": { "enum": ["lightmap", "vertexlit", "prop", "masked", "emissive", "twosided", "decal"] },
+              "diffuse": { "$ref": "#/$defs/uri_tex" },
+              "detail": { "$ref": "#/$defs/uri_tex" },
+              "tint": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+              "uv_scale": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+              "uv_offset": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+              "alpha_ref": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+              "emissive": { "type": "number", "minimum": 0, "maximum": 8, "default": 0 },
+              "flags": { "type": "array", "items": { "enum": ["two_sided", "unlit", "emissive", "alpha_test", "additive", "decal"] }, "uniqueItems": true }
+            }
+          }
+        },
+        "collision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "description": "Коллизия по умолчанию. Для ворот с проёмом рекомендуется type=none или отдельные тонкие боксы рамы вне проёма; иначе G6 может найти пересечение коридора с коллайдером.",
+          "properties": {
+            "type": { "enum": ["none", "box", "convex", "mesh"] },
+            "half_extents": { "$ref": "#/$defs/vec3" },
+            "offset_m": { "$ref": "#/$defs/vec3" },
+            "vertices": { "type": "array", "items": { "$ref": "#/$defs/vec3" }, "minItems": 4, "maxItems": 128 },
+            "mesh_uri": { "$ref": "#/$defs/uri_mesh" },
+            "surface": { "enum": ["concrete", "metal", "wood", "dirt", "grass", "plastic", "glass", "carpet"] },
+            "friction": { "type": "number", "minimum": 0, "maximum": 2 },
+            "restitution": { "type": "number", "minimum": 0, "maximum": 1 },
+            "flags": { "type": "array", "items": { "enum": ["solid", "one_way", "kill", "water", "no_drone"] }, "uniqueItems": true }
+          }
+        },
+        "placement": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default_static": { "type": "boolean", "default": true },
+            "default_shadow": { "enum": ["none", "blob", "projected"], "default": "blob" },
+            "allow_material_patch": { "type": "boolean", "default": true },
+            "allow_collider_override": { "type": "boolean", "default": true },
+            "animation": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind"],
+              "properties": {
+                "kind": { "enum": ["flag", "rotor", "sway", "blink"] },
+                "amplitude_m": { "type": "number", "minimum": 0, "maximum": 2 },
+                "frequency_hz": { "type": "number", "minimum": 0, "maximum": 20 }
+              }
+            }
+          }
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Декларативные признаки для валидатора/резолвера и будущей механики трассы.",
+          "properties": {
+            "pass_through_opening": { "type": "boolean", "default": false },
+            "lightmap": { "type": "boolean", "default": false, "description": "Допустимо ли использование в static_geometry с lightmap.mode=bake." },
+            "track_gate": { "type": "boolean", "default": false, "description": "Может быть визуальным ориентиром/воротами трассы (без механики в MVP)." },
+            "track_obstacle": { "type": "boolean", "default": false },
+            "destructible": { "type": "boolean", "default": false }
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "triangles_lod0": { "type": "integer", "minimum": 1 },
+            "texture_bytes": { "type": "integer", "minimum": 0 },
+            "geometry_bytes": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["generator", "tool"],
+          "properties": {
+            "generator": { "type": "string", "maxLength": 64, "description": "Например meshgen/gate@1; текстура — texgen/concrete@1." },
+            "tool": { "type": "string", "maxLength": 64, "description": "Версия инструмента без времени сборки, например mtool-gen 1.0." },
+            "spec": { "type": "string", "maxLength": 200, "description": "Относительный POSIX-путь к *.gen.json." },
+            "spec_hash": { "$ref": "#/$defs/hash64" },
+            "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+          }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "role", "content_hash", "file_hash", "size_bytes"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$" },
+              "role": { "enum": ["manifest", "mesh", "texture", "mesh_spec", "texture_spec", "material_spec", "preview"] },
+              "content_hash": { "$ref": "#/$defs/hash64" },
+              "file_hash": { "$ref": "#/$defs/hash64" },
+              "size_bytes": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "warnings": { "type": "array", "items": { "type": "string", "maxLength": 200 } }
+      }
+    },
+    "catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "format_version", "catalog_id", "props", "catalog_hash"],
+      "properties": {
+        "schema": { "const": "mt_props_catalog-1.0" },
+        "format_version": { "enum": ["1.0"] },
+        "catalog_id": { "$ref": "#/$defs/id" },
+        "description": { "type": "string", "maxLength": 500 },
+        "props": {
+          "type": "array",
+          "description": "Отсортировано по id (лексикографически, стабильно).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "uri", "path", "type", "version", "manifest_hash"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "uri": { "$ref": "#/$defs/uri_prefab" },
+              "path": { "type": "string", "description": "Относительный путь к manifest от корня каталога, например shared/gates/gate_square_2m/prop.json." },
+              "type": { "type": "string" },
+              "version": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 32, "uniqueItems": true },
+              "manifest_hash": { "$ref": "#/$defs/hash64" }
+            }
+          }
+        },
+        "catalog_hash": { "$ref": "#/$defs/hash64" }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/catalog" },
+    { "$ref": "#/$defs/manifest" }
+  ]
+}

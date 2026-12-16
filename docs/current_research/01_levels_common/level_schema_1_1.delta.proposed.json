@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://multitool.dev/schemas/mt_level-1.1-delta.proposed.json",
+  "title": "MultiTool level source 1.1 — DRAFT additive extension over level_schema.json 1.0",
+  "description": "ИССЛЕДОВАТЕЛЬСКИЙ ПРОЕКТ (01_levels_common, 2026-12-16), не является утверждённой схемой и не подключён к валидатору. Фрагмент аддитивных дополнений к research/05_graphics_levels/level_schema.json 1.0. Полная схема 1.1 собирается так: взять файл 1.0, добавить в его $defs определения отсюда (prefab_ref, material_ref_1_1, prop_1_1, static_geometry_item_1_1, track, track_route, track_waypoint, track_element, out_of_bounds) и заменить: root.properties.format_version.enum -> ['1.0','1.1']; root.required удаляет 'race' (или оставляет для 1.0-through режима); root.properties добавить 'track'; world.properties добавить 'out_of_bounds'; $defs.prop -> $defs.prop_1_1; $defs.static_geometry.items -> $defs.static_geometry_item_1_1; $defs.material_ref -> $defs.material_ref_1_1. Все изменения обратной совместимости: файл 1.0 остаётся валидным, компилятор для файла 1.0 без track/prefab должен давать побайтово прежний .mtlvl.",
+  "type": "object",
+  "properties": {
+    "format_version": {
+      "enum": ["1.0", "1.1"],
+      "description": "1.0 — исходный формат; 1.1 — этот аддитивный слой (track/prefab/out_of_bounds). Валидатор/компилятор принимает оба."
+    },
+    "track": { "$ref": "#/$defs/track" }
+  },
+  "$defs": {
+    "prefab_ref": {
+      "type": "string",
+      "pattern": "^prefab://[a-z0-9][a-z0-9_./-]{0,127}$",
+      "description": "Ссылка на запись каталога props (manifest mt_prop-1.0). Схема prefab:// уже разрешена текущим resource_ref (V-33), новых схем URL не вводится."
+    },
+    "material_ref_1_1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "description": "Расширение material_ref 1.0: аддитивные diffuse/detail (tex://...mttex), чтобы компилятор мог заполнить MATL.diffuse_tex/detail_tex (сейчас всегда 0xFFFFFFFF). Альтернатива — резолв mat:// из каталога/манифеста материалов; поле id сохраняет оба пути.",
+      "properties": {
+        "id": { "type": "string", "pattern": "^(mesh|tex|mat|snd|prefab)://[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$" },
+        "variant": { "type": "string", "maxLength": 32 },
+        "diffuse": { "type": "string", "pattern": "^tex://[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}\\.mttex$" },
+        "detail": { "type": "string", "pattern": "^tex://[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}\\.mttex$" },
+        "tint": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+        "uv_scale": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "uv_offset": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "alpha_ref": { "type": "number", "minimum": 0, "maximum": 1 },
+        "emissive": { "type": "number", "minimum": 0, "maximum": 8 }
+      }
+    },
+    "material_patch": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Частичное переопределение материала из prefab-манифеста (для конкретного инстанса).",
+      "properties": {
+        "tint": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+        "uv_scale": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "uv_offset": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "alpha_ref": { "type": "number", "minimum": 0, "maximum": 1 },
+        "emissive": { "type": "number", "minimum": 0, "maximum": 8 },
+        "variant": { "type": "string", "maxLength": 32 }
+      }
+    },
+    "prop_1_1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "mesh", "material", "transform"],
+          "description": "Форма 1.0 без изменений.",
+          "properties": {
+            "id": { "type": "string" },
+            "mesh": { "type": "string" },
+            "material": { "$ref": "#/$defs/material_ref_1_1" },
+            "transform": { "type": "object" },
+            "static": { "type": "boolean" },
+            "shadow": { "enum": ["none", "blob", "projected"] },
+            "lod": { "type": "object" },
+            "collider": { "type": "object" },
+            "animation": { "type": "object" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "prefab", "transform"],
+          "description": "Новая форма: объект из каталога props. mesh/material/collider/animation берутся из манифеста; transform — из level.json. collider/animation/static/shadow допустимо переопределить.",
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+            "prefab": { "$ref": "#/$defs/prefab_ref" },
+            "transform": {
+              "type": "object",
+              "required": ["position"],
+              "properties": {
+                "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                "rotation": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                "scale": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+              }
+            },
+            "material_patch": { "$ref": "#/$defs/material_patch" },
+            "static": { "type": "boolean", "default": true },
+            "shadow": { "enum": ["none", "blob", "projected"] },
+            "collider": { "type": "object", "description": "Переопределение коллайдера инстанса; null-подобное поведение — не задавать поле." },
+            "animation": { "type": "object" },
+            "lod": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "static_geometry_item_1_1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "mesh", "material"],
+          "properties": {
+            "id": { "type": "string" },
+            "mesh": { "type": "string" },
+            "material": { "$ref": "#/$defs/material_ref_1_1" },
+            "transform": { "type": "object" },
+            "lightmap": { "type": "object" },
+            "collision": { "enum": ["none", "mesh", "convex", "box"] },
+            "flags": { "type": "array", "items": { "type": "string" } },
+            "lod": { "type": "object" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "prefab"],
+          "description": "Статика из каталога props (например крупные сборные ворота/ангары). Разрешается только для манифестов с capabilities.lightmap=true.",
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+            "prefab": { "$ref": "#/$defs/prefab_ref" },
+            "transform": { "type": "object" },
+            "material_patch": { "$ref": "#/$defs/material_patch" },
+            "lightmap": { "type": "object" },
+            "collision": { "enum": ["none", "mesh", "convex", "box"] },
+            "flags": { "type": "array", "items": { "type": "string" } },
+            "lod": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "description": "Опциональный слой трассы. В MVP механика отсутствует: валидатор проверяет ссылки/границы/нормы, компилятор не порождает новых секций .mtlvl v1 и не запускает таймеры. Визуальные элементы в MVP — обычные props[] (или track.elements для будущего вынесения трассы).",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+        "name": { "type": "string", "maxLength": 96 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "kind": { "enum": ["loop", "slalom", "freestyle_route", "corridor"] },
+        "track_version": { "type": "string", "maxLength": 32, "description": "Версия самой трассы (изменяемой надстройки), независима от meta.id уровня." },
+        "closed": { "type": "boolean", "default": false },
+        "route": { "$ref": "#/$defs/track_route" },
+        "elements": {
+          "type": "array",
+          "description": "Размещения из каталога props, добавляемые трассой (будущее вынесение трассы в отдельный файл). В MVP допускается пустой/отсутствующий массив: визуальные элементы лежат в props[].",
+          "items": { "$ref": "#/$defs/track_element" }
+        },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 16, "uniqueItems": true },
+        "extensions": { "type": "object", "description": "Зарезервировано под пост-MVP поля механики; инструменты MVP обязаны игнорировать содержимое неизвестных ключей (с предупреждением)." }
+      }
+    },
+    "track_route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/track_waypoint" }
+        }
+      }
+    },
+    "track_waypoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "position"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+        "kind": { "enum": ["gate", "waypoint", "turn", "marker"], "default": "waypoint" },
+        "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "pass_direction": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "prop": { "type": "string", "description": "id визуального пропа/элемента (props[].id или track.elements[].id), соответствующего ориентиру/воротам." },
+        "radius_m": { "type": "number", "minimum": 0.2, "maximum": 20 },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 8, "uniqueItems": true }
+      }
+    },
+    "track_element": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "prefab", "transform"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$" },
+        "prefab": { "$ref": "#/$defs/prefab_ref" },
+        "role": { "enum": ["gate", "flag", "obstacle", "marker", "decor"], "default": "decor" },
+        "transform": { "type": "object" },
+        "material_patch": { "$ref": "#/$defs/material_patch" },
+        "static": { "type": "boolean", "default": true },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 8, "uniqueItems": true }
+      }
+    },
+    "out_of_bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Политика границ playable-зоны (Stage 4 runtime). В MVP поле можно не задавать: рекомендуются фиксированные значения по умолчанию. Невидимые стены по world.bounds, предупреждение «вернуться в границы», затем respawn по таймеру 5–10 с.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "hard_wall": { "type": "boolean", "default": true, "description": "Невидимые стены по граням world.bounds (без вылета)." },
+        "warning_distance_m": { "type": "number", "minimum": 0.5, "maximum": 20, "default": 3.0 },
+        "warning_message_key": { "type": "string", "maxLength": 64, "default": "oob.return_to_bounds" },
+        "respawn_after_s": { "type": "number", "minimum": 5.0, "maximum": 10.0, "default": 7.0 },
+        "respawn_point": { "type": "string", "description": "id из spawn_points[]; если не задан — последний безопасный спавн/kind=respawn." }
+      }
+    }
+  }
+}

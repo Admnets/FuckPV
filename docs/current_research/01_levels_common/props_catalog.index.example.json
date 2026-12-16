@@ -1,0 +1,27 @@
+{
+  "schema": "mt_props_catalog-1.0",
+  "format_version": "1.0",
+  "catalog_id": "shared",
+  "description": "ИССЛЕДОВАТЕЛЬСКИЙ ПРИМЕР индекса каталога props (не реальный ассет). Записи отсортированы по id; хеши — заглушки.",
+  "props": [
+    {
+      "id": "shared/gates/gate_square_2m",
+      "uri": "prefab://shared/gates/gate_square_2m",
+      "path": "shared/gates/gate_square_2m/prop.json",
+      "type": "gate",
+      "version": "1.0.0",
+      "tags": ["gate", "shared", "race_ring", "track_element"],
+      "manifest_hash": "0x0000000000000000"
+    },
+    {
+      "id": "shared/obstacles/container_20ft",
+      "uri": "prefab://shared/obstacles/container_20ft",
+      "path": "shared/obstacles/container_20ft/prop.json",
+      "type": "container",
+      "version": "1.0.0",
+      "tags": ["bando", "obstacle"],
+      "manifest_hash": "0x0000000000000000"
+    }
+  ],
+  "catalog_hash": "0x0000000000000000"
+}

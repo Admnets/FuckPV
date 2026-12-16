@@ -1,0 +1,186 @@
+{
+  "_comment": "ИССЛЕДОВАТЕЛЬСКИЙ ПРИМЕР (01_levels_common, 2026-12-16). Не является реальным уровнем и не проходит текущий валидатор 1.0 (использует аддитивные поля 1.1: prefab, track, out_of_bounds, material.diffuse). Демонстрирует единый язык: неизменяемый уровень + опциональный слой track + элементы трассы как обычные props из каталога, без механики таймера.",
+  "format_version": "1.1",
+  "meta": {
+    "id": "example_loop",
+    "name": "Example Free-flight Loop",
+    "mode": "freestyle",
+    "author": "deep_researcher_01",
+    "license": "CC0-1.0",
+    "description": "Минимальный пример компоновки свободного полёта с визуальными воротами-пропами и опциональным слоем track.",
+    "created": "2026-12-16",
+    "modified": "2026-12-16",
+    "difficulty": 2,
+    "tags": ["freestyle", "loop", "example"],
+    "class": "5inch_open",
+    "build": {
+      "lightmap_quality": "normal",
+      "bake_bounce": 1,
+      "detail_props": false,
+      "merge_static_props": true
+    }
+  },
+  "world": {
+    "bounds": { "min": [-60.0, -2.0, -60.0], "max": [60.0, 40.0, 60.0] },
+    "geometry_mode": "grid",
+    "grid": { "cell_size_m": 20.0, "pvs_mode": "heightfield", "pvs_eye_height_m": 1.5 },
+    "sky": {
+      "kind": "gradient",
+      "zenith_color": [0.10, 0.20, 0.42],
+      "horizon_color": [0.62, 0.58, 0.50],
+      "ground_color": [0.16, 0.14, 0.12],
+      "sun": {
+        "direction": [-0.42, 0.72, 0.55],
+        "color": [1.0, 0.92, 0.78],
+        "intensity": 2.2,
+        "angular_radius_deg": 0.8,
+        "disc": true
+      },
+      "clouds": { "coverage": 0.42, "scale": 1.3, "speed_m_s": 3.0, "height_m": 1100.0 },
+      "stars": false
+    },
+    "fog": {
+      "mode": "exp2",
+      "color": [0.58, 0.56, 0.52],
+      "start_m": 45.0,
+      "end_m": 150.0,
+      "density": 0.006,
+      "height_falloff": 0.25,
+      "ground_z": 0.0
+    },
+    "ambient": { "color": [0.24, 0.27, 0.33], "intensity": 1.0 },
+    "lightmap": {
+      "page_size": 512,
+      "format": "rgb565",
+      "max_pages": 8,
+      "default_luxels_per_meter": 6.0,
+      "overbright_scale": 2.0,
+      "bounce": 1
+    },
+    "out_of_bounds": {
+      "enabled": true,
+      "hard_wall": true,
+      "warning_distance_m": 3.0,
+      "warning_message_key": "oob.return_to_bounds",
+      "respawn_after_s": 7.0,
+      "respawn_point": "sp_respawn"
+    }
+  },
+  "static_geometry": [
+    {
+      "id": "sg_ground",
+      "mesh": "mesh://levels/example_loop/ground.mtmesh",
+      "material": {
+        "id": "mat://shared/concrete_worn",
+        "variant": "lightmap",
+        "diffuse": "tex://shared/concrete_worn.mttex",
+        "uv_scale": [1.0, 1.0]
+      },
+      "transform": { "position": [0.0, 0.0, 0.0] },
+      "lightmap": { "mode": "bake", "luxels_per_meter": 4.0, "cast_shadow": false, "receive_shadow": true },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_container_a",
+      "prefab": "prefab://shared/obstacles/container_20ft",
+      "transform": { "position": [25.0, 0.0, -10.0], "rotation": [0.0, 0.3827, 0.0, 0.9239] },
+      "lightmap": { "mode": "vertex" },
+      "collision": "box"
+    }
+  ],
+  "props": [
+    {
+      "id": "pr_gate_east",
+      "prefab": "prefab://shared/gates/gate_square_2m",
+      "transform": { "position": [30.0, 2.5, 0.0], "rotation": [0.0, 0.7071, 0.0, 0.7071] },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_north",
+      "prefab": "prefab://shared/gates/gate_square_2m",
+      "transform": { "position": [0.0, 2.5, -30.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_west",
+      "prefab": "prefab://shared/gates/gate_square_2m",
+      "transform": { "position": [-30.0, 2.5, 0.0], "rotation": [0.0, -0.7071, 0.0, 0.7071] },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_gate_south",
+      "prefab": "prefab://shared/gates/gate_square_2m",
+      "transform": { "position": [0.0, 2.5, 30.0], "rotation": [0.0, 1.0, 0.0, 0.0] },
+      "static": true,
+      "shadow": "blob"
+    },
+    {
+      "id": "pr_flag_start",
+      "prefab": "prefab://shared/flags/flag_1x2",
+      "transform": { "position": [0.0, 3.0, 42.0] },
+      "static": false,
+      "shadow": "blob",
+      "animation": { "kind": "flag", "amplitude_m": 0.12, "frequency_hz": 1.4, "axis": [0.0, 0.0, 1.0] }
+    }
+  ],
+  "spawn_points": [
+    {
+      "id": "sp_freestyle",
+      "transform": { "position": [0.0, 1.5, 42.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+      "kind": "freestyle",
+      "drone_class": "5inch_open",
+      "altitude_agl_m": 1.5,
+      "clearance_check": true
+    },
+    {
+      "id": "sp_respawn",
+      "transform": { "position": [0.0, 2.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+      "kind": "respawn",
+      "drone_class": "5inch_open",
+      "altitude_agl_m": 2.0,
+      "clearance_check": true
+    }
+  ],
+  "colliders": [
+    {
+      "id": "col_ground",
+      "type": "box",
+      "transform": { "position": [0.0, -0.5, 0.0] },
+      "half_extents": [59.0, 0.5, 59.0],
+      "material": { "friction": 0.85, "restitution": 0.1, "surface": "concrete" },
+      "flags": ["solid"]
+    },
+    {
+      "id": "col_container_a",
+      "type": "box",
+      "transform": { "position": [25.0, 1.295, -10.0], "rotation": [0.0, 0.3827, 0.0, 0.9239] },
+      "half_extents": [6.06, 1.295, 2.44],
+      "material": { "friction": 0.55, "restitution": 0.12, "surface": "metal" },
+      "flags": ["solid"]
+    }
+  ],
+  "gates": [],
+  "checkpoints": [],
+  "race": {},
+  "track": {
+    "id": "example_loop_a",
+    "name": "Example Free-flight Loop A",
+    "kind": "loop",
+    "track_version": "1.0",
+    "closed": true,
+    "description": "Замкнутый визуальный маршрут-ориентир через 4 пропа-ворота. Без таймера, чекпоинтов и рекордов (MVP).",
+    "route": {
+      "nodes": [
+        { "id": "wp_00", "kind": "gate", "position": [0.0, 2.5, 30.0], "pass_direction": [0.0, 0.0, -1.0], "prop": "pr_gate_south", "radius_m": 1.0, "tags": ["start"] },
+        { "id": "wp_01", "kind": "gate", "position": [30.0, 2.5, 0.0], "pass_direction": [1.0, 0.0, 0.0], "prop": "pr_gate_east", "radius_m": 1.0 },
+        { "id": "wp_02", "kind": "gate", "position": [0.0, 2.5, -30.0], "pass_direction": [0.0, 0.0, 1.0], "prop": "pr_gate_north", "radius_m": 1.0 },
+        { "id": "wp_03", "kind": "gate", "position": [-30.0, 2.5, 0.0], "pass_direction": [-1.0, 0.0, 0.0], "prop": "pr_gate_west", "radius_m": 1.0 }
+      ]
+    },
+    "tags": ["loop", "visual_only"]
+  }
+}
