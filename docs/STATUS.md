@@ -340,6 +340,67 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-018 | MSP DisplayPort (`FC_OSD_MODE_MSP_DP`), лицензионно чистый шрифт MAX7456 `.mcm` (R-12), W25Q128 capacity по `flash_kb`, детерминизм `H Firmware date` в `.bbl` (A-003) | Dev-C | done | PR #19 (merged `efc12b7`); ветка `task/T-018-msp-dp-osd-font-flash`; патч 0020, `src/fc_sitl/fonts/fc_osd_font_data.*`, `tools/gen_osd_font.py`, D-16 |
 | T-019 | Carry-over перед Stage 4 (AUDIT-006 A-001): TCP/serial MSP-мост от виртуального VCP betaflight-бэкенда к Betaflight Configurator (`fc_msp_rx`/`fc_msp_poll` ↔ TCP 127.0.0.1:5761 / виртуальный COM/PTY), CLI/цель запуска, ручной GUI e2e (`diff all`, `.bbl` → Blackbox Explorer) и фиксация лога/скриншотов | Dev-C/Dev-I (`src/fc_sitl/`, `src/app/`, `tools/`), консультация Dev-G (`tests/e2e/`, CI) | done (мост/автотест — PR #21; ручной GUI e2e — открытый остаток A-001) | PR #21 (merged `2756197`); ветка `task/T-019-msp-bridge-configurator-e2e`; `fc_e2e_bridge`, тест `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl) |
 | T-020 | Stage 3, срез 2: шейдерный конвейер `render_retro` — `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 готовых исходника из research + 8 по спецификации `shaders/README.md`/`variants.json`), `tools/shader_gen.py` (include-раскрытие, мини-препроцессор, GLSL 120 / ES 100, FNV-1a64, C-заголовки и `shader_manifest.json`, детерминизм), тесты генератора | Dev-D/Dev-H (`shaders/`, `tools/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #22 (merged `855e4c5`); ветка `task/T-020-shader-pipeline`; `shader_gen_test` (ctest 20/20 cleanroom, 19/19 stub); D-19 |
+| T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | todo | ветка `task/T-021-mtool-preview` |
+| T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | todo | ветка `task/T-022-level-validator` |
+
+## Stage 3, срез 3 (запланирован) — T-021 «mtool preview»
+
+**Источник:** `research/09_ai_tooling/tool_specs.md` §3.7, `ai_agent_workflow.md`,
+`research/05_graphics_levels/example_level.json`; обсуждение визуализации уровней без Windows-сборки.
+
+**Цель (одна):** детерминированное PNG-превью уровня без GPU/окна/нативной Windows-сборки — карта
+уровня для визуальной проверки компоновки в Stage 3.
+
+**Объём:**
+1. `tools/mtool.py` (stdlib Python 3.11+): подкоманда `preview SUBJECT --out PNG` с
+   `--renderer auto|map|ref` (`auto` → `map`, пока нет `mt_ref_render`/`rr_ref`; `ref` — честная
+   ошибка `MT-E-TOOL-MISSING`/exit 3), `--mode map|top`, `--overlay`
+   `gates,corridors,colliders,spawn,nav,labels,grid`, `--width/--height` (по умолчанию 640×360,
+   320…2560), `--report PATH` (`mt_output.json`), `--mtlvl PATH`. Вход — `level.json` или
+   `.mtlvl` (секции COLL/GATE/CKPT/SPWN/NAV/GRID/PROP; для отсутствующих ассетов — честная
+   схема без текстур).
+2. Рендер `map`: границы мира, сетка, коллайдеры (AABB/проекция), ворота с номером чекпоинта и
+   стрелкой `pass_direction`, коридоры `radius/approach/exit`, спавн, nav-граф, подписи
+   встроенным 5×7 ASCII-шрифтом; `top` — орто-карта высот по коллайдерам. PNG пишется
+   собственным stdlib-энкодером без `tIME`/текстовых чанков; два прогона байт-в-байт.
+3. Тесты `tests/tooling/test_mtool_preview.py` (ctest `mtool_preview_test`): PNG-сигнатура/размеры/
+   отсутствие `tIME`, детерминизм, `map`/`top`, overlay-флаги, `level.json` и `.mtlvl`-фикстура,
+   `--report`, коды возврата 0/1/3/4; golden-хеш превью `example_level` (PNG в build, не в repo).
+4. Документация: раздел в `docs/handoff/render_retro.md` и `docs/perf/render_retro.md`.
+5. Ограничения: без numpy/внешних зависимостей (ADR не требуется); не трогать
+   `include/mt_api/`, `research/`, `src/`; `rr_ref`/3D-рендер — следующие срезы. Не ломать
+   cleanroom/stub ctest и `check_*`.
+
+**Приёмка:** `shader_gen_test` + новый `mtool_preview_test` в cleanroom ctest (21/21, stub 20/20);
+`check_deps`/`check_flags`/`check_symbols` PASS; `python tools/mtool.py preview
+tests/fixtures/mtlvl/example_level.json --out <build>/map.png --renderer map` → exit 0, PNG
+открывается и детерминирован; ветка `task/T-021-mtool-preview`, PR `[T-021] ...`.
+
+## Stage 3, срез 4 (запланирован) — T-022 «расширение валидатора уровня»
+
+**Источник:** `research/05_graphics_levels/report.md` §6.5 (G1–G9, V-01…V-41), `docs/handoff/render_retro.md`
+(«Что отложено: проверки V-05…V-21/G6/G8/G9…»).
+
+**Цель (одна):** добавить в `tools/mtlvl_schema.py` / `mtlvl_build.py validate` проверки, которые
+выполнимы на текущих данных JSON без реальных `.mtmesh`-ассетов: **G6** (коридор ворот не
+пересекает коллайдеры), **G8** (угловая ширина ворот ≥ 24 px при 1280/HFOV 120° на дистанции
+решения), **G9** (4 внутренних угла ворот в safe area 90 % на 3 точках подхода при cam tilt 25°),
+**V-11** (сфера спавна 0.16 м vs коллайдеры), **V-12** (спавн видит первый чекпоинт — raycast/
+frustum по доступным коллайдерам), **V-20** (отрезок CP→CP на высоте ±2 м не пересекает
+коллайдеры), **V-21** (угол подъёма/спуска ≤ 35°), **V-39** (nav-рёбра не в стенах), **V-37**
+(дубликаты AABB/геометрии, если данные доступны; иначе явный skip). Проверки с
+отсутствующими ассетами (V-23…V-29, V-41 и т.п.) не выдумывать — явно документировать как
+отложенные.
+
+**Ограничения:** не менять `tests/fixtures/mtlvl/example_level.{json,mtlvl}` и golden-хеши без
+согласования; если новая проверка находит реальное нарушение в фикстуре — вернуть факт в отчёте;
+новые проверки покрыть позитивными/негативными тестами в `tests/tooling/test_mtlvl_build.py`
+(без новых C/CMake-целей); не трогать `include/mt_api/`, `research/`, `src/`, docs/handoff/perf
+(заметку вернуть оркестратору); stdlib Python.
+
+**Приёмка:** `python tools/mtlvl_build.py validate tests/fixtures/mtlvl/example_level.json` — exit 0
+(или зафиксированное согласованное нарушение); `mtool_mtlvl` ctest PASS; cleanroom 20/20, stub
+19/19, `check_*` PASS; ветка `task/T-022-level-validator`, PR `[T-022] ...`.
 
 ## Carry-over перед Stage 4 — T-019 (выполнена: PR #21; ручной GUI e2e — остаток A-001)
 

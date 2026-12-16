@@ -406,3 +406,12 @@
 - decisions: PR #21 (merged 2756197) и PR #22 (merged 855e4c5) приняты и слиты; D-18 (serial вручную, ручной GUI e2e A-001 остаётся open), D-19 (формат блоба/шейдеров, VS-бюджеты decal/debug_line, валидация структурная)
 - next: Stage 3 — GL-ядро `render_retro` (rr_init/компиляция шейдеров/upload/render_frame/capture), ассетные секции `.mtlvl` и полный валидатор, `rr_ref`, уровни race_ring/bando; T-019 остаток — ручной GUI e2e Configurator/BB Explorer в среде с betaflight-сборкой
 - refs: PR #21; merge 2756197; PR #22; merge 855e4c5; AUDIT-006 A-001; T-016; T-019; T-020; D-18; D-19
+
+## L-042 — 2026-12-16 — Запланированы T-021 `mtool preview` и T-022 расширение валидатора (Stage 3)
+- actor: orchestrator (current model, T3)
+- task: проверка и коммит незакоммиченных доков T-019/T-020; постановка T-021 (`mtool preview`, детерминированное PNG-превью без GPU по `level.json`/`.mtlvl`, stdlib) и T-022 (расширение валидатора G6/G8/G9/V-11/V-12/V-20/V-21/V-39/V-37) в рамках Stage 3
+- files: docs/STATUS.md, docs/ORCHESTRATOR_LOG.md, docs/handoff/fc_sitl.md, tools/ (план), tests/tooling/ (план)
+- checks: docs review → PASS; сборки/тесты не перезапускались (docs-only); предыдущий код T-019/T-020 проверен коммитом 2b76290
+- decisions: T-021/T-022 заведены; T-021 — без внешних зависимостей и только `map|top` (ref честно error/exit 3 до `rr_ref`); T-022 — проверки по доступным данным, без изменения фикстуры/хешей
+- next: запуск субагентов на T-021 и T-022 параллельно; после приёмки — следующие срезы Stage 3 (GL-ядро `render_retro`, ассетные секции `.mtlvl`, `rr_ref`, уровни)
+- refs: 2b76290; research/09_ai_tooling/tool_specs.md §3.7; research/05_graphics_levels/report.md §6.5; T-020; T-021; T-022
