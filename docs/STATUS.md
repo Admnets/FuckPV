@@ -342,6 +342,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-29 | T-030 | `OCTR` — BFS-раскладка (дети подряд по октантам; depth 0..7, лист ≤8 пропов, куб от `world.bounds` с расширением до пропов), внутренние узлы с нулевым диапазоном; `PROP` переупорядочен по листьям с сохранением `prop_id`; `SURF→GRID` — группировка по `static_geometry.transform.position`, `heightfield`-LOS (AABB box/convex, trimesh пропускается, сэмпл 2 м, ≤512 ячеек, выше all-visible), `vis_offset=0` = видит всё, `pvs_compress="none"` → RLE `run_len=1`, `world.grid.pvs_compress` отсутствует в JSON-схеме (поддерживается только API/compile_level); legacy grid с пустыми диапазонами принимается; `.mtmesh` LOD-таблица 16 Б `{first_index,index_count,target_ratio_q16,reserved}`, полей `first_vertex/vertex_count/lod_distance_m` нет, в `MESD` экспортируется только LOD0; `example_level.mtlvl` обновлена (15816 Б, 17 секций, `content_hash=0x7a2a3b5f73850db7`, `source_hash=0xe60c85054bfe1557`), `synthetic_assets.mtlvl` перегенерирована (`152760 Б`, SHA-256 `fd5b72be…`) | Принято для среза 12; `SURF→GRID` для >512 ячеек и полная схема/валидатор, `OCTR`-оптимизации, реальный GPU upload/lightmap bake — следующие срезы |
 | D-30 | T-031/T-032/T-033 | T-031: `rr_capture` без `RR_FLAG_CAPTURE` → `RR_ERR_STATE`; viewport в пикселях scene RT с GL-ориентацией, capture переворачивает строки (верхняя первой); `rr_render_frame` без GL-таблицы → `RR_ERR_GL`, без `rr_init` → `RR_ERR_STATE`; пост/OSD/UI/draw-list/частицы/декали/debug и флаги `NO_POST/OSD/UI/DEBUG/WIREFRAME/VSYNC` — заглушки Stage 4; `lightmap_rect` (кроме полной страницы), `tint/uv_scale/uv_offset`, ветер и two-sided cull не применяются; BSP-ветка PVS реализована, фикстурой покрыта только GRID. T-032: ADR-028 — встроенный GL-loader без SDL3/glad2 (Win32 WGL; Linux EGL/GLX через dlopen; Emscripten-заглушка), реальный smoke проверен только на Windows RX 550 (GL 4.6 compat; `mt_gl_smoke_test` 62 проверки, 3 draw calls / 26 tris / hash `0x1d820dbba7be50b6`), Linux/llvmpipe не запускался, WebGL1-таблица/браузерный smoke — Stage 5; `mt_platform` не покрывает HID/аудио/ФС, `d->samples>0`/`webgl` на desktop → `MT_ERR_CONFIG`; `samples`/`webgl` и `d->samples` не используются; T-033: `--jobs` однопоточный, hero-люксели выбираются по весу прямой радиации без флага hero-поверхности, в схеме `mt_bake_report-1.0` нет `hero_share/hero_luxel_limit`, `bounce_patch_pairs` считает фактические лучи | Принято для срезов 13–15; Linux/llvmpipe/WebGL1 smoke, golden/SSIM, perf-бюджеты, `mtool bake-*`, оставшиеся проверки валидатора — следующие срезы |
 | D-31 | T-036 | Валидатор: V-09 — OBB SAT по box/convex (convex — world-AABB), глубина >1 мм, пары с `merge`/`merge_tag`/flag `merge` исключены; V-10 — 200 точек полилинии CP→CP в XZ на `min(y_a,y_b)`, луч вниз 30 м, только race; V-25 — консервативная оценка draw calls без frustum/PVS; V-26 — явный `max_pages>8` → error, фактические страницы → warning; V-31 — только `semantic_validate(full=True)`/явный build_mod (в обычном `validate` не запускается); V-05…V-08, V-23/V-24/V-27/V-28/V-29, V-41 — проверена доступная без ассетов часть, остальное warning-пропуски; V-32 — warning (нет обратного декодера `.mtlvl→JSON`); V-13…V-19 зарезервированы каноном и не выдаются; `example_level.json`/golden не менялись, V-20 warning сохранён | Принято для среза 18; проверки с реальными `.mtmesh`/`.mttex` и декодером V-32 — при появлении ассетов/инструмента |
+| D-32 | T-034/T-035/T-037 | T-037: алиас-биндинги `a_uv`→2, `a_col`→4, `a_ca`→4 (канонические шейдеры не переписывались; слот 4 не смешивается между `RR_VF_WORLD`/`RR_VF_PROP`); `RR_VF_WORLD` атрибут 4 `ca u8` offset 15, `RR_VF_PROP` uv0 offset 20; `rr_ref` — каноническое небо `sky.glsl` (без облаков, `INFO.horizon_color` не используется), билинейная фильтрация текстур/лайтмапов только mip0, backface culling (alpha_test двусторонний), прямой `fog_color`; `rr_ref` применяет `tint/uv_scale/uv_offset/emissive`, GL-путь — нет (D-30), на фикстуре нейтрально; остаточные 15 px на силуэтах пропа — субпиксельная растеризация. T-034: SSIM — непересекающиеся окна 8×8 (канон не задаёт перекрытие), PNG-эталоны не коммитятся, CPU-кадр генерируется на лету, `render_golden_test` host-only/SKIP 77 без GL, `rr_ref_hash` эталоны перегенерированы после T-037. T-035: `--bench` с `RR_FLAG_NO_POST`, `glFinish`, без swap/vsync, capture/PNG вне таймера, QPC/`clock_gettime`; `texture_bytes` включает текстуры+лайтмапы, `buffer_bytes` — геометрию, `vram_estimate_kb` — только RT; замеры synthetic-сцены на RX 550 (640×360/1280×720), не реальные уровни; CI без GL даёт SKIP 77 | Принято для срезов 16–19; паритет на реальных уровнях (tint/uv/emissive/mip>0), Linux/llvmpipe, WebGL1, перф на сценах A/B/C — следующие срезы/проверки |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -419,10 +420,10 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-031 | Stage 3, срез 13: `rr_render_frame` и `rr_capture` на mock-GL — реальный frame-пайплайн (PVS/GRID, frustum/distance cull, LOD, сортировка/батчинг, WORLD/PROPS/ALPHA_TEST/SKY/TRANSPARENT, uniforms/attribs/draw, stats/capture) | Dev-D (`src/render/rr_core.c/.h`, `rr_cpu_api.c`, `rr_gl.h`, `tests/unit/test_rr_core.c`) | done | PR #34 (merged `316ceb4`); ветка `task/T-031-render-frame`; `render_retro_core_unit` 1132 проверки; `rr_gl_api` 63 поля; cleanroom 27/27, stub 26/26 combined; D-30 |
 | T-032 | Stage 3, срез 14: реальный GL 2.1 loader/headless-контекст (Win32 WGL, Linux EGL/GLX dlopen, Emscripten-заглушка), `mt_platform`, `mt_gl_smoke` и ctest smoke | Dev-D/Dev-G (`src/platform/`, `src/render/rr_gl_loader.*`, `tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `CMakeLists.txt`) | done | PR #35 (merged `5a2e775`); ADR-028; ветка `task/T-032-gl-loader`; `mt_gl_smoke_test` 62 проверки, локально RX 550 GL 4.6; Linux/llvmpipe не запускался; D-30 |
 | T-033 | Stage 3, срез 15: `mtbake` radiosity `bounce=1/2` и hero-люксели по канону (`patch_size_m`, patch-patch, 3-NN, top-64/128, отчёты/тесты); потоки/`--jobs` оставлены однопоточными с отклонением | Dev-H (`tools/mtbake/`, `tests/tooling/test_mtbake.py`) | done | PR #33 (merged `b8e2f43`); ветка `task/T-033-mtbake-bounce`; `mtbake_core_test` 171 проверка; cleanroom 27/27, stub 26/26 combined; D-30 |
-| T-034 | Stage 3, срез 16: golden-ракурсы `rr_ref` (9×640×360) и SSIM-инструмент/тест против реального GL (`mt_gl_smoke`) | Dev-D/Dev-G (`tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`, `tests/fixtures/rr_ref/golden_*`, CMakeLists.txt) | blocked | PR #36 открыт (`85a738e`); CPU-golden/детерминизм/негативы PASS, но на RX 550 SSIM 0.846 (min 0.717) < 0.98: нужен T-037; CI зелёный только из-за SKIP без GL; рендереры не менялись |
-| T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | in-progress | ветка `task/T-035-render-perf`; с T-034 конфликтует только раздел docs/perf (T-034 не трогал `mt_gl_smoke.c`) |
+| T-034 | Stage 3, срез 16: golden-ракурсы `rr_ref` (9×640×360) и SSIM-инструмент/тест против реального GL (`mt_gl_smoke`) | Dev-D/Dev-G (`tools/mt_ssim.py`, `tests/tooling/test_render_golden.py`, `tests/fixtures/rr_ref/golden_*`, CMakeLists.txt) | done | PR #36 (merged `ebcecbd`); ветка `task/T-034-render-golden-ssim`; после T-037 и перегенерации golden: `render_golden_test` 248/248 PASS на RX 550, mean SSIM 0.999834, min 0.999696, outlier ≤0.0052 %; cleanroom 28/28, stub 27/27, WASM 24/24; CI 6/6; D-32 |
+| T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | done | PR #38 (merged `5d99bcf`); ветка `task/T-035-render-perf`; `--bench` (97 проверок `mt_gl_smoke_test`), RX 550: 640×360 ~8150–9871 FPS, 1280×720 ~4130–4231 FPS на synthetic; cleanroom 27/27, stub 26/26; CI 6/6; D-32 |
 | T-036 | Stage 3, срез 18: оставшиеся проверки валидатора уровня (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41) | Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `docs/handoff/render_retro.md`) | done | PR #37 (merged `0c35442`); ветка `task/T-036-validator-checks`; `mtool_mtlvl` 1309 проверок; cleanroom 27/27, stub 26/26; CI 6/6; D-31 |
-| T-037 | Stage 3, срез 19: паритет `rr_ref`/GL для SSIM (D-22 `a_ca` alias, модель неба, culling/фильтрация) без ослабления порога 0.98 | Dev-D (`src/render/`, `shaders/src/`, `tools/shader_gen.py`, `tests/unit/`, `docs/handoff/render_retro.md`) | pending | ветка `task/T-037-render-parity`; после слияния вернуть PR #36 (T-034) на ревизию golden/SSIM |
+| T-037 | Stage 3, срез 19: паритет `rr_ref`/GL для SSIM (D-22 `a_ca` alias, модель неба, culling/фильтрация) без ослабления порога 0.98 | Dev-D (`src/render/`, `shaders/src/`, `tools/shader_gen.py`, `tests/unit/`, `docs/handoff/render_retro.md`) | done | PR #39 (merged `c57929e`); ветка `task/T-037-render-parity`; SSIM 0.716657–0.900155 → 0.999696–0.999943, mean 0.999834; cleanroom 27/27, stub 26/26, WASM 24/24; CI 6/6; D-32 |
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
@@ -752,7 +753,14 @@ hero_luxel_limit` в схему `mt_bake_report-1.0` не входят; `bounce_
 **Приёмка:** `mtbake_core_test` PASS, cleanroom/stub ctest PASS, `check_deps/flags/symbols` PASS;
 ветка `task/T-033-mtbake-bounce`, PR `[T-033] ...`.
 
-## Stage 3, срез 16 — T-034 «golden-кадры `rr_ref` и SSIM против реального GL»
+## Stage 3, срез 16 (выполнено, PR #36 `ebcecbd` после T-037) — T-034 «golden-кадры `rr_ref` и SSIM против реального GL»
+
+**Итог:** 9 числовых ракурсов 640×360 (`golden_cameras.json`), перегенерированные после T-037
+`golden_hashes.json` (9 разных `rr_ref_hash`), `tools/mt_ssim.py` (stdlib, SSIM по luma,
+непересекающиеся окна 8×8, C1/C2, outlier |ΔY|>8/255) и ctest `render_golden_test`. На RX 550:
+**248/248 проверок PASS**, mean SSIM **0.999834**, min **0.999696** (`prop_close`), максимум
+outlier **0.0052 %** (12 px `left_side`), агрегатный outlier 15 px из 2 073 600; без GL — SKIP 77.
+cleanroom 28/28, stub 27/27, WASM 24/24, CI PR #36 6/6 PASS; D-32.
 
 **Цель (одна):** зафиксировать 9 эталонных ракурсов `rr_ref` 640×360 и дать инструмент/тест
 сравнения CPU-эталона с реальным GPU-кадром (`mt_gl_smoke`) по канонической SSIM (luma, окна
@@ -773,7 +781,15 @@ SSIM и порог пикселей проверяются против `rr_ref`
 **Приёмка:** `test_render_golden` PASS (или честный SKIP на машине без GL), cleanroom/stub ctest
 PASS, `check_deps/flags/symbols` PASS; ветка `task/T-034-render-golden-ssim`, PR `[T-034] ...`.
 
-## Stage 3, срез 17 — T-035 «перф-замеры и бюджеты `render_retro`»
+## Stage 3, срез 17 (выполнено, PR #38 `5d99bcf`) — T-035 «перф-замеры и бюджеты `render_retro`»
+
+**Итог:** `mt_gl_smoke --bench N` (warmup 3, `glFinish`, `RR_FLAG_NO_POST`, capture/PNG вне
+замера, `BENCH`-строка со stats/hash), 97 проверок `mt_gl_smoke_test`. RX 550, synthetic, N=600:
+640×360 — 0.101–0.123 мс/кадр (8150–9871 FPS), 1280×720 — 0.236–0.242 мс/кадр (4130–4231 FPS),
+`draw_calls=3`, `triangles=26`, `batches=3`, `texture_bytes=149504`, `buffer_bytes=1680`,
+`vram_estimate_kb=2250/9000`; CPU `rr_ref` 1280×720 — 55.4–61.7 мс wall-clock (включая PNG).
+Вердикт — PASS только для synthetic-сцены; 60 FPS/VRAM на реальных сценах/уровнях (сцен A/B/C)
+не доказаны (уровни on hold), Linux/llvmpipe и CI-замер без GL — PENDING; D-32.
 
 **Цель (одна):** измерить реальную производительность кадра `render_retro` на доступном GPU и
 зафиксировать соответствие бюджетам Stage 3 (≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ).
@@ -810,7 +826,15 @@ V-32 — warning-пропуск (нет обратного декодера); V-
 выдаются. V-20 warning на фикстуре сохранён, фикстура/golden не менялись; `mtool_mtlvl` 1309
 проверок; cleanroom 27/27, stub 26/26, CI PR #37 6/6 PASS; D-31.
 
-## Stage 3, срез 19 — T-037 «паритет rr_ref и GL для SSIM»
+## Stage 3, срез 19 (выполнено, PR #39 `c57929e`) — T-037 «паритет rr_ref и GL для SSIM»
+
+**Итог:** D-22 закрыт алиас-биндингами `a_uv`→слот 2, `a_col`→4, `a_ca`→4; `rr_core` включает
+атрибут 4 (`ca u8`, offset 15) для `RR_VF_WORLD` и исправляет offset `a_uv0=20` для `RR_VF_PROP`.
+`rr_ref` приведён к канону `sky.glsl` (луч через `inv_vp`, zenith/горизонт/солнце, no_clouds),
+добавлены билинейная фильтрация текстур/лайтмапов (mip0), backface culling (alpha_test —
+двусторонний), прямой `fog_color`, детерминированные `log2/exp2/pow` без libm. SSIM на 9
+ракурсах: 0.716657–0.900155 → **0.999696–0.999943** (mean 0.999834), outlier ≤0.0052 %;
+cleanroom 27/27, stub 26/26, WASM 24/24; CI PR #39 6/6 PASS; D-32.
 
 **Цель (одна):** устранить расхождения `rr_ref` и реального GL-пайплайна, из-за которых SSIM
 на 9 golden-ракурсах составляет 0.717–0.900 вместо ≥0.98, не ослабляя порог и не подгоняя
@@ -969,12 +993,26 @@ betaflight-сборкой и установленными приложениям
   запускался; D-30.
 - **T-033 (done, PR #33 `b8e2f43`):** Stage 3 срез 15 — `mtbake` `bounce=1/2`, 3-NN, hero-
   люксели top-64/128, `--no-hero`; `mtbake_core_test` 171 проверка; `--jobs` однопоточный; D-30.
-- **Следующий приоритет — Stage 3:** golden-кадры `rr_ref` (9 ракурсов) и SSIM ≥0.98 против
-  реального GPU/llvmpipe; llvmpipe/EGL и WebGL1 smoke/совместимость; перф-замеры и бюджеты
-  (≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ); `mtool bake-lightmaps`/`bake-level` и
-  `mtlvl_build --lightmap-dir`; оставшиеся проверки валидатора (V-05…V-10, V-13…V-19,
-  V-23…V-29, V-31/V-32, V-41); затем независимый аудит Stage 3. Уровни `race_ring`/`bando` —
-  on hold до отдельного ресерча.
+- **T-034 (done, PR #36 `ebcecbd`):** Stage 3 срез 16 — 9 golden-ракурсов `rr_ref` 640×360,
+  `tools/mt_ssim.py`, ctest `render_golden_test` против реального GL; после T-037 и
+  перегенерации `golden_hashes`: 248/248 PASS, mean SSIM 0.999834, min 0.999696; D-32.
+- **T-035 (done, PR #38 `5d99bcf`):** Stage 3 срез 17 — `mt_gl_smoke --bench N`, 97 проверок;
+  RX 550 synthetic: 640×360 0.101–0.123 мс/кадр, 1280×720 0.236–0.242 мс/кадр; реальные сцены/
+  llvmpipe PENDING; D-32.
+- **T-036 (done, PR #37 `0c35442`):** Stage 3 срез 18 — валидатор: V-09/V-10/V-25/V-26/V-31
+  полностью, V-05…V-08/V-23/V-24/V-27…V-29/V-41 частично с warning-пропусками без ассетов;
+  `mtool_mtlvl` 1309 проверок; D-31.
+- **T-037 (done, PR #39 `c57929e`):** Stage 3 срез 19 — паритет `rr_ref`/GL: D-22 алиасы,
+  каноническое небо, билинейная фильтрация, culling/fog; SSIM 0.716657–0.900155 →
+  0.999696–0.999943; D-32.
+- **Следующий приоритет — Stage 3:** закрыть остатки до независимого аудита этапа: Linux/EGL +
+  llvmpipe smoke (нужна среда Linux/llvmpipe; локально не запускался), WebGL1-совместимость
+  (Stage 5), перф-замеры на реальных сценах A/B/C вместо synthetic (уровни on hold),
+  `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` (нужны `.mtmesh`/генераторы),
+  проверки валидатора, требующие ассетов (V-05/08, V-23/V-24/V-27/V-28/V-29, V-32),
+  `SURF→GRID` для >512 ячеек, полный движок JSON Schema 2020-12, `rr_level_raycast` для
+  convex/trimesh; затем независимый аудит Stage 3. Уровни `race_ring`/`bando` — on hold до
+  отдельного ресерча.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.
