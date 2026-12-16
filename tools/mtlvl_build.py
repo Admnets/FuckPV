@@ -28,12 +28,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mtlvl_hash import xxh64, xxh32, fnv1a64, canonical_json, f32  # noqa: E402
 import mtlvl_schema as schema_mod  # noqa: E402
 
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.1.0"
 BUILD_TOOL_VERSION = 0x00010000
 RR_LEVEL_VERSION = 1
 HEADER_SIZE = 128
 SECTION_ENTRY_SIZE = 32
 MAGIC = b"MTLVL\x00\x00\x00"
+
+MESH_MAGIC = b"MTMSH\x00\x00\x00"
+TEX_MAGIC = b"MTTEX\x00\x00\x00"
+BUDGET_TRIS = 400000
+BUDGET_MESHES = 4096
+BUDGET_TEXTURES = 2048
+BUDGET_LIGHTMAPS = 16
+BUDGET_GEOMETRY_BYTES = 24 * 1024 * 1024
+BUDGET_TEXTURE_BYTES = 64 * 1024 * 1024
+LIGHTMAP_PAGE_SIZE = 256
+LIGHTMAP_OVERBRIGHT_Q8 = 512
 
 TAG_ORDER = [
     "INFO", "STRT", "MATL", "MESI", "MESD", "TEXI", "TEXD", "LMPI", "LMPD",
@@ -63,7 +74,15 @@ MAT_FLAGS = {"twosided": 1, "two_sided": 1, "unlit": 2, "emissive": 4,
 
 
 class CompileError(Exception):
-    pass
+    exit_code = 1
+
+
+class BudgetError(CompileError):
+    exit_code = 2
+
+
+class AssetIOError(CompileError):
+    exit_code = 3
 
 
 def align16(x: int) -> int:
@@ -251,7 +270,221 @@ def _by_id(arr, key="id"):
     return sorted(arr, key=lambda o: str(o.get(key, "")))
 
 
-def compile_level(doc: dict, build_flags: int = 0) -> bytes:
+def tex_mip_bytes(w: int, h: int, mips: int, fmt: int) -> int:
+    """Mip-chain byte size; must match rr_level_sections.c tex_mip_sum()."""
+    total = 0
+    if fmt in (2, 4):
+        block, bpp = 8, 0
+    elif fmt in (3, 5, 6):
+        block, bpp = 16, 0
+    elif fmt == 0:
+        block, bpp = 0, 4
+    elif fmt == 1:
+        block, bpp = 0, 2
+    elif fmt == 7:
+        block, bpp = 0, 1
+    else:
+        raise CompileError(f"unsupported texture format {fmt}")
+    for m in range(mips):
+        ww = max(1, w >> m) if m < 31 else 1
+        hh = max(1, h >> m) if m < 31 else 1
+        if block:
+            bw = max(1, ww // 4)
+            bh = max(1, hh // 4)
+            total += bw * bh * block
+        else:
+            total += ww * hh * bpp
+    return total
+
+
+def _read_asset(path: Path, uri: str) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise AssetIOError(f"cannot read resource '{uri}': {exc}") from exc
+
+
+def _resolve_asset_path(asset_root: Path, uri: str, scheme: str) -> Path:
+    prefix = scheme + "://"
+    if not isinstance(uri, str) or not uri.startswith(prefix):
+        raise CompileError(f"invalid {scheme} resource URI '{uri}'")
+    rel = uri[len(prefix):]
+    if not rel or "\x00" in rel or "\\" in rel:
+        raise CompileError(f"invalid resource path '{uri}'")
+    if rel.startswith("/") or ":" in rel:
+        raise CompileError(f"absolute resource path is not allowed '{uri}'")
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise CompileError(f"resource path escapes asset dir or has empty segment '{uri}'")
+    root = asset_root.resolve()
+    cand = (root / Path(*parts)).resolve()
+    try:
+        cand.relative_to(root)
+    except ValueError as exc:
+        raise CompileError(f"resource path '{uri}' escapes asset dir") from exc
+    return cand
+
+
+def _collect_tex_refs(doc) -> list:
+    found = set()
+
+    def walk(node):
+        if isinstance(node, str):
+            if node.startswith("tex://") and node.lower().endswith(".mttex"):
+                found.add(node)
+        elif isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(doc)
+    return sorted(found)
+
+
+def _parse_mtmesh(data: bytes, uri: str) -> dict:
+    if len(data) < 88:
+        raise CompileError(f"mtmesh '{uri}': file too small")
+    if data[0:8] != MESH_MAGIC:
+        raise CompileError(f"mtmesh '{uri}': bad magic")
+    version, header_size, flags, vfmt, vc, lod_count = struct.unpack_from("<6I", data, 8)
+    if version != 1 or header_size != 64:
+        raise CompileError(f"mtmesh '{uri}': bad version/header_size ({version}/{header_size})")
+    if flags & ~0x3:
+        raise CompileError(f"mtmesh '{uri}': reserved flags bits set")
+    if vfmt not in (0, 1):
+        raise CompileError(f"mtmesh '{uri}': unsupported vertex_format {vfmt}")
+    if not (1 <= vc <= 60000):
+        raise CompileError(f"mtmesh '{uri}': vertex_count {vc} out of range 1..60000")
+    if not (1 <= lod_count <= 3):
+        raise CompileError(f"mtmesh '{uri}': lod_count {lod_count} out of range 1..3")
+    aabb_min = list(struct.unpack_from("<3f", data, 32))
+    aabb_max = list(struct.unpack_from("<3f", data, 44))
+    for i in range(3):
+        if not (math.isfinite(aabb_min[i]) and math.isfinite(aabb_max[i])):
+            raise CompileError(f"mtmesh '{uri}': non-finite AABB")
+        if aabb_min[i] > aabb_max[i]:
+            raise CompileError(f"mtmesh '{uri}': aabb_min[{i}] > aabb_max[{i}]")
+    lod_off, reserved = struct.unpack_from("<II", data, 56)
+    if lod_off != 64 or reserved != 0:
+        raise CompileError(f"mtmesh '{uri}': bad lod_table_offset/reserved")
+    table_end = 64 + 16 * lod_count
+    if table_end > len(data):
+        raise CompileError(f"mtmesh '{uri}': LOD table truncated")
+    lods = []
+    cum_indices = 0
+    for k in range(lod_count):
+        first_index, index_count, ratio_q16, res = struct.unpack_from("<4I", data, 64 + 16 * k)
+        if res != 0:
+            raise CompileError(f"mtmesh '{uri}': LOD {k} reserved != 0")
+        if (index_count % 3) != 0:
+            raise CompileError(f"mtmesh '{uri}': LOD {k} index_count not multiple of 3")
+        if first_index != cum_indices:
+            raise CompileError(f"mtmesh '{uri}': LOD {k} first_index != cumulative index count")
+        lods.append((first_index, index_count, ratio_q16))
+        cum_indices += index_count
+    vert_off = align16(table_end)
+    if vert_off > len(data):
+        raise CompileError(f"mtmesh '{uri}': vertices offset outside file")
+    vert_bytes = vc * 32
+    vert_end = vert_off + vert_bytes
+    if vert_end > len(data):
+        raise CompileError(f"mtmesh '{uri}': vertices truncated")
+    idx_off = align16(vert_end)
+    idx_bytes = cum_indices * 2
+    idx_end = idx_off + idx_bytes
+    expected_size = idx_end + 8
+    if len(data) != expected_size:
+        raise CompileError(
+            f"mtmesh '{uri}': file size {len(data)} != expected {expected_size}")
+    if any(data[table_end:vert_off]) or any(data[vert_end:idx_off]):
+        raise CompileError(f"mtmesh '{uri}': non-zero alignment padding")
+    stored_hash = struct.unpack_from("<Q", data, idx_end)[0]
+    if stored_hash != xxh64(data[:-8], 0):
+        raise CompileError(f"mtmesh '{uri}': file_hash mismatch")
+    verts = data[vert_off:vert_end]
+    indices_all = data[idx_off:idx_end]
+    for i, tup in enumerate(struct.iter_unpack("<H", indices_all)):
+        idx = tup[0]
+        if idx >= vc:
+            raise CompileError(f"mtmesh '{uri}': index {i} value {idx} >= vertex_count {vc}")
+    for j in range(vc):
+        base = j * 32
+        pos = struct.unpack_from("<3f", verts, base)
+        if not all(math.isfinite(x) for x in pos):
+            raise CompileError(f"mtmesh '{uri}': vertex {j} position non-finite")
+        if vfmt == 0:
+            uv = struct.unpack_from("<4f", verts, base + 16)
+        else:
+            uv = struct.unpack_from("<2f", verts, base + 20)
+        if not all(math.isfinite(x) for x in uv):
+            raise CompileError(f"mtmesh '{uri}': vertex {j} UV non-finite")
+    lod0_count = lods[0][1]
+    return {
+        "vertex_format": vfmt,
+        "vertex_count": vc,
+        "index_count": lod0_count,
+        "vertices": verts,
+        "indices": indices_all[:lod0_count * 2],
+        "aabb_min": aabb_min,
+        "aabb_max": aabb_max,
+    }
+
+
+def _parse_mttex(data: bytes, uri: str) -> dict:
+    if len(data) < 56:
+        raise CompileError(f"mttex '{uri}': file too small")
+    if data[0:8] != TEX_MAGIC:
+        raise CompileError(f"mttex '{uri}': bad magic")
+    version, header_size = struct.unpack_from("<II", data, 8)
+    fmt, w, h, mips, flags, data_size = struct.unpack_from("<6I", data, 16)
+    reserved = struct.unpack_from("<Q", data, 40)[0]
+    if version != 1 or header_size != 40:
+        raise CompileError(f"mttex '{uri}': bad version/header_size ({version}/{header_size})")
+    if reserved != 0:
+        raise CompileError(f"mttex '{uri}': reserved != 0")
+    if fmt not in (0, 1, 2, 7):
+        raise CompileError(f"mttex '{uri}': unsupported format {fmt}")
+    if not (64 <= w <= 1024 and 64 <= h <= 1024 and (w & (w - 1)) == 0 and (h & (h - 1)) == 0):
+        raise CompileError(f"mttex '{uri}': invalid dimensions {w}x{h}")
+    if not (1 <= mips <= 11):
+        raise CompileError(f"mttex '{uri}': invalid mip_count {mips}")
+    if flags & ~0x7:
+        raise CompileError(f"mttex '{uri}': reserved flags bits set")
+    expect = tex_mip_bytes(w, h, mips, fmt)
+    if expect != data_size:
+        raise CompileError(f"mttex '{uri}': data_size {data_size} != mip sum {expect}")
+    if len(data) != 48 + data_size + 8:
+        raise CompileError(f"mttex '{uri}': file size {len(data)} != expected {48 + data_size + 8}")
+    stored_hash = struct.unpack_from("<Q", data, 48 + data_size)[0]
+    if stored_hash != xxh64(data[:48 + data_size], 0):
+        raise CompileError(f"mttex '{uri}': file_hash mismatch")
+    return {
+        "format": fmt,
+        "width": w,
+        "height": h,
+        "mip_count": mips,
+        "flags": flags,
+        "data": data[48:48 + data_size],
+        "data_size": data_size,
+    }
+
+
+def _synthetic_lightmap_page(page_id: int, w: int = LIGHTMAP_PAGE_SIZE,
+                             h: int = LIGHTMAP_PAGE_SIZE) -> bytes:
+    """Deterministic synthetic RGB565 page: per-row vertical gradient pattern."""
+    buf = bytearray()
+    r5 = (page_id * 7) % 32
+    for y in range(h):
+        g6 = (y * 63) // (h - 1)
+        b5 = ((y + page_id * 13) % h) * 31 // (h - 1)
+        buf += struct.pack("<H", (r5 << 11) | (g6 << 5) | b5) * w
+    return bytes(buf)
+
+
+def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
+                  synthetic_lightmaps: bool = False) -> bytes:
     if not isinstance(doc, dict):
         raise CompileError("root must be an object")
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
@@ -342,8 +575,8 @@ def compile_level(doc: dict, build_flags: int = 0) -> bytes:
         if isinstance(rule, dict):
             reg_mesh(rule.get("mesh"), 0)
     mesh_refs = sorted(mesh_usage.keys())
-    if len(mesh_refs) > 4096:
-        raise CompileError("mesh_count > 4096 budget")
+    if len(mesh_refs) > BUDGET_MESHES:
+        raise BudgetError("mesh_count > 4096 budget")
     mesh_id = {ref: i for i, ref in enumerate(mesh_refs)}
     mesh_format = {ref: (0 if 0 in mesh_usage[ref] else 1) for ref in mesh_refs}
     mesh_lod: dict = {}
@@ -354,6 +587,26 @@ def compile_level(doc: dict, build_flags: int = 0) -> bytes:
         if base in mesh_id and len(ms) >= 2 and ms[0] == base and ms[1] in mesh_id:
             dists = lod.get("distances_m") or [0.0]
             mesh_lod[mesh_id[base]] = (mesh_id[ms[1]], _f32(dists[0], "lod.distances_m[0]"))
+
+    # ---- assets (.mtmesh / .mttex) --------------------------------------------
+    mesh_assets: dict = {}
+    texture_refs: list = []
+    texture_assets: list = []
+    tex_id_by_ref: dict = {}
+    if asset_dir is not None:
+        asset_root = Path(asset_dir)
+        if not asset_root.is_dir():
+            raise AssetIOError(f"asset dir does not exist or is not a directory: {asset_root}")
+        for ref in mesh_refs:
+            path = _resolve_asset_path(asset_root, ref, "mesh")
+            mesh_assets[ref] = _parse_mtmesh(_read_asset(path, ref), ref)
+        texture_refs = _collect_tex_refs(doc)
+        if len(texture_refs) > BUDGET_TEXTURES:
+            raise BudgetError("texture_count > 2048 budget")
+        for ref in texture_refs:
+            path = _resolve_asset_path(asset_root, ref, "tex")
+            tex_id_by_ref[ref] = len(texture_assets)
+            texture_assets.append(_parse_mttex(_read_asset(path, ref), ref))
 
     # ---- STRT for gates / triggers / colliders / audio ------------------------
     for gt in gates:
@@ -475,23 +728,131 @@ def compile_level(doc: dict, build_flags: int = 0) -> bytes:
             _w_u32(matl, off + 60, fnv1a64(defs) & 0xFFFFFFFF)
         sections["MATL"] = (bytes(matl), len(mat_keys), 64)
 
+    # MESD (vertices + u16 indices, each block 16-aligned)
+    mesh_geom: list = []
+    mesd_payload = bytearray()
+    if mesh_assets:
+        for ref in mesh_refs:
+            asset = mesh_assets[ref]
+            if len(mesd_payload) % 16:
+                mesd_payload += b"\x00" * (align16(len(mesd_payload)) - len(mesd_payload))
+            voff = len(mesd_payload)
+            mesd_payload += asset["vertices"]
+            if len(mesd_payload) % 16:
+                mesd_payload += b"\x00" * (align16(len(mesd_payload)) - len(mesd_payload))
+            ioff = len(mesd_payload)
+            mesd_payload += asset["indices"]
+            mesh_geom.append((voff, ioff))
+        if len(mesd_payload) > BUDGET_GEOMETRY_BYTES:
+            raise BudgetError("geometry bytes > 24 MiB budget")
+
     # MESI (64 B each)
+    mesh_tris = 0
+    mesh_verts_total = 0
     if mesh_refs:
         mesi = bytearray(64 * len(mesh_refs))
         for i, ref in enumerate(mesh_refs):
             off = i * 64
+            asset = mesh_assets.get(ref)
+            if asset is not None:
+                vfmt = asset["vertex_format"]
+                vc = asset["vertex_count"]
+                ic = asset["index_count"]
+                voff, ioff = mesh_geom[i]
+                amin = asset["aabb_min"]
+                amax = asset["aabb_max"]
+                mesh_tris += ic // 3
+                mesh_verts_total += vc
+            else:
+                vfmt = mesh_format[ref]
+                vc = 0
+                ic = 0
+                voff = 0
+                ioff = 0
+                amin = [0.0, 0.0, 0.0]
+                amax = [0.0, 0.0, 0.0]
             _w_u32(mesi, off + 0, i)
-            _w_u32(mesi, off + 4, mesh_format[ref])
-            _w_u32(mesi, off + 8, 0)
-            _w_u32(mesi, off + 12, 0)
-            _w_u64(mesi, off + 16, 0)
-            _w_u64(mesi, off + 24, 0)
-            _w_vec3(mesi, off + 32, [0.0, 0.0, 0.0], "mesh.aabb_min")
-            _w_vec3(mesi, off + 44, [0.0, 0.0, 0.0], "mesh.aabb_max")
+            _w_u32(mesi, off + 4, vfmt)
+            _w_u32(mesi, off + 8, vc)
+            _w_u32(mesi, off + 12, ic)
+            _w_u64(mesi, off + 16, voff)
+            _w_u64(mesi, off + 24, ioff)
+            _w_vec3(mesi, off + 32, amin, "mesh.aabb_min")
+            _w_vec3(mesi, off + 44, amax, "mesh.aabb_max")
             nxt, dist = mesh_lod.get(i, (0xFFFFFFFF, 0.0))
             _w_u32(mesi, off + 56, nxt)
             _w_f32(mesi, off + 60, dist)
         sections["MESI"] = (bytes(mesi), len(mesh_refs), 64)
+        if mesh_assets:
+            sections["MESD"] = (bytes(mesd_payload), len(mesh_refs), 0)
+
+    if mesh_tris > BUDGET_TRIS:
+        raise BudgetError(f"tri_count {mesh_tris} > {BUDGET_TRIS} budget")
+
+    # TEXI / TEXD
+    texd_payload = bytearray()
+    if texture_assets:
+        texi = bytearray(40 * len(texture_assets))
+        for i, tex in enumerate(texture_assets):
+            if len(texd_payload) % 16:
+                texd_payload += b"\x00" * (align16(len(texd_payload)) - len(texd_payload))
+            doff = len(texd_payload)
+            texd_payload += tex["data"]
+            off = i * 40
+            tflags = 0
+            if tex["mip_count"] > 1:
+                tflags |= 2  # RR_TEX_FILTER_MIPMAP
+            if not (tex["flags"] & 1):
+                tflags |= 4  # RR_TEX_WRAP_CLAMP (not tileable)
+            _w_u32(texi, off + 0, i)
+            _w_u32(texi, off + 4, tex["format"])
+            _w_u32(texi, off + 8, tex["width"])
+            _w_u32(texi, off + 12, tex["height"])
+            _w_u32(texi, off + 16, tex["mip_count"])
+            _w_u32(texi, off + 20, tflags)
+            _w_u64(texi, off + 24, doff)
+            _w_u32(texi, off + 32, tex["data_size"])
+            _w_u32(texi, off + 36, 0)
+        if len(texd_payload) > BUDGET_TEXTURE_BYTES:
+            raise BudgetError("texture bytes > 64 MiB budget")
+        sections["TEXI"] = (bytes(texi), len(texture_assets), 40)
+        sections["TEXD"] = (bytes(texd_payload), len(texture_assets), 0)
+
+    # LMPI / LMPD (deterministic synthetic pages, 256x256 RGB565)
+    lm_pages = 0
+    lm_surf_page: dict = {}
+    lmpd_payload = bytearray()
+    if synthetic_lightmaps:
+        page_bytes = _synthetic_lightmap_page(0)
+        for i, sg in enumerate(static_geo):
+            m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
+            if str(m.get("variant", "")) != "lightmap":
+                continue
+            lm_cfg = sg.get("lightmap") if isinstance(sg.get("lightmap"), dict) else {}
+            if str(lm_cfg.get("mode", "bake")) != "bake":
+                continue
+            if lm_pages >= BUDGET_LIGHTMAPS:
+                raise BudgetError(f"lightmap_count > {BUDGET_LIGHTMAPS} budget")
+            lm_surf_page[i] = lm_pages
+            lm_pages += 1
+            if lm_pages > 1:
+                lmpd_payload += _synthetic_lightmap_page(lm_pages - 1)
+            else:
+                lmpd_payload += page_bytes
+        if lm_pages:
+            lmpi = bytearray(32 * lm_pages)
+            page_len = LIGHTMAP_PAGE_SIZE * LIGHTMAP_PAGE_SIZE * 2
+            for p in range(lm_pages):
+                off = p * 32
+                _w_u32(lmpi, off + 0, p)
+                _w_u32(lmpi, off + 4, LIGHTMAP_PAGE_SIZE)
+                _w_u32(lmpi, off + 8, LIGHTMAP_PAGE_SIZE)
+                _w_u32(lmpi, off + 12, 0)  # rgb565
+                _w_u64(lmpi, off + 16, p * page_len)
+                _w_u32(lmpi, off + 24, page_len)
+                _w_u32(lmpi, off + 28, LIGHTMAP_OVERBRIGHT_Q8)
+            sections["LMPI"] = (bytes(lmpi), lm_pages, 32)
+            sections["LMPD"] = (bytes(lmpd_payload), lm_pages, 0)
 
     # SURF (48 B each)
     if static_geo:
@@ -513,9 +874,11 @@ def compile_level(doc: dict, build_flags: int = 0) -> bytes:
             _w_u32(surf, off + 0, i)
             _w_u32(surf, off + 4, mid_mesh)
             struct.pack_into("<H", surf, off + 8, mid & 0xFFFF)
-            struct.pack_into("<H", surf, off + 10, 0xFFFF)
+            lm_page = lm_surf_page.get(i, 0xFFFF) if synthetic_lightmaps else 0xFFFF
+            struct.pack_into("<H", surf, off + 10, lm_page & 0xFFFF)
+            lm_rect = [0.0, 0.0, 1.0, 1.0] if lm_page != 0xFFFF else [0.0, 0.0, 0.0, 0.0]
             for k in range(4):
-                struct.pack_into("<f", surf, off + 12 + 4 * k, 0.0)
+                struct.pack_into("<f", surf, off + 12 + 4 * k, lm_rect[k])
             _w_u32(surf, off + 28, 0)
             _w_u32(surf, off + 32, 0)
             _w_u32(surf, off + 36, sflags)
@@ -661,7 +1024,10 @@ def compile_level(doc: dict, build_flags: int = 0) -> bytes:
             lc = _vec(style.get("light_color"), 3, [0.0, 0.0, 0.0], "gate.style.light_color")
             for k in range(3):
                 struct.pack_into("<f", gate, off + 76 + 4 * k, lc[k])
-            _w_u32(gate, off + 88, 0xFFFFFFFF)
+            banner_id = 0xFFFFFFFF
+            if style.get("banner_texture") in tex_id_by_ref:
+                banner_id = tex_id_by_ref[style["banner_texture"]]
+            _w_u32(gate, off + 88, banner_id)
             _w_u32(gate, off + 92, int(style.get("number", 0)))
         sections["GATE"] = (bytes(gate), len(gates), 96)
 
@@ -986,10 +1352,10 @@ def compile_level(doc: dict, build_flags: int = 0) -> bytes:
         struct.pack_into("<f", hdr, 56 + 4 * k, bmin[k])
         struct.pack_into("<f", hdr, 68 + 4 * k, bmax[k])
     struct.pack_into("<I", hdr, 80, level_id)
-    struct.pack_into("<I", hdr, 84, 0)          # lightmap_count
+    struct.pack_into("<I", hdr, 84, lm_pages)               # lightmap_count
     struct.pack_into("<I", hdr, 88, len(mesh_refs))
-    struct.pack_into("<I", hdr, 92, 0)          # texture_count
-    struct.pack_into("<I", hdr, 96, 0)          # tri_count
+    struct.pack_into("<I", hdr, 92, len(texture_assets))   # texture_count
+    struct.pack_into("<I", hdr, 96, mesh_tris)              # tri_count
     struct.pack_into("<I", hdr, 100, HEADER_SIZE)
     hdr[104:120] = uuid
     struct.pack_into("<Q", hdr, 120, xxh64(bytes(hdr[:120]), 0))
@@ -1056,6 +1422,7 @@ def inspect_mtlvl(data: bytes) -> dict:
         data_start = align16(HEADER_SIZE + SECTION_ENTRY_SIZE * section_count)
         if data_start <= len(data) - 8:
             checks["content_hash"] = content_hash == xxh64(data[data_start:len(data) - 8], 0)
+    sec_sizes = {s["tag"]: s["size"] for s in sections}
     return {
         "magic": magic.rstrip(b"\x00").decode("ascii", errors="replace"),
         "version": version,
@@ -1074,6 +1441,9 @@ def inspect_mtlvl(data: bytes) -> dict:
         "mesh_count": mesh_count,
         "texture_count": texture_count,
         "tri_count": tri_count,
+        "geometry_bytes": sec_sizes.get("MESD", 0),
+        "texture_bytes": sec_sizes.get("TEXD", 0),
+        "lightmap_bytes": sec_sizes.get("LMPD", 0),
         "section_table_offset": table_off,
         "uuid": uuid,
         "header_hash": f"0x{header_hash:016x}",
@@ -1170,10 +1540,17 @@ def cmd_compile(args) -> int:
     if args.no_detail_props:
         flags |= 4
     try:
-        binary = compile_level(doc, flags)
+        binary = compile_level(doc, flags, asset_dir=args.asset_dir,
+                               synthetic_lightmaps=args.synthetic_lightmaps)
     except CompileError as exc:
-        print(f"error: MT-E-RULES: {exc}", file=sys.stderr)
-        return 1
+        exit_code = int(getattr(exc, "exit_code", 1))
+        tag = "MT-E-RULES"
+        if exit_code == 2:
+            tag = "MT-E-BUDGET"
+        elif exit_code == 3:
+            tag = "MT-E-IO-NOTFOUND"
+        print(f"error: {tag}: {exc}", file=sys.stderr)
+        return exit_code
     out = Path(args.out)
     if out.exists() and not args.force:
         print(f"error: MT-E-IO-EXISTS: {out} exists (use --force)", file=sys.stderr)
@@ -1212,6 +1589,8 @@ def cmd_info(args) -> int:
         print(f"content_hash: {info['content_hash']} source_hash: {info['source_hash']}")
         print(f"level_id: {info['level_id']} meshes: {info['mesh_count']} textures: {info['texture_count']} "
               f"lightmaps: {info['lightmap_count']} tris: {info['tri_count']}")
+        print(f"bytes: geometry={info['geometry_bytes']} texture={info['texture_bytes']} "
+              f"lightmap={info['lightmap_bytes']}")
         print(f"bounds: {info['bounds_min']} .. {info['bounds_max']}")
         print("sections:")
         for s in info["sections"]:
@@ -1266,6 +1645,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-detail-props", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--schema", default=None)
+    p.add_argument("--asset-dir", default=None,
+                   help="root directory for mesh:// and tex://*.mttex resources")
+    p.add_argument("--synthetic-lightmaps", action="store_true",
+                   help="generate deterministic 256x256 RGB565 lightmap pages for bake surfaces")
     p.set_defaults(func=cmd_compile)
 
     p = sub.add_parser("info", help="inspect .mtlvl header/sections/hashes")

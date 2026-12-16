@@ -14,6 +14,7 @@ import math
 import os
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,8 +51,115 @@ def run_checker(checker: Path, path: Path):
                           errors="replace")
 
 
+def run_checker_args(checker: Path, args):
+    if checker.suffix.lower() in (".js", ".mjs"):
+        node = shutil.which("node") or "node"
+        cmd = [node, str(checker)] + [str(a) for a in args]
+    else:
+        prefix = shlex.split(os.environ.get("MT_RUN_PREFIX", ""))
+        cmd = prefix + [str(checker)] + [str(a) for a in args]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+
+
 def find_codes(issues):
     return {i.get("code") for i in issues}
+
+
+def _align16(x):
+    return (x + 15) & ~15
+
+
+def build_mtmesh(xxh64, vertex_format=0, tri_count=1):
+    vc = 3 if tri_count == 1 else 3
+    verts = bytearray()
+    positions = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
+    for i in range(vc):
+        p = positions[i]
+        verts += struct.pack("<3f", *p)
+        verts += struct.pack("<3bB", 0, 0, 127, 0)
+        if vertex_format == 0:
+            verts += struct.pack("<2f", float(i), float(i % 2))
+            verts += struct.pack("<2f", 0.0, 0.0)
+        else:
+            verts += struct.pack("<4B", 255, 255, 255, 255)
+            verts += struct.pack("<2f", float(i), float(i % 2))
+            verts += struct.pack("<4B", 0, 0, 0, 0)
+    assert len(verts) == 32 * vc
+    index_count = tri_count * 3
+    idx = bytearray()
+    for t in range(tri_count):
+        idx += struct.pack("<3H", 0, 1, 2)
+    lod_count = 1
+    flags = (1 if vertex_format == 0 else 0) | 0
+    table_end = 64 + 16 * lod_count
+    vert_off = _align16(table_end)
+    idx_off = _align16(vert_off + len(verts))
+    file_size = idx_off + len(idx) + 8
+    buf = bytearray(file_size)
+    buf[0:8] = b"MTMSH\x00\x00\x00"
+    struct.pack_into("<6I", buf, 8, 1, 64, flags, vertex_format, vc, lod_count)
+    struct.pack_into("<3f", buf, 32, 0.0, 0.0, 0.0)
+    struct.pack_into("<3f", buf, 44, 1.0, 1.0, 0.0)
+    struct.pack_into("<II", buf, 56, 64, 0)
+    struct.pack_into("<4I", buf, 64, 0, index_count, 65536, 0)
+    buf[vert_off:vert_off + len(verts)] = verts
+    buf[idx_off:idx_off + len(idx)] = idx
+    struct.pack_into("<Q", buf, file_size - 8, xxh64(bytes(buf[:-8]), 0))
+    return bytes(buf)
+
+
+def tex_mip_size(w, h, mips, fmt):
+    total = 0
+    for m in range(mips):
+        ww = max(1, w >> m)
+        hh = max(1, h >> m)
+        if fmt in (2, 4):
+            total += max(1, ww // 4) * max(1, hh // 4) * 8
+        elif fmt in (3, 5, 6):
+            total += max(1, ww // 4) * max(1, hh // 4) * 16
+        elif fmt == 0:
+            total += ww * hh * 4
+        elif fmt == 1:
+            total += ww * hh * 2
+        elif fmt == 7:
+            total += ww * hh
+        else:
+            raise ValueError(fmt)
+    return total
+
+
+def build_mttex(xxh64, width=64, height=64, fmt=2, mips=1, flags=1):
+    data_size = tex_mip_size(width, height, mips, fmt)
+    data = bytes((i * 31 + 7) & 0xFF for i in range(data_size))
+    buf = bytearray(48 + data_size + 8)
+    buf[0:8] = b"MTTEX\x00\x00\x00"
+    struct.pack_into("<II", buf, 8, 1, 40)
+    struct.pack_into("<6I", buf, 16, fmt, width, height, mips, flags, data_size)
+    struct.pack_into("<Q", buf, 40, 0)
+    buf[48:48 + data_size] = data
+    struct.pack_into("<Q", buf, 48 + data_size, xxh64(bytes(buf[:-8]), 0))
+    return bytes(buf)
+
+
+def collect_uris(node, scheme, out):
+    if isinstance(node, str):
+        if node.startswith(scheme + "://"):
+            out.add(node)
+    elif isinstance(node, dict):
+        for v in node.values():
+            collect_uris(v, scheme, out)
+    elif isinstance(node, list):
+        for v in node:
+            collect_uris(v, scheme, out)
+
+
+def fix_all_hashes(xxh64, b):
+    nsec = struct.unpack_from("<I", b, 20)[0]
+    ds = _align16(128 + 32 * nsec)
+    struct.pack_into("<Q", b, 32, xxh64(bytes(b[ds:-8]), 0))
+    struct.pack_into("<Q", b, 120, xxh64(bytes(b[:120]), 0))
+    struct.pack_into("<Q", b, len(b) - 8, xxh64(bytes(b[:-8]), 0))
 
 
 def main() -> int:
@@ -334,6 +442,247 @@ def main() -> int:
         r = run_tool(tool, ["compile", str(bad_dup), "-o", str(out_bad), "--force"])
         check(r.returncode == 1, f"compile bad input exit 1 (got {r.returncode})")
         check(not out_bad.exists(), "compile bad input does not create output file")
+
+        # 7. asset sections MESD/TEXI/TEXD/LMPI/LMPD (T-025)
+        sys.path.insert(0, str(tool.parent))
+        import mtlvl_hash  # noqa: E402
+        xxh64 = mtlvl_hash.xxh64
+        import importlib.util  # noqa: E402
+        spec = importlib.util.spec_from_file_location("mtlvl_build_mod", tool)
+        tool_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool_mod)
+
+        assets = tmp / "assets"
+        asset_doc = copy.deepcopy(doc)
+        asset_doc["meta"]["thumbnail"] = "tex://textures/test_tex.mttex"
+        mesh_refs = set()
+        tex_refs = set()
+        collect_uris(asset_doc, "mesh", mesh_refs)
+        collect_uris(asset_doc, "tex", tex_refs)
+        tex_refs = sorted(t for t in tex_refs if t.lower().endswith(".mttex"))
+        check(len(mesh_refs) > 0 and tex_refs == ["tex://textures/test_tex.mttex"],
+              "asset clone references meshes and one .mttex")
+        prop_meshes = {str(p.get("mesh")) for p in asset_doc.get("props", [])}
+        static_meshes = {str(sg.get("mesh")) for sg in asset_doc.get("static_geometry", [])}
+        for ref in sorted(mesh_refs):
+            rel = ref[len("mesh://"):]
+            p = assets / Path(*rel.split("/"))
+            p.parent.mkdir(parents=True, exist_ok=True)
+            vfmt = 1 if (ref in prop_meshes and ref not in static_meshes) else 0
+            p.write_bytes(build_mtmesh(xxh64, vertex_format=vfmt))
+        for ref in tex_refs:
+            rel = ref[len("tex://"):]
+            p = assets / Path(*rel.split("/"))
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(build_mttex(xxh64, width=64, height=64, fmt=2, mips=1, flags=1))
+
+        bake_surfs = 0
+        for sg in asset_doc.get("static_geometry", []):
+            m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
+            lm = sg.get("lightmap") if isinstance(sg.get("lightmap"), dict) else {}
+            if str(m.get("variant", "")) == "lightmap" and str(lm.get("mode", "bake")) == "bake":
+                bake_surfs += 1
+        check(bake_surfs > 0, "asset clone has lightmap bake surfaces")
+        asset_json = tmp / "asset_level.json"
+        asset_json.write_text(json.dumps(asset_doc, ensure_ascii=False, indent=2) + "\n",
+                              encoding="utf-8")
+        r = run_tool(tool, ["validate", str(asset_json), "--json"])
+        check(r.returncode == 0, f"validate asset clone exit 0 (got {r.returncode}): {r.stderr}")
+
+        a1 = tmp / "asset1.mtlvl"
+        a2 = tmp / "asset2.mtlvl"
+        cargs = ["--asset-dir", str(assets), "--synthetic-lightmaps", "--force"]
+        r1 = run_tool(tool, ["compile", str(asset_json), "-o", str(a1)] + cargs)
+        r2 = run_tool(tool, ["compile", str(asset_json), "-o", str(a2)] + cargs)
+        check(r1.returncode == 0, f"asset compile 1 exit 0: {r1.stdout}{r1.stderr}")
+        check(r2.returncode == 0, f"asset compile 2 exit 0: {r2.stdout}{r2.stderr}")
+        ab1 = a1.read_bytes() if a1.exists() else b""
+        ab2 = a2.read_bytes() if a2.exists() else b""
+        check(len(ab1) > 11128, "asset compile produced larger file")
+        check(ab1 == ab2, "asset compile deterministic (two runs byte-equal)")
+
+        r = run_tool(tool, ["check-source", str(asset_json), str(a1)])
+        check(r.returncode == 0, f"asset check-source exit 0: {r.stdout}{r.stderr}")
+        r = run_tool(tool, ["info", str(a1), "--json"])
+        check(r.returncode == 0, f"asset info exit 0: {r.stderr}")
+        ainfo = json.loads(r.stdout) if r.stdout else {}
+        check(all(ainfo.get("checks", {}).values()), f"asset info checks OK: {ainfo.get('checks')}")
+        check(ainfo.get("mesh_count") == len(mesh_refs),
+              f"asset mesh_count {len(mesh_refs)} (got {ainfo.get('mesh_count')})")
+        check(ainfo.get("texture_count") == 1,
+              f"asset texture_count 1 (got {ainfo.get('texture_count')})")
+        check(ainfo.get("tri_count") == len(mesh_refs),
+              f"asset tri_count {len(mesh_refs)} (got {ainfo.get('tri_count')})")
+        check(ainfo.get("lightmap_count") == bake_surfs,
+              f"asset lightmap_count {bake_surfs} (got {ainfo.get('lightmap_count')})")
+        check(ainfo.get("geometry_bytes", 0) > 0, "asset info geometry_bytes > 0")
+        check(ainfo.get("texture_bytes", 0) > 0, "asset info texture_bytes > 0")
+        check(ainfo.get("lightmap_bytes", 0) == bake_surfs * 256 * 256 * 2,
+              "asset info lightmap_bytes == pages * 256x256x2")
+        atags = [s["tag"] for s in ainfo.get("sections", [])]
+        for t in ("MESD", "TEXI", "TEXD", "LMPI", "LMPD"):
+            check(t in atags, f"asset section {t} present")
+        order = ["MESI", "MESD", "TEXI", "TEXD", "LMPI", "LMPD", "SURF"]
+        present_order = [t for t in order if t in atags]
+        idxs = [atags.index(t) for t in present_order]
+        check(idxs == sorted(idxs), f"asset section order canonical: {present_order}")
+        check(atags == sorted(atags, key=lambda t: (
+            ["INFO", "STRT", "MATL", "MESI", "MESD", "TEXI", "TEXD", "LMPI", "LMPD",
+             "SURF", "BSPL", "LEAF", "PVSD", "GRID", "PROP", "OCTR", "GATE", "CKPT",
+             "SPWN", "TRIG", "COLL", "CBVH", "AUDI", "NAVG"].index(t))),
+            "asset sections follow canonical TAG_ORDER")
+        secmap = {s["tag"]: s for s in ainfo.get("sections", [])}
+        for s in ainfo.get("sections", []):
+            check(s["offset"] % 16 == 0, f"asset section {s['tag']} 16-aligned")
+        # internal block alignment/bounds
+        mesi = secmap["MESI"]
+        mesd = secmap["MESD"]
+        for i in range(mesi["count"]):
+            base = mesi["offset"] + 64 * i
+            vc, ic = struct.unpack_from("<II", ab1, base + 8)
+            voff, ioff = struct.unpack_from("<QQ", ab1, base + 16)
+            check(vc > 0 and ic > 0 and ic % 3 == 0, f"MESI[{i}] counts")
+            check(voff % 16 == 0 and ioff % 16 == 0, f"MESI[{i}] offsets 16-aligned")
+            check(voff + vc * 32 <= mesd["size"] and ioff + ic * 2 <= mesd["size"],
+                  f"MESI[{i}] blocks inside MESD")
+        texi = secmap["TEXI"]
+        texd = secmap["TEXD"]
+        for i in range(texi["count"]):
+            base = texi["offset"] + 40 * i
+            doff = struct.unpack_from("<Q", ab1, base + 24)[0]
+            dsz = struct.unpack_from("<I", ab1, base + 32)[0]
+            check(doff % 16 == 0, "TEXI data 16-aligned")
+            check(doff + dsz <= texd["size"] and dsz == 2048, "TEXI block inside TEXD")
+        lmpi = secmap["LMPI"]
+        lmpd = secmap["LMPD"]
+        page_len = 256 * 256 * 2
+        for i in range(lmpi["count"]):
+            base = lmpi["offset"] + 32 * i
+            pid, w, h, fmt_lm = struct.unpack_from("<4I", ab1, base)
+            doff = struct.unpack_from("<Q", ab1, base + 16)[0]
+            dsz, over = struct.unpack_from("<II", ab1, base + 24)
+            check(pid == i and w == 256 and h == 256 and fmt_lm == 0, "LMPI entry fields")
+            check(over == 512 and dsz == page_len, "LMPI overbright/data_size")
+            check(doff % 16 == 0 and doff + dsz <= lmpd["size"], "LMPI block inside LMPD")
+
+        # C loader/full unit test with base fixture + synthetic asset level
+        if checker is not None and checker.exists():
+            r = run_checker_args(checker, [mlvl_path, a1])
+            check(r.returncode == 0 and "fails=0" in r.stdout,
+                  f"C loader asset unit test PASS (got {r.returncode}): {r.stdout[-400:]}{r.stderr}")
+            r = run_checker(checker, a1)
+            check(r.returncode == 0 and "check: OK" in r.stdout,
+                  f"C check asset level OK: {r.stdout}{r.stderr}")
+
+            def check_c_rejects(mut_bytes, label):
+                mp = tmp / f"mut_{label}.mtlvl"
+                mp.write_bytes(mut_bytes)
+                rr = run_checker(checker, mp)
+                check(rr.returncode != 0, f"C loader rejects {label}")
+
+            mut = bytearray(ab1)
+            struct.pack_into("<I", mut, secmap["TEXI"]["offset"] + 4, 9)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects(mut, "bad_texture_format")
+
+            mut = bytearray(ab1)
+            m0 = secmap["MESI"]
+            voff0, ioff0 = struct.unpack_from("<QQ", ab1, m0["offset"] + 16)
+            idx_pos = secmap["MESD"]["offset"] + ioff0
+            struct.pack_into("<H", mut, idx_pos, 0xFFFF)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects(mut, "mesh_index_out_of_range")
+
+            mut = bytearray(ab1)
+            lm_off = secmap["LMPI"]["offset"]
+            doff0 = struct.unpack_from("<Q", ab1, lm_off + 16)[0]
+            struct.pack_into("<Q", mut, lm_off + 16, doff0 + 1)
+            fix_all_hashes(xxh64, mut)
+            check_c_rejects(mut, "misaligned_lightmap")
+
+        # negative asset resolution/format/budget cases
+        missing_dir = tmp / "assets_missing"
+        shutil.copytree(assets, missing_dir)
+        some_mesh = sorted(mesh_refs)[0]
+        (missing_dir / Path(*some_mesh[len("mesh://"):].split("/"))).unlink()
+        out_missing = tmp / "out_missing.mtlvl"
+        r = run_tool(tool, ["compile", str(asset_json), "-o", str(out_missing), "--force",
+                            "--asset-dir", str(missing_dir)])
+        check(r.returncode == 3, f"missing asset exit 3 (got {r.returncode}): {r.stderr}")
+        check(not out_missing.exists(), "missing asset creates no output")
+        check("MT-E-IO-NOTFOUND" in r.stderr, "missing asset error tag")
+
+        bad_dir = tmp / "assets_badmagic"
+        shutil.copytree(assets, bad_dir)
+        bad_mesh_path = bad_dir / Path(*some_mesh[len("mesh://"):].split("/"))
+        bad_bytes = bytearray(bad_mesh_path.read_bytes())
+        bad_bytes[0:8] = b"BADMAGIC"
+        bad_mesh_path.write_bytes(bytes(bad_bytes))
+        out_badmagic = tmp / "out_badmagic.mtlvl"
+        r = run_tool(tool, ["compile", str(asset_json), "-o", str(out_badmagic), "--force",
+                            "--asset-dir", str(bad_dir)])
+        check(r.returncode == 1, f"bad mtmesh magic exit 1 (got {r.returncode}): {r.stderr}")
+        check(not out_badmagic.exists(), "bad mtmesh magic creates no output")
+
+        lake_dir = tmp / "assets_badindex"
+        shutil.copytree(assets, lake_dir)
+        good_mesh_bytes = (lake_dir / Path(*some_mesh[len("mesh://"):].split("/"))).read_bytes()
+        gb = bytearray(good_mesh_bytes)
+        vc_f = struct.unpack_from("<I", gb, 24)[0]
+        lod_c = struct.unpack_from("<I", gb, 28)[0]
+        voff_f = _align16(64 + 16 * lod_c)
+        ioff_f = _align16(voff_f + vc_f * 32)
+        struct.pack_into("<H", gb, ioff_f, 0xFFFE)
+        struct.pack_into("<Q", gb, len(gb) - 8, xxh64(bytes(gb[:-8]), 0))
+        (lake_dir / Path(*some_mesh[len("mesh://"):].split("/"))).write_bytes(bytes(gb))
+        out_badidx = tmp / "out_badidx.mtlvl"
+        r = run_tool(tool, ["compile", str(asset_json), "-o", str(out_badidx), "--force",
+                            "--asset-dir", str(lake_dir)])
+        check(r.returncode == 1, f"bad mtmesh index exit 1 (got {r.returncode}): {r.stderr}")
+        check(not out_badidx.exists(), "bad mtmesh index creates no output")
+
+        badtex_dir = tmp / "assets_badtex"
+        shutil.copytree(assets, badtex_dir)
+        tex_rel = tex_refs[0][len("tex://"):]
+        tex_path = badtex_dir / Path(*tex_rel.split("/"))
+        tb = bytearray(tex_path.read_bytes())
+        tb[-1] ^= 0xFF
+        tex_path.write_bytes(bytes(tb))
+        out_badtex = tmp / "out_badtex.mtlvl"
+        r = run_tool(tool, ["compile", str(asset_json), "-o", str(out_badtex), "--force",
+                            "--asset-dir", str(badtex_dir)])
+        check(r.returncode == 1, f"bad mttex hash exit 1 (got {r.returncode}): {r.stderr}")
+        check(not out_badtex.exists(), "bad mttex hash creates no output")
+
+        # budget: >16 synthetic lightmap pages -> exit 2, no output
+        budget_doc = copy.deepcopy(asset_doc)
+        bake_template = next(sg for sg in budget_doc["static_geometry"]
+                             if str((sg.get("material") or {}).get("variant", "")) == "lightmap")
+        extra = 0
+        while bake_surfs + extra <= 16:
+            clone = copy.deepcopy(bake_template)
+            clone["id"] = f"sg_budget_lm_{extra}"
+            budget_doc["static_geometry"].append(clone)
+            extra += 1
+        budget_json = tmp / "budget_lm.json"
+        budget_json.write_text(json.dumps(budget_doc, ensure_ascii=False, indent=2) + "\n",
+                               encoding="utf-8")
+        out_budget = tmp / "out_budget.mtlvl"
+        r = run_tool(tool, ["compile", str(budget_json), "-o", str(out_budget), "--force",
+                            "--asset-dir", str(assets), "--synthetic-lightmaps"])
+        check(r.returncode == 2, f"synthetic lightmap budget exit 2 (got {r.returncode}): {r.stderr}")
+        check(not out_budget.exists(), "budget error creates no output")
+
+        # resolver escapes asset-dir are rejected even without JSON validation
+        for bad_uri in ("mesh://../evil.mtmesh", "mesh://a\\b.mtmesh",
+                        "mesh:///abs.mtmesh", "mesh://a//b.mtmesh"):
+            tiny = {"meta": {"id": "x"}, "static_geometry": [
+                {"id": "sg", "mesh": bad_uri, "material": {"id": "m"}}]}
+            try:
+                tool_mod.compile_level(tiny, 0, asset_dir=assets)
+                check(False, f"resolver rejects {bad_uri}")
+            except tool_mod.CompileError:
+                check(True, f"resolver rejects {bad_uri}")
 
         # 6. C loader cross-check
         if checker is not None and checker.exists():

@@ -20,6 +20,8 @@
 #define RR_BUDGET_LIGHTMAPS 16u
 #define RR_BUDGET_MESHES 4096u
 #define RR_BUDGET_TEXTURES 2048u
+#define RR_BUDGET_GEOMETRY_BYTES (24ull * 1024ull * 1024ull)
+#define RR_BUDGET_TEXTURE_BYTES (64ull * 1024ull * 1024ull)
 
 static const uint8_t RR_MAGIC8[8] = { 0x4Du, 0x54u, 0x4Cu, 0x56u, 0x4Cu, 0u, 0u, 0u };
 static const char* const RR_KNOWN_TAGS[24] = {
@@ -246,6 +248,20 @@ rr_status rr__level_parse_validate(const uint8_t* buf, size_t size, rr_level_gpu
     if (tex_count > RR_BUDGET_TEXTURES) {
         rr__set_error("budget exceeded: texture_count %u > %u", tex_count,
                       (unsigned)RR_BUDGET_TEXTURES);
+        return RR_ERR_BUDGET;
+    }
+    const rr_sec* mesd_sec = rr__find_section(lv, "MESD");
+    if (mesd_sec && mesd_sec->size > RR_BUDGET_GEOMETRY_BYTES) {
+        rr__set_error("budget exceeded: geometry bytes %llu > %llu",
+                      (unsigned long long)mesd_sec->size,
+                      (unsigned long long)RR_BUDGET_GEOMETRY_BYTES);
+        return RR_ERR_BUDGET;
+    }
+    const rr_sec* texd_sec = rr__find_section(lv, "TEXD");
+    if (texd_sec && texd_sec->size > RR_BUDGET_TEXTURE_BYTES) {
+        rr__set_error("budget exceeded: texture bytes %llu > %llu",
+                      (unsigned long long)texd_sec->size,
+                      (unsigned long long)RR_BUDGET_TEXTURE_BYTES);
         return RR_ERR_BUDGET;
     }
     return RR_OK;

@@ -18,6 +18,52 @@ typedef struct {
     uint32_t elem_size;
 } rr_sec;
 
+/* Private read-only views over validated asset sections (pointers into the
+ * image copy owned by rr_level_gpu). No allocation; valid until rr_level_free. */
+typedef struct {
+    uint32_t mesh_id;
+    uint32_t vertex_format;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint64_t vertex_offset;   /* relative to MESD start */
+    uint64_t index_offset;    /* relative to MESD start */
+    const uint8_t* vertices;  /* NULL if no geometry / no MESD */
+    const uint8_t* indices;   /* u16 LE, NULL if index_count == 0 */
+    float aabb_min[3];
+    float aabb_max[3];
+    uint32_t lod_next;
+    float lod_distance_m;
+} rr__mesh_view;
+
+typedef struct {
+    uint32_t tex_id;
+    uint32_t format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t mip_count;
+    uint32_t flags;
+    uint64_t data_offset;     /* relative to TEXD start */
+    uint32_t data_size;
+    uint32_t reserved;
+    const uint8_t* data;      /* NULL if no TEXD / data_size == 0 */
+} rr__texture_view;
+
+typedef struct {
+    uint32_t page_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;
+    uint64_t data_offset;     /* relative to LMPD start */
+    uint32_t data_size;
+    uint32_t overbright_scale_q8;
+    const uint8_t* data;      /* NULL if no LMPD / data_size == 0 */
+} rr__lightmap_view;
+
+static inline uint16_t rr__mesh_index_at(const rr__mesh_view* m, uint32_t i) {
+    const uint8_t* p = m->indices + (size_t)i * 2u;
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
 struct rr_level_gpu {
     uint8_t* image;
     size_t size;
@@ -26,10 +72,30 @@ struct rr_level_gpu {
     uint64_t data_start;
     rr_level_info info;
     uint64_t total_prims;
+    /* asset-section ranges (pointers into image) */
+    const uint8_t* mesi_data;
+    uint32_t mesh_count;
+    const uint8_t* mesd_data;
+    size_t mesd_size;
+    const uint8_t* texi_data;
+    uint32_t texture_count;
+    const uint8_t* texd_data;
+    size_t texd_size;
+    const uint8_t* lmpi_data;
+    uint32_t lightmap_count;
+    const uint8_t* lmpd_data;
+    size_t lmpd_size;
 };
 
 const rr_sec* rr__find_section(const rr_level_gpu* lv, const char* tag);
 rr_status rr__level_parse_validate(const uint8_t* buf, size_t size, rr_level_gpu* lv);
 int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv);
+
+uint32_t rr__level_mesh_count(const rr_level_gpu* lv);
+uint32_t rr__level_texture_count(const rr_level_gpu* lv);
+uint32_t rr__level_lightmap_count(const rr_level_gpu* lv);
+int rr__level_mesh_get(const rr_level_gpu* lv, uint32_t index, rr__mesh_view* out);
+int rr__level_texture_get(const rr_level_gpu* lv, uint32_t index, rr__texture_view* out);
+int rr__level_lightmap_get(const rr_level_gpu* lv, uint32_t index, rr__lightmap_view* out);
 
 #endif /* RR_LEVEL_INTERNAL_H */

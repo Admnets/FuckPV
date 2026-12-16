@@ -307,6 +307,32 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
                 if (ic > 0u && (ioff % 16ull) != 0ull) {
                     return fail_el(lv, mesi, i, "index block not 16-aligned");
                 }
+                if (vc > 0u) {
+                    uint64_t voff_abs = mesd->offset + voff;
+                    uint64_t uv_rel = (vfmt == 0u) ? 16ull : ((vfmt == 1u) ? 20ull : 12ull);
+                    unsigned uv_n = (vfmt == 0u) ? 4u : 2u;
+                    for (uint32_t j = 0; j < vc; j++) {
+                        uint64_t vb = voff_abs + stride * (uint64_t)j;
+                        if (!finite_vec(buf, vb, 3u)) {
+                            return fail_el(lv, mesi, i, "vertex position non-finite");
+                        }
+                        if (!finite_vec(buf, vb + uv_rel, uv_n)) {
+                            return fail_el(lv, mesi, i, "vertex UV non-finite");
+                        }
+                    }
+                }
+                if (ic > 0u) {
+                    if (vc == 0u) {
+                        return fail_el(lv, mesi, i, "indices present with zero vertex_count");
+                    }
+                    const uint8_t* ibase = buf + (size_t)(mesd->offset + ioff);
+                    for (uint32_t k = 0; k < ic; k++) {
+                        uint32_t idx = rd_u16(ibase + 2u * (size_t)k);
+                        if (idx >= vc) {
+                            return fail_el(lv, mesi, i, "mesh index out of vertex range");
+                        }
+                    }
+                }
             } else if (vc != 0u || ic != 0u || voff != 0ull || ioff != 0ull) {
                 return fail_el(lv, mesi, i, "mesh references geometry but MESD is absent");
             }
@@ -325,13 +351,19 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
         for (uint32_t i = 0; i < texi->count; i++) {
             uint64_t base = texi->offset + 40ull * i;
             const uint8_t* p = buf + (size_t)base;
+            uint32_t tex_id = rr__rd_u32(p + 0);
             uint32_t fmt = rr__rd_u32(p + 4);
             uint32_t w = rr__rd_u32(p + 8);
             uint32_t h = rr__rd_u32(p + 12);
             uint32_t mips = rr__rd_u32(p + 16);
+            uint32_t tflags = rr__rd_u32(p + 20);
             uint64_t doff = rr__rd_u64(p + 24);
             uint32_t dsz = rr__rd_u32(p + 32);
+            uint32_t reserved = rr__rd_u32(p + 36);
+            if (tex_id >= texi->count) return fail_el(lv, texi, i, "tex_id out of range");
             if (fmt > 7u) return fail_el(lv, texi, i, "texture format > 7");
+            if ((tflags & ~0x7Fu) != 0u) return fail_el(lv, texi, i, "texture flags reserved bits set");
+            if (reserved != 0u) return fail_el(lv, texi, i, "texture reserved != 0");
             if (w == 0u || h == 0u) return fail_el(lv, texi, i, "texture size is zero");
             if (mips < 1u || mips > 32u) return fail_el(lv, texi, i, "bad mip_count");
             if (doff > texd_size || (uint64_t)dsz > texd_size - doff) {
@@ -351,11 +383,13 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
         for (uint32_t i = 0; i < lmpi->count; i++) {
             uint64_t base = lmpi->offset + 32ull * i;
             const uint8_t* p = buf + (size_t)base;
+            uint32_t page_id = rr__rd_u32(p + 0);
             uint32_t w = rr__rd_u32(p + 4);
             uint32_t h = rr__rd_u32(p + 8);
             uint32_t fmt = rr__rd_u32(p + 12);
             uint64_t doff = rr__rd_u64(p + 16);
             uint32_t dsz = rr__rd_u32(p + 24);
+            if (page_id >= lmpi->count) return fail_el(lv, lmpi, i, "page_id out of range");
             if (!(w == 256u || w == 512u || w == 1024u || w == 2048u) ||
                 !(h == 256u || h == 512u || h == 1024u || h == 2048u)) {
                 return fail_el(lv, lmpi, i, "lightmap page size invalid");
@@ -772,6 +806,20 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
         }
     }
 
+    /* asset-section pointers (into the image copy; no allocation) */
+    lv->mesi_data = mesi ? buf + (size_t)mesi->offset : NULL;
+    lv->mesh_count = mesh_count;
+    lv->mesd_data = mesd ? buf + (size_t)mesd->offset : NULL;
+    lv->mesd_size = (size_t)mesd_size;
+    lv->texi_data = texi ? buf + (size_t)texi->offset : NULL;
+    lv->texture_count = tex_count;
+    lv->texd_data = texd ? buf + (size_t)texd->offset : NULL;
+    lv->texd_size = (size_t)texd_size;
+    lv->lmpi_data = lmpi ? buf + (size_t)lmpi->offset : NULL;
+    lv->lightmap_count = lm_count;
+    lv->lmpd_data = lmpd ? buf + (size_t)lmpd->offset : NULL;
+    lv->lmpd_size = (size_t)lmpd_size;
+
     /* fill rr_level_info (lv was zeroed by rr__level_parse_validate; name stays) */
     rr_level_info* li = &lv->info;
     li->struct_size = (uint32_t)sizeof(rr_level_info);
@@ -793,6 +841,86 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
     for (int ax = 0; ax < 3; ax++) {
         li->bounds_min[ax] = rr__rd_f32(buf + 56 + 4 * ax);
         li->bounds_max[ax] = rr__rd_f32(buf + 68 + 4 * ax);
+    }
+    return 1;
+}
+
+/* -------------------------------------------------- asset views (no alloc) */
+
+uint32_t rr__level_mesh_count(const rr_level_gpu* lv) {
+    return lv ? lv->mesh_count : 0u;
+}
+
+uint32_t rr__level_texture_count(const rr_level_gpu* lv) {
+    return lv ? lv->texture_count : 0u;
+}
+
+uint32_t rr__level_lightmap_count(const rr_level_gpu* lv) {
+    return lv ? lv->lightmap_count : 0u;
+}
+
+int rr__level_mesh_get(const rr_level_gpu* lv, uint32_t index, rr__mesh_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->mesi_data || index >= lv->mesh_count) return 0;
+    const uint8_t* p = lv->mesi_data + 64u * (size_t)index;
+    out->mesh_id = rr__rd_u32(p + 0);
+    out->vertex_format = rr__rd_u32(p + 4);
+    out->vertex_count = rr__rd_u32(p + 8);
+    out->index_count = rr__rd_u32(p + 12);
+    out->vertex_offset = rr__rd_u64(p + 16);
+    out->index_offset = rr__rd_u64(p + 24);
+    for (int k = 0; k < 3; k++) {
+        out->aabb_min[k] = rr__rd_f32(p + 32 + 4 * k);
+        out->aabb_max[k] = rr__rd_f32(p + 44 + 4 * k);
+    }
+    out->lod_next = rr__rd_u32(p + 56);
+    out->lod_distance_m = rr__rd_f32(p + 60);
+    if (lv->mesd_data) {
+        if (out->vertex_count > 0u && out->vertex_offset <= lv->mesd_size) {
+            out->vertices = lv->mesd_data + (size_t)out->vertex_offset;
+        }
+        if (out->index_count > 0u && out->index_offset <= lv->mesd_size) {
+            out->indices = lv->mesd_data + (size_t)out->index_offset;
+        }
+    }
+    return 1;
+}
+
+int rr__level_texture_get(const rr_level_gpu* lv, uint32_t index, rr__texture_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->texi_data || index >= lv->texture_count) return 0;
+    const uint8_t* p = lv->texi_data + 40u * (size_t)index;
+    out->tex_id = rr__rd_u32(p + 0);
+    out->format = rr__rd_u32(p + 4);
+    out->width = rr__rd_u32(p + 8);
+    out->height = rr__rd_u32(p + 12);
+    out->mip_count = rr__rd_u32(p + 16);
+    out->flags = rr__rd_u32(p + 20);
+    out->data_offset = rr__rd_u64(p + 24);
+    out->data_size = rr__rd_u32(p + 32);
+    out->reserved = rr__rd_u32(p + 36);
+    if (lv->texd_data && out->data_size > 0u && out->data_offset <= lv->texd_size) {
+        out->data = lv->texd_data + (size_t)out->data_offset;
+    }
+    return 1;
+}
+
+int rr__level_lightmap_get(const rr_level_gpu* lv, uint32_t index, rr__lightmap_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->lmpi_data || index >= lv->lightmap_count) return 0;
+    const uint8_t* p = lv->lmpi_data + 32u * (size_t)index;
+    out->page_id = rr__rd_u32(p + 0);
+    out->width = rr__rd_u32(p + 4);
+    out->height = rr__rd_u32(p + 8);
+    out->format = rr__rd_u32(p + 12);
+    out->data_offset = rr__rd_u64(p + 16);
+    out->data_size = rr__rd_u32(p + 24);
+    out->overbright_scale_q8 = rr__rd_u32(p + 28);
+    if (lv->lmpd_data && out->data_size > 0u && out->data_offset <= lv->lmpd_size) {
+        out->data = lv->lmpd_data + (size_t)out->data_offset;
     }
     return 1;
 }

@@ -6,6 +6,7 @@
  */
 #include "mt_api/render_retro.h"
 #include "rr_hash.h"
+#include "rr_level_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -151,20 +152,133 @@ static int check_mode(const char* path) {
         rr_level_free(lvl);
         return 1;
     }
+    rr__mesh_view mv;
+    rr__texture_view tv;
+    rr__lightmap_view lv_view;
+    if (rr__level_mesh_count(lvl) > 0u) {
+        if (!rr__level_mesh_get(lvl, 0u, &mv)) {
+            fprintf(stderr, "check: FAIL mesh view 0\n");
+            rr_level_free(lvl);
+            return 1;
+        }
+    }
+    if (rr__level_texture_count(lvl) > 0u) {
+        if (!rr__level_texture_get(lvl, 0u, &tv)) {
+            fprintf(stderr, "check: FAIL texture view 0\n");
+            rr_level_free(lvl);
+            return 1;
+        }
+    }
+    if (rr__level_lightmap_count(lvl) > 0u) {
+        if (!rr__level_lightmap_get(lvl, 0u, &lv_view)) {
+            fprintf(stderr, "check: FAIL lightmap view 0\n");
+            rr_level_free(lvl);
+            return 1;
+        }
+    }
     printf("check: OK name='%s' gates=%u ckpts=%u triggers=%u content_hash=0x%016llx "
-           "source_hash=0x%016llx\n",
+           "source_hash=0x%016llx meshes=%u textures=%u lightmaps=%u tris=%u verts=%u "
+           "geom=%llu tex=%llu lm=%llu\n",
            info.name, info.gate_count, info.checkpoint_count, info.trigger_count,
-           (unsigned long long)info.content_hash, (unsigned long long)info.source_hash);
+           (unsigned long long)info.content_hash, (unsigned long long)info.source_hash,
+           rr__level_mesh_count(lvl), rr__level_texture_count(lvl),
+           rr__level_lightmap_count(lvl), info.tri_count, info.vertex_count,
+           (unsigned long long)info.geometry_bytes,
+           (unsigned long long)info.texture_bytes,
+           (unsigned long long)info.lightmap_bytes);
     rr_level_free(lvl);
     return 0;
+}
+
+static void test_asset_level(const char* path) {
+    size_t n = 0;
+    uint8_t* b = slurp(path, &n);
+    CHECK(b != NULL, "asset fixture readable");
+    if (!b) return;
+    rr_level_gpu* lvl = NULL;
+    rr_status st = (rr_status)rr_level_load(b, n, &lvl);
+    CHECK(st == RR_OK, "asset level load -> RR_OK");
+    if (st == RR_OK && lvl) {
+        rr_level_info info;
+        memset(&info, 0, sizeof(info));
+        info.struct_size = (uint32_t)sizeof(info);
+        CHECK((rr_status)rr_level_info_get(lvl, &info) == RR_OK, "asset info_get OK");
+        CHECK(info.tri_count > 0u, "asset tri_count > 0");
+        CHECK(info.vertex_count > 0u, "asset vertex_count > 0");
+        CHECK(info.geometry_bytes > 0u, "asset geometry_bytes > 0");
+        CHECK(info.texture_bytes > 0u, "asset texture_bytes > 0");
+        CHECK(info.lightmap_pages > 0u, "asset lightmap_pages > 0");
+        CHECK(info.lightmap_bytes > 0u, "asset lightmap_bytes > 0");
+        uint32_t mc = rr__level_mesh_count(lvl);
+        uint32_t tc = rr__level_texture_count(lvl);
+        uint32_t lc = rr__level_lightmap_count(lvl);
+        CHECK(mc > 0u, "asset mesh_count > 0");
+        CHECK(tc > 0u, "asset texture_count > 0");
+        CHECK(lc > 0u, "asset lightmap_count > 0");
+        CHECK((rr_status)rr_level_info_get(lvl, &info) == RR_OK, "asset info_get repeat OK");
+        uint64_t sum_v = 0, sum_t = 0;
+        for (uint32_t i = 0; i < mc; i++) {
+            rr__mesh_view mv;
+            CHECK(rr__level_mesh_get(lvl, i, &mv) == 1, "mesh view get");
+            CHECK(mv.vertex_count > 0u && mv.index_count > 0u, "mesh view counts");
+            CHECK((mv.index_count % 3u) == 0u, "mesh view index_count %3");
+            CHECK(mv.vertices != NULL && mv.indices != NULL, "mesh view pointers");
+            CHECK(mv.vertex_format <= 1u, "mesh view vertex_format");
+            CHECK((mv.vertex_offset % 16ull) == 0ull && (mv.index_offset % 16ull) == 0ull,
+                  "mesh view blocks 16-aligned");
+            int idx_ok = 1;
+            for (uint32_t k = 0; k < mv.index_count; k++) {
+                if (rr__mesh_index_at(&mv, k) >= mv.vertex_count) idx_ok = 0;
+            }
+            CHECK(idx_ok, "mesh view indices in vertex range");
+            sum_v += mv.vertex_count;
+            sum_t += mv.index_count / 3u;
+        }
+        CHECK(sum_v == info.vertex_count, "mesh vertex sum == info.vertex_count");
+        CHECK(sum_t == info.tri_count, "mesh tri sum == info.tri_count");
+        {
+            rr__mesh_view bad_mv;
+            rr__texture_view bad_tv;
+            rr__lightmap_view bad_lm;
+            CHECK(rr__level_mesh_get(lvl, mc, &bad_mv) == 0, "mesh view out of range");
+            CHECK(rr__level_texture_get(lvl, tc, &bad_tv) == 0, "texture view out of range");
+            CHECK(rr__level_lightmap_get(lvl, lc, &bad_lm) == 0, "lightmap view out of range");
+            CHECK(rr__level_mesh_get(NULL, 0u, &bad_mv) == 0, "mesh view NULL level");
+            CHECK(rr__level_mesh_get(lvl, 0u, NULL) == 0, "mesh view NULL out");
+        }
+        for (uint32_t i = 0; i < tc; i++) {
+            rr__texture_view tv;
+            CHECK(rr__level_texture_get(lvl, i, &tv) == 1, "texture view get");
+            CHECK(tv.data != NULL && tv.data_size > 0u, "texture view data");
+            CHECK(tv.format <= 7u && tv.mip_count >= 1u, "texture view format/mips");
+            CHECK((tv.data_offset % 16ull) == 0ull, "texture data 16-aligned");
+        }
+        for (uint32_t i = 0; i < lc; i++) {
+            rr__lightmap_view lm;
+            CHECK(rr__level_lightmap_get(lvl, i, &lm) == 1, "lightmap view get");
+            CHECK(lm.data != NULL && lm.data_size > 0u, "lightmap view data");
+            CHECK(lm.format <= 2u && (lm.width % 256u) == 0u && (lm.height % 256u) == 0u,
+                  "lightmap view format/size");
+            CHECK((lm.data_offset % 16ull) == 0ull, "lightmap data 16-aligned");
+        }
+    } else {
+        printf("FAIL: asset load: %s\n", rr_last_error());
+        fails++;
+    }
+    rr_level_free(lvl);
+    free(b);
 }
 
 int main(int argc, char** argv) {
     if (argc == 3 && strcmp(argv[1], "--check") == 0) {
         return check_mode(argv[2]);
     }
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <fixture.mtlvl> | --check <file.mtlvl>\n", argv[0]);
+    const char* asset_fixture = NULL;
+    if (argc == 3 && argv[1][0] != '-') {
+        asset_fixture = argv[2];
+    } else if (argc != 2) {
+        fprintf(stderr, "usage: %s <fixture.mtlvl> [<asset_level.mtlvl>] | "
+                        "--check <file.mtlvl>\n", argv[0]);
         return 2;
     }
     size_t fsize = 0;
@@ -206,6 +320,21 @@ int main(int argc, char** argv) {
               info.bounds_min[2] == -140.0f, "bounds_min");
         CHECK(info.bounds_max[0] == 140.0f && info.bounds_max[1] == 80.0f &&
               info.bounds_max[2] == 140.0f, "bounds_max");
+        CHECK(rr__level_mesh_count(lvl) == 16u, "fixture has 16 MESI entries");
+        CHECK(rr__level_texture_count(lvl) == 0u, "fixture has no TEXI textures");
+        CHECK(rr__level_lightmap_count(lvl) == 0u, "fixture has no LMPI lightmaps");
+        {
+            rr__mesh_view mv;
+            rr__texture_view tv;
+            rr__lightmap_view lm;
+            CHECK(rr__level_mesh_get(lvl, 0u, &mv) == 1, "fixture mesh view get");
+            CHECK(mv.vertex_count == 0u && mv.index_count == 0u, "fixture mesh has zero geometry");
+            CHECK(mv.vertices == NULL && mv.indices == NULL,
+                  "fixture has no MESD vertex/index pointers");
+            CHECK(rr__level_mesh_get(lvl, 16u, &mv) == 0, "fixture mesh view out of range");
+            CHECK(rr__level_texture_get(lvl, 0u, &tv) == 0, "empty texture view rejected");
+            CHECK(rr__level_lightmap_get(lvl, 0u, &lm) == 0, "empty lightmap view rejected");
+        }
 
         /* deterministic repeated info_get */
         rr_level_info info2;
@@ -453,6 +582,8 @@ int main(int argc, char** argv) {
         rr_reset_stats();
         rr_set_stats_enabled(0);
     }
+
+    if (asset_fixture) test_asset_level(asset_fixture);
 
     free(fixture);
     printf("checks=%d fails=%d\n", checks, fails);

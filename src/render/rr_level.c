@@ -77,6 +77,15 @@ void rr_level_free(rr_level_gpu* lvl) {
     free(lvl->image);
     lvl->image = NULL;
     lvl->size = 0;
+    lvl->mesi_data = NULL;
+    lvl->mesd_data = NULL;
+    lvl->texi_data = NULL;
+    lvl->texd_data = NULL;
+    lvl->lmpi_data = NULL;
+    lvl->lmpd_data = NULL;
+    lvl->mesh_count = 0;
+    lvl->texture_count = 0;
+    lvl->lightmap_count = 0;
     free(lvl);
 }
 
