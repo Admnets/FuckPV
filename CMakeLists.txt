@@ -73,9 +73,22 @@ add_custom_command(
   COMMENT "Generating render_retro shader catalog"
   VERBATIM)
 
+# T-032 (ADR-028): minimal platform layer, hidden window + GL context
+# (WGL on Windows, dlopen EGL/GLX on Linux, compile-time stub on Emscripten).
+mt_add_deterministic_module(mt_platform SOURCES
+  src/platform/mt_platform.c)
+if(WIN32)
+  target_link_libraries(mt_platform PUBLIC opengl32 gdi32 user32)
+  target_compile_definitions(mt_platform PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(NOT EMSCRIPTEN)
+  target_link_libraries(mt_platform PUBLIC ${CMAKE_DL_LIBS})
+  target_compile_definitions(mt_platform PRIVATE _POSIX_C_SOURCE=200809L)
+endif()
+
 # render_retro: T-009 slice 1 — CPU .mtlvl loader/validator + GL stubs (no GL/glad/SDL).
 # T-023 adds the shader runtime + generated catalog (no GL libraries linked).
 # T-024 adds the GL core slice 1 (lifecycle/caps/RT/FBO/quality, no GL libraries).
+# T-032 adds the desktop GL 2.1 loader (function pointers via mt_platform).
 mt_add_deterministic_module(render_retro SOURCES
   src/render/rr_hash.c
   src/render/rr_cpu_api.c
@@ -84,8 +97,10 @@ mt_add_deterministic_module(render_retro SOURCES
   src/render/rr_level_validate.c
   src/render/rr_level_sections.c
   src/render/rr_shader.c
+  src/render/rr_gl_loader.c
   "${MT_SHADER_GEN_DIR}/shader_catalog.c")
 target_include_directories(render_retro PRIVATE "${MT_SHADER_GEN_DIR}")
+target_link_libraries(render_retro PUBLIC mt_platform)
 
 if(MT_FC_BACKEND STREQUAL "stub")
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/stubs/fc_stub.c)
@@ -386,6 +401,21 @@ if(NOT EMSCRIPTEN)
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(mtbake PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
+
+  # T-032: real GL 2.1/headless smoke CLI (host-only, not for Emscripten).
+  add_executable(mt_gl_smoke tools/mt_gl_smoke.c)
+  target_include_directories(mt_gl_smoke PRIVATE src/render)
+  target_link_libraries(mt_gl_smoke PRIVATE render_retro mt_platform rr_ref
+    core_math mt_deterministic)
+  target_compile_definitions(mt_gl_smoke PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(NOT WIN32)
+    target_link_libraries(mt_gl_smoke PRIVATE m)
+  endif()
+  set_target_properties(mt_gl_smoke PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(mt_gl_smoke PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
   endif()
 endif()
 
@@ -722,6 +752,15 @@ if(MT_BUILD_TESTS)
               --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
               --asset-level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_ref_render_test_work")
+    if(TARGET mt_gl_smoke)
+      add_test(NAME mt_gl_smoke_test
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mt_gl_smoke.py"
+                --tool "$<TARGET_FILE:mt_gl_smoke>"
+                --level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl"
+                --example-level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+                --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_gl_smoke_test_work")
+      set_tests_properties(mt_gl_smoke_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
   else()
     add_test(NAME mtool_preview_test
       COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtool_preview.py"
