@@ -47,9 +47,12 @@ def check(cond, msg):
         print(f"FAIL: {msg}")
 
 
-def run_tool(tool: Path, args, cwd=None):
+def run_tool(tool: Path, args, cwd=None, env_override=None):
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
+    env["MT_REF_RENDER"] = ""
+    if env_override:
+        env.update(env_override)
     return subprocess.run(
         [sys.executable, str(tool)] + args, cwd=cwd, env=env,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -169,12 +172,17 @@ def main() -> int:
     ap.add_argument("--tool", required=True)
     ap.add_argument("--json", required=True)
     ap.add_argument("--mlvl", required=True)
+    ap.add_argument("--ref-level", default=None)
+    ap.add_argument("--ref-renderer", default=None)
     ap.add_argument("--workdir", default=None)
     args = ap.parse_args()
 
     tool = Path(args.tool).resolve()
     json_path = Path(args.json).resolve()
     mlvl_path = Path(args.mlvl).resolve()
+    ref_level = Path(args.ref_level).resolve() if args.ref_level else None
+    ref_tool = Path(args.ref_renderer).resolve() if args.ref_renderer else None
+    has_ref = bool(ref_tool and ref_tool.is_file() and ref_level and ref_level.is_file())
 
     tmp_ctx = None
     if args.workdir:
@@ -495,7 +503,140 @@ def main() -> int:
         if small.exists():
             check_png_ok(small, 320, 320, "320x320 map")
 
-        # ---- 9. stdlib only / no time/random imports ----
+        # ---- 9. --renderer ref with real mt_ref_render (when built) ----
+        if has_ref:
+            ref_args_base = ["--ref-renderer", str(ref_tool)]
+            rpng1 = outdir / "ref_real1.png"
+            rpng2 = outdir / "ref_real2.png"
+            rrep1 = outdir / "ref_real1.report.json"
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(rpng1),
+                                "--report", str(rrep1), "--renderer", "ref",
+                                "--camera", "preview", "--force"] + ref_args_base)
+            check(r.returncode == 0, f"ref real exit 0 (got {r.returncode}): {r.stderr}")
+            check(rpng1.exists() and rrep1.exists(), "ref real creates PNG+report")
+            if rpng1.exists():
+                rinfo = check_png_ok(rpng1, 640, 360, "ref real")
+                if rinfo:
+                    print(f"INFO: ref PNG sha256={rinfo['png_sha256']} "
+                          f"pixels={rinfo['pixels_sha256']} size={rinfo['size_bytes']}")
+            rrb = rpng1.read_bytes() if rpng1.exists() else b""
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(rpng2),
+                                "--renderer", "ref", "--camera", "preview",
+                                "--force"] + ref_args_base)
+            check(r.returncode == 0, f"ref real run 2 exit 0 (got {r.returncode}): {r.stderr}")
+            check(rrb and rpng2.exists() and rpng2.read_bytes() == rrb,
+                  "ref real deterministic: two runs byte-identical")
+            rr = json.loads(rrep1.read_text(encoding="utf-8")) if rrep1.exists() else {}
+            check(rr.get("renderer") == "ref", "ref report renderer ref")
+            check(rr.get("mode") == "persp", "ref report mode persp")
+            check(rr.get("camera") == "preview", "ref report camera preview")
+            check(rr.get("width") == 640 and rr.get("height") == 360,
+                  "ref report size 640x360")
+            check(rr.get("png", {}).get("sha256") == sha256_bytes(rrb),
+                  "ref report png sha256 matches")
+            check(rr.get("subject", {}).get("kind") == "level_binary",
+                  "ref report subject kind level_binary")
+            # camera change changes image
+            rpng3 = outdir / "ref_cam.png"
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(rpng3),
+                                "--renderer", "ref", "--camera", "0,1.5,8,0,0,90",
+                                "--force"] + ref_args_base)
+            check(r.returncode == 0, f"ref numeric camera exit 0: {r.stderr}")
+            check(rpng3.exists() and rpng3.read_bytes() != rrb,
+                  "ref camera change changes PNG")
+            # inline JSON camera
+            rpng4 = outdir / "ref_json_cam.png"
+            cam_json = '{"position":[0,1.5,8],"yaw":0,"pitch":0,"fov":90}'
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(rpng4),
+                                "--renderer", "ref", "--camera", cam_json,
+                                "--force"] + ref_args_base)
+            check(r.returncode == 0, f"ref inline JSON camera exit 0: {r.stderr}")
+            # auto with .mtlvl + tool -> ref
+            auto_ref = outdir / "auto_ref.png"
+            auto_rep = outdir / "auto_ref.report.json"
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(auto_ref),
+                                "--report", str(auto_rep), "--force"] + ref_args_base)
+            check(r.returncode == 0, f"auto .mtlvl + tool exit 0: {r.stderr}")
+            ar = json.loads(auto_rep.read_text(encoding="utf-8")) if auto_rep.exists() else {}
+            check(ar.get("renderer") == "ref" and ar.get("mode") == "persp",
+                  "auto with .mtlvl and tool selects ref/persp")
+            check(auto_ref.exists() and bool(rrb) and auto_ref.read_bytes() == rrb,
+                  "auto ref matches explicit ref with default camera (preview)")
+            # JSON subject + --mtlvl with ref
+            jref = outdir / "json_ref.png"
+            jrep = outdir / "json_ref.report.json"
+            r = run_tool(tool, ["preview", str(json_path), "--mtlvl", str(ref_level),
+                                "--out", str(jref), "--report", str(jrep),
+                                "--renderer", "ref", "--camera", "preview",
+                                "--force"] + ref_args_base)
+            check(r.returncode == 0, f"JSON + --mtlvl ref exit 0: {r.stderr}")
+            jr = json.loads(jrep.read_text(encoding="utf-8")) if jrep.exists() else {}
+            check(jr.get("renderer") == "ref" and
+                  jr.get("subject", {}).get("kind") == "level_source",
+                  "JSON + --mtlvl ref report fields")
+            # auto with JSON + --mtlvl + tool -> ref
+            jauto = outdir / "json_auto_ref.png"
+            r = run_tool(tool, ["preview", str(json_path), "--mtlvl", str(ref_level),
+                                "--out", str(jauto), "--force"] + ref_args_base)
+            check(r.returncode == 0 and jauto.exists(),
+                  f"JSON + --mtlvl auto -> ref (got {r.returncode}): {r.stderr}")
+            # auto with JSON without --mtlvl stays map
+            jmap = outdir / "json_auto_map.png"
+            r = run_tool(tool, ["preview", str(json_path), "--out", str(jmap),
+                                "--force"] + ref_args_base)
+            check(r.returncode == 0 and jmap.exists() and
+                  jmap.read_bytes() == map1_bytes,
+                  "auto JSON without --mtlvl stays map")
+            # explicit ref on JSON without --mtlvl -> exit 1
+            nor = outdir / "ref_no_mtlvl.png"
+            r = run_tool(tool, ["preview", str(json_path), "--out", str(nor),
+                                "--renderer", "ref"] + ref_args_base)
+            check(r.returncode == 1 and "MT-E-ARG" in r.stderr,
+                  f"ref JSON without --mtlvl exit 1 MT-E-ARG (got {r.returncode}): {r.stderr}")
+            check(not nor.exists(), "ref JSON without --mtlvl creates no PNG")
+            # ref + --mode top rejected
+            rtop = outdir / "ref_top.png"
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(rtop),
+                                "--renderer", "ref", "--mode", "top"] + ref_args_base)
+            check(r.returncode == 1 and "MT-E-ARG" in r.stderr,
+                  f"ref --mode top exit 1 (got {r.returncode}): {r.stderr}")
+            # env MT_REF_RENDER selects tool
+            envpng = outdir / "ref_env.png"
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(envpng),
+                                "--renderer", "ref", "--force"],
+                         env_override={"MT_REF_RENDER": str(ref_tool)})
+            check(r.returncode == 0 and envpng.exists(),
+                  f"ref via MT_REF_RENDER exit 0: {r.stderr}")
+            # ref overwrite protection
+            sent2 = b"KEEP REF"
+            rq = outdir / "ref_exists.png"
+            rq.write_bytes(sent2)
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(rq),
+                                "--renderer", "ref"] + ref_args_base)
+            check(r.returncode == 3 and "MT-E-IO-EXISTS" in r.stderr and
+                  rq.read_bytes() == sent2,
+                  f"ref existing --out without --force exit 3 untouched (got {r.returncode})")
+            # ref tool path missing -> exit 3
+            miss_ref_out = outdir / "ref_tool_missing.png"
+            r = run_tool(tool, ["preview", str(ref_level), "--out", str(miss_ref_out),
+                                "--renderer", "ref", "--ref-renderer",
+                                str(outdir / "no_such_mt_ref_render")])
+            check(r.returncode == 3 and "MT-E-TOOL-MISSING" in r.stderr,
+                  f"ref missing tool path exit 3 (got {r.returncode}): {r.stderr}")
+            check(not miss_ref_out.exists(), "ref missing tool path creates no PNG")
+            # ref on small assetless mtlvl still works (clear background)
+            erpng = outdir / "ref_example.png"
+            r = run_tool(tool, ["preview", str(mlvl_path), "--out", str(erpng),
+                                "--renderer", "ref", "--camera", "preview",
+                                "--force"] + ref_args_base)
+            check(r.returncode == 0, f"ref example mtlvl exit 0: {r.stderr}")
+            if erpng.exists():
+                check_png_ok(erpng, 640, 360, "ref example mtlvl")
+            check_no_tmp(outdir, "renderer ref real")
+        else:
+            print("INFO: mt_ref_render not provided; real ref renderer checks skipped")
+
+        # ---- 10. stdlib only / no time/random imports ----
         source = tool.read_text(encoding="utf-8")
         tree = ast.parse(source)
         imports = set()

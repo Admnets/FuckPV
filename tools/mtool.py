@@ -12,11 +12,15 @@ level without GPU, window or native Windows build.  Two subjects are accepted:
   SPWN/COLL/NAVG (assets MESD/TEXD/LMPD are not required: no textures are
   drawn, only the layout scheme).
 
-Renderers / modes (this slice)
-------------------------------
-* ``--renderer auto|map|ref``: ``auto`` resolves to ``map`` (``rr_ref`` /
-  ``mt_ref_render`` do not exist yet); ``ref`` honestly fails with exit 3 and
-  ``MT-E-TOOL-MISSING`` without writing an output file.
+Renderers / modes
+-----------------
+* ``--renderer auto|map|ref``: ``auto`` resolves to ``ref`` when a compiled
+  ``.mtlvl`` is available (``SUBJECT`` is ``.mtlvl`` or ``--mtlvl PATH``) and
+  the ``mt_ref_render`` tool is found, otherwise to ``map``.  ``ref`` renders
+  through ``mt_ref_render`` (CPU ``rr_ref``) and fails with exit 3 and
+  ``MT-E-TOOL-MISSING`` if the tool is missing, without creating ``--out``.
+  Tool lookup order: ``--ref-renderer PATH``, env ``MT_REF_RENDER`` (empty
+  value forces "missing"), ``PATH``, sibling of ``mtool.py``.
 * ``--mode map``: scheme with world frame, grid, colliders (rotated box
   contour / convex hull projection / trimesh marker), gates with checkpoint
   number and ``pass_direction`` arrow, corridors (radius/approach/exit),
@@ -24,6 +28,8 @@ Renderers / modes (this slice)
 * ``--mode top``: orthographic height map built from collider top heights
   (no terrain mesh is assumed), with a colour scale legend; overlays are
   drawn on top.
+* ``--renderer ref`` always renders a 3D perspective frame (report mode
+  ``persp``); ``--mode top`` is rejected for ``ref``.
 
 PNG writer is our own (zlib + struct): 8-bit RGB, filter type 0, no tIME and
 no textual chunks.  Two runs on the same machine are byte-identical (no
@@ -40,7 +46,9 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
@@ -1574,6 +1582,14 @@ def validate_camera(spec):
         raise ToolError(1, "MT-E-ARG", "--camera: empty value")
     if s in ("start", "preview"):
         return s
+    if s.startswith("{"):
+        try:
+            cam_obj = json.loads(s)
+        except json.JSONDecodeError as exc:
+            raise ToolError(1, "MT-E-ARG", f"--camera: invalid JSON: {exc}") from exc
+        if isinstance(cam_obj, dict):
+            return s
+        raise ToolError(1, "MT-E-ARG", "--camera: JSON must be an object")
     parts = s.split(",")
     if len(parts) in (5, 6):
         try:
@@ -1626,22 +1642,73 @@ def _write_files_atomic(out_path: Path, out_data: bytes, report_path: Path | Non
         raise ToolError(3, "MT-E-IO-WRITE", f"cannot replace output: {exc}") from exc
 
 
+def resolve_ref_renderer(explicit):
+    """Locate mt_ref_render: --ref-renderer, MT_REF_RENDER, PATH, sibling."""
+    if explicit is not None:
+        if str(explicit).strip() == "":
+            return None
+        p = Path(explicit)
+        return str(p) if p.is_file() else None
+    env = os.environ.get("MT_REF_RENDER")
+    if env is not None:
+        if env.strip() == "":
+            return None
+        p = Path(env)
+        return str(p) if p.is_file() else None
+    which = shutil.which("mt_ref_render")
+    if which:
+        return which
+    name = "mt_ref_render.exe" if os.name == "nt" else "mt_ref_render"
+    cand = Path(__file__).resolve().parent / name
+    if cand.is_file():
+        return str(cand)
+    return None
+
+
+def _run_ref_renderer(tool: str, level_path: Path, width: int, height: int,
+                      camera, out_path: Path) -> bytes:
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ToolError(3, "MT-E-IO-WRITE", f"cannot create output dir: {exc}") from exc
+    tmp = out_path.with_name(out_path.name + ".ref.tmp")
+    tmp_inner = tmp.with_name(tmp.name + ".tmp")
+    for p in (tmp, tmp_inner):
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError:
+            pass
+    cmd = [str(tool), "--level", str(level_path),
+           "--width", str(width), "--height", str(height),
+           "--out", str(tmp),
+           "--camera", str(camera) if camera is not None else "preview"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ToolError(3, "MT-E-TOOL-MISSING",
+                        f"cannot run mt_ref_render: {exc}") from exc
+    try:
+        if res.returncode != 0 or not tmp.exists():
+            msg = (res.stderr or res.stdout or "").strip()
+            tail = msg.splitlines()[-1] if msg else f"exit {res.returncode}"
+            code = res.returncode if res.returncode in (1, 3, 4) else 4
+            raise ToolError(code, "MT-E-REF", f"mt_ref_render failed: {tail}")
+        return tmp.read_bytes()
+    finally:
+        for p in (tmp, tmp_inner):
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+
+
 def cmd_preview(args) -> int:
     subject_path = Path(args.subject)
     out_path = Path(args.out)
     report_path = Path(args.report) if args.report else None
-    renderer = args.renderer
-    if renderer == "ref":
-        raise ToolError(3, "MT-E-TOOL-MISSING",
-                        "renderer 'ref' requires rr_ref/mt_ref_render (not available in T-021 slice)")
-    if renderer == "auto":
-        renderer = "map"
-    if renderer != "map":
-        raise ToolError(1, "MT-E-ARG", f"unknown renderer {renderer!r}")
-    mode = args.mode
-    if mode not in ("map", "top"):
-        raise ToolError(1, "MT-E-ARG",
-                        f"mode {mode!r} is not supported in this slice (map|top)")
     width = int(args.width)
     height = int(args.height)
     if not (MIN_DIM <= width <= MAX_DIM and MIN_DIM <= height <= MAX_DIM):
@@ -1661,11 +1728,55 @@ def cmd_preview(args) -> int:
                 struct.unpack_from("<I", head, 8)[0] != 1:
             raise ToolError(1, "MT-E-FORMAT",
                             f"{mtlvl_path}: not a v1 .mtlvl file")
-        # accepted for future ref renders; map renders the SUBJECT itself
+
+    compiled_path = None
+    if args.mtlvl:
+        compiled_path = Path(args.mtlvl)
+    elif subject_path.suffix.lower() == ".mtlvl":
+        compiled_path = subject_path
+
+    tool = resolve_ref_renderer(getattr(args, "ref_renderer", None))
+    renderer_req = args.renderer
+    if renderer_req == "ref":
+        if tool is None:
+            raise ToolError(3, "MT-E-TOOL-MISSING",
+                            "renderer 'ref' requires mt_ref_render "
+                            "(--ref-renderer PATH / MT_REF_RENDER / PATH / next to mtool.py)")
+        if compiled_path is None:
+            raise ToolError(1, "MT-E-ARG",
+                            "renderer 'ref' requires a .mtlvl subject or --mtlvl")
+        renderer = "ref"
+    elif renderer_req == "map":
+        renderer = "map"
+    elif renderer_req == "auto":
+        renderer = "ref" if (compiled_path is not None and tool is not None) else "map"
+    else:
+        raise ToolError(1, "MT-E-ARG", f"unknown renderer {renderer_req!r}")
+
+    mode_arg = args.mode
+    if renderer == "ref":
+        if mode_arg == "top":
+            raise ToolError(1, "MT-E-ARG",
+                            "mode 'top' is not supported for renderer ref (use map)")
+        mode = "persp"
+    else:
+        if mode_arg not in ("map", "top"):
+            raise ToolError(1, "MT-E-ARG",
+                            f"mode {mode_arg!r} is not supported (map|top)")
+        mode = mode_arg
+
+    if renderer == "ref":
+        for p in ([out_path] + ([report_path] if report_path else [])):
+            if p.exists() and not args.force:
+                raise ToolError(3, "MT-E-IO-EXISTS", f"{p} exists (use --force)")
 
     subj = load_subject(subject_path)
-    canvas = render_scene(subj, mode, overlays, width, height)
-    png = encode_png(width, height, bytes(canvas.buf))
+    if renderer == "ref":
+        png = _run_ref_renderer(str(tool), compiled_path, width, height,
+                                camera, out_path)
+    else:
+        canvas = render_scene(subj, mode, overlays, width, height)
+        png = encode_png(width, height, bytes(canvas.buf))
     png_sha = hashlib.sha256(png).hexdigest()
 
     report = {
@@ -1744,7 +1855,9 @@ def build_parser():
     prev.add_argument("--camera", default=None, metavar="SPEC",
                       help="start|preview|<name>|x,y,z,yaw,pitch[,fov]")
     prev.add_argument("--mtlvl", default=None, metavar="PATH",
-                      help="compiled level for future ref renderer")
+                      help="compiled level for ref renderer")
+    prev.add_argument("--ref-renderer", default=None, metavar="PATH",
+                      help="mt_ref_render executable (or env MT_REF_RENDER / PATH)")
     prev.add_argument("--force", action="store_true",
                       help="overwrite existing --out / --report")
     return parser

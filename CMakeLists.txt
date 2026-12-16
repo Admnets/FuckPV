@@ -348,6 +348,27 @@ else()
   message(FATAL_ERROR "Неизвестный MT_FC_BACKEND=${MT_FC_BACKEND} (ожидается cleanroom | stub | betaflight)")
 endif()
 
+# T-026: deterministic CPU reference rasteriser (no GL/SDL/window) consuming the
+# read-only CPU level image through rr_level_internal.h views.
+mt_add_deterministic_module(rr_ref DEPS core_math core_physics fc_sitl render_retro
+  SOURCES src/render/ref/rr_ref.c)
+target_include_directories(rr_ref PRIVATE src/render)
+
+if(NOT EMSCRIPTEN)
+  # T-026: CLI wrapper (writes deterministic PNG via own stdlib encoder).
+  add_executable(mt_ref_render tools/mt_ref_render.c)
+  target_include_directories(mt_ref_render PRIVATE src/render)
+  target_link_libraries(mt_ref_render PRIVATE rr_ref render_retro core_math mt_deterministic)
+  if(NOT WIN32)
+    target_link_libraries(mt_ref_render PRIVATE m)
+  endif()
+  set_target_properties(mt_ref_render PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(mt_ref_render PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
+endif()
+
 add_executable(mt_sim
   src/app/mt_sim_main.c
   src/app/mt_sim_fc.c
@@ -639,6 +660,21 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME render_retro_core_unit COMMAND test_rr_core)
 
+  # T-026: CPU reference rasteriser unit test (no GL). Uses the existing
+  # example fixture (zero geometry) and the synthetic asset fixture.
+  add_executable(test_rr_ref tests/unit/test_rr_ref.c)
+  target_include_directories(test_rr_ref PRIVATE src/render)
+  target_link_libraries(test_rr_ref PRIVATE rr_ref render_retro)
+  set_target_properties(test_rr_ref PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_rr_ref PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME render_retro_ref_unit COMMAND test_rr_ref
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl")
+
   add_test(NAME mtool_mtlvl
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtlvl_build.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
@@ -651,12 +687,29 @@ if(MT_BUILD_TESTS)
             --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"
             --shaders "${CMAKE_SOURCE_DIR}/shaders")
 
-  add_test(NAME mtool_preview_test
-    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtool_preview.py"
-            --tool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
-            --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
-            --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
-            --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_preview")
+  if(TARGET mt_ref_render)
+    add_test(NAME mtool_preview_test
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtool_preview.py"
+              --tool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+              --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+              --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+              --ref-level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl"
+              --ref-renderer "$<TARGET_FILE:mt_ref_render>"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_preview")
+    add_test(NAME mt_ref_render_test
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mt_ref_render.py"
+              --tool "$<TARGET_FILE:mt_ref_render>"
+              --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+              --asset-level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_ref_render_test_work")
+  else()
+    add_test(NAME mtool_preview_test
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtool_preview.py"
+              --tool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+              --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+              --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_preview")
+  endif()
 
   add_test(NAME check_symbols_selftest
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_check_symbols.py"
@@ -702,7 +755,7 @@ endif()
 
 if(EMSCRIPTEN)
   set(MT_WASM_NODE_FLAGS -sENVIRONMENT=node -sEXIT_RUNTIME=1)
-  foreach(tgt mt_sim test_replay test_presets test_render_retro_level)
+  foreach(tgt mt_sim test_replay test_presets test_render_retro_level test_rr_ref)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS}
       -sFILESYSTEM=1 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456

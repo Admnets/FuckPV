@@ -1,4 +1,4 @@
-# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро слой 1 (T-024)
+# handoff: render_retro — Stage 3: `.mtlvl` (T-009), шейдеры (T-020), `mtool preview` (T-021), рантайм шейдеров (T-023), GL-ядро слой 1 (T-024), CPU `rr_ref`/`mt_ref_render` (T-026)
 
 **Состояние:** реализованы (а) детерминированный компилятор/валидатор JSON→`.mtlvl` в
 `tools/mtlvl_build.py` (stdlib Python, без внешних зависимостей), (б) CPU-загрузчик/валидатор
@@ -10,12 +10,15 @@
 уровня без GPU `tools/mtool.py preview` (T-021, `--renderer map`/`auto`, `--mode map|top`),
 (д) рантайм шейдеров `rr_shader.c/.h` + приватный `rr_gl.h` (T-023: выбор программы/варианта по
 material class/флагам, разбиение блоба по `//#stage fragment` с префиксом fragment, компиляция/
-линковка/кэш/униформы через таблицу `rr_gl_api`, mock-GL тест) и (е) GL-ядро слой 1 в
+линковка/кэш/униформы через таблицу `rr_gl_api`, mock-GL тест), (е) GL-ядро слой 1 в
 `rr_core.c/.h` (T-024: привязка расширенной таблицы `rr_gl_api`, `rr_init`/`rr_shutdown`/
 `rr_resize`, `rr_get_caps`, RT/FBO, профили качества, статистика и интеграция `rr_shader_init`;
-только mock-GL, без реального GL/окна). Реальный GL-загрузчик (`glad`/WebGL1) и окно,
-upload уровня/ресурсов/`rr_render_frame`/`rr_capture`, `rr_ref`/`mt_ref_render`, полные
-ассеты/лайтмапы и оставшиеся проверки V-05…V-21 — следующие срезы.
+только mock-GL, без реального GL/окна) и (ж) эталонный CPU-растеризатор `rr_ref`
+(`src/render/ref/rr_ref.c`, T-026), CLI `mt_ref_render` (собственный stdlib PNG-энкодер) и
+`mtool preview --renderer ref` (выбор `auto`/`ref`/`map`, `--ref-renderer`/`MT_REF_RENDER`).
+Реальный GL-загрузчик (`glad`/WebGL1) и окно, upload уровня/ресурсов/`rr_render_frame`/
+`rr_capture`, GPU-пассы/постобработка, golden SSIM против GPU и оставшиеся проверки
+V-05…V-21 — следующие срезы.
 
 ## Инструмент `tools/mtlvl_build.py`
 
@@ -132,8 +135,8 @@ build_tool_version `0x00010000`, `level_id` = xxHash32(`meta.id`), `mesh_count=1
 `rr_set_debug_flags`, `rr_upload_texture`, `rr_release_texture`, `rr_upload_mesh`,
 `rr_release_mesh`, `rr_render_frame` (→`RR_ERR_GL`), `rr_draw_list_*` (минимальные заглушки),
 `rr_osd_*` (валидация аргументов → `RR_ERR_STATE`, upload=0), `rr_get_stats/reset_stats/
-set_stats_enabled`, `rr_debug_*`, `rr_capture`. `rr_ref_*` **не экспортируются** — отдельная
-библиотека `rr_ref` (`src/render/ref`, вне этого среза).
+set_stats_enabled`, `rr_debug_*`, `rr_capture`. `rr_ref_*` **не экспортируются** из `render_retro` — отдельная
+библиотека `rr_ref` (`src/render/ref`, реализована в T-026, см. ниже).
 Примечание: в замороженном `render_retro.h` функции уровня/кадров объявлены с типом `mt_status`,
 а коды ошибок — `rr_status`; реализация возвращает числовые коды `rr_status`, приведённые к
 `mt_status` (заголовок не менялся).
@@ -677,13 +680,106 @@ upload — следующие срезы; заголовочные флаги п
 `mip_count>1`, `WRAP_CLAMP` при `tileable=false`); LOD-таблица `.mtmesh` трактуется как
 непрерывная (`first_index` — накопленное число индексов).
 
+## CPU-растеризатор `rr_ref` и `mt_ref_render` (T-026, Stage 3, срез 8)
+
+**Файлы:** `src/render/ref/rr_ref.c` (библиотека `rr_ref`, `modules.json` не менялся),
+`tools/mt_ref_render.c` (CLI-цель `mt_ref_render`, исключается на Emscripten), `tools/mtool.py`
+(`--renderer ref`, `auto` → `ref`/`map`, `--ref-renderer`, env `MT_REF_RENDER`, `--camera` JSON),
+`tests/unit/test_rr_ref.c` (ctest `render_retro_ref_unit`, 73 проверки),
+`tests/tooling/test_mt_ref_render.py` (ctest `mt_ref_render_test`),
+`tests/tooling/test_mtool_preview.py` (обновлён: 166 проверок с реальным `mt_ref_render`, без
+инструмента — по-прежнему exit 3 `MT-E-TOOL-MISSING`), `tests/fixtures/rr_ref/
+synthetic_assets.mtlvl` (152 760 Б, генерируется `tests/fixtures/rr_ref/make_synthetic.py` через
+`tools/mtlvl_build.py` + патч `MATL.diffuse_tex`/`SURF.index_count` с пересчётом хешей),
+`CMakeLists.txt` (`rr_ref`, `mt_ref_render`, тесты; WASM-линковка `test_rr_ref`), docs.
+
+**Публичный API (`include/mt_api/render_retro.h`, не менялся):**
+- `rr_ref_create(const rr_level_gpu*, rr_ref**)` — проверяет NULL/INFO, аллоцирует инстанс и
+  глубинный буфер `RR_REF_MAX_PIXELS = 3 686 400` (2560×1440, `uint16_t`, ~7 МБ; create only).
+- `rr_ref_destroy(rr_ref*)` — освобождает буфер и инстанс (NULL безопасен).
+- `rr_ref_render(rr_ref*, const rr_frame_desc*, rr_image*)` — без `malloc`, проверяет
+  `struct_size` frame/image, `format` 0 (RGBA8) / 1 (RGB8), `width/height > 0`, `stride`,
+  `capacity` (последняя строка может быть короче stride), viewport (0,0,0,0 = весь кадр),
+  конечность/ненулевость `cam.view`/`cam.proj`; превышение лимита пикселей → `RR_ERR_BUDGET`.
+- `rr_ref_hash(const rr_image*)` — потоковый xxHash64 (seed 0, integer-only) по каноническому
+  блоку: 16-байтный LE-заголовок `(format,width,height,stride)` + строки пикселей
+  `width*bpp` (padding между строками не входит; смена stride/format меняет хеш); ошибки → 0.
+
+**Что реально рендерит `rr_ref`:**
+- фон — вертикальный градиент `INFO.sky.zenith_color → horizon_color` (если оба нулевые —
+  тёмный fallback `(18,22,30)`), clear всего изображения; `RR_FLAG_*` принимаются, но
+  игнорируются (постобработки нет; `RR_FLAG_NO_POST` допустим);
+- клип-пайплайн: `clip = proj * view * world`, отсечение полигона Сазерлендом–Ходжманом по
+  6 плоскостям (near `z>=-w`, far `z<=w`, left/right/top/bottom), перспективное деление,
+  24.8 fixed-point экранные координаты, целочисленные edge-функции (int64), 1 сэмпл/пиксель,
+  16-битный z-буфер (строгое `<`), перспективно-корректная интерполяция UV/CA/цвета через 1/w;
+- `SURF`: треугольники из `MESD`/`MESI` по `first_index/index_count`; **если
+  `SURF.index_count == 0`, используется весь меш** (компилятор T-025 пишет 0 — интерпретация
+  зафиксирована здесь); статические вершины — world-координаты (трансформ `SURF` в формате
+  отсутствует), vertex format 0 (world) и 1 (prop-подобный);
+- `PROP`: инстансы с `position`/`rotation` (кватернион)/`scale`, меши форматов 0/1, полный
+  диапазон индексов; vertex-lit формула как в `prop_vertexlit.glsl` (vertex color + N·L солнца
+  по грани + ambient·AO);
+- материалы `MATL`: `tint`, `alpha_ref`/`alpha_test` (discard при `tex.a < alpha_ref`), `unlit`,
+  `emissive`, `uv_scale`/`uv_offset` (для статики); флаги `SURF`: `unlit` (бит 2), `detail`
+  и др. не реализованы;
+- текстуры `TEXI/TEXD` (mip 0, nearest, wrap/clamp/mirror по `TEXI.flags`): форматы 0 RGBA8,
+  1 RGB565, 2 DXT1 (декод блока на лету, 3/4-цветный режим), 7 R8; DXT5/ETC1/ETC1+alpha/ASTC
+  и мипы >0 не поддержаны (неподдержанный формат даёт непрозрачный белый);
+- лайтмапы `LMPI/LMPD`: форматы 0 RGB565, 1 DXT1, 2 RGBA4444, nearest, clamp; учёт
+  `overbright_scale_q8/256`, `SURF.lightmap_rect` (маппинг `uv1` из [0,1] в прямоугольник
+  страницы; если прямоугольник вырожден — `uv1` как есть), `ambient*intensity*CA` из `INFO`;
+  при отсутствии лайтмапа — аппроксимация `ambient*CA + sun*nl*CA`; линейный fog по `INFO.fog`;
+- вывод RGBA8/RGB8 с произвольным stride и sub-viewport; альфа всегда 255.
+
+**Честные ограничения T-026:** нет backface culling (двусторонняя растеризация), билинейной/
+мип-фильтрации, прозрачных/additive проходов, спрайтов (формат 2), геометрии ворот/неба/
+декалей/частиц, OSD/UI/draw-list/постобработки, использования `cp_state`/`osd` из
+`rr_frame_desc`; `cam.view/proj` обязательны (fallback по `pos/forward/fov` не строится — их
+собирает вызывающий); `INFO.time_of_day`/`flags` не влияют. `rr_ref_hash` — собственный
+потоковый xxHash64 (seed 0), эталонные golden-хеши кадров не фиксировались (см.
+`docs/perf/render_retro.md`).
+
+**`mt_ref_render` CLI** (`tools/mt_ref_render.c`, только не-Emscripten):
+`mt_ref_render --level <file.mtlvl> --out <PNG> [--camera start|preview|x,y,z,yaw,pitch[,fov]|
+cam.json|{json}] [--width W] [--height H] [--force]`.
+Камера: `start`/`preview` — первый race-спавн `SPWN` (иначе первый спавн, иначе камера от
+`bounds`), `yaw/pitch/fov` в градусах (yaw 0 → −Z, положительный yaw → +X; fov горизонтальный,
+по умолчанию 120), JSON-объект (`position`/`pos`/`x,y,z` + `yaw,pitch` | `forward`/`dir` |
+`look_at`/`target`, `fov`/`fov_deg`). PNG — собственный энкодер: 8-bit RGB, filter 0, zlib
+stored blocks (0x78 0x01, блоки ≤65535) + CRC32/Adler32, только `IHDR/IDAT/IEND`, без
+`tIME`/текстовых чанков, запись `<out>.tmp` + rename. Stdout:
+`mt_ref_render: OK level=... width=... height=... hash=0x... out=... bytes=...`. Коды: 0 успех;
+1 аргументы/формат/камера/лимит (`MT-E-ARG`/`MT-E-FORMAT`); 3 IO/перезапись без `--force`
+(`MT-E-IO-*`); 4 внутренняя ошибка.
+
+**`mtool preview --renderer ref`:** поиск `mt_ref_render`: `--ref-renderer PATH` → env
+`MT_REF_RENDER` (пустое значение = «нет инструмента», без fallback) → `PATH` → сосед
+`mtool.py`. `auto`: `ref`, если есть `.mtlvl`-субъект или `--mtlvl` **и** найден инструмент,
+иначе `map`. Для `ref` нужен `.mtlvl` (субъект или `--mtlvl`; иначе exit 1 `MT-E-ARG`), режим
+отчёта `persp` (`--mode top` с `ref` → exit 1), камера по умолчанию `preview`, `--camera`
+поддерживает inline JSON. PNG от инструмента пишется во временный файл, затем атомарно
+(`.tmp` + `os.replace`) вместе с `--report`; при отсутствии инструмента — exit 3
+`MT-E-TOOL-MISSING` до создания/перезаписи `--out`/`--report`. `map`/`top`, golden T-021 и
+отсутствие инструмента для `auto` сохранены.
+
+**Проверки T-026 (локально, Windows GCC 16.2.0, strict-FP):**
+- cleanroom: `ctest` **25/25 PASS** (`render_retro_ref_unit` 73/73, `mt_ref_render_test` PASS,
+  `mtool_preview_test` 166/166); stub: **24/24 PASS**; WASM (Emscripten 7.0.5, Node 26.13.1,
+  wabt 1.0.42): build OK, `ctest` **24/24 PASS** (включая `render_retro_ref_unit` под Node;
+  `mt_ref_render` на Emscripten не собирается);
+- `check_deps.py` OK (14 модулей); `check_flags.py` OK (cleanroom 24 / WASM 24 файла);
+  `check_symbols.py` OK: Windows 7 библиотек / 36 117 инструкций (`rr_ref`: 3 433, double/FMA/
+  libm нарушений нет), WASM 7 библиотек / 73 995 инструкций (`rr_ref`: 6 113).
+- synthetic fixture: `test_render_retro_level --check` проходит (`meshes=2, textures=2,
+  lightmaps=1, tris=24, verts=48`); существующая фикстура/golden не изменены.
+
 ## Что отложено (следующие срезы)
 
-- `rr_ref` (CPU-растеризатор, `src/render/ref`) и его golden-тесты; `mt_ref_render` и
-  `mtool preview --renderer ref`; реальный GL-загрузчик: заполнение расширенного `rr_gl_api`
-  GL 2.1/glad (desktop) и WebGL1 (web), привязка и окно/процедурный резолвер, интеграция
-  `rr_shader_use_material/uniform_loc` в проходы, текстуры/меши GPU, `rr_upload_level`,
-  `rr_render_frame`, `rr_capture`, OSD/UI/пост.
+- Golden-кадры `rr_ref` (9 ракурсов × уровни) и SSIM `rr_ref` против реального GPU/llvmpipe;
+  реальный GL-загрузчик: заполнение расширенного `rr_gl_api` GL 2.1/glad (desktop) и WebGL1
+  (web), привязка и окно/процедурный резолвер, интеграция `rr_shader_use_material/uniform_loc`
+  в проходы, текстуры/меши GPU, `rr_upload_level`, `rr_render_frame`, `rr_capture`, OSD/UI/пост.
 - Оставшиеся ассеты/формат: `BSPL/LEAF/PVSD`, `geometry_mode=bsp`, рекурсивные `OCTR`,
   привязка `SURF` к ячейкам `GRID`, реальный lightmap bake (`mtbake`) — `MESD/TEXI/TEXD/LMPI/
   LMPD` реализованы в T-025 (synthetic lightmaps).
@@ -699,6 +795,7 @@ upload — следующие срезы; заголовочные флаги п
 GL-ядро, слой 2: реальный загрузчик GL 2.1/glad (desktop) и WebGL1 (web) с `rr__core_bind_gl`,
 окно/контекст из `mt_platform`; upload уровня/ресурсов (текстуры/меши/буферы через уже
 расширенную таблицу), `rr_render_frame` (порядок кадра research §5.1, `rr_shader_use_material/
-uniform_loc`), `rr_capture`; параллельно `rr_ref`/`mt_ref_render` и `mtool preview --renderer
-ref --camera ...`, ассетные секции `.mtlvl` (T-025), затем оставшиеся проверки валидатора в CI;
-уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см. `docs/STATUS.md`).
+uniform_loc`), `rr_capture`; golden-кадры `rr_ref` и SSIM против GPU после появления реального
+рендера; параллельно T-027 (`BSPL/LEAF/PVSD`, `geometry_mode=bsp`), затем оставшиеся проверки
+валидатора в CI; уровни `race_ring`/`bando` — **on hold до отдельного ресерча** (см.
+`docs/STATUS.md`).
