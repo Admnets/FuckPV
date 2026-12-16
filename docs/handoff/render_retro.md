@@ -1284,6 +1284,180 @@ mismatch, `caps.lightmap`, `material_patch`, `track.elements`), `out_of_bounds`,
   `.mtmesh`/`.mttex`), заполнение `MATL.diffuse_tex/detail_tex`, `--lightmap-dir`,
   `bake-*` и `gen-*` — T-039/T-044. `registry`/`diff`/`--full`/V-32 — пост-MVP.
 
+## Генераторы контента T-044 (`mtool gen-texture`, `mtool gen-mesh`, кириллица)
+
+**Файлы:** пакет `tools/mtgen/` (stdlib Python 3.11+, без numpy/PIL/новых зависимостей):
+`texcore.py` (PNG, toroidal noise/fBm, RGB565+Bayer4, DXT1/BC1 encoder/decoder,
+мип-цепочка, `.mttex` writer, xxHash64), `font5x7.py` (ASCII + кириллица А…Я/Ё),
+`textures.py` (все типы текстур 02/03 + generic), `texspec.py` (`gen-texture`);
+`meshlib.py` (MeshBuilder, примитивы, вершины world/prop, `.mtmesh` writer, LOD),
+`meshcommon.py` (контуры ворот/вписанная окружность, value noise, параметры),
+`meshbase.py`/`meshind.py`/`meshind2.py` (генераторы мешей), `meshes.py` (реестр),
+`meshspec.py` (`gen-mesh`). `tools/mtool.py` 1.2.0 получил лениво
+импортируемые подкоманды `gen-texture` и `gen-mesh` (верхнеуровневые импорты
+`mtool.py` остались только stdlib). `tools/research_textures/` (T-043),
+`include/mt_api/`, `src/`, `research/`, `levels/`, PNG в `textures/`,
+`docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`, `docs/adr/` не менялись.
+
+### Команды
+
+```text
+python tools/mtool.py gen-texture SPEC... --out PATH | --asset-dir DIR
+        [--formats dxt1,rgb565,rgba8,r8] [--png] [--report manifest.json]
+        [--set KEY=VALUE]... [--force]
+python tools/mtool.py gen-mesh SPEC... --out PATH.mtmesh|DIR | --asset-dir DIR
+        [--lod 1|2|3] [--report manifest.json] [--set KEY=VALUE]... [--force]
+```
+
+- `--out` — файл (`.mttex`/`.mtmesh`, только одна спека/один формат) или
+  каталог; `--asset-dir DIR` — альтернативный корень вывода (имя файла из `id`
+  или spec-stem, POSIX-подкаталоги `id` разрешены, `..`/`\`/абсолютные пути
+  запрещены). При `--asset-dir` результат годится для `mtlvl_build.py
+  compile --asset-dir DIR`.
+- Коды: `0` успех; `1` ошибка спеки/параметра/формата/размера/клиренса;
+  `2` превышение `budget_tris_lod0` (файл не создаётся); `3` IO (нет файла,
+  нет `--out/--asset-dir`, файл существует без `--force`, ошибка записи);
+  `4` внутренняя ошибка. Запись атомарная (`*.tmp` + replace), все проверки
+  существования целей выполняются до записи; при ошибке файлы не создаются.
+- `--report` пишет детерминированный JSON (`mt_texture_manifest-1.0` /
+  `mt_mesh_manifest-1.0`, без timestamp/абсолютных путей).
+
+### `mtool gen-texture` и `mt_texgen-1.0`
+
+Спека: `schema: "mt_texgen-1.0"` (или `format_version: "1.0"|"1.1"`),
+`type` (он же `generator`), `params`, `seed` (u32, обязателен), `w`/`h` или
+`width`/`height` или `size: [w, h]` (степени двойки 64…1024; по умолчанию —
+канонический размер типа), `format` (`dxt1|rgb565|rgba8|r8` или `0|1|2|7`;
+также `formats: [...]`), опционально `id`, `output`, `tileable`, `mips`,
+`quantize`, `atlas`. Неизвестный тип/параметр/поле, битый JSON, дубли
+ключей, недопустимый формат (например, DXT1 для альфа-типа) → exit 1.
+
+Выход — `.mttex` v1 ровно по формату `mtlvl_build.py`: 8-байтовая магия
+`MTTEX\0\0\0`, version 1, header_size 40, format `0 RGBA8 / 1 RGB565 / 2 DXT1 /
+7 R8`, width/height, `mip_count = log2(max(w,h)) + 1` (мипы **обязательны**,
+всегда полная цепочка), flags (бит 0 `tileable`, бит 1 `atlas`, бит 2
+`has_alpha`), data_size, reserved u64=0, данные с offset 48, трейлер xxHash64.
+Мипы — целочисленный box 2×2 после синтеза; для атласов мип-уровни внутри
+ячеек не заходят за границы ячеек (пока размер ячейки ≥1), на крошечных
+уровнях — общий box. DXT1/BC1 — собственный детерминированный encoder:
+4-цветный режим (`c0 > c1`), 4×4 блоки row-major, оценка по SSE, кандидаты
+min/max + mean-split + 2 итерации уточнения, константные блоки (`v`, `v-1`;
+чёрный `1/0` с индексами 1), блоки 2×2/1×1 добиваются копией угла. RGB565
+кодируется с Bayer 4×4 (5-6-5, `floor(v·L + b)`), R8 — яркость
+`(77R+150G+29B+128)>>8` или готовый серый, RGBA8 — без изменений.
+PSNR считается своим `log10` (без `math`).
+
+Типы текстур (обе заявки; дефолтный формат/тайлинг/атлас):
+`race_ring` — `terrain_atlas` (2×2, DXT1, tileable, atlas), `asphalt_worn`,
+`concrete_wall`, `corrugated_metal`, `metal_painted`, `metal_galvanized`,
+`wood_planks`, `hazard_stripes`, `checker_start`, `flag_cloth_red`
+(DXT1 tileable), `banner_start` («START», 512×128 RGBA8), `sign_ring` («RING»,
+512×128 RGBA8), `gate_numbers_atlas` (4×2 512×256 RGBA8), `chevron_arrow`
+(256² RGBA8, бинарная альфа), `foliage_atlas` (2×2 DXT1), `detail_noise`
+(256² R8);
+`bando` — `asphalt_yard`, `concrete_wall`, `concrete_floor`,
+`metal_corrugated_rust`, `metal_painted_rust`, `prop_atlas` (2×2 DXT1),
+`concrete_raw`, `metal_galvanized`, `brick_old`, `wood_planks_old`,
+`hazard_stripes`, `roof_tar_gravel`, `flag_cloth`, `detail_noise`, `weeds`
+(RGBA8, alpha-test), `banner_bando` («BANDO 9», 256×64 RGBA8), `arrow_decal`
+(128² RGBA8); алиасы `weeds_256`, `arrow_decal_128`. Также поддержаны
+generic-типы `concrete`, `metal`, `brick`, `wood`, `ground`, `markings`,
+`label`, `banner`, `sign`, `detail` и параметры палитры/`tileable`/`seed`.
+Шрифт `font5x7.py` — собственный 5×7 (ASCII 32…126 байт-в-байт как у T-043 +
+кириллица А…Я/Ё, lowercase→uppercase); `label`/`banner`/`sign` принимают
+кириллический `params.text`, неподдерживаемый символ → exit 1; PNG-примеры
+T-043 и `verify_textures.py` не затронуты.
+
+### `mtool gen-mesh` и `mt_meshgen-1.0`
+
+Спека: `schema: "mt_meshgen-1.0"` (или `format_version: "1.0"|"1.1"`),
+`type` (он же `generator`), `params`, `seed` (u32, обязателен), опционально
+`lod` (1…3, по умолчанию 3), `lods` (число/массив ratios/объект
+`{ratios,count}`; также `params.lods`), `vertex_format` (`world|prop|0|1`),
+`budget_tris_lod0`, `id`, `output`. Выход — `.mtmesh` v1: заголовок 64 Б
+(`MTMSH\0\0\0`, version 1, header_size 64, flags бит 0 `uv1` / бит 1
+`lod_count>1`, vertex_format 0 world / 1 prop, vertex_count ≤ 60000,
+lod_count 1…3, AABB, lod_table_offset 64), LOD-таблица 16 Б
+(`first_index`, `index_count`, `target_ratio_q16`, 0), вершины 32 Б,
+16-выровненные буферы, u16-индексы (LOD0, LOD1, LOD2 подряд, диапазоны не
+пересекаются), трейлер xxHash64; парсер `tools/mtlvl_build.py` принимает файлы
+без изменений. Вершина world: `pos f32×3, nrm i8×3, ca u8, uv0 f32×2,
+uv1 f32×2`; prop: `pos, nrm i8×3, pad, col RGBA8, uv0 f32×2, pad4`. Нормали
+квантуются в i8 [-127,127], позиции/UV — к f32.
+
+Генераторы (параметры валидируются, неизвестные → exit 1):
+- базовые: `quad` (`width_m/height_m/size_m`, `axis xy|xz|yz`, `two_sided`),
+  `box` (`size_m`, `anchor center|bottom`), `pole` (`radius_m/height_m/sides`),
+  `terrain` (сетка/heightfield: `origin_m`, `size_m`, `cells` ≤128, `base_y_m`,
+  `amp_m`, `feature_m`, `freq`, `octaves`, `gain`, `ridged_mix`, `flatten[]`,
+  `tile_m`; общие вершины, нормали центральными разностями, tint4 по крутизне;
+  LOD1/2 — реальное прореживание сетки 2×/4×), `gate` (`shape
+  square|hex|hoop|arch`, `inner_size`, `frame`, `feet none|poles|hanging`,
+  `pole`, `banner`, `number_plate`, `arrow`, `lights`, `hoop_segments`,
+  `arc_segments`; проверка клиренса вписанной окружности ≥0.10 м при конверте
+  0.16 м, origin = центр проёма, −Z проход; L0 32/98/146/138 tris при
+  полностью включённом декоре ≤ бюджетов 120/140/180/170),
+  `container` (6.06×2.59×2.44 по умолчанию, 40 tris), `ramp` (наклон ≤35°,
+  >30° warning в манифесте), `building` (склад с дверью/крышей: модульная
+  сетка стен, точные прямоугольные проёмы + откосы, плоская/двускатная крыша,
+  люки `side:"roof"`, пол, этажи, лестницы, парапет; `footprint_m`/`size_m` =
+  `[W,D,H]`, `height_m`, `openings[]`: side n/s/e/w/roof, offset_m, kind,
+  width_m, height_m, sill_m/x_m/z_m/depth_m), `hangar` (алиас building,
+  дефолт 36×22×10; задаётся `size_m:[W,D,H]`), `flag` (сетка cols×rows,
+  градиент `col.rgb`, вес качания `col.a`), `banner` (квад + 2 стержня),
+  `tree`, `bush`;
+- промышленные `bando`: `frame` (колонны/плиты/балки, 4 этажа, проём плиты
+  2×2), `scaffold` (стойки/связи/настилы `decks`), `silo`
+  (радиус/высота/площадка/лестница), `pipe` (`axis x|y|z`), `pipe_rack`
+  (трубы/опоры), `tower_crane` (мачта/стрела/контрстрела/крюк),
+  `arch_portal` (проём, бычки, парапет), `fence`/`perimeter` (линейный/прямоугольный
+  периметр, секции), `ground_slab` (сетка + борта), `prop_kit` (`item:
+  crate|barrel|pallet|cone|light_pole|trailer|generator|barrier`; алиасы —
+  отдельные типы `crate`, `barrel`, `pallet`, `cone`, `light_pole`,
+  `trailer`, `generator`, `barrier`), `weeds` (карточки alpha-test),
+  `rubble` (кластер низкополигональных камней, seed-зависимый).
+- LOD: по умолчанию 3 уровня (`target_ratio_q16` 65536/29491/10486); для
+  `terrain` — реальные coarse-индексы по общим вершинам; для остальных
+  LOD1/2 — детерминированный поднабор треугольников LOD0 (общий буфер вершин,
+  валидная LOD-таблица и бюджеты; полноценный QEM-дециматор — отдельный
+  срез). `budget_tris_lod0` проверяется по LOD0: превышение → exit 2, файл не
+  создаётся.
+- Фактические L0 при дефолтных параметрах: terrain 16×16 = 512; gate
+  square/hex/hoop/arch = 86/98/146/138; container 40; ramp 24; building
+  12×8×6 = 478; hangar 36×22×10 = 2702, 28×18×12 = 2070; frame 736;
+  scaffold 432; silo 526; pipe 28; pipe_rack 344; crane 916; arch_portal 96;
+  fence 240 м = 1004; ground_slab 872; prop_kit 12…84; weeds 4; rubble 40 —
+  все в пределах бюджетов отчётов 02/03 и ≤60000 вершин.
+
+**Ограничения T-044:** `.mtmesh` не содержит material slots (материалы
+назначаются уровнем/каталогом); `uv1` для world-формата — поэлементная
+локальная [0,1]-развёртка (упаковка lightmap-чартов — T-039), у prop-формата
+`uv1` нет; LOD1/2 кроме terrain — поднабор LOD0 (не QEM); коробчатые
+геометрии используют плоские нормали; у `building`/`hangar` проёмы
+прямоугольные (арочные формы — через `arch_portal`/`gate arch`); `gen-texture`
+не пишет palette-индексный PNG (поддержаны RGB/RGBA/Gray PNG и форматы
+`.mttex` 0/1/2/7); DXT1 — только opaque 4-цветный режим (альфа-типы → RGBA8).
+Детерминизм: запрещены `time/random/datetime/secrets/uuid/math/numpy/PIL/os/
+os.urandom/getenv/environ/hash()` в `tools/mtgen/*` (AST-тест), своя
+детерминированная математика (`**0.5`, Taylor sin/cos, splitmix64/cell_hash),
+два прогона побайтово идентичны.
+
+### Тесты T-044
+
+`tests/tooling/test_gen_texture.py` (ctest `mtool_gen_texture_test`, 538
+проверок): все 33 типа текстур 02/03 на компактных размерах, заголовок/хеши/
+мипы/флаги/размеры, детерминизм ×2, отчёт-манифест, форматы 0/1/2/7,
+независимая сверка RGB565 с Bayer4 по PNG-источнику, декодирование DXT1 и
+PSNR ≥30 дБ, константные DXT1-блоки, R8=gray, RGBA8-альфа 0/255,
+кириллические глифы и надписи, негативные спеки/IO/exit-коды, AST-скан
+`tools/mtgen`, компиляция временного уровня 1.1 с `--asset-dir`/`--props-dir`
+через `mtool compile`/`info`/`check-source`. `tests/tooling/test_gen_mesh.py`
+(ctest `mtool_gen_mesh_test`, 731 проверка): все базовые/промышленные типы,
+парсинг `mtlvl_build._parse_mtmesh`, заголовок/LOD/хеш/вершины/AABB,
+детерминизм ×2, бюджеты L0, terrain LOD 512/128/32, `lod=1`, seed-зависимость
+heightfield, геометрия/габариты gate/container/hangar/quad, exit 2 бюджета,
+негативные спеки. Оба теста добавлены в `CMakeLists.txt`.
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
