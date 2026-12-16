@@ -2,7 +2,7 @@
 
 **Дата:** 2026-12-16. **Этап:** **Stage 2 «FC SITL» — ЗАКРЫТ** (2026-12-16; `AUDIT-006` PR #17,
 `4211e76`: PASS WITH FINDINGS, BLOCKER/MAJOR нет, заключение — Stage 2 может быть закрыт;
-`ADR-026`; carry-over T-016…T-018). Web-часть закрыта (T-003/T-004/T-006),
+`ADR-026`; carry-over T-016…T-018 закрыт — PR #18–#20, ADR-027). Web-часть закрыта (T-003/T-004/T-006),
 CI активирована (T-007, 4 платформы + desktop workflow). **T-008 слит**: реальный цикл Betaflight
 4.5.1 в `fc_step` 8 кГц (scheduler/PID/mixer/ARM/RC/MSP RX, патч-сет 0001–0007, виртуальные
 SITL gyro/acc; `betaflight-desktop` CI зелёный, ctest 16/16, smoke 100 проверок). **T-009 слит**
@@ -34,12 +34,15 @@ bias instability, temp drift, scale/misalignment, моторные гармон�
 `hover_bf.hashes`, финал `0xE722F95DAEBC40A8`; 60-с полёт без крашей/respawn/NaN, tilt 2,04°;
 `det_hover_bf` в betaflight-ctest 24/24; `cp_step+fc_step` 3,25 мкс/тик; патч 0019 — yaw PID
 20/20 в host-HAL, `ADR-026`). **AUDIT-006** (PR #17, `4211e76`): PASS WITH FINDINGS,
-BLOCKER/MAJOR нет — **Stage 2 закрыт**; carry-over `ADR-026` (T-016 GUI e2e/bench/доки,
-T-017 Windows clang-cl, T-018 MSP DisplayPort/шрифт OSD/capacity `.bbl`). Windows clang-cl —
-пост-этапный backlog (D-03/D-13). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
+BLOCKER/MAJOR нет — **Stage 2 закрыт**; carry-over `ADR-026` закрыт: **T-016** (PR #18, `5a9abf6`:
+bench-harness, протокольный e2e Configurator, доки), **T-018** (PR #19, `efc12b7`: MSP DisplayPort,
+оригинальный OSD-шрифт MIT, W25Q capacity, детерминизм `H Firmware date`), **T-017** (PR #20,
+`84f5861`: Windows clang-cl + lld-link, `scripts/betaflight_patchset.py`/`coff_rename_sections.py`,
+патч 0021, job `betaflight-windows`, ADR-027, D-17). Остаток A-001 — ручной GUI e2e
+Configurator/Blackbox Explorer до Stage 4/6. Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-036`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-039`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-006-stage2-final.md`,
 PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновлён).
@@ -56,7 +59,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | `check_deps.py` | PASS | 14 модулей (вкл. `core_body`, `core_powertrain`, `core_physics`), граф ацикличен |
 | `check_flags.py` | PASS | Windows gcc: 14 файлов; WASM emcc: 14 файлов (`--wasm`) |
 | `check_symbols.py` | PASS (Windows и WASM) | Windows: 5 библиотек; WASM: 5 библиотек, дизассемблер-проверка с `wasm-objdump` (wabt; в CI — пакет wabt 1.0.36 из apt, см. D-01/D-03) — 0 нарушений (AUDIT-004 A-004) |
-| Linux x86_64 / Linux ARM64 / WASM / Windows MSVC | PASS (CI, T-007) | `.github/workflows/ci.yml`: `linux-x64`, `linux-arm64` (QEMU), `wasm-node` (Emscripten 7.0.5, Node 24, wabt), `windows-msvc` (cl) — `ctest` 16/16 и гейты `check_deps/flags/symbols`; golden совпали на всех платформах (вкл. `det_hover_fc` на WASM/ARM64). `windows-clang-cl` — не активирован (опционально, PENDING) |
+| Linux x86_64 / Linux ARM64 / WASM / Windows MSVC | PASS (CI, T-007) | `.github/workflows/ci.yml`: `linux-x64`, `linux-arm64` (QEMU), `wasm-node` (Emscripten 7.0.5, Node 24, wabt), `windows-msvc` (cl) — `ctest` 16/16 и гейты `check_deps/flags/symbols`; golden совпали на всех платформах (вкл. `det_hover_fc` на WASM/ARM64). `windows-clang-cl` — активирован для betaflight-сборки в T-017 (job `betaflight-windows`, ADR-027); cleanroom-clang-cl не активирован (опционально) |
 | `core_math` golden 13/13 | PASS | без изменений с Stage 0 |
 | Независимый аудит Stage 1 | PASS WITH FINDINGS | `AUDIT-004-stage1.md` (T3, read-only): BLOCKER/MAJOR нет; MINOR A-001 (маппинг turbulence_sigma в ADR-020/комментарии), A-002 (трактовка перф-ориентира), A-003 (README Stage 0→1) исправлены; INFO A-004..A-010 учтены |
 
@@ -264,6 +267,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | D-14 | T-012/T-013 | OSD/BB/MSP-срез: `MSP_DP` — пустой кадр (MAX7456 — основной путь); шрифт OSD — детерминированные нули 13824 Б (проприетарный `.mcm` не встраивается, R-12); W25Q128 в модели всегда 16 МиБ (capacity/FULL следуют `flash_kb`, но flashfs видит 16 МиБ); Blackbox `H Firmware date` — upstream `__DATE__/__TIME__` (детерминирован в пределах сборки); `bb_log_number` — счётчик фронтов ARM; 64-битные host-фиксы upstream (`uintptr_t` callbackArg/callback, `flashPartitionFindByType`, `STATIC_DMA_DATA_AUTO=static`) в патче 0013; E2E «Configurator читает `diff all`» — протокольный тест MSP/CLI (реальный GUI Configurator не запускался); DShot-телеметрия — виртуальный ESC → GCR/CRC → RPM-фильтр, физический DShot bit-bang/DMA не моделируется; `gyroCalibrationDuration=50` (минимум CLI-диапазона 50..3000); `MSP_DATAFLASH_READ`, CRSF-телеметрия, MSP DP, барометр/магнитометр/GPS, angle/horizon, полная IMU-вибрация — отложены | Принято для срезов 4–5; полнота `diff all`/`.bbl`/OSD подтверждена тестами и CI; IMU-вибрация — T-015 |
 | D-15 | T-014/T-015 | T-015: модель IMU считается на 8 кГц (непрерывная часть), скалярные гармоники/резонанс одинаковы по осям, UI не применяется к акселерометру, AAF общий gyro/accel, FIFO BMI270 6.4 кГц и anti-alias при ODR<8 кГц не моделируются, спектральные стенды (FFT/Allan) отложены, `quantize=0` всё равно квантует в int16-регистр, misalignment только гироскоп; T-014: патч 0019 меняет yaw PID по умолчанию в host-HAL на `P=I=20` (дефолт BF 45/80 даёт bang-bang автоколебания из-за момента сопротивления пропеллеров в `core_physics`; другие оси и дефолты не тронуты), `T_HOVER=1242` мкс подобрано под 5"/Betaflight, горизонтальный дрейф ~100 м за 60 с — штатный rate-режим без position hold, golden `hover_bf` снят с `platform=windows-gcc-local`, платформо-независимость подтверждена зелёным `det_hover_bf` на Linux CI; `hover_bf` доступен только в betaflight-сборке (cleanroom/stub — `unknown scenario`) | Принято; yaw-тюнинг и границы модели IMU отразить в описании продукта/ADR при необходимости; спектральные тесты — пост-MVP |
 | D-16 | T-018 | MSP DisplayPort — реальный `displayport_msp.c` через виртуальный USART3/MSP-порт, host-парсер MSP v1 собирает канву 30×16 из `MSP_DISPLAYPORT` (WRITE_STRING/CLEAR_SCREEN/DRAW_SCREEN/SYS), `fc_osd_frame` заполняется из неё (cleanroom OSD по-прежнему не рендерит содержимое — пустая канва `0x20`/attr 0); шрифт MAX7456 — собственный оригинальный 12×18 2 бит/пиксель, 256×54 Б (MIT, `tools/gen_osd_font.py`), R-12 закрыт без сторонних `.mcm`; W25Q capacity — поддерживаются геометрии 1/2/4/8/16 МиБ, иной `flash_kb` округляется вниз до степени двойки; `H Firmware date`/`version` фиксированы `Dec 16 2026 00:00:00` при `FC_SITL_VIRTUAL_CLOCK` (детерминизм `.bbl` между сборками) | Принято; поведение полёта/golden не изменилось (determinism 6/6, ctest 19/19 + betaflight 25/25); патч 0020 |
+| D-17 | T-017 | Windows betaflight-бэкенд поддерживается только на clang-cl + lld-link (MSVC link.exe сливает `bf_data/bf_bss`, отклоняется в CMake; cleanroom MSVC cl не изменён); COFF-переименование секций — `scripts/coff_rename_sections.py` на POST_BUILD; strict-FP для clang-cl — `/clang:-ffp-contract=off` и др. + `#pragma STDC FP_CONTRACT OFF`; патч-сет — `scripts/betaflight_patchset.py` (GNU patch с закрытым stdin/таймаутом, `git apply` фолбэк, CRLF→LF); патч 0021 — atomic barriers без inline asm для single-thread, `bf_host_strtol/strtoul/atoi` против UCRT, POSIX-шимы; Windows LLVM-версия не пиннится (D-12), fallback `choco install llvm`; `betaflight-windows` CI (windows-latest, ctest 25/25, check_flags 131 clang-cl, check_symbols 7/108859) | Принято (ADR-027); A-002 закрыт, golden `hover_bf` совпадает на Windows clang-cl |
 
 ## Гейты Stage 2 (FC SITL) — ЗАКРЫТ (AUDIT-006, 2026-12-16)
 
@@ -324,7 +328,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-015 | IMU-шум/вибрации Betaflight по `imu_model.md`: ARW, bias instability OU, temperature, vibration harmonics/frame resonance/broadband из `cfg.imu/vib`, тесты и перф | Dev-C | done | PR #15 (merged `4829a25`); ветка `task/T-015-betaflight-imu-noise` |
 | AUDIT-006 | Повторный независимый аудит Stage 2 (desktop-путь T-011…T-015 + web/CI) и закрытие гейта | Аудитор T3 | done | PR #17 (merged `4211e76`); `docs/audit/AUDIT-006-stage2-final.md`; ADR-026 |
 | T-016 | Carry-over AUDIT-006: ручной e2e GUI Betaflight Configurator (`diff all` через MSP/TCP bridge) и Blackbox Explorer (`.bbl`), сохранение betaflight perf-harness/лога, чистка оставшихся устаревших доков/комментариев (A-001/A-004/A-005) | Dev-C/Dev-G | done (A-001: протокольный e2e/транскрипт; ручной GUI e2e — остаток до Stage 4/6) | PR #18 (merged `5a9abf6`); ветка `task/T-016-audit006-carryover` |
-| T-017 | Windows clang-cl host-HAL (`MT_FC_BACKEND=betaflight` на Windows) (A-002) | Dev-C | todo (до релиза Windows-десктопа) | — |
+| T-017 | Windows clang-cl host-HAL (`MT_FC_BACKEND=betaflight` на Windows) (A-002) | Dev-C | done | PR #20 (merged `84f5861`); ветка `task/T-017-windows-clang-cl-betaflight`; ADR-027, D-17, job `betaflight-windows` |
 | T-018 | MSP DisplayPort (`FC_OSD_MODE_MSP_DP`), лицензионно чистый шрифт MAX7456 `.mcm` (R-12), W25Q128 capacity по `flash_kb`, детерминизм `H Firmware date` в `.bbl` (A-003) | Dev-C | done | PR #19 (merged `efc12b7`); ветка `task/T-018-msp-dp-osd-font-flash`; патч 0020, `src/fc_sitl/fonts/fc_osd_font_data.*`, `tools/gen_osd_font.py`, D-16 |
 
 ## Следующий приоритет — Stage 2 «FC SITL»
@@ -346,8 +350,9 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 - **T-015 (done, PR #15 `4829a25`):** полная детерминированная модель IMU-шума/вибраций,
   `fc_sitl_bf_imu_noise` 109 проверок.
 - **AUDIT-006 (done, PR #17 `4211e76`):** PASS WITH FINDINGS, BLOCKER/MAJOR нет; **Stage 2 закрыт**
-  (ADR-026); carry-over — T-016 (GUI e2e + harness + доки), T-017 (Windows clang-cl), T-018
-  (MSP DP/шрифт OSD/capacity .bbl) до Stage 4/6.
+  (ADR-026); carry-over закрыт: **T-016** (PR #18 `5a9abf6`), **T-018** (PR #19 `efc12b7`),
+  **T-017** (PR #20 `84f5861`, ADR-027); открытый остаток A-001 — ручной GUI e2e Configurator/
+  Blackbox Explorer до Stage 4/6.
 - **Следующий приоритет — Stage 3:** GL-ядро `render_retro` (шейдеры, upload, render_frame,
   capture — сейчас GL-заглушки), ассетные секции `.mtlvl` (MESD/TEXD/LMPD/BSPL/LEAF/PVSD) и
   полный валидатор, `rr_ref` + golden-кадры, лайтмапы/PVS/LOD, уровни `race_ring`/`bando`,
