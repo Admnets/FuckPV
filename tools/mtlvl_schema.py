@@ -47,7 +47,8 @@ import sys
 from pathlib import Path
 
 RR_DRONE_ENVELOPE_R = 0.16
-BUDGET_CODES = {"V-23", "V-24", "V-25", "V-26", "V-27", "V-28", "V-29", "V-30", "V-41"}
+BUDGET_CODES = {"V-23", "V-24", "V-25", "V-26", "V-27", "V-28", "V-29", "V-30",
+                "V-41", "V-42"}
 VALIDATOR_WIDTH_PX = 1280
 VALIDATOR_HEIGHT_PX = 720
 VALIDATOR_HFOV_DEG = 120.0
@@ -67,6 +68,20 @@ FLOOR_PATH_SAMPLES = 200
 DRAW_CALL_LIMIT = 250
 TRI_LEVEL_LIMIT = 400000
 TRI_FRAME_LIMIT = 150000
+# PO 2026-12-16 product limits (stricter than canonical V-23/V-24, which are
+# preserved): <=150k tris per level is an error (V-42, budget exit code 2),
+# above the 50k-100k target is a warning.
+PRODUCT_TRI_LIMIT = 150000
+PRODUCT_TRI_TARGET_MIN = 50000
+PRODUCT_TRI_TARGET_MAX = 100000
+START_CORRIDOR_M = 10.0
+TRACK_DEFAULT_RADIUS_M = 0.45
+TRACK_MECHANICS_KEYS = {
+    "laps", "time_limit_s", "timer", "score", "points", "leaderboard",
+    "penalties", "penalty", "required_order", "require_gate_order",
+    "countdown_s", "records", "best_time", "ranking", "finish",
+    "checkpoints", "checkpoint", "order",
+}
 LIGHTMAP_PAGE_LIMIT = 8
 TEXTURE_BYTES_LIMIT = 64 * 1024 * 1024
 GEOMETRY_BYTES_LIMIT = 24 * 1024 * 1024
@@ -109,7 +124,26 @@ def load_json_file(path: Path):
 
 
 def default_schema_path() -> Path:
+    """Schema 1.0 (research/05 archive, read-only) — unchanged default."""
     return Path(__file__).resolve().parents[1] / "research" / "05_graphics_levels" / "level_schema.json"
+
+
+def schema_1_1_path() -> Path:
+    """Canonical additive level schema 1.1 (outside research/)."""
+    return Path(__file__).resolve().parent / "schemas" / "level_schema_1_1.json"
+
+
+def select_schema_path(doc, explicit=None) -> Path:
+    """Pick the schema for a level document by format_version.
+
+    An explicit --schema always wins; otherwise 1.1 uses the additive schema
+    and 1.0 (or anything else) keeps the historical research/05 schema.
+    """
+    if explicit is not None:
+        return Path(explicit)
+    if isinstance(doc, dict) and str(doc.get("format_version", "")) == "1.1":
+        return schema_1_1_path()
+    return default_schema_path()
 
 
 def _is_type(inst, t: str) -> bool:
@@ -148,6 +182,20 @@ def _validate(inst, schema: dict, root: dict, path: str, out: list):
     if "allOf" in schema:
         for sub in schema["allOf"]:
             _validate(inst, sub, root, path, out)
+    if "oneOf" in schema:
+        branch_results = []
+        for sub in schema["oneOf"]:
+            probe: list = []
+            _validate(inst, sub, root, path, probe)
+            branch_results.append(probe)
+        matched = [r for r in branch_results if not r]
+        if len(matched) == 0:
+            if branch_results:
+                out.extend(min(branch_results, key=len))
+            else:
+                out.append((path, "value does not match oneOf schema"))
+        elif len(matched) > 1:
+            out.append((path, "value matches more than one oneOf schema branch"))
     if "if" in schema:
         probe: list = []
         _validate(inst, schema["if"], root, path, probe)
@@ -647,7 +695,8 @@ def _v31_findings(doc, build_mod=None) -> list:
     return []
 
 
-def semantic_validate(doc: dict, build_mod=None, full: bool = False) -> list:
+def semantic_validate(doc: dict, build_mod=None, full: bool = False,
+                      tri_count=None) -> list:
     issues: list = []
 
     def add(code, path, message, severity="error", measured=None, limit=None):
@@ -1651,6 +1700,290 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False) -> list:
             f"buffers) = {known_mib:.2f} MiB; texture/geometry bytes unavailable "
             f"(assets required)",
             severity="warning", measured=round(known_mib, 3), limit=96.0)
+
+    # ---- T-038: schema 1.1 checks (track layer, out_of_bounds) + product limit
+    if tri_count is not None and isinstance(tri_count, int) and not isinstance(tri_count, bool):
+        if tri_count > PRODUCT_TRI_LIMIT:
+            add("V-42", "$",
+                f"triangle count {tri_count} > product limit {PRODUCT_TRI_LIMIT} "
+                f"(PO 2026-12-16; target {PRODUCT_TRI_TARGET_MIN}-{PRODUCT_TRI_TARGET_MAX}; "
+                f"canonical V-23 limit {TRI_LEVEL_LIMIT} preserved)",
+                measured=tri_count, limit=PRODUCT_TRI_LIMIT)
+        elif tri_count > PRODUCT_TRI_TARGET_MAX:
+            add("V-42", "$",
+                f"triangle count {tri_count} above product target "
+                f"{PRODUCT_TRI_TARGET_MIN}-{PRODUCT_TRI_TARGET_MAX} "
+                f"(hard limit {PRODUCT_TRI_LIMIT})",
+                severity="warning", measured=tri_count, limit=PRODUCT_TRI_TARGET_MAX)
+
+    is_11 = str(doc.get("format_version", "")) == "1.1"
+    track = doc.get("track") if isinstance(doc.get("track"), dict) else None
+    track_route = (track.get("route")
+                   if isinstance(track, dict) and isinstance(track.get("route"), dict)
+                   else {})
+    track_nodes = (track_route.get("nodes")
+                   if isinstance(track_route.get("nodes"), list) else [])
+    track_elements = (track.get("elements")
+                      if isinstance(track, dict) and isinstance(track.get("elements"), list)
+                      else [])
+
+    if is_11:
+        if track is not None:
+            # T-01 unique ids across level + track
+            id_slots = []
+            if isinstance(track.get("id"), str):
+                id_slots.append((track["id"], "$.track.id"))
+            for i, item in enumerate(static_geo):
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    id_slots.append((item["id"], f"$.static_geometry[{i}].id"))
+            for i, item in enumerate(props):
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    id_slots.append((item["id"], f"$.props[{i}].id"))
+            for i, item in enumerate(track_elements):
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    id_slots.append((item["id"], f"$.track.elements[{i}].id"))
+            for i, node in enumerate(track_nodes):
+                if isinstance(node, dict) and isinstance(node.get("id"), str):
+                    id_slots.append((node["id"], f"$.track.route.nodes[{i}].id"))
+            seen_ids = {}
+            for val, path in id_slots:
+                if val in seen_ids:
+                    add("T-01", path,
+                        f"duplicate id '{val}' in level+track (first at {seen_ids[val]})")
+                else:
+                    seen_ids[val] = path
+
+            # T-02 node.prop references props[] or track.elements[]
+            known_prop_ids = {
+                item.get("id") for item in props
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+            known_prop_ids |= {
+                item.get("id") for item in track_elements
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+            for i, node in enumerate(track_nodes):
+                if not isinstance(node, dict) or "prop" not in node:
+                    continue
+                ref = node.get("prop")
+                if not (isinstance(ref, str) and ref in known_prop_ids):
+                    add("T-02", f"$.track.route.nodes[{i}].prop",
+                        f"prop reference {ref!r} does not exist in props[] or "
+                        f"track.elements[]")
+
+            # T-03 track node positions inside world.bounds (no +8 m margin)
+            bounds_ok = (bmin is not None and bmax is not None
+                         and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                 for x in list(bmin) + list(bmax)))
+            if bounds_ok:
+                for i, node in enumerate(track_nodes):
+                    if not isinstance(node, dict):
+                        continue
+                    pos = _vec3_finite(node.get("position"))
+                    if pos is None:
+                        continue
+                    for ax in range(3):
+                        lo = float(bmin[ax])
+                        hi = float(bmax[ax])
+                        if pos[ax] < lo - 1e-6 or pos[ax] > hi + 1e-6:
+                            add("T-03",
+                                f"$.track.route.nodes[{i}].position[{ax}]",
+                                f"track node position {pos[ax]} outside "
+                                f"world.bounds[{ax}] [{lo}, {hi}]",
+                                measured=pos[ax], limit=[lo, hi])
+                            break
+
+            # T-04 pass_direction unit vector
+            for i, node in enumerate(track_nodes):
+                if not isinstance(node, dict) or "pass_direction" not in node:
+                    continue
+                pv = _vec3_finite(node.get("pass_direction"))
+                if pv is None:
+                    continue
+                norm = _vlen(pv)
+                if not (0.999 <= norm <= 1.001):
+                    add("T-04", f"$.track.route.nodes[{i}].pass_direction",
+                        f"pass_direction norm {norm:.6f} outside [0.999, 1.001]",
+                        measured=round(norm, 6), limit=[0.999, 1.001])
+
+            # T-05 closed track needs >= 2 nodes
+            closed = track.get("closed", False) is True
+            if closed and len(track_nodes) < 2:
+                add("T-05", "$.track.closed",
+                    f"closed track has {len(track_nodes)} node(s); need >= 2")
+
+            # T-06 loop must be closed
+            if track.get("kind") == "loop" and not closed:
+                add("T-06", "$.track.closed",
+                    "track kind 'loop' requires closed=true")
+
+            # T-07 gate node without prop -> advisory warning
+            for i, node in enumerate(track_nodes):
+                if not isinstance(node, dict):
+                    continue
+                if node.get("kind", "waypoint") == "gate":
+                    ref = node.get("prop")
+                    if not (isinstance(ref, str) and ref):
+                        add("T-07", f"$.track.route.nodes[{i}]",
+                            "gate node has no prop (visual gate not found)",
+                            severity="warning")
+
+            # T-09 unknown keys in track structures (except extensions)
+            allowed_track = {
+                "id", "name", "description", "kind", "track_version", "closed",
+                "route", "elements", "tags", "extensions",
+            }
+            for key in track:
+                if key not in allowed_track:
+                    add("T-09", f"$.track.{key}",
+                        f"unknown key '{key}' in track (only 'extensions' is reserved)")
+            for key in track_route:
+                if key != "nodes":
+                    add("T-09", f"$.track.route.{key}",
+                        f"unknown key '{key}' in track.route")
+            allowed_node = {"id", "kind", "position", "pass_direction", "prop",
+                            "radius_m", "tags"}
+            for i, node in enumerate(track_nodes):
+                if not isinstance(node, dict):
+                    continue
+                for key in node:
+                    if key not in allowed_node:
+                        add("T-09", f"$.track.route.nodes[{i}].{key}",
+                            f"unknown key '{key}' in track route node")
+            allowed_elem = {"id", "prefab", "role", "transform",
+                            "material_patch", "static", "tags"}
+            for i, elem in enumerate(track_elements):
+                if not isinstance(elem, dict):
+                    continue
+                for key in elem:
+                    if key not in allowed_elem:
+                        add("T-09", f"$.track.elements[{i}].{key}",
+                            f"unknown key '{key}' in track element")
+
+            # T-10 future mechanics fields are ignored in MVP -> warning
+            def scan_mechanics(node, path):
+                if isinstance(node, dict):
+                    for key, val in node.items():
+                        if key in TRACK_MECHANICS_KEYS:
+                            add("T-10", f"{path}.{key}",
+                                f"track uses future mechanics field '{key}' "
+                                f"(ignored in MVP)", severity="warning")
+                        if isinstance(val, (dict, list)):
+                            scan_mechanics(val, f"{path}.{key}")
+                elif isinstance(node, list):
+                    for i, val in enumerate(node):
+                        if isinstance(val, (dict, list)):
+                            scan_mechanics(val, f"{path}[{i}]")
+            scan_mechanics(track, "$.track")
+
+        # T-08 / out_of_bounds
+        oob = world.get("out_of_bounds") if isinstance(world.get("out_of_bounds"), dict) else None
+        if oob is not None:
+            if "respawn_after_s" in oob:
+                val = oob.get("respawn_after_s")
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    if val < 5.0 - 1e-9 or val > 10.0 + 1e-9:
+                        add("T-08", "$.world.out_of_bounds.respawn_after_s",
+                            f"respawn_after_s {val} outside [5, 10]",
+                            measured=float(val), limit=[5.0, 10.0])
+            rp = oob.get("respawn_point")
+            if isinstance(rp, str) and rp not in spawn_ids:
+                add("V-03", "$.world.out_of_bounds.respawn_point",
+                    f"spawn point '{rp}' does not exist in spawn_points[]")
+
+        # F-01/F-02/F-03 advisory geometry checks (report 01 §5.3)
+        if solid_geoms or spawns or track_nodes:
+            # F-01 floor under spawns and track nodes
+            floor_points = []
+            for si, sp in enumerate(spawns):
+                if isinstance(sp, dict):
+                    tr = sp.get("transform") if isinstance(sp.get("transform"), dict) else {}
+                    pos = _vec3_finite(tr.get("position"))
+                    if pos is not None:
+                        floor_points.append((f"$.spawn_points[{si}]", pos))
+            for ni, node in enumerate(track_nodes):
+                if isinstance(node, dict):
+                    pos = _vec3_finite(node.get("position"))
+                    if pos is not None:
+                        floor_points.append((f"$.track.route.nodes[{ni}]", pos))
+            for path, pos in floor_points:
+                hit = None
+                for geom in solid_geoms:
+                    d = _ray_down_distance(pos, geom, FLOOR_RAY_MAX_M)
+                    if d is not None and (hit is None or d < hit):
+                        hit = d
+                if hit is None:
+                    add("F-01", path,
+                        f"no floor hit within {FLOOR_RAY_MAX_M:.0f} m below point "
+                        f"(advisory)", severity="warning", measured=0,
+                        limit=FLOOR_RAY_MAX_M)
+            if floor_points:
+                warn_trimesh("F-01", "F-01")
+
+            # F-02 start corridor >= 10 m free of colliders
+            for si, sp in enumerate(spawns):
+                if not isinstance(sp, dict):
+                    continue
+                tr = sp.get("transform") if isinstance(sp.get("transform"), dict) else {}
+                pos = _vec3_finite(tr.get("position"))
+                if pos is None:
+                    continue
+                rot = _quat_unit(tr.get("rotation"))
+                fwd = _vnorm(_quat_rotate(rot, (0.0, 0.0, -1.0)))
+                if _vlen(fwd) <= 1e-9:
+                    continue
+                end = _vadd(pos, _vscale(fwd, START_CORRIDOR_M))
+                for geom in solid_geoms:
+                    if _point_in_obb(pos, geom):
+                        continue
+                    iv = _segment_obb_interval(pos, end, geom)
+                    if iv is not None:
+                        t0, t1 = iv
+                        if t1 > 1e-6 and t0 < 1.0 - 1e-6:
+                            dist = max(0.0, t0) * START_CORRIDOR_M
+                            add("F-02", f"$.spawn_points[{si}]",
+                                f"start corridor {START_CORRIDOR_M:.0f} m blocked "
+                                f"by collider '{geom['id']}' at {dist:.1f} m "
+                                f"(advisory)", severity="warning",
+                                measured=round(dist, 3), limit=START_CORRIDOR_M)
+                            break
+            if spawns:
+                warn_trimesh("F-02", "F-02")
+
+            # F-03 track node reachability (LOS cylinder radius_m) -> warning
+            if len(track_nodes) >= 2:
+                pair_indices = [(i, i + 1) for i in range(len(track_nodes) - 1)]
+                if track is not None and track.get("closed", False) is True:
+                    pair_indices.append((len(track_nodes) - 1, 0))
+                for ia, ib in pair_indices:
+                    na = track_nodes[ia]
+                    nb = track_nodes[ib]
+                    if not (isinstance(na, dict) and isinstance(nb, dict)):
+                        continue
+                    pa = _vec3_finite(na.get("position"))
+                    pb = _vec3_finite(nb.get("position"))
+                    if pa is None or pb is None:
+                        continue
+                    radii = []
+                    for nd in (na, nb):
+                        rv = nd.get("radius_m", TRACK_DEFAULT_RADIUS_M)
+                        if (isinstance(rv, (int, float)) and not isinstance(rv, bool)
+                                and math.isfinite(float(rv)) and float(rv) > 0):
+                            radii.append(float(rv))
+                        else:
+                            radii.append(TRACK_DEFAULT_RADIUS_M)
+                    prism = _build_cylinder_prism(pa, pb, min(radii))
+                    if prism is None:
+                        continue
+                    for geom in solid_geoms:
+                        if _prism_intersects_geom(prism, geom):
+                            add("F-03", f"$.track.route.nodes[{ia}]",
+                                f"direct segment node {ia}->node {ib} intersects "
+                                f"collider '{geom['id']}' (radius "
+                                f"{min(radii):.2f} m; advisory)",
+                                severity="warning", measured=0, limit=0)
+                            break
+                warn_trimesh("F-03", "F-03")
 
     # V-31: build determinism (two in-memory compile runs); --full or explicit
     # build module only, so default validate stays fast (tool_specs §3.1).

@@ -6,10 +6,19 @@ Python stdlib only (no jsonschema, no numpy).
 
 Commands:
   validate <level.json> [--json] [--report PATH] [--schema PATH]
+          [--props-dir DIR] [--asset-dir DIR]
   compile <level.json> -o <out.mtlvl> [--release] [--strip-editor]
           [--no-detail-props] [--force] [--schema PATH]
+          [--props-dir DIR] [--asset-dir DIR] [--synthetic-lightmaps]
   info <file.mtlvl> [--json]
   check-source <level.json> <file.mtlvl>
+
+Schema selection: format_version "1.0" uses research/05_graphics_levels/
+level_schema.json (unchanged); "1.1" uses tools/schemas/level_schema_1_1.json.
+prefab:// references are resolved via --props-dir (default assets/props when
+present). Product triangle budget (PO 2026-12-16): >150000 tris is an error
+(V-42, budget exit code 2), above the 50k-100k target is a warning; canonical
+V-23/V-24 are preserved.
 
 geometry_mode: 'grid' emits GRID (+ PVSD grid cell visibility, see
 _build_grid_layout); 'bsp' emits BSPL/LEAF/PVSD (deterministic axis-aligned
@@ -32,8 +41,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mtlvl_hash import xxh64, xxh32, fnv1a64, canonical_json, f32  # noqa: E402
 import mtlvl_schema as schema_mod  # noqa: E402
+import props_catalog  # noqa: E402
 
-TOOL_VERSION = "1.2.0"
+TOOL_VERSION = "1.3.0"
 BUILD_TOOL_VERSION = 0x00010000
 RR_LEVEL_VERSION = 1
 HEADER_SIZE = 128
@@ -1131,9 +1141,30 @@ def _synthetic_lightmap_page(page_id: int, w: int = LIGHTMAP_PAGE_SIZE,
 
 
 def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
-                  synthetic_lightmaps: bool = False) -> bytes:
+                  synthetic_lightmaps: bool = False, source_doc=None,
+                  props_dir=None) -> bytes:
+    if props_dir is not None:
+        raw_doc = doc
+        doc, pref_report = props_catalog.resolve_level_prefabs(doc, props_dir)
+        errs = [f for f in pref_report.get("findings", [])
+                if f.get("severity", "error") == "error"]
+        if errs:
+            first = errs[0]
+            raise CompileError(
+                f"prefab resolution failed at {first.get('path', '$')}: "
+                f"{first.get('message', 'prefab error')}")
+        if source_doc is None:
+            source_doc = raw_doc
     if not isinstance(doc, dict):
         raise CompileError("root must be an object")
+    for arr_name in ("props", "static_geometry"):
+        arr = doc.get(arr_name) if isinstance(doc.get(arr_name), list) else []
+        for i, item in enumerate(arr):
+            if (isinstance(item, dict) and item.get("prefab") is not None
+                    and ("mesh" not in item or "material" not in item)):
+                raise CompileError(
+                    f"{arr_name}[{i}]: unresolved prefab '{item.get('prefab')}' "
+                    f"(resolve with props_catalog / --props-dir first)")
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
     world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
     race = doc.get("race") if isinstance(doc.get("race"), dict) else {}
@@ -1448,6 +1479,12 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
         if mesh_assets:
             sections["MESD"] = (bytes(mesd_payload), len(mesh_refs), 0)
 
+    product_limit = schema_mod.PRODUCT_TRI_LIMIT
+    if mesh_tris > product_limit:
+        raise BudgetError(
+            f"tri_count {mesh_tris} > product budget {product_limit} "
+            f"(PO 2026-12-16; target {schema_mod.PRODUCT_TRI_TARGET_MIN}-"
+            f"{schema_mod.PRODUCT_TRI_TARGET_MAX}; canonical V-23 {BUDGET_TRIS})")
     if mesh_tris > BUDGET_TRIS:
         raise BudgetError(f"tri_count {mesh_tris} > {BUDGET_TRIS} budget")
 
@@ -1943,7 +1980,7 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
     nsec = len(ordered)
     if nsec > 32:
         raise CompileError("section_count > 32")
-    source_canon = canonical_json(doc)
+    source_canon = canonical_json(source_doc if source_doc is not None else doc)
     source_hash = xxh64(source_canon, 0)
     level_id = xxh32(str(meta.get("id", "")).encode("utf-8"), 0)
     uuid = struct.pack("<QQ", xxh64(source_canon, 0),
@@ -2120,37 +2157,104 @@ def _print_issues(issues, as_json: bool):
     print(f"validate: {'OK' if errs == 0 else 'FAILED'} ({errs} errors, {warns} warnings)")
 
 
-def _run_validate(doc_path: Path, schema_path: Path, schema: dict | None) -> tuple[list, int]:
+def _count_mesh_triangles(doc, asset_dir):
+    """Count LOD0 triangles over unique mesh:// refs using .mtmesh assets.
+
+    Returns None when the asset directory or any mesh is unavailable (the
+    validator then keeps its conservative warning skips as in T-036).
+    """
+    try:
+        root = Path(asset_dir)
+        if not root.is_dir():
+            return None
+        usage = set()
+        for sg in doc.get("static_geometry") or []:
+            if not isinstance(sg, dict):
+                continue
+            if sg.get("mesh"):
+                usage.add(str(sg["mesh"]))
+            lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+            for lm in lod.get("meshes") or []:
+                usage.add(str(lm))
+        for pr in doc.get("props") or []:
+            if isinstance(pr, dict) and pr.get("mesh"):
+                usage.add(str(pr["mesh"]))
+        for co in doc.get("colliders") or []:
+            if isinstance(co, dict) and co.get("mesh"):
+                usage.add(str(co["mesh"]))
+        world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
+        detail = (world.get("detail_props")
+                  if isinstance(world.get("detail_props"), dict) else {})
+        for rule in detail.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("mesh"):
+                usage.add(str(rule["mesh"]))
+        total = 0
+        for ref in sorted(usage):
+            path = _resolve_asset_path(root, ref, "mesh")
+            asset = _parse_mtmesh(_read_asset(path, ref), ref)
+            total += asset["index_count"] // 3
+        return total
+    except (CompileError, OSError, ValueError):
+        return None
+
+
+def _load_validate(doc_path: Path, schema_path=None, schema: dict | None = None,
+                   props_dir=None, asset_dir=None):
+    """Load + validate a level document (schema selected by format_version).
+
+    Returns (issues, exit_code, raw_doc, resolved_doc, prefab_report).
+    """
     issues: list = []
     try:
-        doc = schema_mod.load_json_file(doc_path)
+        raw_doc = schema_mod.load_json_file(doc_path)
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
-        return [], 3
+        return [], 3, None, None, None
     except schema_mod.JsonError as exc:
         issues.append(schema_mod._finding("V-01", "$", str(exc)))
-        return issues, 1
+        return issues, 1, None, None, None
     if schema is None:
+        if schema_path is None:
+            schema_path = schema_mod.select_schema_path(raw_doc)
         try:
             schema = schema_mod.load_json_file(schema_path)
         except (OSError, schema_mod.JsonError) as exc:
             print(f"error: MT-E-INTERNAL: cannot load schema: {exc}", file=sys.stderr)
-            return [], 4
-    sc_errs = schema_mod.schema_validate(doc, schema)
+            return [], 4, raw_doc, None, None
+    resolved_doc, pref_report = props_catalog.resolve_level_prefabs(raw_doc, props_dir)
+    for pf in pref_report.get("findings", []):
+        issues.append(schema_mod._finding(
+            str(pf.get("code", "P-01")), str(pf.get("path", "$")),
+            str(pf.get("message", "prefab error")),
+            str(pf.get("severity", "error"))))
+    sc_errs = schema_mod.schema_validate(raw_doc, schema)
     for path, msg in sc_errs:
         issues.append(schema_mod._finding("V-01", path, msg))
-    issues.extend(schema_mod.semantic_validate(doc))
+    tri_count = None
+    if asset_dir:
+        tri_count = _count_mesh_triangles(resolved_doc, asset_dir)
+    if tri_count is None:
+        tri_count = pref_report.get("triangles_estimate")
+    issues.extend(schema_mod.semantic_validate(resolved_doc, tri_count=tri_count))
     code = 0
     if schema_mod.has_budget_error(issues):
         code = 2
     elif any(i["severity"] == "error" for i in issues):
         code = 1
+    return issues, code, raw_doc, resolved_doc, pref_report
+
+
+def _run_validate(doc_path: Path, schema_path, schema: dict | None) -> tuple[list, int]:
+    issues, code, _raw, _resolved, _info = _load_validate(doc_path, schema_path, schema)
     return issues, code
 
 
 def cmd_validate(args) -> int:
-    schema_path = Path(args.schema) if args.schema else schema_mod.default_schema_path()
-    issues, code = _run_validate(Path(args.level), schema_path, None)
+    schema_path = Path(args.schema) if args.schema else None
+    issues, code, _raw, _resolved, _info = _load_validate(
+        Path(args.level), schema_path, None,
+        props_dir=getattr(args, "props_dir", None),
+        asset_dir=getattr(args, "asset_dir", None))
     if args.report:
         try:
             report_path = Path(args.report)
@@ -2169,16 +2273,18 @@ def cmd_validate(args) -> int:
 
 
 def cmd_compile(args) -> int:
-    schema_path = Path(args.schema) if args.schema else schema_mod.default_schema_path()
-    issues, code = _run_validate(Path(args.level), schema_path, None)
+    schema_path = Path(args.schema) if args.schema else None
+    issues, code, raw_doc, resolved_doc, _info = _load_validate(
+        Path(args.level), schema_path, None,
+        props_dir=getattr(args, "props_dir", None),
+        asset_dir=getattr(args, "asset_dir", None))
     if code not in (0,):
         _print_issues(issues, False)
         return code
-    try:
-        doc = schema_mod.load_json_file(Path(args.level))
-    except (OSError, schema_mod.JsonError) as exc:
-        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
-        return 3
+    if raw_doc is None or resolved_doc is None:
+        print("error: MT-E-INTERNAL: level document could not be loaded",
+              file=sys.stderr)
+        return 4
     flags = 0
     if args.release:
         flags |= 1
@@ -2187,8 +2293,9 @@ def cmd_compile(args) -> int:
     if args.no_detail_props:
         flags |= 4
     try:
-        binary = compile_level(doc, flags, asset_dir=args.asset_dir,
-                               synthetic_lightmaps=args.synthetic_lightmaps)
+        binary = compile_level(resolved_doc, flags, asset_dir=args.asset_dir,
+                               synthetic_lightmaps=args.synthetic_lightmaps,
+                               source_doc=raw_doc)
     except CompileError as exc:
         exit_code = int(getattr(exc, "exit_code", 1))
         tag = "MT-E-RULES"
@@ -2214,6 +2321,11 @@ def cmd_compile(args) -> int:
     sh = struct.unpack_from("<Q", binary, 40)[0]
     print(f"compile: OK {out.name} size={len(binary)} content_hash=0x{ch:016x} "
           f"source_hash=0x{sh:016x}")
+    tri_count = struct.unpack_from("<I", binary, 96)[0]
+    if schema_mod.PRODUCT_TRI_TARGET_MAX < tri_count <= schema_mod.PRODUCT_TRI_LIMIT:
+        print(f"warning: V-42 triangle count {tri_count} above product target "
+              f"{schema_mod.PRODUCT_TRI_TARGET_MIN}-{schema_mod.PRODUCT_TRI_TARGET_MAX} "
+              f"(hard limit {schema_mod.PRODUCT_TRI_LIMIT})", file=sys.stderr)
     return 0
 
 
@@ -2282,6 +2394,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="print JSON issue list")
     p.add_argument("--report", default=None, help="write JSON report to PATH")
     p.add_argument("--schema", default=None)
+    p.add_argument("--props-dir", default=None,
+                   help="props catalog directory for prefab:// resolution (default assets/props)")
+    p.add_argument("--asset-dir", default=None,
+                   help="optional asset root for .mtmesh triangle counting")
     p.set_defaults(func=cmd_validate)
 
     p = sub.add_parser("compile", help="compile level.json to .mtlvl")
@@ -2292,6 +2408,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-detail-props", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--schema", default=None)
+    p.add_argument("--props-dir", default=None,
+                   help="props catalog directory for prefab:// resolution (default assets/props)")
     p.add_argument("--asset-dir", default=None,
                    help="root directory for mesh:// and tex://*.mttex resources")
     p.add_argument("--synthetic-lightmaps", action="store_true",
