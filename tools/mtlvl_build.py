@@ -11,6 +11,9 @@ Commands:
   info <file.mtlvl> [--json]
   check-source <level.json> <file.mtlvl>
 
+geometry_mode: 'grid' emits GRID; 'bsp' emits BSPL/LEAF/PVSD (deterministic
+axis-aligned spatial BSP + conservative leaf PVS, see _build_bsp_layout).
+
 Exit codes (mtool contract): 0 ok, 1 validation/format error, 2 budget error,
 3 IO error, 4 internal/unsupported.
 """
@@ -264,6 +267,291 @@ def _collider_aabb(pos, rot, half):
                     mn[ax] = min(mn[ax], pt[ax])
                     mx[ax] = max(mx[ax], pt[ax])
     return mn, mx
+
+
+# ------------------------------------------------------------------ BSP/PVS ----
+# Deliberate simplifications for T-027 (grid levels never call this path):
+#   * BSP is a deterministic axis-aligned spatial partition (largest AABB extent,
+#     midpoint split, f32 split coordinate) of world.bounds down to
+#     world.bsp.max_leaf_size_m / max_leafs, not a CSG BSP over polygons.
+#   * BSPL entries are serialised in pre-order: internal nodes (leaf_index =
+#     0xFFFFFFFF, front/back = child BSPL indexes) and terminal leaf entries
+#     (front = back = -1, leaf_index = index in LEAF). Root is entry 0.
+#   * SURF entries in bsp mode are reordered contiguously per leaf so each LEAF
+#     owns a canonical [first_surface, first_surface+surface_count) range; a
+#     surface is assigned to the leaf containing its transform.position.
+#   * PVS is a conservative leaf-centre visibility bitset: for <= 256 leaves a
+#     pair of leaves sees each other unless the centre segment intersects a
+#     solid collider AABB (box/convex; trimesh skipped); above that limit the
+#     bitset is conservatively all-ones to keep compile time bounded.
+#   * pvs_compress="rle" emits canonical RLE pairs (run_len 1..255, bits);
+#     pvs_compress="none" still uses the canonical pair format with run_len=1
+#     per byte (the v1 reader only knows pairs; no raw bitset layout exists).
+
+BSP_PVS_OCCLUSION_LEAF_LIMIT = 256
+
+
+def _pvs_rle_encode(bits: bytes, compress: str = "rle") -> bytes:
+    out = bytearray()
+    if compress == "none":
+        for b in bits:
+            out += bytes((1, b))
+        return bytes(out)
+    i = 0
+    n = len(bits)
+    while i < n:
+        val = bits[i]
+        run = 1
+        while i + run < n and bits[i + run] == val and run < 255:
+            run += 1
+        out += bytes((run, val))
+        i += run
+    return bytes(out)
+
+
+def _aabb_contains_point(mn, mx, p) -> bool:
+    e = 1e-6
+    return all(mn[i] - e <= p[i] <= mx[i] + e for i in range(3))
+
+
+def _segment_hits_aabb(a, b, mn, mx) -> bool:
+    """Slab test for segment a..b against an AABB; endpoints inside are ignored."""
+    if _aabb_contains_point(mn, mx, a) or _aabb_contains_point(mn, mx, b):
+        return False
+    t0 = 0.0
+    t1 = 1.0
+    for ax in range(3):
+        d = b[ax] - a[ax]
+        if abs(d) < 1e-12:
+            if a[ax] < mn[ax] or a[ax] > mx[ax]:
+                return False
+        else:
+            ta = (mn[ax] - a[ax]) / d
+            tb = (mx[ax] - a[ax]) / d
+            if ta > tb:
+                ta, tb = tb, ta
+            if ta > t0:
+                t0 = ta
+            if tb < t1:
+                t1 = tb
+            if t0 > t1:
+                return False
+    return t1 > 1e-6 and t0 < 1.0 - 1e-6 and (t1 - t0) > 1e-9
+
+
+def _build_bsp_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
+    """Build deterministic BSPL/LEAF/PVSD payloads for geometry_mode='bsp'.
+
+    Simplifications (canonical layout in research/05_graphics_levels/
+    binary_format_mtlvl.md §4.9-4.11; full polygon CSG/raycast PVS is not
+    implemented in T-027):
+      * BSP = axis-aligned recursive midpoint partition of world.bounds along
+        its largest extent down to world.bsp.max_leaf_size_m/max_leafs
+        (f32 split coordinates, deterministic tie order x/y/z).
+      * BSPL = pre-order internal nodes + terminal leaf entries (root 0;
+        terminal entry has front/back = -1 and leaf_index < leaf_count).
+      * SURF is reordered contiguously per leaf; surface position is its
+        transform.position, and each leaf's [first_surface, count) range
+        partitions SURF.
+      * PVS = conservative leaf-centre visibility bitsets: pairwise segment
+        vs solid collider AABBs for <= 256 leaves, otherwise all-visible.
+        Encoded with canonical RLE pairs (run_len 1..255, byte value);
+        pvs_compress='none' still uses run_len=1 pairs (the v1 format has no
+        raw bitset layout).
+      * Leaf flags/cluster_id = 0 / leaf index; padding bits of the bitset
+        beyond leaf_count are zero.
+    """
+    cfg = world.get("bsp") if isinstance(world.get("bsp"), dict) else {}
+    max_leaf_size = _f32(cfg.get("max_leaf_size_m", 8.0), "bsp.max_leaf_size_m")
+    min_plane_thickness = _f32(cfg.get("min_plane_thickness_m", 0.125),
+                               "bsp.min_plane_thickness_m")
+    pvs_compress = str(cfg.get("pvs_compress", "rle"))
+    max_leafs = cfg.get("max_leafs", 2048)
+    if isinstance(max_leafs, bool) or not isinstance(max_leafs, int):
+        raise CompileError("bsp.max_leafs: expected integer")
+    if not (2 <= max_leafs <= 4096):
+        raise CompileError("bsp.max_leafs: expected 2..4096")
+    if max_leaf_size <= 0.0:
+        raise CompileError("bsp.max_leaf_size_m must be > 0")
+    if min_plane_thickness <= 0.0:
+        raise CompileError("bsp.min_plane_thickness_m must be > 0")
+    if pvs_compress not in ("rle", "none"):
+        raise CompileError(f"bsp.pvs_compress: unsupported value '{pvs_compress}'")
+
+    root_mn = list(bmin)
+    root_mx = list(bmax)
+    for ax in range(3):
+        if root_mn[ax] > root_mx[ax]:
+            raise CompileError(f"world.bounds min[{ax}] > max[{ax}]")
+        if root_mx[ax] - root_mn[ax] <= 0.0:
+            root_mn[ax] = _f32(root_mn[ax] - 0.5)
+            root_mx[ax] = _f32(root_mx[ax] + 0.5)
+
+    def make_leaf(mn, mx):
+        return {"leaf": True, "mn": mn, "mx": mx, "leaf_idx": -1}
+
+    def build(mn, mx, budget, depth):
+        ext = [mx[i] - mn[i] for i in range(3)]
+        if budget <= 1 or max(ext) <= max_leaf_size or depth >= 24:
+            return make_leaf(mn, mx)
+        axis = 0
+        if ext[1] > ext[axis]:
+            axis = 1
+        if ext[2] > ext[axis]:
+            axis = 2
+        if ext[axis] <= 2.0 * min_plane_thickness:
+            return make_leaf(mn, mx)
+        split = _f32((mn[axis] + mx[axis]) * 0.5)
+        if not (mn[axis] < split < mx[axis]):
+            return make_leaf(mn, mx)
+        back_budget = budget // 2
+        if back_budget < 1:
+            back_budget = 1
+        front_budget = budget - back_budget
+        if front_budget < 1:
+            front_budget = 1
+        node = {"leaf": False, "mn": mn, "mx": mx, "axis": axis, "split": split,
+                "back": None, "front": None}
+        back_mn = list(mn)
+        back_mx = list(mx)
+        back_mx[axis] = split
+        front_mn = list(mn)
+        front_mn[axis] = split
+        front_mx = list(mx)
+        node["back"] = build(back_mn, back_mx, back_budget, depth + 1)
+        node["front"] = build(front_mn, front_mx, front_budget, depth + 1)
+        return node
+
+    root = build(root_mn, root_mx, max_leafs, 0)
+
+    bspl_nodes = []
+    leaves = []
+
+    def emit(node):
+        if node["leaf"]:
+            li = len(leaves)
+            node["leaf_idx"] = li
+            leaves.append({"mn": node["mn"], "mx": node["mx"]})
+            idx = len(bspl_nodes)
+            bspl_nodes.append({"plane": [0.0, 1.0, 0.0, 0.0],
+                               "front": -1, "back": -1, "leaf_index": li})
+            return idx
+        idx = len(bspl_nodes)
+        bspl_nodes.append(None)
+        front_idx = emit(node["front"])
+        back_idx = emit(node["back"])
+        plane = [0.0, 0.0, 0.0, 0.0]
+        plane[node["axis"]] = 1.0
+        plane[3] = _f32(-node["split"])
+        bspl_nodes[idx] = {"plane": plane, "front": front_idx, "back": back_idx,
+                           "leaf_index": 0xFFFFFFFF}
+        return idx
+
+    if emit(root) != 0:
+        raise CompileError("internal: BSP root index != 0")
+
+    def locate(node, p):
+        while not node["leaf"]:
+            ax = node["axis"]
+            if p[ax] >= node["split"]:
+                node = node["front"]
+            else:
+                node = node["back"]
+        return node["leaf_idx"]
+
+    groups = [[] for _ in leaves]
+    for orig_i, sg in enumerate(static_geo):
+        pos, _rot, _scale = _transform(sg)
+        li = locate(root, pos)
+        groups[li].append(orig_i)
+    surf_order = []
+    leaf_ranges = []
+    cursor = 0
+    for g in groups:
+        leaf_ranges.append((cursor, len(g)))
+        surf_order.extend(g)
+        cursor += len(g)
+
+    occs = []
+    for co in colliders:
+        ctype = str(co.get("type", "box"))
+        if ctype not in ("box", "convex"):
+            continue
+        pos, rot, _scale = _transform(co)
+        he = co.get("half_extents")
+        if ctype == "convex":
+            verts = co.get("vertices") if isinstance(co.get("vertices"), list) else []
+            if he is None and verts:
+                xs = [float(v[0]) for v in verts]
+                ys = [float(v[1]) for v in verts]
+                zs = [float(v[2]) for v in verts]
+                he = [(max(xs) - min(xs)) * 0.5, (max(ys) - min(ys)) * 0.5,
+                      (max(zs) - min(zs)) * 0.5]
+        half = _vec(he, 3, [0.0, 0.0, 0.0], "collider.half_extents")
+        occs.append(_collider_aabb(pos, rot, half))
+
+    leaf_count = len(leaves)
+    bitset_bytes = (leaf_count + 7) // 8
+    centers = [[(l["mn"][ax] + l["mx"][ax]) * 0.5 for ax in range(3)] for l in leaves]
+    bitsets = [bytearray(bitset_bytes) for _ in range(leaf_count)]
+    if leaf_count <= BSP_PVS_OCCLUSION_LEAF_LIMIT:
+        for i in range(leaf_count):
+            for j in range(i, leaf_count):
+                vis = True
+                if i != j:
+                    a = centers[i]
+                    b = centers[j]
+                    for (amn, amx) in occs:
+                        if _segment_hits_aabb(a, b, amn, amx):
+                            vis = False
+                            break
+                if vis:
+                    bitsets[i][j >> 3] |= 1 << (j & 7)
+                    bitsets[j][i >> 3] |= 1 << (i & 7)
+    else:
+        for i in range(leaf_count):
+            for j in range(leaf_count):
+                bitsets[i][j >> 3] |= 1 << (j & 7)
+
+    pvsd_payload = bytearray()
+    leaf_pvs = []
+    for i in range(leaf_count):
+        enc = _pvs_rle_encode(bytes(bitsets[i]), pvs_compress)
+        off = len(pvsd_payload)
+        pvsd_payload += enc
+        leaf_pvs.append((off, len(enc)))
+
+    bspl_payload = bytearray(32 * len(bspl_nodes))
+    for i, node in enumerate(bspl_nodes):
+        off = i * 32
+        for k in range(4):
+            struct.pack_into("<f", bspl_payload, off + 4 * k, _f32(node["plane"][k]))
+        struct.pack_into("<i", bspl_payload, off + 16, int(node["front"]))
+        struct.pack_into("<i", bspl_payload, off + 20, int(node["back"]))
+        _w_u32(bspl_payload, off + 24, node["leaf_index"])
+        _w_u32(bspl_payload, off + 28, 0)
+
+    leaf_payload = bytearray(48 * leaf_count)
+    for i, leaf in enumerate(leaves):
+        off = i * 48
+        first_s, surf_cnt = leaf_ranges[i]
+        _w_u32(leaf_payload, off + 0, first_s)
+        _w_u32(leaf_payload, off + 4, surf_cnt)
+        _w_vec3(leaf_payload, off + 8, leaf["mn"], "leaf.mins")
+        _w_vec3(leaf_payload, off + 20, leaf["mx"], "leaf.maxs")
+        pvs_off, pvs_size = leaf_pvs[i]
+        _w_u32(leaf_payload, off + 32, pvs_off)
+        _w_u32(leaf_payload, off + 36, pvs_size)
+        _w_u32(leaf_payload, off + 40, i)
+        _w_u32(leaf_payload, off + 44, 0)
+
+    return {
+        "surf_order": surf_order,
+        "leaf_count": leaf_count,
+        "bspl": (bytes(bspl_payload), len(bspl_nodes), 32),
+        "leaf": (bytes(leaf_payload), leaf_count, 48),
+        "pvsd": (bytes(pvsd_payload), leaf_count, 0),
+    }
 
 
 def _by_id(arr, key="id"):
@@ -854,11 +1142,24 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
             sections["LMPI"] = (bytes(lmpi), lm_pages, 32)
             sections["LMPD"] = (bytes(lmpd_payload), lm_pages, 0)
 
-    # SURF (48 B each)
+    # Bounds / geometry mode (grid vs BSP+PVS)
+    geom_mode = str(world.get("geometry_mode", "grid"))
+    if geom_mode not in ("grid", "bsp"):
+        raise CompileError(f"unsupported world.geometry_mode '{geom_mode}'")
+    bounds = world.get("bounds") if isinstance(world.get("bounds"), dict) else {}
+    bmin = _vec(bounds.get("min"), 3, [-1.0, -1.0, -1.0], "bounds.min")
+    bmax = _vec(bounds.get("max"), 3, [1.0, 1.0, 1.0], "bounds.max")
+    bsp_layout = None
+    if geom_mode == "bsp":
+        bsp_layout = _build_bsp_layout(world, bmin, bmax, colliders, static_geo)
+
+    # SURF (48 B each); in bsp mode entries are grouped contiguously per leaf
     if static_geo:
         surf = bytearray(48 * len(static_geo))
-        for i, sg in enumerate(static_geo):
-            off = i * 48
+        surf_order = bsp_layout["surf_order"] if bsp_layout else list(range(len(static_geo)))
+        for new_i, orig_i in enumerate(surf_order):
+            sg = static_geo[orig_i]
+            off = new_i * 48
             m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
             mkey = (str(m.get("id", "")), str(m.get("variant", "")))
             mid = mat_id.get(mkey, 0)
@@ -871,10 +1172,10 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
                 sflags |= 2
             if "unlit" in gflags:
                 sflags |= 4
-            _w_u32(surf, off + 0, i)
+            _w_u32(surf, off + 0, new_i)
             _w_u32(surf, off + 4, mid_mesh)
             struct.pack_into("<H", surf, off + 8, mid & 0xFFFF)
-            lm_page = lm_surf_page.get(i, 0xFFFF) if synthetic_lightmaps else 0xFFFF
+            lm_page = lm_surf_page.get(orig_i, 0xFFFF) if synthetic_lightmaps else 0xFFFF
             struct.pack_into("<H", surf, off + 10, lm_page & 0xFFFF)
             lm_rect = [0.0, 0.0, 1.0, 1.0] if lm_page != 0xFFFF else [0.0, 0.0, 0.0, 0.0]
             for k in range(4):
@@ -886,42 +1187,41 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
             _w_u32(surf, off + 44, mid)
         sections["SURF"] = (bytes(surf), len(static_geo), 48)
 
-    # GRID (32 + 16*cell_count)
-    geom_mode = str(world.get("geometry_mode", "grid"))
+    # GRID (open world) or BSPL/LEAF/PVSD (bsp mode)
     grid_sec_present = False
-    if geom_mode == "bsp":
-        raise CompileError("geometry_mode 'bsp' is not supported in T-009 slice 1 (grid only)")
-    bounds = world.get("bounds") if isinstance(world.get("bounds"), dict) else {}
-    bmin = _vec(bounds.get("min"), 3, [-1.0, -1.0, -1.0], "bounds.min")
-    bmax = _vec(bounds.get("max"), 3, [1.0, 1.0, 1.0], "bounds.max")
-    grid_cfg = world.get("grid") if isinstance(world.get("grid"), dict) else {}
-    cell = _f32(grid_cfg.get("cell_size_m", 24.0), "grid.cell_size_m")
-    if cell <= 0:
-        raise CompileError("grid.cell_size_m must be > 0")
-    dim_x = max(1, int(math.ceil((bmax[0] - bmin[0]) / cell - 1e-9)))
-    dim_z = max(1, int(math.ceil((bmax[2] - bmin[2]) / cell - 1e-9)))
-    if dim_x > 32767 or dim_z > 32767:
-        raise CompileError("grid dimensions exceed i16 range")
-    cell_count = dim_x * dim_z
-    grid = bytearray(32 + 16 * cell_count)
-    _w_f32(grid, 0, bmin[0])
-    _w_f32(grid, 4, bmin[2])
-    _w_u32(grid, 8, dim_x)
-    _w_u32(grid, 12, dim_z)
-    _w_f32(grid, 16, cell)
-    _w_u32(grid, 20, cell_count)
-    _w_u64(grid, 24, 0)
-    idx = 0
-    for cz in range(dim_z):
-        for cx in range(dim_x):
-            off = 32 + 16 * idx
-            struct.pack_into("<hh", grid, off, cx, cz)
-            _w_u32(grid, off + 4, 0)
-            _w_u32(grid, off + 8, 0)
-            _w_u32(grid, off + 12, 0)
-            idx += 1
-    sections["GRID"] = (bytes(grid), cell_count, 0)
-    grid_sec_present = True
+    if geom_mode == "grid":
+        grid_cfg = world.get("grid") if isinstance(world.get("grid"), dict) else {}
+        cell = _f32(grid_cfg.get("cell_size_m", 24.0), "grid.cell_size_m")
+        if cell <= 0:
+            raise CompileError("grid.cell_size_m must be > 0")
+        dim_x = max(1, int(math.ceil((bmax[0] - bmin[0]) / cell - 1e-9)))
+        dim_z = max(1, int(math.ceil((bmax[2] - bmin[2]) / cell - 1e-9)))
+        if dim_x > 32767 or dim_z > 32767:
+            raise CompileError("grid dimensions exceed i16 range")
+        cell_count = dim_x * dim_z
+        grid = bytearray(32 + 16 * cell_count)
+        _w_f32(grid, 0, bmin[0])
+        _w_f32(grid, 4, bmin[2])
+        _w_u32(grid, 8, dim_x)
+        _w_u32(grid, 12, dim_z)
+        _w_f32(grid, 16, cell)
+        _w_u32(grid, 20, cell_count)
+        _w_u64(grid, 24, 0)
+        idx = 0
+        for cz in range(dim_z):
+            for cx in range(dim_x):
+                off = 32 + 16 * idx
+                struct.pack_into("<hh", grid, off, cx, cz)
+                _w_u32(grid, off + 4, 0)
+                _w_u32(grid, off + 8, 0)
+                _w_u32(grid, off + 12, 0)
+                idx += 1
+        sections["GRID"] = (bytes(grid), cell_count, 0)
+        grid_sec_present = True
+    else:
+        sections["BSPL"] = bsp_layout["bspl"]
+        sections["LEAF"] = bsp_layout["leaf"]
+        sections["PVSD"] = bsp_layout["pvsd"]
 
     # PROP (80 B each)
     if props:
@@ -1324,6 +1624,8 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
         hflags |= 2
     if grid_sec_present:
         hflags |= 4
+    if "PVSD" in sections:
+        hflags |= 8
     content_hash = xxh64(bytes(body), 0)
 
     table = bytearray(SECTION_ENTRY_SIZE * nsec)

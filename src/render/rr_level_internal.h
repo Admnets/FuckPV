@@ -59,6 +59,25 @@ typedef struct {
     const uint8_t* data;      /* NULL if no LMPD / data_size == 0 */
 } rr__lightmap_view;
 
+typedef struct {
+    float plane[4];           /* nx, ny, nz, d; unit normal */
+    int32_t front;            /* child BSPL index or -1 */
+    int32_t back;             /* child BSPL index or -1 */
+    uint32_t leaf_index;      /* 0xFFFFFFFF for an internal node */
+    uint32_t reserved;
+} rr__bsp_view;
+
+typedef struct {
+    uint32_t first_surface;
+    uint32_t surface_count;
+    float mins[3];
+    float maxs[3];
+    uint32_t pvs_offset;      /* relative to PVSD start */
+    uint32_t pvs_size;        /* RLE bytes; 0 = sees all */
+    uint32_t cluster_id;
+    uint32_t flags;
+} rr__leaf_view;
+
 static inline uint16_t rr__mesh_index_at(const rr__mesh_view* m, uint32_t i) {
     const uint8_t* p = m->indices + (size_t)i * 2u;
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -85,6 +104,13 @@ struct rr_level_gpu {
     uint32_t lightmap_count;
     const uint8_t* lmpd_data;
     size_t lmpd_size;
+    /* BSP/PVS section ranges (pointers into image) */
+    const uint8_t* bspl_data;
+    uint32_t bsp_count;
+    const uint8_t* leaf_data;
+    uint32_t leaf_count;
+    const uint8_t* pvsd_data;
+    size_t pvsd_size;
 };
 
 const rr_sec* rr__find_section(const rr_level_gpu* lv, const char* tag);
@@ -97,5 +123,14 @@ uint32_t rr__level_lightmap_count(const rr_level_gpu* lv);
 int rr__level_mesh_get(const rr_level_gpu* lv, uint32_t index, rr__mesh_view* out);
 int rr__level_texture_get(const rr_level_gpu* lv, uint32_t index, rr__texture_view* out);
 int rr__level_lightmap_get(const rr_level_gpu* lv, uint32_t index, rr__lightmap_view* out);
+
+uint32_t rr__level_bsp_count(const rr_level_gpu* lv);
+uint32_t rr__level_leaf_count(const rr_level_gpu* lv);
+size_t rr__level_pvs_size(const rr_level_gpu* lv);
+int rr__level_geometry_is_bsp(const rr_level_gpu* lv);
+int rr__level_bsp_get(const rr_level_gpu* lv, uint32_t index, rr__bsp_view* out);
+int rr__level_leaf_get(const rr_level_gpu* lv, uint32_t index, rr__leaf_view* out);
+int rr__level_leaf_pvs_expand(const rr_level_gpu* lv, uint32_t leaf_index,
+                              uint8_t* out_bits, size_t out_size);
 
 #endif /* RR_LEVEL_INTERNAL_H */

@@ -248,6 +248,14 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
         return 0;
     }
 
+    if ((bspl != NULL) != (leaf != NULL)) {
+        rr__set_error("BSPL and LEAF sections must be present together");
+        return 0;
+    }
+    if (bspl && leaf && leaf_count == 0u) {
+        return fail_sec(lv, leaf, "LEAF count is zero while BSPL is present");
+    }
+
     /* MATL */
     if (matl) {
         for (uint32_t i = 0; i < matl->count; i++) {
@@ -458,6 +466,13 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
             if (!finite_vec(buf, base, 4)) {
                 return fail_el(lv, bspl, i, "BSP plane contains non-finite float");
             }
+            float nx = rr__rd_f32(p + 0);
+            float ny = rr__rd_f32(p + 4);
+            float nz = rr__rd_f32(p + 8);
+            float nlen2 = nx * nx + ny * ny + nz * nz;
+            if (!(nlen2 >= 0.99f && nlen2 <= 1.01f)) {
+                return fail_el(lv, bspl, i, "BSP plane normal is not unit length");
+            }
             int32_t front = (int32_t)rr__rd_u32(p + 16);
             int32_t back = (int32_t)rr__rd_u32(p + 20);
             if (front != -1 && (front < 0 || (uint32_t)front >= bspl_count)) {
@@ -466,15 +481,28 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
             if (back != -1 && (back < 0 || (uint32_t)back >= bspl_count)) {
                 return fail_el(lv, bspl, i, "BSP back index out of range");
             }
+            if (front == (int32_t)i || back == (int32_t)i) {
+                return fail_el(lv, bspl, i, "BSP node references itself");
+            }
             uint32_t li = rr__rd_u32(p + 24);
+            uint32_t reserved = rr__rd_u32(p + 28);
+            if (reserved != 0u) return fail_el(lv, bspl, i, "BSP reserved != 0");
             if (li != 0xFFFFFFFFu && li >= leaf_count) {
                 return fail_el(lv, bspl, i, "BSP leaf_index out of range");
+            }
+            if (li != 0xFFFFFFFFu) {
+                if (front != -1 || back != -1) {
+                    return fail_el(lv, bspl, i, "BSP leaf entry must have front/back == -1");
+                }
+            } else if (front == -1 && back == -1) {
+                return fail_el(lv, bspl, i, "BSP internal node has no children");
             }
         }
     }
 
     /* LEAF + PVSD RLE */
     if (leaf) {
+        uint64_t expect_pvs = ((uint64_t)leaf->count + 7ull) / 8ull;
         for (uint32_t i = 0; i < leaf->count; i++) {
             uint64_t base = leaf->offset + 48ull * i;
             const uint8_t* p = buf + (size_t)base;
@@ -486,6 +514,17 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
             if (!finite_vec(buf, base + 8, 6)) {
                 return fail_el(lv, leaf, i, "leaf mins/maxs non-finite");
             }
+            for (int ax = 0; ax < 3; ax++) {
+                float mnv = rr__rd_f32(p + 8 + 4 * ax);
+                float mxv = rr__rd_f32(p + 20 + 4 * ax);
+                if (mnv > mxv) {
+                    return fail_el(lv, leaf, i, "leaf mins > maxs");
+                }
+            }
+            uint32_t lflags = rr__rd_u32(p + 44);
+            if ((lflags & ~7u) != 0u) {
+                return fail_el(lv, leaf, i, "leaf flags reserved bits set");
+            }
             uint32_t pvs_off = rr__rd_u32(p + 32);
             uint32_t pvs_sz = rr__rd_u32(p + 36);
             if (pvs_sz > 0u) {
@@ -496,16 +535,15 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
                 if ((pvs_sz % 2u) != 0u) {
                     return fail_el(lv, leaf, i, "PVS RLE size is not even");
                 }
-                uint64_t expect = ((uint64_t)leaf->count + 7ull) / 8ull;
                 uint64_t sum = 0;
                 const uint8_t* pp = buf + (size_t)(pvsd->offset + pvs_off);
                 for (uint32_t k = 0; k + 1u < pvs_sz; k += 2u) {
                     uint32_t run = pp[k];
                     if (run == 0u) return fail_el(lv, leaf, i, "PVS RLE run_len == 0");
                     sum += run;
-                    if (sum > expect) break;
+                    if (sum > expect_pvs) break;
                 }
-                if (sum != expect) {
+                if (sum != expect_pvs) {
                     return fail_el(lv, leaf, i, "PVS RLE sum != ceil(leaf_count/8)");
                 }
             }
@@ -819,6 +857,12 @@ int rr__sem_validate(const uint8_t* buf, rr_level_gpu* lv) {
     lv->lightmap_count = lm_count;
     lv->lmpd_data = lmpd ? buf + (size_t)lmpd->offset : NULL;
     lv->lmpd_size = (size_t)lmpd_size;
+    lv->bspl_data = bspl ? buf + (size_t)bspl->offset : NULL;
+    lv->bsp_count = bspl_count;
+    lv->leaf_data = leaf ? buf + (size_t)leaf->offset : NULL;
+    lv->leaf_count = leaf_count;
+    lv->pvsd_data = pvsd ? buf + (size_t)pvsd->offset : NULL;
+    lv->pvsd_size = (size_t)pvsd_size;
 
     /* fill rr_level_info (lv was zeroed by rr__level_parse_validate; name stays) */
     rr_level_info* li = &lv->info;
@@ -921,6 +965,90 @@ int rr__level_lightmap_get(const rr_level_gpu* lv, uint32_t index, rr__lightmap_
     out->overbright_scale_q8 = rr__rd_u32(p + 28);
     if (lv->lmpd_data && out->data_size > 0u && out->data_offset <= lv->lmpd_size) {
         out->data = lv->lmpd_data + (size_t)out->data_offset;
+    }
+    return 1;
+}
+
+/* -------------------------------------------------- BSP/PVS views (no alloc) */
+
+uint32_t rr__level_bsp_count(const rr_level_gpu* lv) {
+    return lv ? lv->bsp_count : 0u;
+}
+
+uint32_t rr__level_leaf_count(const rr_level_gpu* lv) {
+    return lv ? lv->leaf_count : 0u;
+}
+
+size_t rr__level_pvs_size(const rr_level_gpu* lv) {
+    return lv ? lv->pvsd_size : 0u;
+}
+
+int rr__level_geometry_is_bsp(const rr_level_gpu* lv) {
+    if (!lv) return 0;
+    return (lv->bspl_data != NULL || lv->leaf_data != NULL) ? 1 : 0;
+}
+
+int rr__level_bsp_get(const rr_level_gpu* lv, uint32_t index, rr__bsp_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->bspl_data || index >= lv->bsp_count) return 0;
+    const uint8_t* p = lv->bspl_data + 32u * (size_t)index;
+    for (int k = 0; k < 4; k++) out->plane[k] = rr__rd_f32(p + 4 * k);
+    out->front = (int32_t)rr__rd_u32(p + 16);
+    out->back = (int32_t)rr__rd_u32(p + 20);
+    out->leaf_index = rr__rd_u32(p + 24);
+    out->reserved = rr__rd_u32(p + 28);
+    return 1;
+}
+
+int rr__level_leaf_get(const rr_level_gpu* lv, uint32_t index, rr__leaf_view* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!lv || !lv->leaf_data || index >= lv->leaf_count) return 0;
+    const uint8_t* p = lv->leaf_data + 48u * (size_t)index;
+    out->first_surface = rr__rd_u32(p + 0);
+    out->surface_count = rr__rd_u32(p + 4);
+    for (int k = 0; k < 3; k++) out->mins[k] = rr__rd_f32(p + 8 + 4 * k);
+    for (int k = 0; k < 3; k++) out->maxs[k] = rr__rd_f32(p + 20 + 4 * k);
+    out->pvs_offset = rr__rd_u32(p + 32);
+    out->pvs_size = rr__rd_u32(p + 36);
+    out->cluster_id = rr__rd_u32(p + 40);
+    out->flags = rr__rd_u32(p + 44);
+    return 1;
+}
+
+int rr__level_leaf_pvs_expand(const rr_level_gpu* lv, uint32_t leaf_index,
+                              uint8_t* out_bits, size_t out_size) {
+    if (!lv || !lv->leaf_data || leaf_index >= lv->leaf_count) return 0;
+    uint64_t need = ((uint64_t)lv->leaf_count + 7ull) / 8ull;
+    if (need > (uint64_t)out_size) return 0;
+    if (need > 0ull && !out_bits) return 0;
+    if (need > 0ull) memset(out_bits, 0, (size_t)need);
+    const uint8_t* p = lv->leaf_data + 48u * (size_t)leaf_index;
+    uint32_t pvs_off = rr__rd_u32(p + 32);
+    uint32_t pvs_sz = rr__rd_u32(p + 36);
+    if (pvs_sz == 0u) {
+        if (need > 0ull) memset(out_bits, 0xFF, (size_t)need);
+        if (need > 0ull && (lv->leaf_count & 7u) != 0u) {
+            out_bits[need - 1u] &= (uint8_t)((1u << (lv->leaf_count & 7u)) - 1u);
+        }
+        return 1;
+    }
+    if (!lv->pvsd_data) return 0;
+    if ((uint64_t)pvs_off + (uint64_t)pvs_sz > (uint64_t)lv->pvsd_size) return 0;
+    if ((pvs_sz % 2u) != 0u) return 0;
+    const uint8_t* pp = lv->pvsd_data + (size_t)pvs_off;
+    uint64_t pos = 0;
+    for (uint32_t k = 0; k + 1u < pvs_sz; k += 2u) {
+        uint32_t run = pp[k];
+        uint8_t bits = pp[k + 1u];
+        if (run == 0u || (uint64_t)run > need - pos) return 0;
+        memset(out_bits + (size_t)pos, bits, (size_t)run);
+        pos += (uint64_t)run;
+    }
+    if (pos != need) return 0;
+    if ((lv->leaf_count & 7u) != 0u) {
+        out_bits[need - 1u] &= (uint8_t)((1u << (lv->leaf_count & 7u)) - 1u);
     }
     return 1;
 }

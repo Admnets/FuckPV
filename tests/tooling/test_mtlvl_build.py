@@ -684,6 +684,158 @@ def main() -> int:
             except tool_mod.CompileError:
                 check(True, f"resolver rejects {bad_uri}")
 
+        # 5b. synthetic bsp level: BSPL/LEAF/PVSD (T-027)
+        bsp_doc = copy.deepcopy(doc)
+        bsp_doc["world"]["geometry_mode"] = "bsp"
+        bsp_doc["world"]["bsp"] = {
+            "max_leaf_size_m": 32.0,
+            "min_plane_thickness_m": 0.125,
+            "pvs_compress": "rle",
+            "max_leafs": 32,
+        }
+        bsp_json = tmp / "bsp_level.json"
+        bsp_json.write_text(json.dumps(bsp_doc, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(bsp_json), "--json"])
+        check(r.returncode == 0, f"validate bsp clone exit 0 (got {r.returncode}): {r.stderr}")
+        if r.returncode == 0:
+            bissues = json.loads(r.stdout)
+            check(all(i.get("severity") != "error" for i in bissues),
+                  f"validate bsp clone has no errors: {bissues[:3]}")
+
+        bsp1 = tmp / "bsp1.mtlvl"
+        bsp2 = tmp / "bsp2.mtlvl"
+        r1 = run_tool(tool, ["compile", str(bsp_json), "-o", str(bsp1), "--force"])
+        r2 = run_tool(tool, ["compile", str(bsp_json), "-o", str(bsp2), "--force"])
+        check(r1.returncode == 0, f"bsp compile 1 exit 0: {r1.stdout}{r1.stderr}")
+        check(r2.returncode == 0, f"bsp compile 2 exit 0: {r2.stdout}{r2.stderr}")
+        bsp_bytes = bsp1.read_bytes() if bsp1.exists() else b""
+        bsp_bytes2 = bsp2.read_bytes() if bsp2.exists() else b""
+        check(len(bsp_bytes) > 0, "bsp compile produced non-empty file")
+        check(bsp_bytes == bsp_bytes2, "bsp compile deterministic (two runs byte-equal)")
+        check(bsp_bytes != fixture, "bsp compile differs from grid fixture")
+        r = run_tool(tool, ["check-source", str(bsp_json), str(bsp1)])
+        check(r.returncode == 0, f"bsp check-source exit 0: {r.stdout}{r.stderr}")
+        r = run_tool(tool, ["info", str(bsp1), "--json"])
+        check(r.returncode == 0, f"bsp info exit 0: {r.stderr}")
+        binfo = json.loads(r.stdout) if r.stdout else {}
+        check(all(binfo.get("checks", {}).values()), f"bsp info checks OK: {binfo.get('checks')}")
+        check((binfo.get("flags", 0) & 1) != 0, "bsp header LE flag set")
+        check((binfo.get("flags", 0) & 8) != 0, "bsp header PVSD flag set")
+        check((binfo.get("flags", 0) & 4) == 0, "bsp header GRID flag clear")
+        btags = [s["tag"] for s in binfo.get("sections", [])]
+        for t in ("BSPL", "LEAF", "PVSD"):
+            check(t in btags, f"bsp section {t} present")
+        check("GRID" not in btags, "bsp level omits GRID section")
+        if all(t in btags for t in ("BSPL", "LEAF", "PVSD")):
+            check(btags.index("BSPL") < btags.index("LEAF") < btags.index("PVSD"),
+                  "bsp sections follow canonical order")
+        bsecmap = {s["tag"]: s for s in binfo.get("sections", [])}
+        boff = bsecmap.get("BSPL", {}).get("offset", 0)
+        loff = bsecmap.get("LEAF", {}).get("offset", 0)
+        poff = bsecmap.get("PVSD", {}).get("offset", 0)
+        bcnt = bsecmap.get("BSPL", {}).get("count", 0)
+        lcnt = bsecmap.get("LEAF", {}).get("count", 0)
+        psz = bsecmap.get("PVSD", {}).get("size", 0)
+        check(bsecmap.get("BSPL", {}).get("elem_size") == 32, "BSPL elem_size 32")
+        check(bsecmap.get("LEAF", {}).get("elem_size") == 48, "LEAF elem_size 48")
+        check(bsecmap.get("PVSD", {}).get("elem_size") == 0, "PVSD variable elem_size 0")
+        check(2 <= lcnt <= 32, f"bsp leaf count {lcnt} within max_leafs")
+        check(bcnt == 2 * lcnt - 1, f"BSPL count {bcnt} == 2*leaves-1")
+        check(psz > 0 and psz % 2 == 0, "PVSD size positive and even")
+        surf_count = bsecmap.get("SURF", {}).get("count", 0)
+        if boff and loff and poff and bcnt > 0 and lcnt > 0:
+            leaf_refs = 0
+            internal = 0
+            for i in range(bcnt):
+                base = boff + 32 * i
+                plane = struct.unpack_from("<4f", bsp_bytes, base)
+                check(all(math.isfinite(x) for x in plane), f"BSPL[{i}] plane finite")
+                nlen2 = plane[0] ** 2 + plane[1] ** 2 + plane[2] ** 2
+                check(0.99 <= nlen2 <= 1.01, f"BSPL[{i}] unit normal")
+                front, back, li, reserved = struct.unpack_from("<iiII", bsp_bytes, base + 16)
+                check(reserved == 0, f"BSPL[{i}] reserved == 0")
+                check(front == -1 or 0 <= front < bcnt, f"BSPL[{i}] front in range")
+                check(back == -1 or 0 <= back < bcnt, f"BSPL[{i}] back in range")
+                check(front != i and back != i, f"BSPL[{i}] no self reference")
+                if li != 0xFFFFFFFF:
+                    leaf_refs += 1
+                    check(li < lcnt, f"BSPL[{i}] leaf_index in range")
+                    check(front == -1 and back == -1, f"BSPL[{i}] leaf entry no children")
+                else:
+                    internal += 1
+                    check(front != -1 or back != -1, f"BSPL[{i}] internal node has child")
+            check(leaf_refs == lcnt, "BSPL references every leaf once")
+            check(internal == lcnt - 1, "BSPL internal count == leaves-1")
+            need_bytes = (lcnt + 7) // 8
+            bitsets = []
+            surf_total = 0
+            expected_first = 0
+            for i in range(lcnt):
+                base = loff + 48 * i
+                first_s, sc, mn0, mn1, mn2, mx0, mx1, mx2, pvs_off, pvs_sz, cluster, lflags = \
+                    struct.unpack_from("<II3f3fIIII", bsp_bytes, base)
+                check(first_s == expected_first,
+                      f"LEAF[{i}] contiguous first_surface {first_s} == {expected_first}")
+                check(first_s + sc <= surf_count, f"LEAF[{i}] surface range in SURF")
+                expected_first += sc
+                surf_total += sc
+                check(mn0 <= mx0 and mn1 <= mx1 and mn2 <= mx2, f"LEAF[{i}] mins <= maxs")
+                check((lflags & ~7) == 0, f"LEAF[{i}] flags reserved bits zero")
+                check(pvs_sz > 0 and pvs_sz % 2 == 0, f"LEAF[{i}] pvs_size valid")
+                check(pvs_off + pvs_sz <= psz, f"LEAF[{i}] pvs range in PVSD")
+                expanded = bytearray()
+                sum_run = 0
+                for k in range(0, pvs_sz, 2):
+                    run = bsp_bytes[poff + pvs_off + k]
+                    val = bsp_bytes[poff + pvs_off + k + 1]
+                    check(run != 0, f"LEAF[{i}] RLE run_len != 0")
+                    if run == 0:
+                        break
+                    sum_run += run
+                    expanded += bytes([val]) * run
+                check(sum_run == need_bytes,
+                      f"LEAF[{i}] RLE sum {sum_run} == ceil(leaf_count/8) {need_bytes}")
+                check(len(expanded) == need_bytes, f"LEAF[{i}] RLE expands to bitset size")
+                if len(expanded) == need_bytes:
+                    check((expanded[i >> 3] & (1 << (i & 7))) != 0, f"LEAF[{i}] sees itself")
+                    if (lcnt & 7) != 0:
+                        mask = (1 << (lcnt & 7)) - 1
+                        check((expanded[-1] & ~mask) == 0, f"LEAF[{i}] padding bits zero")
+                    bitsets.append(bytes(expanded))
+            check(surf_total == surf_count, "leaf surface ranges cover SURF")
+            if len(bitsets) == lcnt:
+                sym_ok = True
+                for i in range(lcnt):
+                    for j in range(lcnt):
+                        bi = (bitsets[i][j >> 3] >> (j & 7)) & 1
+                        bj = (bitsets[j][i >> 3] >> (i & 7)) & 1
+                        if bi != bj:
+                            sym_ok = False
+                check(sym_ok, "PVS bitsets are symmetric")
+
+        # pvs_compress="none" still uses canonical RLE pairs (run_len=1)
+        bsp_none_doc = copy.deepcopy(bsp_doc)
+        bsp_none_doc["world"]["bsp"]["pvs_compress"] = "none"
+        bsp_none_json = tmp / "bsp_none.json"
+        bsp_none_json.write_text(json.dumps(bsp_none_doc, ensure_ascii=False, indent=2) + "\n",
+                                 encoding="utf-8")
+        bsp_none = tmp / "bsp_none.mtlvl"
+        r = run_tool(tool, ["compile", str(bsp_none_json), "-o", str(bsp_none), "--force"])
+        check(r.returncode == 0, f"bsp pvs_compress=none compile exit 0: {r.stderr}")
+        if bsp_none.exists():
+            r = run_tool(tool, ["info", str(bsp_none), "--json"])
+            bninfo = json.loads(r.stdout) if r.stdout else {}
+            bnsmap = {s["tag"]: s for s in bninfo.get("sections", [])}
+            if "PVSD" in bnsmap and "LEAF" in bnsmap:
+                bn = bsp_none.read_bytes()
+                npoff = bnsmap["PVSD"]["offset"]
+                nloff = bnsmap["LEAF"]["offset"]
+                noff0, nsz0 = struct.unpack_from("<II", bn, nloff + 32)
+                check(nsz0 > 0 and all(bn[npoff + noff0 + k] == 1
+                                       for k in range(0, nsz0, 2)),
+                      "pvs_compress=none uses run_len=1 pairs")
+
         # 6. C loader cross-check
         if checker is not None and checker.exists():
             r = run_checker(checker, c1)
@@ -700,6 +852,81 @@ def main() -> int:
             corrupt.write_bytes(bytes(cb))
             r = run_checker(checker, corrupt)
             check(r.returncode != 0, "C loader rejects corrupt magic")
+
+            if bsp_bytes and bsecmap and "BSPL" in bsecmap and "LEAF" in bsecmap \
+                    and "PVSD" in bsecmap:
+                r = run_checker(checker, bsp1)
+                check(r.returncode == 0 and "check: OK" in r.stdout,
+                      f"C loader accepts bsp compile: {r.returncode} {r.stdout}{r.stderr}")
+                r = run_checker_args(checker, [mlvl_path, "--bsp", str(bsp1)])
+                check(r.returncode == 0 and "fails=0" in r.stdout,
+                      f"C loader bsp unit test PASS: {r.returncode} {r.stdout[-400:]}{r.stderr}")
+
+                def check_c_rejects_bsp(mut_bytes, label):
+                    mp = tmp / f"mut_bsp_{label}.mtlvl"
+                    mp.write_bytes(mut_bytes)
+                    rr = run_checker(checker, mp)
+                    check(rr.returncode != 0, f"C loader rejects bsp {label}")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<I", mut, 16,
+                                 struct.unpack_from("<I", mut, 16)[0] & ~8)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "pvsd_flag_mismatch")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<i", mut, boff + 16, 0x7FFFFFFF)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "front_out_of_range")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<i", mut, boff + 20, 0x7FFFFFFF)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "back_out_of_range")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<I", mut, boff + 28, 1)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "bsp_reserved")
+
+                for i in range(bcnt):
+                    base = boff + 32 * i
+                    li = struct.unpack_from("<I", bsp_bytes, base + 24)[0]
+                    if li != 0xFFFFFFFF:
+                        mut = bytearray(bsp_bytes)
+                        struct.pack_into("<I", mut, base + 24, 9999)
+                        fix_all_hashes(xxh64, mut)
+                        check_c_rejects_bsp(mut, "leaf_index_out_of_range")
+                        break
+
+                leaf0_off, leaf0_sz = struct.unpack_from("<II", bsp_bytes, loff + 32)
+                mut = bytearray(bsp_bytes)
+                mut[poff + leaf0_off] = 0
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "rle_run_zero")
+
+                mut = bytearray(bsp_bytes)
+                orig_run = bsp_bytes[poff + leaf0_off]
+                mut[poff + leaf0_off] = 2 if orig_run == 1 else 1
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "rle_sum_mismatch")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<I", mut, loff + 32, psz + 2)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "pvs_range_outside")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<f", mut, loff + 8, 1.0e9)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "leaf_mins_gt_maxs")
+
+                mut = bytearray(bsp_bytes)
+                struct.pack_into("<I", mut, loff + 44, 8)
+                fix_all_hashes(xxh64, mut)
+                check_c_rejects_bsp(mut, "leaf_flags_reserved")
+
+                check_c_rejects_bsp(bsp_bytes[:-1], "truncated")
         elif checker is not None:
             check(False, f"C checker not found: {checker}")
 

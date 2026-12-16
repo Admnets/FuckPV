@@ -176,16 +176,41 @@ static int check_mode(const char* path) {
             return 1;
         }
     }
+    if (rr__level_geometry_is_bsp(lvl)) {
+        rr__bsp_view bv;
+        rr__leaf_view lfview;
+        if (rr__level_bsp_count(lvl) > 0u && !rr__level_bsp_get(lvl, 0u, &bv)) {
+            fprintf(stderr, "check: FAIL bsp view 0\n");
+            rr_level_free(lvl);
+            return 1;
+        }
+        if (rr__level_leaf_count(lvl) > 0u && !rr__level_leaf_get(lvl, 0u, &lfview)) {
+            fprintf(stderr, "check: FAIL leaf view 0\n");
+            rr_level_free(lvl);
+            return 1;
+        }
+        if (rr__level_leaf_count(lvl) > 0u && rr__level_leaf_count(lvl) <= 4096u) {
+            uint8_t pvs_bits[512];
+            size_t need = ((size_t)rr__level_leaf_count(lvl) + 7u) / 8u;
+            if (!rr__level_leaf_pvs_expand(lvl, 0u, pvs_bits, need)) {
+                fprintf(stderr, "check: FAIL leaf pvs expand 0\n");
+                rr_level_free(lvl);
+                return 1;
+            }
+        }
+    }
     printf("check: OK name='%s' gates=%u ckpts=%u triggers=%u content_hash=0x%016llx "
            "source_hash=0x%016llx meshes=%u textures=%u lightmaps=%u tris=%u verts=%u "
-           "geom=%llu tex=%llu lm=%llu\n",
+           "geom=%llu tex=%llu lm=%llu bsp=%u leaves=%u pvs_bytes=%llu\n",
            info.name, info.gate_count, info.checkpoint_count, info.trigger_count,
            (unsigned long long)info.content_hash, (unsigned long long)info.source_hash,
            rr__level_mesh_count(lvl), rr__level_texture_count(lvl),
            rr__level_lightmap_count(lvl), info.tri_count, info.vertex_count,
            (unsigned long long)info.geometry_bytes,
            (unsigned long long)info.texture_bytes,
-           (unsigned long long)info.lightmap_bytes);
+           (unsigned long long)info.lightmap_bytes,
+           rr__level_bsp_count(lvl), rr__level_leaf_count(lvl),
+           (unsigned long long)rr__level_pvs_size(lvl));
     rr_level_free(lvl);
     return 0;
 }
@@ -269,22 +294,249 @@ static void test_asset_level(const char* path) {
     free(b);
 }
 
+static void test_bsp_level(const char* path) {
+    size_t n = 0;
+    uint8_t* b = slurp(path, &n);
+    CHECK(b != NULL, "bsp fixture readable");
+    if (!b) return;
+    rr_level_gpu* lvl = NULL;
+    rr_status st = (rr_status)rr_level_load(b, n, &lvl);
+    CHECK(st == RR_OK, "bsp level load -> RR_OK");
+    if (st == RR_OK && lvl) {
+        rr_level_info info;
+        memset(&info, 0, sizeof(info));
+        info.struct_size = (uint32_t)sizeof(info);
+        CHECK((rr_status)rr_level_info_get(lvl, &info) == RR_OK, "bsp info_get OK");
+        CHECK((info.flags & 1u) != 0u, "bsp flags LE set");
+        CHECK((info.flags & 8u) != 0u, "bsp flags PVSD set");
+        CHECK((info.flags & 4u) == 0u, "bsp flags GRID clear");
+        CHECK((info.flags & 2u) != 0u, "bsp flags NAVG set");
+        CHECK(rr__level_geometry_is_bsp(lvl) == 1, "bsp geometry detected");
+        uint32_t bc = rr__level_bsp_count(lvl);
+        uint32_t lc = rr__level_leaf_count(lvl);
+        CHECK(bc > 0u && lc > 0u && lc <= 4096u, "bsp/leaf counts in range");
+        CHECK(bc == 2u * lc - 1u, "bsp tree has 2*leaves-1 entries");
+        CHECK(rr__level_pvs_size(lvl) > 0u, "pvs bytes > 0");
+        uint32_t leaf_refs = 0;
+        uint32_t internal = 0;
+        for (uint32_t i = 0; i < bc; i++) {
+            rr__bsp_view bv;
+            CHECK(rr__level_bsp_get(lvl, i, &bv) == 1, "bsp view get");
+            int plane_ok = 1;
+            for (int k = 0; k < 4; k++) {
+                if (!(bv.plane[k] == bv.plane[k]) ||
+                    bv.plane[k] > 1e30f || bv.plane[k] < -1e30f) plane_ok = 0;
+            }
+            CHECK(plane_ok, "bsp plane finite");
+            float nlen2 = bv.plane[0] * bv.plane[0] + bv.plane[1] * bv.plane[1] +
+                          bv.plane[2] * bv.plane[2];
+            CHECK(nlen2 >= 0.99f && nlen2 <= 1.01f, "bsp plane unit normal");
+            CHECK(bv.reserved == 0u, "bsp reserved zero");
+            CHECK(bv.front == -1 || (bv.front >= 0 && (uint32_t)bv.front < bc),
+                  "bsp front ref in range");
+            CHECK(bv.back == -1 || (bv.back >= 0 && (uint32_t)bv.back < bc),
+                  "bsp back ref in range");
+            CHECK(bv.front != (int32_t)i && bv.back != (int32_t)i,
+                  "bsp node not self-referencing");
+            if (bv.leaf_index != 0xFFFFFFFFu) {
+                leaf_refs++;
+                CHECK(bv.leaf_index < lc, "bsp leaf ref in range");
+                CHECK(bv.front == -1 && bv.back == -1, "bsp leaf entry has no children");
+            } else {
+                internal++;
+                CHECK(bv.front != -1 || bv.back != -1, "bsp internal node has a child");
+            }
+        }
+        CHECK(leaf_refs == lc, "every leaf referenced once from BSPL");
+        CHECK(internal == lc - 1u, "internal node count == leaves-1");
+        size_t need = ((size_t)lc + 7u) / 8u;
+        CHECK(need > 0u && need <= 512u, "bsp leaf bitset fits test buffer");
+        uint8_t bits[512];
+        uint32_t surf_total = 0;
+        for (uint32_t i = 0; i < lc; i++) {
+            rr__leaf_view lv;
+            CHECK(rr__level_leaf_get(lvl, i, &lv) == 1, "leaf view get");
+            CHECK((uint64_t)lv.first_surface + (uint64_t)lv.surface_count <=
+                  (uint64_t)info.draw_calls_est, "leaf surface range in SURF");
+            for (int ax = 0; ax < 3; ax++) {
+                CHECK(lv.mins[ax] <= lv.maxs[ax], "leaf mins <= maxs");
+            }
+            CHECK((lv.flags & ~7u) == 0u, "leaf flags reserved bits zero");
+            CHECK(lv.pvs_size > 0u && (lv.pvs_size % 2u) == 0u, "leaf pvs size valid");
+            if (need <= sizeof(bits)) {
+                memset(bits, 0, sizeof(bits));
+                CHECK(rr__level_leaf_pvs_expand(lvl, i, bits, need) == 1,
+                      "leaf pvs expand");
+                CHECK((bits[i >> 3] & (uint8_t)(1u << (i & 7u))) != 0u,
+                      "leaf sees itself in PVS");
+            }
+            surf_total += lv.surface_count;
+        }
+        CHECK(surf_total == info.draw_calls_est, "leaf surface ranges cover SURF");
+        {
+            rr__bsp_view bv;
+            rr__leaf_view lv;
+            uint8_t small[1];
+            CHECK(rr__level_bsp_get(lvl, bc, &bv) == 0, "bsp view out of range");
+            CHECK(rr__level_leaf_get(lvl, lc, &lv) == 0, "leaf view out of range");
+            CHECK(rr__level_bsp_get(NULL, 0u, &bv) == 0, "bsp view NULL level");
+            CHECK(rr__level_bsp_get(lvl, 0u, NULL) == 0, "bsp view NULL out");
+            CHECK(rr__level_leaf_get(lvl, 0u, NULL) == 0, "leaf view NULL out");
+            CHECK(rr__level_leaf_pvs_expand(lvl, lc, bits, sizeof(bits)) == 0,
+                  "pvs expand leaf out of range");
+            CHECK(rr__level_leaf_pvs_expand(lvl, 0u, small, sizeof(small)) == 0,
+                  "pvs expand buffer too small");
+            CHECK(rr__level_leaf_pvs_expand(lvl, 0u, NULL, need) == 0,
+                  "pvs expand NULL out");
+        }
+    } else {
+        printf("FAIL: bsp load: %s\n", rr_last_error());
+        fails++;
+    }
+    rr_level_free(lvl);
+
+    if (get_u64(b, 24) == (uint64_t)n && n >= 136u) {
+        uint8_t* m = (uint8_t*)malloc(n);
+        CHECK(m != NULL, "alloc bsp mutation buffer");
+        if (m) {
+            size_t boff = 0, bsz = 0, loff = 0, lsz = 0, poff = 0, psz = 0;
+            uint32_t bcnt = 0, lcnt = 0, pcnt = 0;
+            int bi = find_sec_table(b, "BSPL", &boff, &bsz, &bcnt);
+            int li = find_sec_table(b, "LEAF", &loff, &lsz, &lcnt);
+            int pi = find_sec_table(b, "PVSD", &poff, &psz, &pcnt);
+            CHECK(bi >= 0 && li >= 0 && pi >= 0, "bsp file has BSPL/LEAF/PVSD");
+            if (bi >= 0 && li >= 0 && pi >= 0 && bcnt > 0 && lcnt > 0) {
+#define BRESET() memcpy(m, b, n)
+                BRESET();
+                put_u32(m, 16u, get_u32(m, 16u) & ~8u);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "bsp flags PVSD bit mismatch");
+
+                BRESET();
+                put_u32(m, boff + 16u, 0x7FFFFFFFu);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "bsp front ref out of range");
+
+                BRESET();
+                put_u32(m, boff + 20u, 0x7FFFFFFFu);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "bsp back ref out of range");
+
+                BRESET();
+                put_u32(m, boff + 28u, 1u);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "bsp reserved nonzero");
+
+                BRESET();
+                put_u32(m, boff + 0u, 0u);
+                put_u32(m, boff + 4u, 0u);
+                put_u32(m, boff + 8u, 0u);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "bsp zero plane normal");
+
+                /* find a leaf entry and break its leaf_index */
+                int leaf_entry_found = 0;
+                for (uint32_t k = 0; k < bcnt; k++) {
+                    if (get_u32(b, boff + 32u * (size_t)k + 24u) != 0xFFFFFFFFu) {
+                        BRESET();
+                        put_u32(m, boff + 32u * (size_t)k + 24u, 9999u);
+                        fix_all_hashes(m, n);
+                        expect_status(m, n, RR_ERR_FORMAT, "bsp leaf index out of range");
+                        leaf_entry_found = 1;
+                        break;
+                    }
+                }
+                CHECK(leaf_entry_found, "bsp has a leaf entry");
+
+                BRESET();
+                put_u32(m, loff + 8u, 0x7F7FFFFFu);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "leaf mins > maxs");
+
+                BRESET();
+                put_u32(m, loff + 44u, 8u);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "leaf flags reserved bits");
+
+                uint32_t pvs_off0 = get_u32(b, loff + 32u);
+                uint32_t pvs_sz0 = get_u32(b, loff + 36u);
+                CHECK(pvs_sz0 >= 2u && pvs_off0 + pvs_sz0 <= psz,
+                      "leaf0 pvs range inside PVSD");
+
+                BRESET();
+                put_u32(m, poff + pvs_off0, 0u);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "pvs RLE run_len 0");
+
+                BRESET();
+                {
+                    uint8_t run0 = b[poff + pvs_off0];
+                    put_u32(m, poff + pvs_off0, 0u);
+                    m[poff + pvs_off0] = (uint8_t)(run0 == 1u ? 2u : 1u);
+                }
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "pvs RLE sum mismatch");
+
+                BRESET();
+                put_u32(m, loff + 32u, (uint32_t)psz + 2u);
+                fix_all_hashes(m, n);
+                expect_status(m, n, RR_ERR_FORMAT, "leaf pvs range outside PVSD");
+
+                BRESET();
+                expect_status(m, n - 1u, RR_ERR_FORMAT, "bsp truncated buffer");
+#undef BRESET
+            }
+            free(m);
+        }
+    }
+    free(b);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && strcmp(argv[1], "--check") == 0) {
         return check_mode(argv[2]);
     }
+    const char* fixture_path = NULL;
     const char* asset_fixture = NULL;
-    if (argc == 3 && argv[1][0] != '-') {
-        asset_fixture = argv[2];
-    } else if (argc != 2) {
-        fprintf(stderr, "usage: %s <fixture.mtlvl> [<asset_level.mtlvl>] | "
-                        "--check <file.mtlvl>\n", argv[0]);
+    const char* bsp_fixture = NULL;
+    int pos_count = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--bsp") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "usage: %s <fixture.mtlvl> [<asset_level.mtlvl>] "
+                                "[--bsp <bsp_level.mtlvl>] | --check <file.mtlvl>\n",
+                        argv[0]);
+                return 2;
+            }
+            bsp_fixture = argv[++i];
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "usage: %s <fixture.mtlvl> [<asset_level.mtlvl>] "
+                            "[--bsp <bsp_level.mtlvl>] | --check <file.mtlvl>\n",
+                    argv[0]);
+            return 2;
+        } else if (pos_count == 0) {
+            fixture_path = argv[i];
+            pos_count++;
+        } else if (pos_count == 1) {
+            asset_fixture = argv[i];
+            pos_count++;
+        } else {
+            fprintf(stderr, "usage: %s <fixture.mtlvl> [<asset_level.mtlvl>] "
+                            "[--bsp <bsp_level.mtlvl>] | --check <file.mtlvl>\n",
+                    argv[0]);
+            return 2;
+        }
+    }
+    if (!fixture_path) {
+        fprintf(stderr, "usage: %s <fixture.mtlvl> [<asset_level.mtlvl>] "
+                        "[--bsp <bsp_level.mtlvl>] | --check <file.mtlvl>\n",
+                argv[0]);
         return 2;
     }
     size_t fsize = 0;
-    uint8_t* fixture = slurp(argv[1], &fsize);
+    uint8_t* fixture = slurp(fixture_path, &fsize);
     if (!fixture) {
-        fprintf(stderr, "cannot read fixture %s\n", argv[1]);
+        fprintf(stderr, "cannot read fixture %s\n", fixture_path);
         return 2;
     }
     CHECK(fsize == 11128u, "fixture size == 11128");
@@ -584,6 +836,7 @@ int main(int argc, char** argv) {
     }
 
     if (asset_fixture) test_asset_level(asset_fixture);
+    if (bsp_fixture) test_bsp_level(bsp_fixture);
 
     free(fixture);
     printf("checks=%d fails=%d\n", checks, fails);
