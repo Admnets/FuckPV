@@ -424,7 +424,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-035 | Stage 3, срез 17: перф-замеры/бюджеты `render_retro` (FPS 640×360 и 720p, draw calls/tris/VRAM) на реальном GL + ctest | Dev-D/Dev-G (`tools/mt_gl_smoke.c`, `tests/tooling/test_mt_gl_smoke.py`, `docs/perf/render_retro.md`) | done | PR #38 (merged `5d99bcf`); ветка `task/T-035-render-perf`; `--bench` (97 проверок `mt_gl_smoke_test`), RX 550: 640×360 ~8150–9871 FPS, 1280×720 ~4130–4231 FPS на synthetic; cleanroom 27/27, stub 26/26; CI 6/6; D-32 |
 | T-036 | Stage 3, срез 18: оставшиеся проверки валидатора уровня (V-05…V-10, V-13…V-19, V-23…V-29, V-31/V-32, V-41) | Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`, `docs/handoff/render_retro.md`) | done | PR #37 (merged `0c35442`); ветка `task/T-036-validator-checks`; `mtool_mtlvl` 1309 проверок; cleanroom 27/27, stub 26/26; CI 6/6; D-31 |
 | T-037 | Stage 3, срез 19: паритет `rr_ref`/GL для SSIM (D-22 `a_ca` alias, модель неба, culling/фильтрация) без ослабления порога 0.98 | Dev-D (`src/render/`, `shaders/src/`, `tools/shader_gen.py`, `tests/unit/`, `docs/handoff/render_retro.md`) | done | PR #39 (merged `c57929e`); ветка `task/T-037-render-parity`; SSIM 0.716657–0.900155 → 0.999696–0.999943, mean 0.999834; cleanroom 27/27, stub 26/26, WASM 24/24; CI 6/6; D-32 |
-| RESEARCH-01 | Уровни MVP `race_ring`/`bando`: ресерч геометрии/контента, пайплайна ассетов и лайтмапов, совместимости с шаблонами, бюджетов, детерминизма и интеграции (Deep Researcher) | Deep Researcher (`docs/current_research/01_levels_mvp/`) | planned (запуск первым) | ветка `research/01-levels-mvp`, docs-only PR `[research] 01 ...` |
+| RESEARCH-01 | Уровни MVP `race_ring`/`bando`: ресерч геометрии/контента, пайплайна ассетов и лайтмапов, совместимости с шаблонами, бюджетов, детерминизма и интеграции (Deep Researcher; после уточнений PO — 3 исследования) | Deep Researcher (`docs/current_research/{01_levels_common,02_level_race_ring,03_level_bando}/`) | in-progress (3 агента, 2026-12-16) | ветки `research/01-levels-common`, `research/02-level-race-ring`, `research/03-level-bando`; docs-only PR `[research] NN ...` |
 | T-038 | Stage 3: генераторы контента уровня (`mtool gen-*`: процедурные меши/текстуры, детерминированная сборка ассетов; объём уточняется по ресерчу 01) | Dev-H (`tools/`, `tests/tooling/`, CMake) | planned (после ресерча 01) | — |
 | T-039 | Stage 3: пайплайн лайтмапов уровня (`mtool bake-lightmaps`/`bake-level`, `mtlvl_build --lightmap-dir`; связка `mtbake` → `.mtlvl`; объём уточняется по ресерчу 01) | Dev-H/Dev-D (`tools/`, `src/render/`) | planned (после ресерча 01) | — |
 | T-040 | Stage 3: контент уровня `race_ring` (`level.json`, ассеты/`.mtlvl`, `mtool validate` 0 ошибок, детерминизм, бюджеты) | Dev-H/Dev-D (`levels/race_ring/`, `tests/`) | planned (после T-038, T-039) | — |
@@ -905,6 +905,39 @@ review`), при необходимости вспомогательные фа�
 своего исследования в `docs/current_research/README.md`; код, `research/`, `docs/*` не трогает.
 **Приёмка:** DoD `docs/DEEP_RESEARCHER.md` §6; PR docs-only; индекс обновлён; решения — за
 оркестратором/product-owner.
+
+**Статус на 2026-12-16 (L-058): ресерч запущен тремя параллельными агентами Deep Researcher**
+(ветки от `main`, docs-only PR, работают в фоне):
+- `01_levels_common` (`research/01-levels-common`) — общая техническая часть: формат уровня и
+  трассы, достаточность `mtool`, каталог props, мультиагентные практики и минимизация багов,
+  план T-038…T-042;
+- `02_level_race_ring` (`research/02-level-race-ring`) — контент уровня 1 `race_ring`:
+  геометрия/наполнение, элементы трассы (хардкод в `level.json`), текстуры (через заявку
+  оркестратору → агенты-разработчики);
+- `03_level_bando` (`research/03-level-bando`) — контент уровня 2 `bando`: геометрия/наполнение,
+  элементы трассы (без обязательного хардкода), текстуры (через заявку оркестратору → агенты-
+  разработчики).
+
+**Уточнения Product Owner (2026-12-16, 19 вопросов — ответы):**
+- УРОВЕНЬ — неизменяемая локация, ТРАССА — изменяемое дополнение; трассы после MVP; в MVP
+  элементы трассы — обычные пропы в `level.json` без механики таймера; хардкод элементов — в
+  уровень 1 (`race_ring`).
+- Один язык: спроектировать расширяемый слой трассы (`level.json` + опциональный `track`) без
+  механики; переиспользуемые объекты — каталог props + `.mtmesh`/`.mttex` + JSON-манифест.
+- Нехватка `mtool` → заявка оркестратору на отдельный ресерч/задачу (код не править).
+- Стиль: low-poly + ретро-постобработка; текстуры — параметры на усмотрение исследователя
+  (обосновать VRAM ≤64 МБ), генерация детерминированными Python-генераторами (stdlib, MIT)
+  через агентов-разработчиков по заявке; PNG-примеры (10–20) в папке исследования.
+- `race_ring` — компактная арена 150–250 м, сценарий «имитация гоночной петли» (замкнутый
+  маршрут через ворота, без таймера/рекордов); `bando` — заброшенная промзона/стройка,
+  сценарий «разнообразные пролёты и ориентиры» (тоннели, арки, узкие проходы, высоты).
+- Границы: невидимые стены + предупреждение «вернуться в границы»; не вернулся — respawn по
+  таймеру 5–10 с.
+- Поставка Stage 3: полный визуал (меши, текстуры, лайтмапы, `.mtlvl`), validate 0 ошибок;
+  ≤150k tris (цель 50–100k), ≤250 draw calls, VRAM ≤64 МБ, 60 FPS.
+- Формат: JSON + расширяемая схема; три отдельных отчёта; расхождения с `research/09` — новый
+  ресерч истина, старый — архив; внешние источники можно (ссылка + дата); глубина без жёсткого
+  лимита.
 
 ### Задачи реализации — `planned` (старт только после приёмки ресерча `01_levels_mvp`)
 
