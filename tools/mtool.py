@@ -9,6 +9,9 @@ stdout; options such as ``--schema``, ``--props-dir``, ``--asset-dir``,
 ``gen-texture`` and ``gen-mesh`` (T-044) generate deterministic ``.mttex`` v1
 and ``.mtmesh`` v1 assets from ``*.tex.gen.json`` / ``*.mesh.gen.json``
 specifications (implemented in the lazy-imported ``tools/mtgen/`` package).
+``bake-lightmaps`` and ``bake-level`` (T-039) build ``.mtbs`` v1, run the C11
+``mtbake`` baker and compile ``.mtlvl`` with real LMPI/LMPD lightmaps
+(implemented in the lazy-imported ``tools/mtbs_build.py`` module).
 ``preview`` (T-021) renders deterministic PNG previews; see below.
 
 ``mtool preview SUBJECT --out PNG`` renders a deterministic PNG preview of a
@@ -61,9 +64,10 @@ import sys
 import zlib
 from pathlib import Path
 
-TOOL_VERSION = "1.2.0"
+TOOL_VERSION = "1.3.0"
 BUILD_COMMANDS = ("validate", "compile", "info", "check-source")
 GEN_COMMANDS = ("gen-texture", "gen-mesh")
+LIGHTMAP_COMMANDS = ("bake-lightmaps", "bake-level")
 MAGIC_MTLVL = b"MTLVL\x00\x00\x00"
 GATE_KIND_NAMES = {0: "race", 1: "freestyle", 2: "start_finish"}
 SPAWN_KIND_NAMES = {0: "race", 1: "freestyle", 2: "respawn"}
@@ -1855,7 +1859,9 @@ def build_parser():
             ("info", "inspect .mtlvl header/sections/hashes"),
             ("check-source", "check .mtlvl source_hash against level.json"),
             ("gen-texture", "generate .mttex v1 from mt_texgen-1.0 spec"),
-            ("gen-mesh", "generate .mtmesh v1 from mt_meshgen-1.0 spec")):
+            ("gen-mesh", "generate .mtmesh v1 from mt_meshgen-1.0 spec"),
+            ("bake-lightmaps", "build .mtbs v1 and run mtbake lightmap baker"),
+            ("bake-level", "validate -> bake-lightmaps -> compile .mtlvl -> checks")):
         delegated = sub.add_parser(name, help=helptext, add_help=False)
         delegated.add_argument("args", nargs=argparse.REMAINDER)
     prev = sub.add_parser("preview", help="deterministic PNG level preview (no GPU)")
@@ -1901,6 +1907,14 @@ def _delegate_gen(command, argv) -> int:
     return mod.main(argv)
 
 
+def _delegate_lightmap(command, argv) -> int:
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    mod = importlib.import_module("mtbs_build")
+    return mod.main(command, argv)
+
+
 def main(argv=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -1921,12 +1935,21 @@ def main(argv=None) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"error: MT-E-INTERNAL: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 4
+    if argv and argv[0] in LIGHTMAP_COMMANDS:
+        try:
+            return _delegate_lightmap(argv[0], argv[1:])
+        except SystemExit:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: MT-E-INTERNAL: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 4
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command != "preview":
         parser.print_help(sys.stderr)
         print("error: MT-E-ARG: command required "
-              "(preview|validate|compile|info|check-source|gen-texture|gen-mesh)",
+              "(preview|validate|compile|info|check-source|gen-texture|gen-mesh|"
+              "bake-lightmaps|bake-level)",
               file=sys.stderr)
         return 1
     try:

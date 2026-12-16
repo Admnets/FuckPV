@@ -974,16 +974,26 @@ def main() -> int:
         # textures: ground diffuse + detail + gate diffuse + hangar diffuse = 4
         check(info_bi["texture_count"] == 4,
               f"diffuse/detail plus prefab textures collected (got {info_bi['texture_count']})")
-        # MATL diffuse_tex/detail_tex remain 0xFFFFFFFF (T-039 fills them)
+        # T-039: MATL diffuse_tex/detail_tex are filled from material_ref
+        # diffuse/detail with TEXI indices (not 0xFFFFFFFF).
         matl = secs["MATL"]
-        matl_ok = True
+        diffuse_vals = []
+        detail_vals = []
         for i in range(matl["count"]):
             base = matl["offset"] + 64 * i
-            diffuse_tex = struct.unpack_from("<I", b1, base + 8)[0]
-            detail_tex = struct.unpack_from("<I", b1, base + 12)[0]
-            if diffuse_tex != 0xFFFFFFFF or detail_tex != 0xFFFFFFFF:
-                matl_ok = False
-        check(matl_ok, "MATL.diffuse_tex/detail_tex still 0xFFFFFFFF (T-039 scope)")
+            diffuse_vals.append(struct.unpack_from("<I", b1, base + 8)[0])
+            detail_vals.append(struct.unpack_from("<I", b1, base + 12)[0])
+        check(matl["count"] == 3 and all(
+            v != 0xFFFFFFFF and v < info_bi["texture_count"]
+            for v in diffuse_vals),
+            f"MATL.diffuse_tex bound to TEXI (got {diffuse_vals}, "
+            f"textures={info_bi['texture_count']})")
+        check(sum(1 for v in detail_vals if v != 0xFFFFFFFF) == 1
+              and sum(1 for v in detail_vals if v == 0xFFFFFFFF) == 2
+              and all(v == 0xFFFFFFFF or v < info_bi["texture_count"]
+                      for v in detail_vals),
+              f"MATL.detail_tex bound only where material has detail "
+              f"(got {detail_vals})")
         check(secs["MATL"]["count"] == 3,
               f"MATL materials: ground+gate+hangar = 3 (got {secs['MATL']['count']})")
         check(secs["PROP"]["count"] == 1, "PROP count 1 (prefab gate expanded)")
