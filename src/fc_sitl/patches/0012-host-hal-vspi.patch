@@ -35,8 +35,8 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
          const uint8_t denom = (uint8_t)(8000u / lr);
          pidConfigMutable()->pid_process_denom = denom;
      }
-+    /* T-011: виртуальный IMU без дрейфа — быстрая детерминированная
-+     * калибровка гироскопа (10 мс = 80 отсчётов на 8 кГц), чтобы ARM и
++    /* T-011: виртуальный IMU без дрейфа — ускоренная калибровка (duration=1;
++     * с T-013/патча 0017 — CLI-минимум 50 = 500 мс на 8 кГц), чтобы ARM и
 +     * 2x8000-тиковые прогоны не блокировались ARMING_DISABLED_CALIBRATING. */
 +    gyroConfigMutable()->gyroCalibrationDuration = 1;
 +

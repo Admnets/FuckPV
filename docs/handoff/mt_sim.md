@@ -20,7 +20,9 @@
     (детерминированный шум IMU от seed), `loop_rate_hz=FC_LOOP_8K`, `osd.mode=FC_OSD_MODE_NONE`,
     `bb.enabled=0`, `rx.proto=FC_RX_CRSF`/16 каналов, `board.target="SITL"`,
     `cell_count` из пресета (6S для 5"), `motor_pole_pairs` из пресета (7),
-    `vbat_scale=110`, `amperage_scale=400`, identity `sensor_rot_*`/`+1` знаки.
+    `vbat_scale=110`, `amperage_scale=400`, `sensor_rot_*` = identity,
+    `sensor_sign_gyro={+1,-1,-1}`, `sensor_sign_acc={+1,-1,+1}` (T-011/T-012;
+    cleanroom эти поля не применяет).
   - RC-ZOH (Betaflight/AETR `rc_us[16]`): roll=1500, pitch=1500, throttle=**1256 мкс**
     (`T_HOVER`, подобрано по 60-с прогону: компенсирует просадку батареи, финал около
     стартовой высоты), yaw=1500; AUX1 (`rc_us[4]`) = 1000 первые 2600 тиков (325 мс —
@@ -98,10 +100,12 @@
 - `docs/handoff/fc_sitl.md` хранит канонические разделы T-006/ADR-024 (микшер, `spin_dir`,
   физические тесты); интеграция T-004 отражена там отдельным разделом.
 
-**Следующий шаг:** T-010 закрыл обновление golden и гейты (WASM/Linux/ARM64/MSVC зелёные в CI;
-desktop Betaflight T-005/T-008 слиты, срез 2 — реальный цикл в `fc_step`); далее T-011 —
-vSPI/IMU и периферия desktop Betaflight, уровни/GL-путь Stage 3. Golden `hover_fc` при
-следующих правках `fc_state_hash`/`fc_cleanroom` перегенерировать тем же способом.
+**Следующий шаг:** T-011…T-015 слиты (vSPI/IMU, OSD/BB, MSP/CLI+CRSF/DShot, IMU-шум и
+desktop-сценарий `hover_bf` 60 с — см. раздел ниже); Stage 2 «FC SITL» закрыт по `AUDIT-006`
+(2026-12-16, ADR-026). Carry-over: T-016 (GUI e2e / bench-harness / доки), T-017 (Windows
+clang-cl), T-018 (MSP DisplayPort, шрифт OSD, capacity, `H Firmware date`); далее Stage 3
+(уровни/GL-путь). Golden `hover_fc` при следующих правках
+`fc_state_hash`/`fc_cleanroom` перегенерировать тем же способом.
 
 ---
 

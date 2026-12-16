@@ -384,7 +384,8 @@ if(MT_BUILD_TESTS)
       target_compile_options(test_fc_sitl_bf_msp PRIVATE
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
     endif()
-    add_test(NAME fc_sitl_bf_msp COMMAND test_fc_sitl_bf_msp)
+    add_test(NAME fc_sitl_bf_msp COMMAND test_fc_sitl_bf_msp
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bf_configurator_e2e_transcript.hex")
 
     add_executable(test_fc_sitl_bf_imu_noise tests/unit/test_fc_sitl_bf_imu_noise.c)
     target_include_directories(test_fc_sitl_bf_imu_noise PRIVATE src/fc_sitl/bf_host)
@@ -396,6 +397,18 @@ if(MT_BUILD_TESTS)
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
     endif()
     add_test(NAME fc_sitl_bf_imu_noise COMMAND test_fc_sitl_bf_imu_noise)
+
+    # T-016 (AUDIT-006 A-005): информативный bench-harness (строки BENCH ... us/tick),
+    # без порогов по времени; методика — docs/perf/fc_sitl.md.
+    add_executable(test_fc_sitl_bf_bench tests/unit/test_fc_sitl_bf_bench.c)
+    target_link_libraries(test_fc_sitl_bf_bench PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_bench PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_bench PRIVATE
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>)
+    endif()
+    add_test(NAME fc_sitl_bf_bench COMMAND test_fc_sitl_bf_bench)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)

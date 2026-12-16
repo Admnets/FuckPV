@@ -17,6 +17,10 @@ x86_64 CMake).
 | `mt_sim --headless --replay hover_bf.mtreplay --scenario hover_bf` (480 000 тиков = 60 с, 8k/8k, Betaflight 4.5.1 + ICM42688P/INTERNAL + T-015, `sim_state_hash` каждые 100 тиков + I/O) | 1,588–1,618 с wall (3 прогона) | — | PASS (информативно) |
 | `cp_step + fc_step` (сценарий `hover_bf`, 480 000 тиков после прогрева 4 000) | 3,244–3,260 мкс/тик (1,557–1,565 с) | `cp_step` ≤25 + `fc_step` ≤60 (85) | PASS |
 
+> Строки `hover_bf` выше (1,588–1,618 с wall и 3,244–3,260 мкс/тик) — **reference-оценка**
+> локальной Windows reference-сборки с временным harness вне репозитория (AUDIT-006 A-005);
+> воспроизводимый harness и реальные числа CI — в разделе T-016 в конце файла.
+
 **Команда замера:** `C:\Temp\fpv-build-t004-final\mt_sim.exe --headless --replay ... --out
 ... --scenario hover_fc` (прогоны 1,106 / 1,104 с; повторная генерация реплея/хешей
 бит-в-бит совпадает). Средняя стоимость тика `cp_step + fc_step` — временный harness
@@ -88,3 +92,26 @@ T-015, профиль High 8k/8k, OSD/BB off, CRSF 16ch):**
   tests/replays/hover_bf.mtreplay --scenario hover_bf --ticks 480000 --hash-every 100`, затем
   `--replay tests/replays/hover_bf.mtreplay --out tests/determinism/golden/hover_bf.hashes
   --platform windows-gcc-local --scenario hover_bf` (финальная платформа — CI Linux).
+
+---
+
+## T-016 (AUDIT-006 A-005): воспроизводимый bench-harness и CI-лог `hover_bf` 60 с
+
+**Дата:** 2026-12-16. **Команды:** `bash scripts/bench_betaflight.sh` (configure/build
+`MT_FC_BACKEND=betaflight`, `test_fc_sitl_bf_bench`, timed `mt_sim hover_bf`,
+`run_determinism.py --scenario hover_bf`) или вручную:
+```
+./build/linux-bf/mt_sim --headless --replay tests/replays/hover_bf.mtreplay \
+  --scenario hover_bf --out /tmp/hover_bf_bench.hashes --platform ci-linux-x86_64
+```
+**CI-лог** (run `49681719641`, PR #18, `betaflight-desktop`, Linux 7.0.0-1020-azure x86_64,
+AMD EPYC 9V74 80-Core Processor, nproc=4, gcc 15.2.0, cmake 4.5.1, Release + strict-FP):
+- `BENCH mt_sim hover_bf: 1.599 s wall (480000 ticks, 4801 hashes)` — информативно, без гейта
+  по времени (шаг workflow «Bench mt_sim hover_bf 60s (informative wall time)»);
+- ctest `det_hover_bf`: Passed 1.64 с (golden совпал, финал `0xe722f95daebc40a8`);
+- `test_fc_sitl_bf_bench` (тот же запуск): `fc_step` armed 8k 0.570 / 1.186 / 1.024 / 2.340
+  мкс/тик по сценариям (`bf_armed_pid`, `bf_msp_crsf_rpm`, `bf_osd_bb`, `bf_imu_noise`;
+  `checks=28 fails=0`), см. `docs/perf/fc_sitl.md`, раздел T-016.
+Числа reference-оценки выше (Windows reference, временный harness) не менялись и помечены как
+справочные; воспроизводимый harness — `tests/unit/test_fc_sitl_bf_bench.c` +
+`scripts/bench_betaflight.sh`.

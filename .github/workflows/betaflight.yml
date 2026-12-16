@@ -54,8 +54,31 @@ jobs:
       - name: Build (fc_sitl_bf + fc_sitl + mt_sim + tests)
         run: cmake --build build/linux-bf -j4
 
-      - name: "Tests (ctest: unit + smoke + determinism)"
+      - name: Bench environment info (informative, for docs/perf)
+        run: |
+          uname -srm
+          gcc --version | head -n 1
+          cmake --version | head -n 1
+          echo "nproc=$(nproc)"
+          grep -m 1 'model name' /proc/cpuinfo || true
+
+      - name: "Tests (ctest: unit + smoke + bench + determinism)"
         run: ctest --test-dir build/linux-bf --output-on-failure
+
+      - name: "Bench fc_sitl_bf_bench (informative: us/tick, no wall-clock gates)"
+        run: ./build/linux-bf/test_fc_sitl_bf_bench
+
+      - name: "Bench mt_sim hover_bf 60s (informative wall time)"
+        run: |
+          start=$(date +%s%N)
+          ./build/linux-bf/mt_sim --headless \
+            --replay tests/replays/hover_bf.mtreplay \
+            --scenario hover_bf \
+            --out /tmp/hover_bf_bench.hashes \
+            --platform ci-linux-x86_64
+          end=$(date +%s%N)
+          awk -v s="$start" -v e="$end" \
+            'BEGIN { printf "BENCH mt_sim hover_bf: %.3f s wall (480000 ticks, 4801 hashes)\n", (e - s) / 1e9 }'
 
       - name: Smoke run (fc_sitl_bf_smoke)
         run: ./build/linux-bf/test_fc_sitl_bf_smoke

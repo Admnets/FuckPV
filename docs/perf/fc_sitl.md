@@ -30,6 +30,11 @@ Clean-room FC сознательно не содержит периферии, M
 (2 ядра 2,4 ГГц) перемерять по `docs/DEV_SETUP.md` (ожидаемый порядок — единицы мкс/тик,
 всё равно с большим запасом от 60 мкс).
 
+> **Desktop Betaflight T-008…T-015 — reference-оценки (AUDIT-006 A-005).** Числа в разделах
+> ниже получены на локальной Windows reference-сборке с временным harness вне репозитория и
+> до T-016 не имели сохранённого harness/лога. Воспроизводимый harness и реальные числа CI —
+> в разделе **T-016** в конце файла.
+
 ---
 
 ## Desktop Betaflight 4.5.1 (T-008, срез 2)
@@ -164,3 +169,32 @@ vbat/ibat, eRPM/температура ESC, `motor_cmd=0.5`, `valid_mask` с `GY
 вибраций) ≈1,0 мкс/тик — цена полной шумовой/вибрационной модели; бюджет C4 ≤60 мкс/тик
 соблюдён с запасом ~26×. Числа — на виртуализированной машине; при переносе на слабый CPU
 (2 ядра 2,4 ГГц) перемерять по `docs/DEV_SETUP.md`.
+
+---
+
+## Desktop Betaflight 4.5.1 — T-016 (AUDIT-006 A-005): воспроизводимый bench-harness и лог CI
+
+**Дата:** 2026-12-16. **Harness:** `tests/unit/test_fc_sitl_bf_bench.c` (ctest `fc_sitl_bf_bench`,
+только `MT_FC_BACKEND=betaflight`) + `scripts/bench_betaflight.sh`; шаг CI —
+`.github/workflows/betaflight.yml` (`betaflight-desktop`). **Методика:** `clock()/CLOCKS_PER_SEC`
+вокруг цикла `fc_step` (armed, сетка 8 кГц, N = 100 000 тиков после прогрева 5000 тиков, ARM 500,
+газ 500; прогрев/взвод одинаковы для всех сценариев). Порогов по времени нет (только sanity:
+armed/finite/hash/N≥20000), детерминизм FC не затрагивается. **Команда:**
+`./build/linux-bf/test_fc_sitl_bf_bench` или `bash scripts/bench_betaflight.sh`.
+**Окружение CI-лога** (run `49681719641`, PR #18, job `betaflight-desktop`): Linux
+7.0.0-1020-azure x86_64, AMD EPYC 9V74 80-Core Processor, nproc=4, gcc (Ubuntu 15.2.0-16ubuntu1)
+15.2.0, cmake 4.5.1, Release + strict-FP (`mt_deterministic`).
+
+| Сценарий bench-теста | Что включено | Замер CI | Бюджет C4 | Статус |
+|---|---|---:|---:|---|
+| `bf_armed_pid` | контур BF (PID/фильтры/микшер), ICM42688P, `FC_IMU_EXTERNAL`, CRSF; OSD/BB/MSP off | 0,570 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_msp_crsf_rpm` | + MSP/CLI VCP, CRSF RX 250 Гц, bidir DShot telemetry + RPM-фильтр | 1,186 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_osd_bb` | OSD MAX7456 (12 Гц) + Blackbox на W25Q128/flashfs (div4, HR, 16 МиБ) | 1,024 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_imu_noise` | ICM42688P + `FC_IMU_INTERNAL` (модель T-015: ARW/OU/гармоники/резонансы/broadband/AAF/UI) + MSP/CRSF/DShot/RPM | 2,340 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Лог CI (строки `BENCH`):** `BENCH bf_armed_pid: 0.570 us/tick (N=100000, ...)`,
+`BENCH bf_msp_crsf_rpm: 1.186 us/tick`, `BENCH bf_osd_bb: 1.024 us/tick`,
+`BENCH bf_imu_noise: 2.340 us/tick`; `bench checks=28 fails=0`, ctest `fc_sitl_bf_bench` 0.54 с.
+Локальная Windows reference-сборка (GCC 16.2.0, bf-src + 0001–0019) тем же harness:
+0.840 / 1.360 / 1.370 / 2.430 мкс/тик (checks=28/28). Числа T-008…T-015 выше — reference-оценки
+того же порядка; бюджет C4 ≤60 мкс/тик соблюдён с большим запасом.

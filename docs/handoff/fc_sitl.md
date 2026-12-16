@@ -7,8 +7,9 @@
 `-DMT_FC_BACKEND=stub`) — сохраняемая заглушка для сравнения/сборки без FC; desktop-бэкенд —
 `-DMT_FC_BACKEND=betaflight` (только Linux x86_64, T-005/T-008). `fc_version_string()`
 clean-room = `"fc_sitl 2.0 cleanroom (web)"`, `fc_abi_version()` = `FC_SITL_ABI_VERSION` (2).
-Актуальные сборки (T-010): default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
-`betaflight-desktop` CI — реальный цикл Betaflight 4.5.1 (T-008).
+Актуальные сборки (T-016): default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
+`betaflight-desktop` CI — реальный цикл Betaflight 4.5.1 + vSPI/OSD/BB/MSP/CLI/CRSF/DShot/
+IMU-шум/`hover_bf` (T-008, T-011…T-015), `ctest` **25/25** (включая `fc_sitl_bf_bench`, T-016).
 
 **Канон осей/моторов FRD (ADR-024):**
 - порядок моторов: `0=FR, 1=RL, 2=FL, 3=RR`; позиции `FR(+a,+a), RL(-a,-a), FL(+a,-a),
@@ -160,9 +161,11 @@ OK (6 библиотек, включая `render_retro`; дизасм-счётч
   (T-008), см. раздел ниже; локальный Windows-хост без WSL/Linux betaflight не собирает
   (`FATAL_ERROR` в CMake — намеренно).
 
-**Следующий шаг:** T-011 — desktop Betaflight срез 3 (vSPI + ICM42688P/BMI270, калибровка
-accel mapping), далее OSD/MAX7456, W25Q128/Blackbox, MSP/CLI/Configurator, `.bbl`; web и
-CI-матрица поддерживаются в зелёном состоянии, `hover_fc` golden перегенерирован в T-010.
+**Следующий шаг:** T-011…T-015 слиты (vSPI/IMU, OSD/MAX7456, W25Q128/Blackbox, MSP/CLI и
+Configurator-протокол, CRSF/DShot, полная модель IMU-шума, `hover_bf` 60 с — см. разделы ниже);
+Stage 2 закрыт по `AUDIT-006` (2026-12-16, ADR-026). Carry-over: T-016 (GUI e2e / bench-harness /
+доки), T-017 (Windows clang-cl), T-018 (MSP DisplayPort, шрифт OSD, capacity, `H Firmware date`);
+web и CI-матрица поддерживаются в зелёном состоянии, `hover_fc` golden перегенерирован в T-010.
 
 ---
 
@@ -430,8 +433,9 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
   тестовые хуки.
 - `0012-host-hal-vspi.patch` — `target/SITL/fc_host.c`: `gyroDeviceConfig(0)` = `BUS_TYPE_SPI`,
   `spiBus=cfg.board.gyro_spi_bus` (1..6, 0→1), `csnTag=1`, `alignment=CW0_DEG`,
-  `customAlignment=CUSTOM_ALIGN_CW0_DEG`, `extiTag=NONE`; `gyroConfig.gyroCalibrationDuration=1`
-  (10 мс = 80 отсчётов на 8 кГц, чтобы ARM/2×8000 не блокировались калибровкой 1.25 с);
+  `customAlignment=CUSTOM_ALIGN_CW0_DEG`, `extiTag=NONE`;   `gyroConfig.gyroCalibrationDuration=1`
+  (в T-011 — 10 мс = 80 отсчётов на 8 кГц, чтобы ARM/2×8000 не блокировались калибровкой
+  1.25 с; в T-013 поднято до CLI-минимума `50` = 500 мс на 8 кГц, D-13/D-14);
   `bf_host_vspi_configure()` до `sensorsAutodetect()`; перед `scheduler()` — запись входов в
   регистры (`bf_host_vspi_imu_update`), вместо `virtualGyroSet/virtualAccSet`;
   `bf_host_state` дополнен `gyro_raw/acc_raw/acc_adc/acc_1g/attitude/gyro_hw/acc_hw`.
@@ -790,7 +794,8 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
 - Вход в CLI: байт `#` (в BF 4.5.1 нет обработчика `MSP_CLI`; так же делает Configurator),
   вывод `Entering CLI Mode` и приглашение `# `. Команды идут через реальные `cli.c`/`settings.c`:
   `version` (Betaflight 4.5.1), `status`, `get mid_rc` (1500), `get p_pitch = ...`, `mixer`
-  (`Mixer:`), `diff all` (реальный вывод, **1313 Б** в тесте): `board_name SITL`, `feature`,
+  (`Mixer:`), `diff all` (реальный вывод, **1313 Б** в тесте T-013; после патча 0019/T-014
+  с yaw PID 20/20 в host-HAL — **1360 Б**, см. T-016): `board_name SITL`, `feature`,
   `serial`, `aux` (ARM на AUX1), `# master`, `profile 0`, `rateprofile 0`, `save`, завершается
   приглашением `# `. PID/mixer-значения по умолчанию Betaflight не печатает в `diff` — они
   проверены отдельными `get p_pitch` и `mixer`, а не подменой строк.
@@ -847,7 +852,8 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
 ### Тесты, гейты и перф (T-013)
 - Новый `tests/unit/test_fc_sitl_bf_msp.c` (`fc_sitl_bf_msp`, только betaflight, **120 проверок,
   0 падений**): MSP handshake/побайтовый poll/частичный кадр/disconnect; CLI `#`, `version`,
-  `status`, `get mid_rc`, `get p_pitch`, `mixer`, `diff all` (1313 Б, реальные секции);
+  `status`, `get mid_rc`, `get p_pitch`, `mixer`, `diff all` (1313 Б в T-013; 1360 Б после
+  патча 0019/T-014, реальные секции);
   reconnect; ring overflow/`msp_dropped`/stats; CRSF (провайдер, CRC, ARM/газ/оси, битый CRC);
   DShot GCR/CRC roundtrip (8 значений), `motor_rpm=eRPM/pole_pairs`, порядок моторов, temp в
   хеше, disabled→rpm 0/независимость от esc_erpm, детерминизм 2×, 0 аллокаций в тике;
@@ -1049,3 +1055,90 @@ ctest --test-dir build/linux-bf -R det_hover_bf --output-on-failure
 ./build/linux-bf/mt_sim --headless --replay tests/replays/hover_bf.mtreplay \
   --scenario hover_bf --platform linux-ci
 ```
+
+---
+
+## T-016 — carry-over AUDIT-006 (A-001/A-004/A-005): bench-harness, протокольный e2e, доки
+
+**Состояние:** закрыты/документированы MINOR-находки AUDIT-006 без изменения поведения FC и
+golden/хешей. Cleanroom/stub-сборки и golden (`hover_fc` `0x84808355567409fc`, `hover_bf`
+`0xe722f95daebc40a8`, 5 сценариев Stage 1) не менялись.
+
+### A-005 — воспроизводимый bench-harness betaflight
+- `tests/unit/test_fc_sitl_bf_bench.c` (ctest `fc_sitl_bf_bench`, только `MT_FC_BACKEND=betaflight`):
+  `clock()/CLOCKS_PER_SEC`, armed 8 кГц, N = 100 000 тиков после прогрева/взвода; печатает
+  строки `BENCH <сценарий>: <x> us/tick (...)` для `bf_armed_pid`, `bf_msp_crsf_rpm`,
+  `bf_osd_bb` (OSD MAX7456 + BB/W25Q128), `bf_imu_noise` (ICM42688P + `FC_IMU_INTERNAL` с
+  полной моделью T-015). Порогов по времени нет (только sanity: armed/finite/hash/N≥20000);
+  детерминизм не затрагивается, аллокаций в тике нет.
+- `scripts/bench_betaflight.sh` (Linux x86_64): configure/build `MT_FC_BACKEND=betaflight`,
+  запуск bench-теста, 60-с прогон `mt_sim --headless --replay hover_bf.mtreplay --scenario
+  hover_bf` с wall-time (`BENCH mt_sim hover_bf: ... s wall`) и проверкой hash-лога по golden.
+- `.github/workflows/betaflight.yml`: шаг с информацией об окружении (gcc/cmake/nproc/CPU),
+  ctest (теперь 25/25 на betaflight, включая `fc_sitl_bf_bench`), информативный запуск
+  `test_fc_sitl_bf_bench` и timed-прогон `mt_sim hover_bf` (без падения по времени).
+- Методика, окружение и реальные числа CI — `docs/perf/fc_sitl.md` (раздел T-016) и
+  `docs/perf/mt_sim.md`; старые betaflight-числа T-008…T-015 явно помечены как reference-оценка.
+
+### A-001 — протокольный e2e Configurator'а и честный остаток по GUI
+- В `tests/unit/test_fc_sitl_bf_msp.c` добавлен сценарий `test_configurator_e2e`: MSP-хендшейк
+  `MSP_API_VERSION` (API 1.46), `MSP_FC_VARIANT` (`BTFL`), `MSP_FC_VERSION` (4.5.1),
+  `MSP_BOARD_INFO` (`SITL`), `MSP_STATUS`; вход в CLI `#`, команды `version`, `status`,
+  `diff all` (1360 Б после патча 0019), `save` (подтверждение + `FC_STATUS_REBOOT_REQUIRED`);
+  `fc_msp_disconnect()`, повторное подключение (MSP-хендшейк + CLI `version`).
+  Запросы и ответы (MSP-кадры и CLI-текст) пишутся в байтовый транскрипт (2410 Б; в нём
+  compile-time штамп сборки в выводе `version`/`diff all` нормализован в `<BUILD_DATE_TIME>`,
+  остальные байты — как есть) и побайтово сверяются с эталоном
+  `tests/fixtures/bf_configurator_e2e_transcript.hex` (ctest передаёт путь к фикстуре
+  аргументом; `--emit <path>` перегенерирует эталон).
+  Test checks: 120 → 158 (локальная reference-сборка, 0 падений).
+- **Проверка GUI-приложений на машине:** установлен **Betaflight Configurator 10.9.0**
+  (`C:\Program Files\Betaflight\Betaflight-Configurator\betaflight-configurator.exe`,
+  ярлык в Start Menu); **Blackbox Explorer не установлен** (поиск по Program Files/Start
+  Menu/AppData/Downloads/реестру ярлыков). Реальный GUI-e2e не выполнялся: desktop-сборка
+  `MT_FC_BACKEND=betaflight` на Windows не собирается (только Linux x86_64, ADR-025/задача
+  T-017), а в продукте нет TCP/serial MSP-моста от виртуального VCP к Configurator'у.
+  **Остаток A-001 (open до ручного e2e):** на машине с Linux-сборкой betaflight/мостом
+  подключить реальный Configurator, прочитать `diff all`, сохранить `.bbl` из Blackbox и
+  открыть его в Blackbox Explorer; приложить лог/скриншоты. Протокольная часть (MSP/CLI/
+  `diff all`/`save`/reconnect и байтовый транскрипт) подтверждена тестом в CI.
+
+### A-004 — оставшаяся устаревшая документация
+- `docs/handoff/mt_sim.md`: знаки сенсоров приведены к факту (T-011/T-012:
+  `sensor_sign_gyro={+1,-1,-1}`, `sensor_sign_acc={+1,-1,+1}`, `sensor_rot_*` identity);
+  «Следующий шаг — T-011» заменён на фактическое состояние (T-011…T-015 слиты, Stage 2
+  закрыт AUDIT-006/ADR-026, carry-over T-016…T-018).
+- `src/fc_sitl/patches/0012-host-hal-vspi.patch` и контекст `0017-...patch`: комментарий
+  «10 мс = 80 отсчётов» заменён на фактический (ускоренная калибровка `duration=1`, с
+  T-013/патча 0017 — CLI-минимум `50` = 500 мс на 8 кГц); значения/поведение не менялись,
+  все 19 патчей применяются к чистой копии submodule 4.5.1 (`patch -p1 --forward --batch`).
+  (В `0007-host-hal-fc-host.patch` поля `gyroCalibrationDuration` нет — комментарий жил в
+  0012/0017.)
+- `docs/handoff/fc_sitl.md`: актуализированы статус сборок/ctest, «Следующий шаг»,
+  уточнение по `gyroCalibrationDuration` и размеру `diff all` (1313 → 1360 Б после 0019);
+  добавлен этот раздел.
+- `docs/perf/fc_sitl.md`, `docs/perf/mt_sim.md`: старые betaflight-числа помечены как
+  reference-оценки, добавлены методика и реальные числа CI T-016.
+
+### Тесты и гейты (T-016)
+- Приёмка: `ctest` default cleanroom 19/19, stub 18/18 (Windows GCC, локально);
+  `check_deps`/`check_flags`/`check_symbols` PASS; `run_determinism.py` 6/6 OK (golden без
+  изменений); CI `betaflight-desktop` run `49681719641` (PR #18): ctest **25/25** (включая
+  `fc_sitl_bf_bench` 0.54 с и `fc_sitl_bf_msp` с фикстурой, checks=158), `det_hover_bf` Passed
+  1.64 с, `BENCH mt_sim hover_bf: 1.599 s wall`, `check_flags` 129, `check_symbols`
+  7 библиотек/88333 инструкции; `ci` run `49681719735` (4 платформы) — 19/19.
+- Локально (Windows reference-сборка bf-src + патчи 0001–0019): `test_fc_sitl_bf_bench`
+  проверки 28/28 (0.840 / 1.360 / 1.370 / 2.430 мкс/тик); `test_fc_sitl_bf_msp` 158/158,
+  транскрипт 2410 Б совпадает с фикстурой; в CI (Linux) фикстура также совпала побайтово.
+  CI bench-числа (`bf_armed_pid` 0.570, `bf_msp_crsf_rpm` 1.186, `bf_osd_bb` 1.024,
+  `bf_imu_noise` 2.340 мкс/тик) — `docs/perf/fc_sitl.md`, T-016.
+- Как воспроизвести bench на Linux:
+  ```
+  bash scripts/bench_betaflight.sh
+  # или вручную:
+  cmake -S . -B build/linux-bf-bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=gcc -DMT_FC_BACKEND=betaflight
+  cmake --build build/linux-bf-bench -j4
+  ./build/linux-bf-bench/test_fc_sitl_bf_bench
+  ctest --test-dir build/linux-bf-bench -R fc_sitl_bf_msp --output-on-failure
+  ```

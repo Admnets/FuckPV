@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /* test_fc_sitl_bf_msp.c — T-013: MSP/CLI (Configurator-протокол + diff all),
  * CRSF RX (виртуальный приёмник на UART2), bidirectional DShot telemetry / RPM filter.
+ * T-016 (AUDIT-006 A-001): воспроизводимый протокольный e2e-сценарий
+ * Configurator'а с сохранением и побайтовой проверкой транскрипта
+ * (tests/fixtures/bf_configurator_e2e_transcript.hex).
  *
  * Протокольный тест «как Configurator»: MSP-кадры собираются/разбираются
  * по спецификации Betaflight MSP v1 (реальный Configurator не запускается).
@@ -209,6 +212,163 @@ static size_t cli_collect(fc_ctx* c, uint64_t* t, uint8_t* out, size_t cap,
 
 static int contains(const char* hay, const char* needle) {
     return strstr(hay, needle) != NULL;
+}
+
+/* --- T-016 (A-001): байтовый транскрипт протокольного e2e Configurator'а --- */
+#define TR_CAP (64u * 1024u)
+static uint8_t g_tr[TR_CAP];
+static size_t g_tr_len = 0u;
+static int g_tr_overflow = 0;
+
+static void tr_append(const uint8_t* p, size_t n) {
+    if (!p || n == 0u) return;
+    if (g_tr_len + n > TR_CAP) {
+        g_tr_overflow = 1;
+        n = TR_CAP - g_tr_len;
+    }
+    memcpy(g_tr + g_tr_len, p, n);
+    g_tr_len += n;
+}
+
+static int msp_call_capture(fc_ctx* c, uint64_t* t, uint8_t cmd, msp_reply* rep) {
+    uint8_t req[6 + 16];
+    const size_t rlen = msp_v1_request(cmd, NULL, 0u, req);
+    tr_append(req, rlen);
+    if (fc_msp_rx(c, req, rlen) != rlen) return 0;
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    uint8_t rx[1024];
+    size_t rxlen = 0u;
+    for (int attempt = 0; attempt < 40; attempt++) {
+        run_ticks(c, t, &rc, 20u, &out);
+        poll_all(c, rx, sizeof(rx), &rxlen);
+        const int pr = msp_parse_v1(rx, rxlen, rep);
+        if (pr > 0) {
+            if (rep->cmd != cmd) return 0;
+            size_t start = 0u;
+            for (; start + 6u <= rxlen; start++) {
+                if (rx[start] == '$' && rx[start + 1] == 'M' &&
+                    (rx[start + 2] == '>' || rx[start + 2] == '!')) {
+                    break;
+                }
+            }
+            if (start + 6u > rxlen) return 0;
+            const size_t flen = 6u + (size_t)rx[start + 3];
+            if (start + flen > rxlen) return 0;
+            tr_append(rx + start, flen);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static size_t cli_capture(fc_ctx* c, uint64_t* t, const char* cmd,
+                          uint8_t* text, size_t cap, int rounds) {
+    if (cmd && cmd[0]) {
+        const size_t clen = strlen(cmd);
+        tr_append((const uint8_t*)cmd, clen);
+        if (fc_msp_rx(c, (const uint8_t*)cmd, clen) != clen) return 0u;
+    }
+    size_t kept = 0u;
+    fc_outputs o;
+    memset(&o, 0, sizeof(o));
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    uint8_t chunk[2048];
+    for (int r = 0; r < rounds; r++) {
+        run_ticks(c, t, &rc, 100u, &o);
+        for (;;) {
+            const size_t n = fc_msp_poll(c, chunk, sizeof(chunk));
+            if (n == 0u) break;
+            tr_append(chunk, n);
+            if (text && cap > 1u && kept + 1u < cap) {
+                size_t room = cap - 1u - kept;
+                const size_t cp = n < room ? n : room;
+                memcpy(text + kept, chunk, cp);
+                kept += cp;
+            }
+        }
+    }
+    if (text && cap > 0u) text[kept] = '\0';
+    return kept;
+}
+
+static int load_fixture_hex(const char* path, uint8_t* out, size_t cap, size_t* outlen) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return -1;
+    char line[4096];
+    size_t olen = 0u;
+    int hi = -1;
+    while (fgets(line, (int)sizeof(line), f)) {
+        if (line[0] == '#') continue;
+        for (const char* p = line; *p; ++p) {
+            const char ch = *p;
+            if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') continue;
+            int v;
+            if (ch >= '0' && ch <= '9') v = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
+            else { fclose(f); return -2; }
+            if (hi < 0) {
+                hi = v;
+            } else {
+                if (olen >= cap) { fclose(f); return -3; }
+                out[olen++] = (uint8_t)((hi << 4) | v);
+                hi = -1;
+            }
+        }
+    }
+    fclose(f);
+    if (hi >= 0) return -2;
+    *outlen = olen;
+    return 0;
+}
+
+/* Нормализация compile-time штампа сборки (`__DATE__ / __TIME__` в `version`/
+ * `diff all` выводе Betaflight): фикстура должна быть воспроизводима между
+ * сборками/платформами, поэтому сам штамп заменяется на <BUILD_DATE_TIME>,
+ * остальные байты транскрипта сохраняются побайтово. */
+static void tr_normalize_build_stamps(void) {
+    static const char prefix[] = "# Betaflight / SITL (SITL) 4.5.1 ";
+    static const char suffix[] = " (4.5.1) MSP API:";
+    static const char repl[] = "<BUILD_DATE_TIME>";
+    const size_t plen = strlen(prefix);
+    const size_t slen = strlen(suffix);
+    const size_t rlen = strlen(repl);
+    size_t scan = 0u;
+    while (scan + plen <= g_tr_len) {
+        size_t i = scan;
+        while (i + plen <= g_tr_len && memcmp(g_tr + i, prefix, plen) != 0) i++;
+        if (i + plen > g_tr_len) break;
+        const size_t stamp = i + plen;
+        size_t j = stamp;
+        while (j + slen <= g_tr_len && memcmp(g_tr + j, suffix, slen) != 0) j++;
+        if (j + slen > g_tr_len) break;
+        const size_t oldlen = j - stamp;
+        if (rlen <= oldlen) {
+            memmove(g_tr + stamp + rlen, g_tr + j, g_tr_len - j);
+            memcpy(g_tr + stamp, repl, rlen);
+            g_tr_len = g_tr_len - oldlen + rlen;
+        }
+        scan = stamp + (rlen <= oldlen ? rlen : oldlen);
+    }
+}
+
+static int write_fixture_hex(const char* path) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return -1;
+    fprintf(f, "# bf_configurator_e2e_transcript.hex — T-016 / AUDIT-006 A-001\n");
+    fprintf(f, "# Byte transcript (requests + responses, MSP v1 frames and CLI text)\n");
+    fprintf(f, "# of the protocol-level Configurator e2e scenario in\n");
+    fprintf(f, "# tests/unit/test_fc_sitl_bf_msp.c::test_configurator_e2e.\n");
+    fprintf(f, "# Hex bytes; whitespace and lines starting with '#' are ignored.\n");
+    for (size_t i = 0; i < g_tr_len; i++) {
+        fprintf(f, "%02x", (unsigned)g_tr[i]);
+        if ((i + 1u) % 32u == 0u) fputc('\n', f);
+    }
+    if (g_tr_len % 32u != 0u) fputc('\n', f);
+    fclose(f);
+    return 0;
 }
 
 static void test_msp_cli(void) {
@@ -685,14 +845,138 @@ static void test_msp_ring_and_stats(void) {
     fc_destroy(c);
 }
 
-int main(void) {
+/* --- T-016 (A-001): протокольный e2e-сценарий Configurator'а и транскрипт --- */
+static void test_configurator_e2e(const char* fixture_path, int emit) {
+    printf("-- Configurator protocol e2e (MSP handshake, CLI, save, reconnect) --\n");
+    g_tr_len = 0u;
+    g_tr_overflow = 0;
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "e2e: fc_create");
+    if (!c) return;
+    uint64_t t = 0u;
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    run_ticks(c, &t, &rc, 400u, &out);
+
+    /* 1. MSP handshake, как делает Configurator при подключении. */
+    msp_reply rep;
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 1, &rep), "e2e: MSP_API_VERSION");
+    CHECK(rep.len == 3 && rep.payload[0] == 0u &&
+          rep.payload[1] == FC_SITL_API_MAJOR &&
+          rep.payload[2] == FC_SITL_API_MINOR, "e2e: MSP API 1.46");
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 2, &rep), "e2e: MSP_FC_VARIANT");
+    CHECK(rep.len == 4 && memcmp(rep.payload, "BTFL", 4) == 0, "e2e: FC_VARIANT BTFL");
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 3, &rep), "e2e: MSP_FC_VERSION");
+    CHECK(rep.len == 3 && rep.payload[0] == 4u && rep.payload[1] == 5u &&
+          rep.payload[2] == 1u, "e2e: FC_VERSION 4.5.1");
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 4, &rep), "e2e: MSP_BOARD_INFO");
+    CHECK(rep.len >= 4 && memcmp(rep.payload, "SITL", 4) == 0, "e2e: board SITL");
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 101, &rep), "e2e: MSP_STATUS");
+    CHECK(rep.len >= 8, "e2e: MSP_STATUS payload");
+
+    /* 2. Вход в CLI (в BF 4.5.1 Configurator шлёт '#') и команды. */
+    uint8_t text[40000];
+    size_t n = cli_capture(c, &t, "#", text, sizeof(text), 30);
+    CHECK(n > 0u && contains((char*)text, "Entering CLI Mode"), "e2e: CLI entered");
+    n = cli_capture(c, &t, "version\r\n", text, sizeof(text), 30);
+    CHECK(contains((char*)text, "Betaflight") && contains((char*)text, "4.5.1"),
+          "e2e: CLI version 4.5.1");
+    n = cli_capture(c, &t, "status\r\n", text, sizeof(text), 30);
+    CHECK(contains((char*)text, "Board") || contains((char*)text, "SITL") ||
+          contains((char*)text, "Gyro"), "e2e: CLI status");
+    n = cli_capture(c, &t, "diff all\r\n", text, sizeof(text), 40);
+    printf("e2e diff all bytes=%zu\n", n);
+    CHECK(n > 200u, "e2e: diff all non-trivial");
+    CHECK(contains((char*)text, "board_name SITL"), "e2e: diff all board_name SITL");
+    CHECK(contains((char*)text, "feature"), "e2e: diff all feature");
+    CHECK(contains((char*)text, "serial"), "e2e: diff all serial");
+    CHECK(contains((char*)text, "# master"), "e2e: diff all # master");
+    CHECK(contains((char*)text, "aux "), "e2e: diff all aux");
+    CHECK(contains((char*)text, "profile 0"), "e2e: diff all profile 0");
+    CHECK(contains((char*)text, "rateprofile 0"), "e2e: diff all rateprofile 0");
+    CHECK(contains((char*)text, "save"), "e2e: diff all save section");
+
+    /* 3. save: CLI подтверждает сохранение и запрашивает reboot. */
+    n = cli_capture(c, &t, "save\r\n", text, sizeof(text), 30);
+    CHECK(n > 0u && (contains((char*)text, "saving") ||
+                     contains((char*)text, "Saving") ||
+                     contains((char*)text, "Rebooting")), "e2e: CLI save acknowledged");
+    run_ticks(c, &t, &rc, 50u, &out);
+    CHECK((out.status_flags & FC_STATUS_REBOOT_REQUIRED) != 0u,
+          "e2e: save requests reboot (REBOOT_REQUIRED)");
+
+    /* 4. Разрыв связи и повторное подключение Configurator'а. */
+    fc_msp_disconnect(c);
+    run_ticks(c, &t, &rc, 50u, &out);
+    CHECK((out.status_flags & FC_STATUS_MSP_CONNECTED) == 0u, "e2e: disconnected");
+    CHECK(fc_msp_poll(c, text, 16u) == 0u, "e2e: tx ring empty after disconnect");
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 1, &rep), "e2e: reconnect MSP_API_VERSION");
+    CHECK(rep.len == 3 && rep.payload[1] == FC_SITL_API_MAJOR &&
+          rep.payload[2] == FC_SITL_API_MINOR, "e2e: API after reconnect");
+    memset(&rep, 0, sizeof(rep));
+    CHECK(msp_call_capture(c, &t, 2, &rep), "e2e: reconnect MSP_FC_VARIANT");
+    CHECK(rep.len == 4 && memcmp(rep.payload, "BTFL", 4) == 0, "e2e: variant after reconnect");
+    n = cli_capture(c, &t, "#", text, sizeof(text), 30);
+    CHECK(contains((char*)text, "Entering CLI Mode"), "e2e: reconnect enters CLI");
+    n = cli_capture(c, &t, "version\r\n", text, sizeof(text), 30);
+    CHECK(contains((char*)text, "Betaflight"), "e2e: reconnect CLI version");
+    fc_msp_disconnect(c);
+    run_ticks(c, &t, &rc, 50u, &out);
+
+    fc_stats st;
+    fc_get_stats(c, &st);
+    CHECK(st.msp_dropped == 0u, "e2e: no dropped MSP bytes");
+    CHECK(g_tr_overflow == 0, "e2e: transcript within capacity");
+    tr_normalize_build_stamps();
+    printf("e2e transcript bytes=%zu\n", g_tr_len);
+
+    if (emit) {
+        CHECK(write_fixture_hex(fixture_path) == 0, "e2e: transcript fixture written");
+    } else if (fixture_path && fixture_path[0]) {
+        static uint8_t exp[TR_CAP];
+        size_t elen = 0u;
+        const int rl = load_fixture_hex(fixture_path, exp, sizeof(exp), &elen);
+        CHECK(rl == 0, "e2e: fixture readable (hex)");
+        if (rl == 0) {
+            CHECK(elen == g_tr_len, "e2e: transcript length matches fixture");
+            const int same = (elen == g_tr_len) && (memcmp(exp, g_tr, g_tr_len) == 0);
+            if (!same) {
+                const size_t lim = elen < g_tr_len ? elen : g_tr_len;
+                size_t d = 0u;
+                while (d < lim && exp[d] == g_tr[d]) d++;
+                printf("e2e transcript mismatch at byte %zu (expected %zu, got %zu)\n",
+                       d, elen, g_tr_len);
+            }
+            CHECK(same, "e2e: byte transcript matches fixture");
+        }
+    }
+    fc_destroy(c);
+}
+
+int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("== fc_sitl_bf MSP/CLI/CRSF/DShot test (T-013) ==\n");
+    const char* arg = argc > 1 ? argv[1] : NULL;
+    const int emit = (arg != NULL && strcmp(arg, "--emit") == 0);
+    const char* fixture = emit ? (argc > 2 ? argv[2] : NULL) : arg;
+    printf("== fc_sitl_bf MSP/CLI/CRSF/DShot test (T-013, T-016) ==\n");
     test_msp_cli();
     test_msp_ring_and_stats();
     test_crsf_rx();
     test_dshot_telemetry();
     test_msp_hash_invariant();
+    if (emit && fixture == NULL) {
+        printf("FAIL: --emit requires output path\n");
+        return 2;
+    }
+    test_configurator_e2e(fixture, emit);
     printf("== checks=%d fails=%d ==\n", checks, fails);
     return fails ? 1 : 0;
 }
