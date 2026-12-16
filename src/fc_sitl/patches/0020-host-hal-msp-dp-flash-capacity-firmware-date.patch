@@ -1,0 +1,438 @@
+diff --git a/src/main/build/version.c b/src/main/build/version.c
+index fbcbe8d..3d03916 100644
+--- a/src/main/build/version.c
++++ b/src/main/build/version.c
+@@ -27,8 +27,15 @@ const char * const shortGitRevision = __REVISION__;
+ #if defined(__CONFIG_REVISION__)
+ const char * const shortConfigGitRevision = __CONFIG_REVISION__;
+ #endif
++#if defined(FC_SITL_VIRTUAL_CLOCK)
++/* fc_sitl host-HAL (T-018): deterministic firmware date/time for reproducible
++ * .bbl headers (H Firmware date) and CLI version output across builds. */
++const char * const buildDate = "Dec 16 2026";
++const char * const buildTime = "00:00:00";
++#else
+ const char * const buildDate = __DATE__;
+ const char * const buildTime = __TIME__;
++#endif
+ 
+ #ifdef BUILD_KEY
+     const char * const buildKey = STR(BUILD_KEY);
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+index 17bbb7c..eff6705 100644
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -50,6 +50,7 @@
+ #include "drivers/usb_io.h"
+ 
+ #include "io/displayport_max7456.h"
++#include "io/displayport_msp.h"
+ #include "io/flashfs.h"
+ #include "io/serial.h"
+ 
+@@ -126,6 +127,132 @@ static float    host_esc_temp_c[4];
+ static uint32_t host_dshot_frames;
+ static uint32_t host_dshot_temp_phase;
+ 
++/* --------------------------------------------------------------------- */
++/* T-018: MSP DisplayPort — реальный путь displayport_msp.c (OSD canvas/
++ * MSP_DP команды через штатный mspSerialPush на виртуальный USART3).
++ * Кадры MSP_DISPLAYPORT разбираются и собираются в канву 30x16. */
++/* --------------------------------------------------------------------- */
++
++#define HOST_OSD_DP_COLS 30u
++#define HOST_OSD_DP_ROWS 16u
++#define HOST_OSD_DP_CELLS (HOST_OSD_DP_COLS * HOST_OSD_DP_ROWS)
++
++static uint8_t  host_osd_mode;
++static uint8_t  host_osd_los;
++static uint8_t  host_osd_invert;
++static uint8_t  host_dp_video_ntsc;
++static uint8_t  host_dp_rows = HOST_OSD_DP_ROWS;
++static uint8_t  host_dp_ch[HOST_OSD_DP_CELLS];
++static uint8_t  host_dp_attr[HOST_OSD_DP_CELLS];
++static uint8_t  host_dp_state;
++static uint8_t  host_dp_len;
++static uint8_t  host_dp_cmd;
++static uint8_t  host_dp_crc;
++static uint16_t host_dp_cnt;
++static uint8_t  host_dp_buf[255];
++static uint32_t host_dp_frames;
++static uint32_t host_dp_write_strings;
++static uint32_t host_dp_sys_writes;
++static uint32_t host_dp_clear_screens;
++static uint32_t host_dp_bad_frames;
++
++static void host_dp_reset_parser(void) {
++    host_dp_state = 0u;
++    host_dp_len = 0u;
++    host_dp_cmd = 0u;
++    host_dp_crc = 0u;
++    host_dp_cnt = 0u;
++}
++
++static void host_dp_handle_packet(const uint8_t *payload, uint8_t len) {
++    if (len == 0u) return;
++    switch (payload[0]) {
++    case 0u: /* MSP_DP_HEARTBEAT */
++    case 1u: /* MSP_DP_RELEASE */
++        break;
++    case 2u: /* MSP_DP_CLEAR_SCREEN */
++        memset(host_dp_ch, 0x20, sizeof(host_dp_ch));
++        memset(host_dp_attr, 0, sizeof(host_dp_attr));
++        host_dp_clear_screens++;
++        break;
++    case 3u: /* MSP_DP_WRITE_STRING: row, col, attr, chars... */
++        if (len >= 4u) {
++            const uint8_t row = payload[1];
++            uint8_t col = payload[2];
++            const uint8_t attr = (uint8_t)(payload[3] & 0x7Fu);
++            for (uint8_t i = 4u; i < len; i++) {
++                if (row < host_dp_rows && col < HOST_OSD_DP_COLS) {
++                    const size_t idx = (size_t)row * HOST_OSD_DP_COLS + col;
++                    host_dp_ch[idx] = payload[i];
++                    host_dp_attr[idx] = attr;
++                }
++                col++;
++            }
++            host_dp_write_strings++;
++        }
++        break;
++    case 4u: /* MSP_DP_DRAW_SCREEN */
++        host_dp_frames++;
++        break;
++    case 6u: /* MSP_DP_SYS */
++        host_dp_sys_writes++;
++        break;
++    default:
++        break;
++    }
++}
++
++static void host_dp_rx_byte(uint8_t ch) {
++    switch (host_dp_state) {
++    case 0u:
++        if (ch == '$') host_dp_state = 1u;
++        break;
++    case 1u:
++        if (ch == 'M') host_dp_state = 2u;
++        else if (ch != '$') host_dp_state = 0u;
++        break;
++    case 2u:
++        if (ch == '>' || ch == '!') {
++            host_dp_state = 3u;
++            host_dp_crc = 0u;
++        } else if (ch == '$') {
++            host_dp_state = 1u;
++        } else {
++            host_dp_state = 0u;
++        }
++        break;
++    case 3u: /* size */
++        host_dp_len = ch;
++        host_dp_crc = ch;
++        host_dp_state = 4u;
++        break;
++    case 4u: /* cmd */
++        host_dp_cmd = ch;
++        host_dp_crc ^= ch;
++        host_dp_cnt = 0u;
++        host_dp_state = host_dp_len ? 5u : 6u;
++        break;
++    case 5u: /* payload */
++        if (host_dp_cnt < sizeof(host_dp_buf)) host_dp_buf[host_dp_cnt++] = ch;
++        host_dp_crc ^= ch;
++        if (host_dp_cnt >= host_dp_len || host_dp_cnt >= sizeof(host_dp_buf)) host_dp_state = 6u;
++        break;
++    case 6u: /* checksum */
++        if (ch == host_dp_crc) {
++            if (host_dp_cmd == 182u && host_dp_len > 0u) {
++                host_dp_handle_packet(host_dp_buf, host_dp_len);
++            }
++        } else {
++            host_dp_bad_frames++;
++        }
++        host_dp_state = 0u;
++        break;
++    default:
++        host_dp_state = 0u;
++        break;
++    }
++}
++
+ /* --------------------------------------------------------------------- */
+ /* T-013: host-серийные порты (VCP для MSP/CLI, UART2 для CRSF RX).       */
+ /* --------------------------------------------------------------------- */
+@@ -134,6 +261,8 @@ static uint32_t host_dshot_temp_phase;
+ #define HOST_VCP_TX_CAP_MAX 32768
+ #define HOST_UART2_RX_CAP   2048
+ #define HOST_UART2_TX_CAP   1024
++#define HOST_UART3_RX_CAP   64
++#define HOST_UART3_TX_CAP   1024
+ 
+ typedef struct {
+     serialPort_t port;
+@@ -152,16 +281,23 @@ typedef struct {
+ 
+ static host_serial_t host_vcp;
+ static host_serial_t host_uart2;
++static host_serial_t host_uart3;
+ static uint8_t host_vcp_rx_buf[HOST_VCP_RX_CAP_MAX];
+ static uint8_t host_vcp_tx_buf[HOST_VCP_TX_CAP_MAX];
+ static uint8_t host_uart2_rx_buf[HOST_UART2_RX_CAP];
+ static uint8_t host_uart2_tx_buf[HOST_UART2_TX_CAP];
++static uint8_t host_uart3_rx_buf[HOST_UART3_RX_CAP];
++static uint8_t host_uart3_tx_buf[HOST_UART3_TX_CAP];
+ static uint16_t host_msp_rx_cap_cfg;
+ static uint16_t host_msp_tx_cap_cfg;
+ 
+ static void host_serial_write(serialPort_t *instance, uint8_t ch) {
+     host_serial_t *p = (host_serial_t *)instance;
+     if (!p->in_use || p->tx_cap < 2u) return;
++    if (p == &host_uart3) {
++        host_dp_rx_byte(ch);
++        return;
++    }
+     const uint16_t next = (uint16_t)((p->tx_head + 1u) % p->tx_cap);
+     if (next != p->tx_tail) {
+         p->tx[p->tx_head] = ch;
+@@ -292,6 +428,13 @@ serialPort_t *uartOpen(UARTDevice_e device, serialReceiveCallbackPtr rxCallback,
+         host_uart2.rxCallbackData = rxCallbackData;
+         return &host_uart2.port;
+     }
++    if (device == UARTDEV_3) {
++        host_serial_init(&host_uart3, host_uart3_rx_buf, HOST_UART3_RX_CAP,
++                         host_uart3_tx_buf, HOST_UART3_TX_CAP, baudRate, mode, options);
++        host_uart3.rxCallback = rxCallback;
++        host_uart3.rxCallbackData = rxCallbackData;
++        return &host_uart3.port;
++    }
+     return NULL;
+ }
+ 
+@@ -827,6 +970,22 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+     useDshotTelemetry = false;
+     memset(&host_vcp, 0, sizeof(host_vcp));
+     memset(&host_uart2, 0, sizeof(host_uart2));
++    memset(&host_uart3, 0, sizeof(host_uart3));
++
++    /* T-018: состояние MSP DisplayPort (канва 30x16, парсер MSP-кадров). */
++    host_osd_mode = cfg->osd_mode;
++    host_osd_los = cfg->osd_los ? 1u : 0u;
++    host_osd_invert = cfg->osd_invert ? 1u : 0u;
++    host_dp_video_ntsc = cfg->osd_video_ntsc ? 1u : 0u;
++    host_dp_rows = host_dp_video_ntsc ? 13u : 16u;
++    memset(host_dp_ch, 0x20, sizeof(host_dp_ch));
++    memset(host_dp_attr, 0, sizeof(host_dp_attr));
++    host_dp_frames = 0u;
++    host_dp_write_strings = 0u;
++    host_dp_sys_writes = 0u;
++    host_dp_clear_screens = 0u;
++    host_dp_bad_frames = 0u;
++    host_dp_reset_parser();
+ 
+     pgResetAll();
+     /* T-014: yaw PID для SITL-растения (момент рыскания в модели — момент
+@@ -849,6 +1008,11 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+     {
+         serialPortConfig_t *vcpCfg = serialFindPortConfigurationMutable(SERIAL_PORT_USB_VCP);
+         if (vcpCfg) vcpCfg->functionMask = FUNCTION_MSP;
++        /* T-018: для MSP_DP временно выделяем USART3 как MSP-порт (mspSerialPush
++         * sink); после mspSerialInit() конфиг возвращается к FUNCTION_NONE. */
++        serialPortConfig_t *dpCfg = serialFindPortConfigurationMutable(SERIAL_PORT_USART3);
++        if (dpCfg) dpCfg->functionMask = FUNCTION_NONE;
++        if (cfg->osd_mode == 1u && dpCfg) dpCfg->functionMask = FUNCTION_MSP;
+         serialPortConfig_t *rxCfg = serialFindPortConfigurationMutable(SERIAL_PORT_USART2);
+         if (rxCfg) rxCfg->functionMask = FUNCTION_NONE;
+         if (host_rx_proto == 0u) {
+@@ -936,11 +1100,13 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+         displayPortProfileMax7456Mutable()->invert = cfg->osd_invert ? true : false;
+         displayPortProfileMax7456Mutable()->blackBrightness = cfg->osd_black_level > 3u ? 3u : cfg->osd_black_level;
+         displayPortProfileMax7456Mutable()->whiteBrightness = cfg->osd_white_level > 3u ? 3u : cfg->osd_white_level;
+-        osdConfigMutable()->displayPortDevice = OSD_DISPLAYPORT_DEVICE_MAX7456;
++        osdConfigMutable()->displayPortDevice = (cfg->osd_mode == 1u)
++                                                    ? OSD_DISPLAYPORT_DEVICE_MSP
++                                                    : OSD_DISPLAYPORT_DEVICE_MAX7456;
+         osdConfigMutable()->framerate_hz = (cfg->osd_framerate_hz >= 1u && cfg->osd_framerate_hz <= 60u)
+                                                ? cfg->osd_framerate_hz : 12u;
+ #ifdef USE_OSD
+-        if (cfg->osd_enabled) {
++        if (cfg->osd_enabled || cfg->osd_mode == 1u) {
+             featureConfigMutable()->enabledFeatures |= FEATURE_OSD;
+             uint16_t profileFlags = 0u;
+             for (unsigned i = 1; i <= OSD_PROFILE_COUNT; i++) profileFlags |= OSD_PROFILE_FLAG(i);
+@@ -1015,8 +1181,13 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+     motorEnable();
+     mspInit();
+     mspSerialInit();
++    {
++        /* T-018: вернуть конфиг USART3 к умолчанию (не менять CLI diff all). */
++        serialPortConfig_t *dpCfg = serialFindPortConfigurationMutable(SERIAL_PORT_USART3);
++        if (dpCfg) dpCfg->functionMask = FUNCTION_NONE;
++    }
+ 
+-    /* T-012: flashfs/Blackbox (W25Q128) и OSD (MAX7456) до tasksInit(). */
++    /* T-012/T-018: flashfs/Blackbox (W25Q128) и OSD (MAX7456 / MSP_DP) до tasksInit(). */
+ #ifdef USE_FLASHFS
+     if (cfg->bb_enabled && cfg->bb_device == 1u) {
+         if (flashInit(flashConfig())) {
+@@ -1028,7 +1199,14 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+     blackboxInit();
+ #endif
+ #ifdef USE_OSD
+-    if (cfg->osd_enabled) {
++    if (cfg->osd_mode == 1u) {
++        /* T-018: MSP DisplayPort — штатный displayport_msp.c поверх USART3. */
++        displayPortMspSetSerial(SERIAL_PORT_USART3);
++        displayPort_t *osdDp = displayPortMspInit();
++        if (osdDp) {
++            osdInit(osdDp, OSD_DISPLAYPORT_DEVICE_MSP);
++        }
++    } else if (cfg->osd_enabled) {
+         displayPort_t *osdDp = NULL;
+ #ifdef USE_MAX7456
+         if (max7456DisplayPortInit(vcdProfile(), &osdDp) || osdDp) {
+@@ -1203,6 +1381,27 @@ int bf_host_osd_upload_glyph(uint8_t addr, const uint8_t glyph[54]) {
+ #endif
+ }
+ 
++int bf_host_osd_dp_info_fill(bf_host_osd_info *out) {
++    if (!out || host_osd_mode != 1u) return 0;
++    out->present = 1u;
++    out->detected = 1u;
++    out->video_pal = host_dp_video_ntsc ? 0u : 1u;
++    out->video_ntsc = host_dp_video_ntsc;
++    out->los = host_osd_los;
++    out->invert = host_osd_invert;
++    out->rows = host_dp_rows;
++    out->device_type = 2u;
++    out->dp_active = 1u;
++    out->dp_frames = host_dp_frames;
++    out->dp_write_strings = host_dp_write_strings;
++    out->dp_sys_writes = host_dp_sys_writes;
++    out->dp_clear_screens = host_dp_clear_screens;
++    out->dp_bad_frames = host_dp_bad_frames;
++    memcpy(out->vram, host_dp_ch, sizeof(out->vram));
++    memcpy(out->dp_attr, host_dp_attr, sizeof(out->dp_attr));
++    return 1;
++}
++
+ int bf_host_osd_is_detected(void) {
+ #ifdef USE_MAX7456
+     return max7456IsDeviceDetected() ? 1 : 0;
+diff --git a/src/main/target/SITL/fc_vspi.c b/src/main/target/SITL/fc_vspi.c
+index 25ac690..ca8510a 100644
+--- a/src/main/target/SITL/fc_vspi.c
++++ b/src/main/target/SITL/fc_vspi.c
+@@ -236,7 +236,7 @@ void spiPinConfigure(const struct spiPinConfig_s *pConfig) { UNUSED(pConfig); }
+ /* Виртуальные SPI-шины и устройства.                                    */
+ /* --------------------------------------------------------------------- */
+ 
+-#define BF_FLASH_SIZE (16u * 1024u * 1024u)   /* W25Q128: 16 MiB */
++#define BF_FLASH_MAX_SIZE (16u * 1024u * 1024u)   /* W25Q128 (max): 16 MiB */
+ #define BF_OSD_VRAM_SIZE 480u
+ #define BF_OSD_NVM_SIZE (256u * 54u)
+ 
+@@ -289,7 +289,8 @@ static bf_vspi_dev g_dev;
+ static bf_vspi_cfg g_cfg;
+ static bf_max7456_model g_osd;
+ static bf_w25q128_model g_flash;
+-static uint8_t g_flash_mem[BF_FLASH_SIZE];
++static uint8_t g_flash_mem[BF_FLASH_MAX_SIZE];
++static uint32_t g_flash_size = BF_FLASH_MAX_SIZE;
+ static busDevice_t g_vspi_bus[BF_VSPI_MAX_BUSES];
+ 
+ static uint8_t g_spi_registered = 0;
+@@ -548,6 +549,30 @@ static uint8_t max7456_transfer(bf_max7456_model *d, uint8_t tx, bool first) {
+     return 0x00u;
+ }
+ 
++/* T-018: logical capacity follows cfg->flash_kb (default 16384 = 16 MiB).
++ * The real W25Q family geometries supported by flash_m25p16 are 1/2/4/8/16 MiB
++ * with 64 KiB sectors; requested values are clamped and rounded down to the
++ * largest supported power-of-two size (e.g. 4096/8192/16384 map exactly). */
++static uint32_t bf_flash_normalize_kb(uint32_t flash_kb) {
++    if (flash_kb == 0u) return BF_FLASH_MAX_SIZE / 1024u;
++    uint32_t size_kb = flash_kb;
++    if (size_kb > BF_FLASH_MAX_SIZE / 1024u) size_kb = BF_FLASH_MAX_SIZE / 1024u;
++    if (size_kb < 1024u) size_kb = 1024u;
++    uint32_t p = 1024u;
++    while ((p << 1) <= size_kb && p < (BF_FLASH_MAX_SIZE / 1024u)) p <<= 1;
++    return p;
++}
++
++static uint8_t bf_flash_jedec_capacity_code(void) {
++    switch (g_flash_size) {
++    case 1u * 1024u * 1024u: return 0x14u; /* W25Q80:  16 sectors */
++    case 2u * 1024u * 1024u: return 0x15u; /* W25Q16:  32 sectors */
++    case 4u * 1024u * 1024u: return 0x16u; /* W25Q32:  64 sectors */
++    case 8u * 1024u * 1024u: return 0x17u; /* W25Q64: 128 sectors */
++    default:                 return 0x18u; /* W25Q128: 256 sectors */
++    }
++}
++
+ static void w25q128_reset(bf_w25q128_model *d) {
+     d->cmd = 0u;
+     d->phase = 0u;
+@@ -576,7 +601,7 @@ static uint8_t w25q128_transfer(bf_w25q128_model *d, uint8_t tx, bool first) {
+             if (tx == 0x04u) d->write_enable = 0u;
+             break;
+         case 0xC7u: /* CHIP ERASE */
+-            memset(g_flash_mem, 0xFF, sizeof(g_flash_mem));
++            memset(g_flash_mem, 0xFF, g_flash_size);
+             d->bulk_erases++;
+             d->phase = 2u;
+             break;
+@@ -596,7 +621,7 @@ static uint8_t w25q128_transfer(bf_w25q128_model *d, uint8_t tx, bool first) {
+     if (d->phase == 1u) {
+         d->addr = (d->addr << 8) | (uint32_t)tx;
+         if (--d->addr_left == 0u) {
+-            d->addr &= (BF_FLASH_SIZE - 1u);
++            d->addr &= (g_flash_size - 1u);
+             if (d->cmd == 0x20u) {
+                 uint32_t base = d->addr & ~0xFFFu;
+                 memset(&g_flash_mem[base], 0xFF, 4096u);
+@@ -619,7 +644,7 @@ static uint8_t w25q128_transfer(bf_w25q128_model *d, uint8_t tx, bool first) {
+     }
+     switch (d->cmd) {
+     case 0x9Fu: {
+-        static const uint8_t id[4] = { 0xEFu, 0x40u, 0x18u, 0x00u };
++        const uint8_t id[4] = { 0xEFu, 0x40u, bf_flash_jedec_capacity_code(), 0x00u };
+         uint8_t v = id[d->id_index < 3u ? d->id_index : 3u];
+         if (d->id_index < 4u) d->id_index++;
+         return v;
+@@ -639,7 +664,7 @@ static uint8_t w25q128_transfer(bf_w25q128_model *d, uint8_t tx, bool first) {
+         return 0x00u;
+     case 0x03u: {
+         uint8_t v = g_flash_mem[d->data_addr];
+-        d->data_addr = (d->data_addr + 1u) & (BF_FLASH_SIZE - 1u);
++        d->data_addr = (d->data_addr + 1u) & (g_flash_size - 1u);
+         return v;
+     }
+     default:
+@@ -1152,6 +1177,7 @@ void bf_host_vspi_imu_update(const float gyro_rad_s[3], const float accel_m_s2[3
+ 
+ int bf_host_vspi_configure(const bf_host_init_cfg *cfg) {
+     if (!cfg) return -1;
++    g_flash_size = bf_flash_normalize_kb(cfg->flash_kb) * 1024u;
+     memset(&g_vspi_bus, 0, sizeof(g_vspi_bus));
+     memset(&g_dev, 0, sizeof(g_dev));
+     memset(&g_cfg, 0, sizeof(g_cfg));
+@@ -1267,6 +1293,8 @@ void bf_host_osd_info_get(bf_host_osd_info *out) {
+     out->reg_writes = g_osd.reg_writes;
+     out->xfer_bytes = g_osd.xfer_bytes;
+     memcpy(out->vram, g_osd.vram, sizeof(out->vram));
++    /* T-018: при активном MSP DisplayPort перекрываем снимок канвой MSP_DP. */
++    (void)bf_host_osd_dp_info_fill(out);
+ }
+ 
+ static void bf_vspi_make_named_dev(extDevice_t *dev, uint8_t bus_index, IO_t cs_pin) {
+@@ -1334,7 +1362,7 @@ int bf_host_flash_raw_cmd2(const uint8_t *tx1, int len1,
+ }
+ 
+ uint32_t bf_host_flash_size_bytes(void) {
+-    return BF_FLASH_SIZE;
++    return g_flash_size;
+ }
+ 
+ static void bf_vspi_make_test_dev(extDevice_t *dev) {

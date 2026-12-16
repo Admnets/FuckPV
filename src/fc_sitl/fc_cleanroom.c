@@ -18,6 +18,7 @@
  */
 #include "mt_api/fc_sitl.h"
 #include "mt_api/core_math.h"
+#include "fonts/fc_osd_font_data.h"
 
 #include <string.h>
 
@@ -210,7 +211,8 @@ static void fc_disarm_state(fc_ctx* c) {
 static void fc_init_state(fc_ctx* c) {
     memset(&c->st, 0, sizeof(c->st));
     memset(&c->osd, 0, sizeof(c->osd));
-    memset(c->osd_font, 0, sizeof(c->osd_font));
+    /* T-018: встроенный оригинальный OSD-шрифт MAX7456 (MIT, R-12). */
+    memcpy(c->osd_font, fc_osd_font_builtin, sizeof(c->osd_font));
 
     uint32_t lr = c->cfg.loop_rate_hz;
     if (lr == 0u) lr = 8000u;
@@ -276,6 +278,11 @@ static void fc_init_state(fc_ctx* c) {
         if (c->cfg.osd.invert) flags |= FC_OSD_FLAG_INVERT;
         if (c->osd.cols > FC_OSD_COLS) flags |= FC_OSD_FLAG_HD;
         c->osd.flags = flags;
+        /* T-018: консистентная пустая канва (0x20/attr 0) для MAX7456 и
+         * MSP_DP; clean-room не рендерит контент OSD (ограничение web). */
+        if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE) {
+            memset(c->osd.ch, 0x20, sizeof(c->osd.ch));
+        }
     }
 }
 

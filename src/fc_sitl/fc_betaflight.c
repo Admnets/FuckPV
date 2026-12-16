@@ -29,6 +29,7 @@
 #include "mt_api/core_math.h"
 
 #include "bf_host/bf_host.h"
+#include "fonts/fc_osd_font_data.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -158,6 +159,19 @@ static uint16_t bf_cmd_to_dshot(float cmd) {
     return (uint16_t)v;
 }
 
+/* T-018: нормализация ёмкости флеша (cfg.bb.flash_kb): поддерживаются
+ * геометрии W25Q 1/2/4/8/16 МиБ (64 КБ сектор); значение округляется вниз
+ * до ближайшей поддерживаемой степени двойки, 0 => 16 МиБ (умолчание). */
+static uint32_t bf_flash_normalize_kb(uint32_t kb) {
+    const uint32_t max_kb = (uint32_t)FC_DEFAULT_FLASH_MB * 1024u;
+    if (kb == 0u) return max_kb;
+    if (kb > max_kb) kb = max_kb;
+    if (kb < 1024u) kb = 1024u;
+    uint32_t p = 1024u;
+    while ((p << 1) <= kb && p < max_kb) p <<= 1;
+    return p;
+}
+
 /* Восстановление памяти BF: bf_data из снимка (первый вызов — снятие
  * снимка), bf_bss — в ноль. Эмулирует reboot перед инициализацией ядра. */
 static int bf_mem_reset(void) {
@@ -193,7 +207,8 @@ static void bf_init_state(fc_ctx* c) {
     memset(&c->st, 0, sizeof(c->st));
     memset(&c->hs, 0, sizeof(c->hs));
     memset(&c->osd, 0, sizeof(c->osd));
-    memset(c->osd_font, 0, sizeof(c->osd_font));
+    /* T-018: встроенный оригинальный OSD-шрифт MAX7456 (MIT, R-12). */
+    memcpy(c->osd_font, fc_osd_font_builtin, sizeof(c->osd_font));
     memset(c->bb_chunk, 0, sizeof(c->bb_chunk));
     c->bb_chunk_len = 0u;
     c->bb_read_pos = 0u;
@@ -286,7 +301,8 @@ static int bf_boot(fc_ctx* c) {
     hc.accel_vibration_mps2 = c->cfg.vib.accel_vibration_mps2;
     hc.rotor_min_hz = c->cfg.vib.rotor_min_hz;
     hc.rotor_max_hz = c->cfg.vib.rotor_max_hz;
-    /* T-012: OSD MAX7456 и Blackbox/flash. */
+    /* T-012/T-018: OSD (MAX7456 / MSP DisplayPort) и Blackbox/flash. */
+    hc.osd_mode = c->cfg.osd.mode;
     hc.osd_enabled = (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_MAX7456) ? 1u : 0u;
     hc.osd_video_ntsc = (c->cfg.osd.video_system == (uint8_t)FC_VIDEO_NTSC) ? 1u : 0u;
     hc.osd_los = c->cfg.osd.los ? 1u : 0u;
@@ -303,7 +319,7 @@ static int bf_boot(fc_ctx* c) {
     hc.bb_high_resolution = c->cfg.bb.high_resolution ? 1u : 0u;
     hc.flash_spi_bus = c->cfg.board.flash_spi_bus ? c->cfg.board.flash_spi_bus : 3u;
     hc.flash_spi_hz = c->cfg.bus.flash_spi_hz ? c->cfg.bus.flash_spi_hz : 24000000u;
-    hc.flash_kb = c->cfg.bb.flash_kb ? c->cfg.bb.flash_kb : (uint32_t)FC_DEFAULT_FLASH_MB * 1024u;
+    hc.flash_kb = bf_flash_normalize_kb(c->cfg.bb.flash_kb);
     /* T-013: MSP/CLI VCP, CRSF RX, bidir DShot telemetry + RPM filter. */
     hc.rx_proto = c->cfg.rx.proto;
     hc.enable_dshot_telemetry = c->cfg.enable_dshot_telemetry ? 1u : 0u;
@@ -429,8 +445,8 @@ static int bf_bb_is_enabled(const fc_ctx* c) {
             c->cfg.bb.device == (uint8_t)FC_BB_DEVICE_FLASH) ? 1 : 0;
 }
 
-/* T-012: кадр OSD. MAX7456 — реальный VRAM Betaflight-драйвера через vSPI;
- * MSP DisplayPort не реализован (пустой кадр, см. handoff). */
+/* T-012/T-018: кадр OSD. MAX7456 — реальный VRAM Betaflight-драйвера через
+ * vSPI; MSP DisplayPort — реальный displayport_msp.c (захват MSP_DP-команд). */
 static void bf_osd_update(fc_ctx* c, uint64_t cur) {
     const uint8_t mode = c->cfg.osd.mode;
     fc_osd_frame* f = &c->osd;
@@ -468,12 +484,30 @@ static void bf_osd_update(fc_ctx* c, uint64_t cur) {
             }
         }
     } else {
-        /* FC_OSD_MODE_MSP_DP: MSP DisplayPort-путь не реализован — пустой кадр. */
-        cols = (c->cfg.osd.cols >= 1u && c->cfg.osd.cols <= FC_OSD_COLS)
-                   ? c->cfg.osd.cols : (uint8_t)FC_OSD_COLS;
-        rows = (c->cfg.osd.rows >= 1u && c->cfg.osd.rows <= FC_OSD_ROWS)
-                   ? c->cfg.osd.rows : (uint8_t)FC_OSD_ROWS;
-        memset(cand, 0, sizeof(cand));
+        /* T-018: FC_OSD_MODE_MSP_DP — канва из реальных MSP_DISPLAYPORT-команд
+         * Betaflight (displayport_msp.c -> mspSerialPush -> host-захват). */
+        bf_host_osd_info info;
+        bf_host_osd_info_get(&info);
+        rows = info.rows ? info.rows : (uint8_t)FC_OSD_ROWS;
+        if (rows > FC_OSD_ROWS) rows = (uint8_t)FC_OSD_ROWS;
+        cols = (uint8_t)FC_OSD_COLS;
+        if (info.video_ntsc) {
+            flags &= (uint8_t)~FC_OSD_FLAG_PAL;
+        } else {
+            flags |= FC_OSD_FLAG_PAL;
+        }
+        if (info.los) flags |= FC_OSD_FLAG_LOS;
+        if (info.invert) flags |= FC_OSD_FLAG_INVERT;
+        for (int y = 0; y < FC_OSD_ROWS; y++) {
+            for (int x = 0; x < FC_OSD_COLS; x++) {
+                if (y < (int)rows) {
+                    cand[y][x] = info.vram[y * FC_OSD_COLS + x];
+                    cand_attr[y][x] = info.dp_attr[y * FC_OSD_COLS + x];
+                } else {
+                    cand[y][x] = 0x20u;
+                }
+            }
+        }
     }
 
     f->mode = mode;
@@ -628,7 +662,7 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         st->status_flags |= FC_STATUS_GYRO_OVERFLOW;
     if (bb_on) {
         if (st->armed) st->status_flags |= FC_STATUS_BLACKBOX_ACTIVE;
-        const uint32_t cap = (uint32_t)c->cfg.bb.flash_kb * 1024u;
+        const uint32_t cap = bf_flash_normalize_kb(c->cfg.bb.flash_kb) * 1024u;
         if (cap > 0u && st->bb_bytes_written >= cap)
             st->status_flags |= FC_STATUS_BLACKBOX_FULL;
     }
@@ -712,7 +746,7 @@ uint32_t fc_blackbox_size(const fc_ctx* c) {
 uint32_t fc_blackbox_capacity(const fc_ctx* c) {
     if (!c) return 0u;
     if (!c->cfg.bb.enabled) return 0u;
-    return (uint32_t)c->cfg.bb.flash_kb * 1024u;
+    return bf_flash_normalize_kb(c->cfg.bb.flash_kb) * 1024u;
 }
 
 uint32_t fc_blackbox_flash_offset(const fc_ctx* c) {

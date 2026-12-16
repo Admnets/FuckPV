@@ -198,3 +198,18 @@ armed/finite/hash/N≥20000), детерминизм FC не затрагива�
 Локальная Windows reference-сборка (GCC 16.2.0, bf-src + 0001–0019) тем же harness:
 0.840 / 1.360 / 1.370 / 2.430 мкс/тик (checks=28/28). Числа T-008…T-015 выше — reference-оценки
 того же порядка; бюджет C4 ≤60 мкс/тик соблюдён с большим запасом.
+
+---
+
+## Desktop Betaflight 4.5.1 — T-018 (AUDIT-006 A-003 / D-14): MSP DP, шрифт, capacity, Firmware date
+
+**Дата:** 2026-12-16. **Окружение:** Windows 10 x64, MinGW GCC 16.2.0 `-O2` + strict-FP
+(`mt_deterministic`), локальная reference-сборка (`bf-src` + патчи 0001–0020; как в T-015/T-016).
+**Изменения бюджета:** шрифт копируется в `fc_create` (вне тика), в тике MAX7456/BB-путь не
+менялся; MSP DisplayPort использует штатный `displayport_msp.c` (внешний MSP-парсинг в тике
+только при выбранном `FC_OSD_MODE_MSP_DP`). Повторный прогон harness T-016 (`checks=28/28`)
+на reference-сборке T-018: `bf_armed_pid` 0.720, `bf_msp_crsf_rpm` 1.310,
+`bf_osd_bb` 1.310, `bf_imu_noise` 2.290 мкс/тик — в пределах разброса T-016 (0.840 / 1.360 /
+1.370 / 2.430), бюджет C4 ≤60 мкс/тик соблюдён с запасом. MSP_DP-контур в bench-сценарии не
+входит (harness использует `osd.mode=NONE`/MAX7456); функциональная проверка — `fc_sitl_bf_osd_bb`
+(234 проверки) и D-14/A-003.

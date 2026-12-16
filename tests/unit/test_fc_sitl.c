@@ -634,6 +634,21 @@ static void test_tick_resync(void) {
     fc_destroy(c);
 }
 
+static int osd_glyph_nonzero(const uint8_t* glyph, size_t len) {
+    for (size_t i = 0; i < len; i++) if (glyph[i] != 0u) return 1;
+    return 0;
+}
+
+static int osd_font_pixels_valid(const uint8_t* font, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = font[i];
+        for (int s = 0; s < 8; s += 2) {
+            if (((b >> s) & 3u) > 1u) return 0;
+        }
+    }
+    return 1;
+}
+
 static void test_osd_bb_msp(void) {
     fc_config cfg = make_cfg();
     cfg.osd.mode = (uint8_t)FC_OSD_MODE_NONE;
@@ -666,12 +681,85 @@ static void test_osd_bb_msp(void) {
         size_t fsz = 0u;
         const uint8_t* font = fc_osd_font(ce, &fsz);
         CHECK(font != NULL && fsz == (size_t)FC_OSD_FONT_BYTES, "osd_font size 13824");
+        CHECK(font != NULL && osd_glyph_nonzero(font, fsz), "osd_font builtin non-zero");
+        CHECK(font != NULL && !osd_glyph_nonzero(font + (size_t)' ' * FC_OSD_GLYPH_BYTES,
+                                                  FC_OSD_GLYPH_BYTES),
+              "osd_font space glyph blank");
+        CHECK(font != NULL &&
+              osd_glyph_nonzero(font + (size_t)'0' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+              osd_glyph_nonzero(font + (size_t)'9' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+              osd_glyph_nonzero(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+              osd_glyph_nonzero(font + (size_t)'z' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+              osd_glyph_nonzero(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES),
+              "osd_font ASCII/digit/letter/OSD glyphs non-zero");
+        CHECK(font != NULL && osd_font_pixels_valid(font, fsz),
+              "osd_font 2-bit pixel format valid");
+        CHECK(font != NULL &&
+              memcmp(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                     font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) != 0,
+              "osd_font glyphs distinct");
         uint8_t glyph[FC_OSD_GLYPH_BYTES];
+        uint8_t glyph4[FC_OSD_GLYPH_BYTES];
+        if (font) memcpy(glyph4, font + 4 * FC_OSD_GLYPH_BYTES, sizeof(glyph4));
         for (int i = 0; i < FC_OSD_GLYPH_BYTES; i++) glyph[i] = (uint8_t)(i * 3);
         CHECK(fc_osd_upload_glyph(ce, 5u, glyph) == 0, "osd_upload_glyph ok");
-        CHECK(memcmp(font + 5 * FC_OSD_GLYPH_BYTES, glyph, FC_OSD_GLYPH_BYTES) == 0,
+        CHECK(font != NULL && memcmp(font + 5 * FC_OSD_GLYPH_BYTES, glyph, FC_OSD_GLYPH_BYTES) == 0,
               "uploaded glyph stored");
+        CHECK(font != NULL && memcmp(font + 4 * FC_OSD_GLYPH_BYTES, glyph4, FC_OSD_GLYPH_BYTES) == 0,
+              "other glyph untouched");
         fc_destroy(ce);
+    }
+
+    /* MSP_DP в cleanroom: консистентная пустая канва 0x20/attr 0, флаги,
+     * переключение MAX7456 <-> MSP_DP через fc_reset; шрифт сохраняется. */
+    {
+        fc_config cfg_dp = make_cfg();
+        cfg_dp.osd.mode = (uint8_t)FC_OSD_MODE_MSP_DP;
+        fc_ctx* cdp = fc_create(&cfg_dp, NULL);
+        CHECK(cdp != NULL, "cleanroom msp dp create");
+        if (cdp) {
+            const fc_osd_frame* fr = fc_osd_get(cdp);
+            CHECK(fr != NULL && fr->mode == (uint8_t)FC_OSD_MODE_MSP_DP &&
+                  fr->cols == FC_OSD_COLS && fr->rows == FC_OSD_ROWS &&
+                  (fr->flags & FC_OSD_FLAG_PAL) != 0u, "cleanroom msp dp frame metadata");
+            int blank = (fr != NULL);
+            if (fr) {
+                for (int y = 0; y < FC_OSD_ROWS; y++)
+                    for (int x = 0; x < FC_OSD_COLS; x++)
+                        if (fr->ch[y][x] != 0x20u || fr->attr[y][x] != 0u) blank = 0;
+            }
+            CHECK(blank, "cleanroom msp dp blank canvas (0x20/attr 0)");
+            size_t fsz = 0u;
+            const uint8_t* font = fc_osd_font(cdp, &fsz);
+            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES && osd_glyph_nonzero(font, fsz),
+                  "cleanroom msp dp font valid");
+            uint64_t t = 0u;
+            fc_outputs o;
+            memset(&o, 0, sizeof(o));
+            fc_rc_input rc = make_rc(1500u, 1500u, 1500u, 1500u, 1000u);
+            fc_set_rc(cdp, &rc);
+            fc_sensors s = make_sensors(t++, 0.0f, 0.0f, 0.0f);
+            fc_step(cdp, &s, &o);
+            CHECK(o.osd != NULL && o.osd->mode == (uint8_t)FC_OSD_MODE_MSP_DP,
+                  "cleanroom msp dp out.osd");
+            const uint32_t seq0 = o.osd_seq;
+            for (uint32_t i = 0; i < 4005u; i++) {
+                s = make_sensors(t++, 0.0f, 0.0f, 0.0f);
+                fc_step(cdp, &s, &o);
+            }
+            CHECK(o.osd_seq > seq0, "cleanroom msp dp blink seq");
+            fc_config cfg_max = make_cfg();
+            cfg_max.osd.mode = (uint8_t)FC_OSD_MODE_MAX7456;
+            fc_reset(cdp, &cfg_max);
+            fr = fc_osd_get(cdp);
+            CHECK(fr != NULL && fr->mode == (uint8_t)FC_OSD_MODE_MAX7456 &&
+                  fr->ch[0][0] == 0x20u, "cleanroom reset MSP_DP -> MAX7456");
+            fc_reset(cdp, &cfg_dp);
+            fr = fc_osd_get(cdp);
+            CHECK(fr != NULL && fr->mode == (uint8_t)FC_OSD_MODE_MSP_DP &&
+                  fr->ch[0][0] == 0x20u, "cleanroom reset MAX7456 -> MSP_DP");
+            fc_destroy(cdp);
+        }
     }
 
     /* Загрузка глифа (путь Configurator/MSP) не должна влиять на fc_state_hash. */

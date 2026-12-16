@@ -7,9 +7,12 @@
 `-DMT_FC_BACKEND=stub`) — сохраняемая заглушка для сравнения/сборки без FC; desktop-бэкенд —
 `-DMT_FC_BACKEND=betaflight` (только Linux x86_64, T-005/T-008). `fc_version_string()`
 clean-room = `"fc_sitl 2.0 cleanroom (web)"`, `fc_abi_version()` = `FC_SITL_ABI_VERSION` (2).
-Актуальные сборки (T-016): default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
+Актуальные сборки (T-018): default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
 `betaflight-desktop` CI — реальный цикл Betaflight 4.5.1 + vSPI/OSD/BB/MSP/CLI/CRSF/DShot/
 IMU-шум/`hover_bf` (T-008, T-011…T-015), `ctest` **25/25** (включая `fc_sitl_bf_bench`, T-016).
+T-018 закрыл D-14/A-003: реальный MSP DisplayPort, оригинальный OSD-шрифт MIT, capacity W25Q
+по `flash_kb`, детерминированная `H Firmware date` (локальная Windows reference-сборка:
+bf-src + патчи 0001–0020, тесты betaflight PASS; см. раздел T-018 в конце).
 
 **Канон осей/моторов FRD (ADR-024):**
 - порядок моторов: `0=FR, 1=RL, 2=FL, 3=RR`; позиции `FR(+a,+a), RL(-a,-a), FL(+a,-a),
@@ -642,17 +645,20 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
   `HD` не выставляется; `seq` инкрементируется при изменении символов/флагов и при смене
   `blink_phase` (2 Гц: `tick/4000`); `out.osd` и `fc_osd_get` указывают на кадр `fc_ctx`;
   при `FC_OSD_MODE_NONE` — `fc_osd_get/fc_osd_font` = NULL, `out.osd=NULL`, `osd_seq=0`.
-- **MSP DisplayPort (`FC_OSD_MODE_MSP_DP`):** путь MSP DP не реализован в T-012 —
-  возвращается корректный пустой кадр 30×16 (`mode=MSP_DP`, `ch/attr=0`, `seq` меняется
-  на 2 Гц blink), шрифт-буфер 13824 Б; `displayport_msp.c`/MSP-мост — T-013. Задокументировано.
-- **Шрифт:** `fc_osd_font` возвращает детерминированный буфер 13824 Б (256×54) **из нулей**
-  (заглушка; проприетарный `.mcm` MAX7456 не встраивается — лицензия R-12, см. ADR-005/D-12);
-  `fc_osd_upload_glyph` копирует глиф в буфер, пишет его в NVM виртуального MAX7456 через
-  реальный `max7456WriteNvm`, инкрементирует `font_rev` (в `fc_state_hash` не входит).
+- **MSP DisplayPort (`FC_OSD_MODE_MSP_DP`):** реализовано в T-018 (историческое описание
+  T-012 «пустой кадр» устарело): штатный `displayport_msp.c` → `mspSerialPush` → виртуальный
+  USART3 → host-парсер MSP_DP; `fc_osd_frame` 30×16 (NTSC 30×13), `attr` bit6 blink,
+  bits1:0 font, bit7=0; см. раздел T-018 ниже.
+- **Шрифт:** с T-018 `fc_osd_font` возвращает встроенный оригинальный шрифт 13824 Б
+  (256×54, MIT, генерируется `tools/gen_osd_font.py`); историческая нулевая заглушка T-012
+  заменена (R-12 закрыт, см. `LICENSES/README.md`). `fc_osd_upload_glyph` копирует глиф в
+  буфер экземпляра, пишет его в NVM виртуального MAX7456 через реальный `max7456WriteNvm`,
+  инкрементирует `font_rev` (в `fc_state_hash` не входит); встроенный шрифт не входит в хеш.
 - **Blackbox:** `fc_blackbox_read` — последовательное чтение с `bb_read_pos` (0 в конце);
   `fc_blackbox_seek` — относительно партиции (0 при успехе, ошибка при `addr > capacity`);
   `fc_blackbox_size` = `flashfsGetOffset()` (при `bb.enabled && device==FLASH`, иначе 0);
-  `fc_blackbox_capacity` = `bb.flash_kb*1024` при `bb.enabled` иначе 0 (как в контракте);
+  `fc_blackbox_capacity` = нормализованный `bb.flash_kb*1024` при `bb.enabled` иначе 0
+  (поддерживаются W25Q 1/2/4/8/16 МиБ; см. T-018);
   `fc_blackbox_flash_offset` = 0 (FLASHFS-партиция с сектора 0); `fc_blackbox_erase` —
   `flashfsEraseCompletely`+`flashfsInit`+`blackboxInit`, сброс позиции/счётчиков.
   В `fc_step`: `out.bb_chunk` — указатель на буфер `fc_ctx` с новыми байтами за этот тик
@@ -660,14 +666,15 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
   `out.bb_len`; `out.bb_bytes_written` = текущий offset; `out.bb_log_number` — номер лога
   (считается по фронтам ARM, сбрасывается erase; при erase/новом ARM — новый `.bbl`);
   `status_flags`: `BLACKBOX_ACTIVE` при armed (device FLASH), `BLACKBOX_FULL` при
-  `bb_bytes_written >= flash_kb*1024`.
+  `bb_bytes_written >= нормализованный flash_kb*1024`.
 - **Формат `.bbl`:** настоящий Betaflight 4.5.1 Blackbox (`blackbox.c`/`blackbox_io.c`):
   `H Product:Blackbox flight data recorder by Nicholas Sherlock`, `H Data version:2`,
   заголовки полей `H Field I name:/signed:/predictor:/encoding:`, `H Field P predictor:/
   encoding:`, `H Field S name:/...`, `H Firmware type:Cleanflight`,
   `H Firmware revision:Betaflight 4.5.1 (4.5.1) SITL`, `H looptime:125`, `H P ratio:...`,
-  далее бинарные I/P/S-кадры. `H Firmware date` — compile-time `__DATE__/__TIME__`
-  upstream (статическая строка, не runtime time; в пределах одной сборки детерминирована).
+  далее бинарные I/P/S-кадры. С T-018 `H Firmware date` детерминирована:
+  `H Firmware date:Dec 16 2026 00:00:00` (фиксированная дата в `version.c` при
+  `FC_SITL_VIRTUAL_CLOCK`, не зависит от времени сборки).
 - `fc_state_hash`: существующие поля `osd_seq` и `bb_bytes_written` теперь реально меняются
   (OSD/BB), раскладка hash не менялась; `fc_osd_get`/`fc_blackbox_*` вне тика не аллоцируют.
 - `mt_sim_fc_default_config` (T-004): `sensor_sign_gyro={+1,-1,-1}`,
@@ -702,15 +709,16 @@ CI `betaflight-desktop`); дефолтная `cleanroom`/`stub` не менял�
   BB (div4, high_res) без OSD — 0.95, OSD+BB — 1.29 мкс/тик (бюджет C4 ≤60).
 
 ### Отклонения / что осталось
-- MSP DisplayPort (`FC_OSD_MODE_MSP_DP`) — пустой кадр; MSP/CLI/Configurator `diff all`,
-  `MSP_DATAFLASH_READ` — T-013 (MSP-мост не реализован, заглушки сохранены).
-- Шрифт MAX7456 — нулевая заглушка 13824 Б (проприетарный `.mcm` не встраивается, R-12);
-  реальные глифы — через `fc_osd_upload_glyph`/Configurator (T-013) или CC0-шрифт до релиза.
-- Геометрия виртуального W25Q128 фиксирована 16 МиБ (JEDEC `0xEF4018`, 256×64 КБ);
-  `fc_blackbox_capacity`/`BLACKBOX_FULL` следуют `bb.flash_kb`, но BF `flashfs` видит
-  партицию 16 МиБ (при `flash_kb < 16384` capacity/флаг FULL консервативнее реального лога).
-- `H Firmware date` в `.bbl` — compile-time `__DATE__/__TIME__` upstream; байты `.bbl`
-  детерминированы в пределах сборки, но различаются между сборками/платформами.
+- MSP DisplayPort реализован в T-018 (см. раздел T-018); MSP/CLI/Configurator `diff all`
+  и `MSP_DATAFLASH_READ` — T-013 (MSP-мост/заглушки обновлены в T-013; `MSP_DATAFLASH_READ`
+  по-прежнему не реализован).
+- Шрифт MAX7456: T-018 заменил нулевую заглушку оригинальным шрифтом MIT; сторонние `.mcm`
+  не используются (R-12 закрыт).
+- Геометрия W25Q: T-018 добавил capacity по `flash_kb` для 1/2/4/8/16 МиБ; иные значения
+  округляются вниз до ближайшей поддерживаемой степени двойки (см. T-018); `flashfs` и
+  capacity/FULL видят одинаковый размер.
+- `H Firmware date`: T-018 подставляет детерминированную дату `Dec 16 2026 00:00:00`;
+  compile-time `__DATE__/__TIME__` больше не влияет на `.bbl`.
 - `bb_log_number` — счётчик фронтов ARM (логов на флеше), сбрасывается `fc_blackbox_erase`.
 - CRSF RX, DShot/RPM-телеметрия (`motor_rpm=0`), полная вибрационная модель IMU,
   барометр/магнитометр/GPS, angle/horizon — не входили в T-012 (T-013/далее).
@@ -1142,3 +1150,103 @@ golden/хешей. Cleanroom/stub-сборки и golden (`hover_fc` `0x84808355
   ./build/linux-bf-bench/test_fc_sitl_bf_bench
   ctest --test-dir build/linux-bf-bench -R fc_sitl_bf_msp --output-on-failure
   ```
+
+---
+
+## T-018 — carry-over AUDIT-006 A-003 / D-14: MSP DisplayPort, OSD-шрифт, W25Q capacity, Firmware date
+
+**Состояние (T-018):** закрыты четыре пункта A-003 / D-14 без изменения поведения полёта и
+golden-хешей (`hover_fc` `0x84808355567409fc`, `hover_bf` `0xe722f95daebc40a8` и 5 сценариев
+Stage 1 не менялись). Патч-сет дополнен `0020` (все 20 патчей применяются к чистой копии
+submodule 4.5.1 последовательным `patch -p1 --forward --batch`). Новых зависимостей нет.
+`include/mt_api/fc_sitl.h` не менялся.
+
+### 1. MSP DisplayPort (`FC_OSD_MODE_MSP_DP`)
+- В `fc_host.c`/`fc_betaflight.c`/`CMakeLists.txt` подключён штатный upstream
+  `io/displayport_msp.c` (реальные `displayPortMspInit/SetSerial`, `mspSerialPush`) поверх
+  временно выделенного `USART3` с `FUNCTION_MSP` в `mspSerialInit()`; после инициализации
+  `functionMask` USART3 возвращается к `FUNCTION_NONE` (CLI `diff all` не меняется).
+- Host-приёмник на TX виртуального USART3 разбирает MSP v1-кадры `$M>` с XOR-CRC и
+  реконструирует канву 30×16 (PAL) / 30×13 (NTSC): `MSP_DP_HEARTBEAT/RELEASE`,
+  `CLEAR_SCREEN` (0x20/attr 0), `WRITE_STRING` (row/col/attr/chars), `DRAW_SCREEN`, `SYS`;
+  счётчики кадров/строк/очисток/ошибок отдаются в `bf_host_osd_info`.
+- `attr` формируется по MSP-раскладке: `bit7=0` (VERSION), `bit6` = blink, `bits1:0` = font
+  (`DISPLAYPORT_MSP_ATTR_FONT`); `FC_OSD_FLAG_PAL/LOS/INVERT` из хоста, `HD` не выставляется.
+- `bf_osd_update` для `MSP_DP` копирует `vram`/`dp_attr`, `rows` (16/13), `cols=30` в
+  `fc_osd_frame`; `seq` меняется при изменении кадра/флагов и 2-Гц blink. Cleanroom для
+  `MSP_DP` (и других ненулевых OSD-режимов) теперь отдаёт консистентную пустую канву `0x20`,
+  `attr=0` (содержимое OSD в web не рендерится — ограничение cleanroom; golden не затронут,
+  т.к. `mt_sim` использует `FC_OSD_MODE_NONE`).
+- Тест `test_fc_sitl_bf_osd_bb.c`: живой MSP_DP (arm+полёт): `AIR` в строке 1, буквы/цифры/
+  `:`, attr-раскладка, `dp_bad_frames=0`, `dp_frames>10`, смена `seq` на blink; NTSC 30×13;
+  переключение MAX7456 ↔ MSP_DP через `fc_reset`; детерминизм кадра между двумя независимыми
+  последовательными прогонами (Betaflight-бэкенд глобальный, экземпляры не сосуществуют).
+
+### 2. Лицензионно чистый шрифт MAX7456 (R-12)
+- Выбран вариант (a): собственный оригинальный растровый шрифт 12×18, 2 бит/пиксель в формате
+  MAX7456 (256 глифов × 54 Б = 13 824 Б; 18 строк × 3 байта, пиксели MSB-first, значение 0/1).
+  Генератор — `tools/gen_osd_font.py` (детерминированный; ASCII 0x20–0x7E 5×7 с масштабом 2×
+  плюс оригинальные OSD-символы). Данные — `src/fc_sitl/fonts/fc_osd_font_data.c/.h`.
+  Лицензия — MIT (SPDX в файлах), происхождение — создано в проекте, сторонние/проприетарные
+  `.mcm` не использовались. Отражено в `LICENSES/README.md` (R-12 закрыт).
+- `fc_osd_font()` в cleanroom и betaflight копирует `fc_osd_font_builtin` при создании
+  контекста; размер `FC_OSD_FONT_BYTES=13824` и API не менялись; шрифт не входит в
+  `fc_state_hash`/`font_rev` (upload glyph по-прежнему инкрементирует `font_rev`).
+- Тесты: не-нулевой размер 13824, пустой глиф пробела, различимые ненулевые цифры/буквы/
+  OSD-символ, 2-битный формат 0/1, детерминизм между контекстами (снимок до upload) — и в
+  cleanroom (`test_fc_sitl.c`), и в betaflight (`test_fc_sitl_bf_osd_bb.c`).
+
+### 3. W25Q capacity по `flash_kb`
+- Патч `0020` (`fc_vspi.c`): `BF_FLASH_MAX_SIZE=16 МиБ`, логический размер `g_flash_size`
+  задаётся из `cfg->flash_kb` при `bf_host_vspi_configure()`; поддерживаются геометрии W25Q
+  1/2/4/8/16 МиБ (64 КБ сектор), запрошенное значение ограничивается и округляется вниз до
+  ближайшей степени двойки (0/дефолт = 16 МиБ). JEDEC capacity code: `0x14/0x15/0x16/0x17/0x18`
+  (`0xEF4014…0xEF4018`); `bf_host_flash_size_bytes()` возвращает логический размер.
+- Адресация page program/read/erase/block erase/chip erase/заворот адреса используют
+  `g_flash_size`; `fc_blackbox_capacity()` и `BLACKBOX_FULL` в фасаде используют ту же
+  нормализацию, что и `hc.flash_kb` → `flashfs`/драйвер/API видят одинаковую ёмкость.
+  Дефолт 16384 КБ (16 МиБ) не изменился.
+- Тест `test_flash_capacity_config()`: для 16384/8192/4096 КБ проверяются `bf_host_flash_size_bytes`,
+  `fc_blackbox_capacity`, seek на границе/за границей, JEDEC, запись/чтение последней страницы,
+  заворот адреса (для ≤8 МиБ), стирание последнего 4 КБ сектора, blackbox-лог и erase на 4096 КБ,
+  детерминизм между последовательными экземплярами.
+
+### 4. Детерминизм `H Firmware date` в `.bbl`
+- Патч `0020` (`src/main/build/version.c`): при `FC_SITL_VIRTUAL_CLOCK` фиксируются
+  `buildDate = "Dec 16 2026"`, `buildTime = "00:00:00"` вместо `__DATE__`/`__TIME__`.
+  Заголовок Blackbox остаётся штатным; `H Firmware date` в `.bbl` —
+  `H Firmware date:Dec 16 2026 00:00:00` (проверяется тестом `test_fc_sitl_bf_osd_bb.c`).
+- Протокольный транскрипт Configurator'а T-016 (`diff all`/`version`) не изменился:
+  `test_fc_sitl_bf_msp` в локальной reference-сборке прошёл, transcript 2410 Б совпал с
+  фикстурой (нормализация `<BUILD_DATE_TIME>` в тесте сохранена).
+
+### Тесты, гейты и патчи (T-018)
+- Локально Windows GCC 16.2.0 (ASCII-каталоги):
+  - default cleanroom `ctest` **19/19** PASS; stub **18/18** PASS;
+  - `test_fc_sitl` cleanroom: checks=261 fails=0; `hover_fc` golden совпал;
+  - `check_deps.py`: OK (14 модулей, граф ацикличен);
+  - `check_flags.py`: default cleanroom OK (21 детерминированный файл), stub OK (19);
+  - `check_symbols.py --platform windows`: OK (default 6 библиотек, 29361 инструкция; stub
+    27776 инструкций);
+  - `run_determinism.py`: 6/6 OK (free_fall 81, hover 801, step 321, terminal 961, crash 121,
+    hover_fc 4801 хешей) — golden не менялись.
+- Локальная Windows reference-сборка `bf-src` + патчи `0001–0020` (MinGW GCC 16.2.0, mirror
+  CMake): `test_fc_sitl_bf_smoke` checks=126, `vspi` 136, `osd_bb` 234, `msp` 155,
+  `imu_noise` 109 — все fails=0. (Betaflight-набор на Windows в CMake не собирается —
+  FATAL_ERROR; reference нужен для локальной проверки, CI `betaflight-desktop` на PR.)
+- Применимость патчей: чистая копия submodule 4.5.1 в `C:\Temp\fpv-t018-patchverify`,
+  `patch -p1 --forward --batch` для всех `0001–0020` — успешно, результат совпадает с
+  `C:\Temp\fpv-t018-bfsrc` (патч 0020 — 17 975 Б, unified diff, LF).
+- CI `betaflight-desktop` и остальные workflow проверяются после пуша PR T-018.
+
+### Отклонения / открытые вопросы (T-018)
+- Модель W25Q поддерживает только степени двойки 1/2/4/8/16 МиБ; произвольный `flash_kb`
+  (например, 12288) округляется вниз до 8192 и одинаково виден в драйвере, flashfs, capacity
+  и `BLACKBOX_FULL`. Это осознанная модель (реальные W25Q-геометрии), задокументировано.
+- Cleanroom по-прежнему не рендерит содержимое OSD/телеметрию: для ненулевых режимов кадр
+  заполнен пробелами `0x20`, `attr=0`; шрифт при этом валидный MIT. Это ограничение web-сборки
+  (ADR-021), не регрессия; `FC_OSD_MODE_NONE` — штатный режим `mt_sim`.
+- `H Firmware date` фиксированная (`Dec 16 2026 00:00:00`), а не реальная дата сборки; это
+  требование детерминизма `.bbl`; при желании можно сделать конфигурационной позже.
+- `fc_osd_upload_glyph` меняет буфер шрифта конкретного экземпляра (`font_rev`), но не
+  встроенный `fc_osd_font_builtin`; тесты сравнивают встроенный шрифт до upload.

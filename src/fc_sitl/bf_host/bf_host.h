@@ -108,6 +108,9 @@ typedef struct {
     float accel_vibration_mps2;
     float rotor_min_hz;
     float rotor_max_hz;
+
+    /* T-018: режим OSD (fc_osd_mode: 0 MAX7456, 1 MSP DisplayPort, 2 NONE). */
+    uint8_t  osd_mode;
 } bf_host_init_cfg;
 
 int bf_host_init(const bf_host_init_cfg* cfg);
@@ -237,9 +240,20 @@ typedef struct {
     uint32_t reg_writes;
     uint32_t xfer_bytes;
     uint8_t  vram[480];          /* PAL-раскладка 30x16 (для NTSC первые 390) */
+    /* T-018: MSP DisplayPort — реконструированная канва из MSP_DP-кадров
+     * (WRITE_STRING/CLEAR_SCREEN/DRAW_SCREEN) реального displayport_msp.c. */
+    uint8_t  dp_attr[480];       /* attr по раскладке MSP DP (bit6 blink, bits1:0 font) */
+    uint8_t  dp_active;
+    uint32_t dp_frames;          /* MSP_DP_DRAW_SCREEN */
+    uint32_t dp_write_strings;   /* MSP_DP_WRITE_STRING */
+    uint32_t dp_sys_writes;      /* MSP_DP_SYS */
+    uint32_t dp_clear_screens;   /* MSP_DP_CLEAR_SCREEN */
+    uint32_t dp_bad_frames;      /* CRC/разбор ошибки */
 } bf_host_osd_info;
 
 void bf_host_osd_info_get(bf_host_osd_info* out);
+/* T-018: заполняет out MSP DisplayPort-состоянием (если активен MSP_DP). */
+int  bf_host_osd_dp_info_fill(bf_host_osd_info* out);
 
 /* T-012: тестовые хуки vSPI для MAX7456/W25Q128 (вне тика). */
 int  bf_host_vspi_osd_read_reg(uint8_t reg, uint8_t* out);

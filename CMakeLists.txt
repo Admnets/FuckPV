@@ -52,7 +52,8 @@ if(MT_FC_BACKEND STREQUAL "stub")
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/stubs/fc_stub.c)
 elseif(MT_FC_BACKEND STREQUAL "cleanroom")
   # Web clean-room FC (план B2-A, ADR-021) за тем же include/mt_api/fc_sitl.h.
-  mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/fc_sitl/fc_cleanroom.c)
+  mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES
+    src/fc_sitl/fc_cleanroom.c src/fc_sitl/fonts/fc_osd_font_data.c)
 elseif(MT_FC_BACKEND STREQUAL "betaflight")
   # Desktop Betaflight 4.5.1 host-HAL (ADR-025, T-005). Первый срез:
   # submodule -> bf-src + патч-сет -> fc_sitl_bf (реальные исходники) + фасад.
@@ -131,6 +132,7 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
     "${MT_BF_SRC}/src/main/drivers/display_canvas.c"
     "${MT_BF_SRC}/src/main/drivers/max7456.c"
     "${MT_BF_SRC}/src/main/io/displayport_max7456.c"
+    "${MT_BF_SRC}/src/main/io/displayport_msp.c"
     "${MT_BF_SRC}/src/main/osd/osd.c"
     "${MT_BF_SRC}/src/main/osd/osd_elements.c"
     "${MT_BF_SRC}/src/main/osd/osd_warnings.c"
@@ -215,6 +217,13 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
   foreach(src IN LISTS MT_BF_HOST_SOURCES)
     set_source_files_properties("${src}" PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
   endforeach()
+  # T-018: MSP DisplayPort — штатный displayport_msp.c + PG-профиль MSP.
+  # Макросы включаются точечно для этих файлов (common_pre.h видит USE_OSD
+  # только после target.h; не меняем CLI settings/диффы остальных файлов).
+  set_source_files_properties(
+    "${MT_BF_SRC}/src/main/io/displayport_msp.c"
+    "${MT_BF_SRC}/src/main/pg/displayport_profiles.c"
+    PROPERTIES COMPILE_DEFINITIONS "USE_MSP_DISPLAYPORT=1;USE_OSD_SD=1")
   set_target_properties(fc_sitl_bf PROPERTIES
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS ON
     INTERPROCEDURAL_OPTIMIZATION OFF POSITION_INDEPENDENT_CODE ON)
@@ -230,7 +239,8 @@ elseif(MT_FC_BACKEND STREQUAL "betaflight")
       "$<TARGET_FILE:fc_sitl_bf>"
     VERBATIM)
 
-  mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES src/fc_sitl/fc_betaflight.c)
+  mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES
+    src/fc_sitl/fc_betaflight.c src/fc_sitl/fonts/fc_osd_font_data.c)
   target_include_directories(fc_sitl PRIVATE src/fc_sitl)
   target_link_libraries(fc_sitl PUBLIC fc_sitl_bf)
 else()

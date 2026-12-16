@@ -4,9 +4,15 @@
  *
  * Проверяется:
  *  - OSD NONE: NULL-кадр/шрифт; MAX7456: реальный рендер Betaflight (режим,
- *    батарея, таймер, RSSI) в VRAM виртуального MAX7456, seq/флаги, шрифт
- *    13824 Б (заглушка-нули), fc_osd_upload_glyph (буфер + NVM MAX7456);
- *  - MSP DisplayPort: документированный пустой кадр 30x16;
+ *    батарея, таймер, RSSI) в VRAM виртуального MAX7456, seq/флаги, встроенный
+ *    оригинальный шрифт 13824 Б (ASCII + OSD-символы, MIT), upload glyph
+ *    (буфер + NVM MAX7456);
+ *  - MSP DisplayPort: реальный displayport_msp.c (MSP_DISPLAYPORT-кадры через
+ *    mspSerialPush на host-захват), канва 30x16, attr/флаги, переключение
+ *    MAX7456 <-> MSP_DP через fc_reset;
+ *  - W25Q128 capacity по cfg.bb.flash_kb (16384/8192/4096): JEDEC, размер
+ *    flashfs, запись/чтение/erase на границе;
+ *  - H Firmware date в .bbl детерминирована ("Dec 16 2026 00:00:00");
  *  - регистры MAX7456 через vSPI (OSDM=0x1B, STAT, CMAL/тип, RB0, VRAM
  *    DMAH/DMAL/DMDI/DMM, сброс VM0);
  *  - W25Q128 через vSPI: JEDEC 0xEF4018, status, page program/read,
@@ -118,6 +124,21 @@ static int outputs_finite(const fc_outputs* o) {
     return isfinite(o->vbat_v) && isfinite(o->ibat_a);
 }
 
+static int glyph_nonzero(const uint8_t* glyph, size_t len) {
+    for (size_t i = 0; i < len; i++) if (glyph[i] != 0u) return 1;
+    return 0;
+}
+
+static int font_pixels_valid(const uint8_t* font, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = font[i];
+        for (int s = 0; s < 8; s += 2) {
+            if (((b >> s) & 3u) > 1u) return 0;
+        }
+    }
+    return 1;
+}
+
 static int frame_has_string(const fc_osd_frame* f, uint8_t row, int col, const char* s) {
     int n = (int)strlen(s);
     if (!f || row >= f->rows || col + n > f->cols) return 0;
@@ -205,28 +226,55 @@ static void test_osd_max7456_basic(void) {
     const uint8_t* font = fc_osd_font(c, &fsz);
     CHECK(font != NULL, "osd max7456: font non-null");
     CHECK(fsz == FC_OSD_FONT_BYTES && fsz == 13824u, "osd max7456: font 13824 bytes");
-    int font_zero = (font != NULL);
-    if (font) {
-        for (size_t i = 0; i < fsz; i += 997u) {
-            if (font[i] != 0u) font_zero = 0;
-        }
-    }
-    CHECK(font_zero, "osd max7456: placeholder font deterministic zeros");
+    CHECK(font != NULL && glyph_nonzero(font, fsz), "osd max7456: builtin font non-zero");
+    CHECK(font != NULL && !glyph_nonzero(font + (size_t)' ' * FC_OSD_GLYPH_BYTES,
+                                         FC_OSD_GLYPH_BYTES),
+          "osd max7456: space glyph blank");
+    CHECK(font != NULL && glyph_nonzero(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                                        FC_OSD_GLYPH_BYTES) &&
+          glyph_nonzero(font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+          glyph_nonzero(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+          glyph_nonzero(font + (size_t)'a' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
+          glyph_nonzero(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES),
+          "osd max7456: digits/letters/OSD symbol glyphs non-zero");
+    CHECK(font != NULL &&
+          memcmp(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                 font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) != 0,
+          "osd max7456: font glyphs distinct (0 vs 1)");
+    CHECK(font != NULL && font_pixels_valid(font, fsz),
+          "osd max7456: glyph 2-bit pixel format valid (0/1)");
+    size_t fsz2 = 0u;
+    const uint8_t* font2 = fc_osd_font(c, &fsz2);
+    CHECK(font != NULL && font2 == font && fsz2 == fsz, "osd max7456: font pointer/size deterministic");
+    static uint8_t font_copy[FC_OSD_FONT_BYTES];
+    if (font) memcpy(font_copy, font, fsz);
 
     uint8_t glyph[FC_OSD_GLYPH_BYTES];
     for (size_t i = 0; i < sizeof(glyph); i++) glyph[i] = (uint8_t)(i * 3u + 1u);
+    uint8_t glyph_40[FC_OSD_GLYPH_BYTES];
+    if (font) memcpy(glyph_40, font + 0x40u * FC_OSD_GLYPH_BYTES, sizeof(glyph_40));
     const uint32_t rev0 = f ? f->font_rev : 0u;
     CHECK(fc_osd_upload_glyph(c, 0x41u, glyph) == 0, "upload glyph returns 0");
     f = fc_osd_get(c);
     CHECK(f != NULL && f->font_rev == rev0 + 1u, "upload glyph bumps font_rev");
     CHECK(font != NULL && memcmp(&font[0x41u * FC_OSD_GLYPH_BYTES], glyph, sizeof(glyph)) == 0,
           "upload glyph copied into font buffer");
-    CHECK(font != NULL && font[0x40u * FC_OSD_GLYPH_BYTES] == 0u, "other glyph untouched");
+    CHECK(font != NULL && memcmp(&font[0x40u * FC_OSD_GLYPH_BYTES], glyph_40, sizeof(glyph_40)) == 0,
+          "other glyph untouched");
     uint8_t nvm[54];
     memset(nvm, 0, sizeof(nvm));
     CHECK(bf_host_vspi_osd_read_nvm(0x41u, nvm) == 0, "read MAX7456 NVM hook");
     CHECK(memcmp(nvm, glyph, sizeof(glyph)) == 0, "glyph written to MAX7456 NVM via driver");
-    fc_destroy(c);
+    /* Детерминизм шрифта между независимыми экземплярами (снимок до upload). */
+    {
+        fc_destroy(c);
+        fc_ctx* c2 = fc_create(&cfg, NULL);
+        size_t fsz3 = 0u;
+        const uint8_t* font3 = fc_osd_font(c2, &fsz3);
+        CHECK(font3 != NULL && fsz3 == fsz && memcmp(font3, font_copy, fsz) == 0,
+              "osd max7456: builtin font deterministic across contexts");
+        fc_destroy(c2);
+    }
 }
 
 static void test_osd_max7456_registers(void) {
@@ -314,7 +362,7 @@ static void test_osd_flags_ntsc_and_mspdp(void) {
             fc_destroy(c);
         }
     }
-    /* MSP DisplayPort: документированный пустой кадр (путь отложен) */
+    /* MSP DisplayPort: реальный displayport_msp.c -> MSP_DISPLAYPORT-кадры */
     {
         fc_config cfg = make_cfg((uint8_t)FC_OSD_MODE_MSP_DP, (uint8_t)FC_VIDEO_PAL, 0u, 16384u, 4u, 1u);
         fc_ctx* c = fc_create(&cfg, NULL);
@@ -330,21 +378,162 @@ static void test_osd_flags_ntsc_and_mspdp(void) {
             if (f) {
                 CHECK(f->mode == (uint8_t)FC_OSD_MODE_MSP_DP, "msp dp: mode");
                 CHECK(f->cols == FC_OSD_COLS && f->rows == FC_OSD_ROWS, "msp dp: 30x16");
-                int all_zero = 1;
-                for (int y = 0; y < FC_OSD_ROWS; y++)
-                    for (int x = 0; x < FC_OSD_COLS; x++)
-                        if (f->ch[y][x] != 0u) all_zero = 0;
-                CHECK(all_zero, "msp dp: empty frame (documented)");
+                CHECK((f->flags & FC_OSD_FLAG_PAL) != 0u, "msp dp: PAL flag");
+                CHECK((f->flags & FC_OSD_FLAG_HD) == 0u, "msp dp: HD flag clear");
             }
             CHECK(out.osd == f, "msp dp: out.osd points to frame");
+            bf_host_osd_info info;
+            bf_host_osd_info_get(&info);
+            CHECK(info.dp_active == 1u, "msp dp: host capture active");
+            CHECK(info.dp_frames > 0u && info.dp_write_strings > 0u,
+                  "msp dp: real displayport_msp frames (draw/write_string)");
+            CHECK(info.dp_bad_frames == 0u, "msp dp: no malformed MSP frames");
+            size_t fsz = 0u;
+            const uint8_t* font = fc_osd_font(c, &fsz);
+            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES && glyph_nonzero(font, fsz),
+                  "msp dp: font 13824 non-zero");
+
+            CHECK(arm_sequence(c, &t, &out), "msp dp: armed");
+            rc = make_rc(1600u, 2000u);
+            fc_set_rc(c, &rc);
+            int saw_nonzero = 0, saw_letter = 0, saw_digit = 0, saw_colon = 0;
+            int saw_air = 0, attr_ok = 1, frame_ok = 1;
+            for (uint32_t i = 0; i < 120000u; i++) {
+                fc_sensors s = make_sensors(t++);
+                fc_step(c, &s, &out);
+                if ((i % 50u) != 0u) continue;
+                f = fc_osd_get(c);
+                if (!f || out.osd != f || f->mode != (uint8_t)FC_OSD_MODE_MSP_DP ||
+                    f->cols != FC_OSD_COLS || f->rows != FC_OSD_ROWS ||
+                    (f->flags & FC_OSD_FLAG_PAL) == 0u) {
+                    frame_ok = 0;
+                    continue;
+                }
+                for (int y = 0; y < FC_OSD_ROWS; y++) {
+                    for (int x = 0; x < FC_OSD_COLS; x++) {
+                        uint8_t ch = f->ch[y][x];
+                        uint8_t at = f->attr[y][x];
+                        if (ch != 0u) saw_nonzero = 1;
+                        if ((ch >= (uint8_t)'A' && ch <= (uint8_t)'Z') ||
+                            (ch >= (uint8_t)'a' && ch <= (uint8_t)'z')) saw_letter = 1;
+                        if (ch >= (uint8_t)'0' && ch <= (uint8_t)'9') saw_digit = 1;
+                        if (ch == (uint8_t)':') saw_colon = 1;
+                        if ((at & FC_OSD_ATTR_VERSION) != 0u ||
+                            (at & (uint8_t)~0x43u) != 0u) attr_ok = 0;
+                    }
+                }
+                if (frame_has_string(f, 1u, 1, "AIR")) saw_air = 1;
+            }
+            CHECK(frame_ok, "msp dp live: frame metadata/flags stable");
+            CHECK(saw_nonzero, "msp dp live: canvas contains non-space chars");
+            CHECK(saw_letter, "msp dp live: letters rendered (flight mode)");
+            CHECK(saw_digit, "msp dp live: digits rendered (battery/timer)");
+            CHECK(saw_colon, "msp dp live: timer colon rendered");
+            CHECK(saw_air, "msp dp live: row 1 shows AIR (OSD_FLYMODE)");
+            CHECK(attr_ok, "msp dp live: attr layout (bit7=0, bit6 blink, bits1:0 font)");
+            bf_host_osd_info_get(&info);
+            CHECK(info.dp_bad_frames == 0u && info.dp_frames > 10u,
+                  "msp dp live: many valid MSP_DP frames, none malformed");
             const uint32_t seq0 = out.osd_seq;
             step_ticks(c, &t, &rc, 4005u, &out);
             CHECK(out.osd_seq > seq0, "msp dp: seq changes on 2Hz blink phase");
-            size_t fsz = 0u;
-            CHECK(fc_osd_font(c, &fsz) != NULL && fsz == FC_OSD_FONT_BYTES, "msp dp: font 13824");
+            fc_destroy(c);
+        }
+
+        /* Детерминизм кадра MSP_DP между двумя независимыми прогонами
+         * (Betaflight-бэкенд глобальный: экземпляры только последовательно). */
+        fc_osd_frame frame_a;
+        int have_a = 0;
+        memset(&frame_a, 0, sizeof(frame_a));
+        for (int run = 0; run < 2; run++) {
+            fc_ctx* cx = fc_create(&cfg, NULL);
+            CHECK(cx != NULL, "msp dp det: create");
+            if (!cx) continue;
+            uint64_t tx = 0;
+            fc_outputs ox;
+            memset(&ox, 0, sizeof(ox));
+            fc_rc_input rc0 = make_rc(1000u, 1000u);
+            CHECK(arm_sequence(cx, &tx, &ox), "msp dp det: armed");
+            rc0 = make_rc(1600u, 2000u);
+            fc_set_rc(cx, &rc0);
+            step_ticks(cx, &tx, &rc0, 20000u, &ox);
+            const fc_osd_frame* fx = fc_osd_get(cx);
+            CHECK(fx != NULL, "msp dp det: frame");
+            if (fx) {
+                if (run == 0) {
+                    frame_a = *fx;
+                    have_a = 1;
+                    CHECK(glyph_nonzero(&fx->ch[0][0], sizeof(fx->ch)),
+                          "msp dp det: frame has rendered content");
+                } else if (have_a) {
+                    CHECK(memcmp(frame_a.ch, fx->ch, sizeof(fx->ch)) == 0 &&
+                          memcmp(frame_a.attr, fx->attr, sizeof(fx->attr)) == 0 &&
+                          frame_a.seq == fx->seq && frame_a.flags == fx->flags &&
+                          frame_a.mode == fx->mode && frame_a.cols == fx->cols &&
+                          frame_a.rows == fx->rows,
+                          "msp dp det: identical frame across runs");
+                }
+            }
+            fc_destroy(cx);
+        }
+    }
+    /* NTSC MSP_DP: 30x13, PAL flag clear */
+    {
+        fc_config cfg = make_cfg((uint8_t)FC_OSD_MODE_MSP_DP, (uint8_t)FC_VIDEO_NTSC, 0u, 16384u, 4u, 1u);
+        fc_ctx* c = fc_create(&cfg, NULL);
+        CHECK(c != NULL, "msp dp ntsc create");
+        if (c) {
+            uint64_t t = 0;
+            fc_outputs out;
+            memset(&out, 0, sizeof(out));
+            fc_rc_input rc = make_rc(1000u, 1000u);
+            step_ticks(c, &t, &rc, 50u, &out);
+            const fc_osd_frame* f = fc_osd_get(c);
+            CHECK(f != NULL && f->rows == 13u && f->cols == 30u, "msp dp ntsc: 30x13");
+            CHECK(f != NULL && (f->flags & FC_OSD_FLAG_PAL) == 0u, "msp dp ntsc: PAL clear");
             fc_destroy(c);
         }
     }
+}
+
+static void test_osd_mode_switch(void) {
+    printf("-- переключение MAX7456 <-> MSP_DP (fc_reset) --\n");
+    fc_config cfg_max = make_cfg((uint8_t)FC_OSD_MODE_MAX7456, (uint8_t)FC_VIDEO_PAL, 0u, 16384u, 4u, 1u);
+    fc_config cfg_dp = make_cfg((uint8_t)FC_OSD_MODE_MSP_DP, (uint8_t)FC_VIDEO_PAL, 0u, 16384u, 4u, 1u);
+    fc_ctx* c = fc_create(&cfg_max, NULL);
+    CHECK(c != NULL, "switch create");
+    if (!c) return;
+    uint64_t t = 0;
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    fc_rc_input rc = make_rc(1000u, 1000u);
+    step_ticks(c, &t, &rc, 200u, &out);
+    const fc_osd_frame* f = fc_osd_get(c);
+    CHECK(f != NULL && f->mode == (uint8_t)FC_OSD_MODE_MAX7456, "switch: start MAX7456");
+    bf_host_osd_info info;
+    bf_host_osd_info_get(&info);
+    CHECK(info.present == 1u && info.dp_active == 0u, "switch: MAX7456 model active");
+
+    fc_reset(c, &cfg_dp);
+    step_ticks(c, &t, &rc, 400u, &out);
+    f = fc_osd_get(c);
+    CHECK(f != NULL && f->mode == (uint8_t)FC_OSD_MODE_MSP_DP &&
+          f->cols == FC_OSD_COLS && f->rows == FC_OSD_ROWS, "switch: MAX7456 -> MSP_DP");
+    bf_host_osd_info_get(&info);
+    CHECK(info.dp_active == 1u && info.dp_frames > 0u, "switch: MSP_DP capture active");
+
+    fc_reset(c, &cfg_max);
+    step_ticks(c, &t, &rc, 200u, &out);
+    f = fc_osd_get(c);
+    CHECK(f != NULL && f->mode == (uint8_t)FC_OSD_MODE_MAX7456 &&
+          f->cols == FC_OSD_COLS && f->rows == FC_OSD_ROWS, "switch: MSP_DP -> MAX7456");
+    bf_host_osd_info_get(&info);
+    CHECK(info.dp_active == 0u, "switch: MSP_DP capture cleared");
+    size_t fsz = 0u;
+    const uint8_t* font = fc_osd_font(c, &fsz);
+    CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES && glyph_nonzero(font, fsz),
+          "switch: builtin font intact");
+    fc_destroy(c);
 }
 
 static void test_osd_live_render(void) {
@@ -492,6 +681,108 @@ static void test_flash_vspi_registers(void) {
     fc_destroy(c);
 }
 
+static void test_flash_capacity_config(void) {
+    printf("-- W25Q capacity по cfg.bb.flash_kb (16384/8192/4096) --\n");
+    static const uint32_t sizes_kb[3] = { 16384u, 8192u, 4096u };
+    static const uint8_t jedec_cap[3] = { 0x18u, 0x17u, 0x16u };
+    for (int i = 0; i < 3; i++) {
+        const uint32_t kb = sizes_kb[i];
+        const uint32_t size = kb * 1024u;
+        fc_config cfg = make_cfg((uint8_t)FC_OSD_MODE_NONE, (uint8_t)FC_VIDEO_PAL,
+                                 1u, kb, 4u, 1u);
+        fc_ctx* c = fc_create(&cfg, NULL);
+        CHECK(c != NULL, "flash cap create");
+        if (!c) continue;
+        CHECK(bf_host_flash_size_bytes() == size, "flash cap: model size == flash_kb*1024");
+        CHECK(fc_blackbox_capacity(c) == size, "flash cap: capacity == flash_kb*1024");
+        CHECK(fc_blackbox_seek(c, size) == 0, "flash cap: seek exact capacity ok");
+        CHECK(fc_blackbox_seek(c, size + 1u) != 0, "flash cap: seek past capacity error");
+
+        uint8_t tx[4] = { 0x9Fu, 0u, 0u, 0u };
+        uint8_t rx[4] = { 0u, 0u, 0u, 0u };
+        CHECK(bf_host_flash_raw_cmd(tx, rx, 4) == 0, "flash cap: RDID");
+        CHECK(rx[1] == 0xEFu && rx[2] == 0x40u && rx[3] == jedec_cap[i],
+              "flash cap: JEDEC matches capacity");
+
+        /* Запись в последнюю страницу флеша и чтение обратно. */
+        const uint32_t page = size - 256u;
+        uint8_t pg[8] = { 0x02u, (uint8_t)(page >> 16), (uint8_t)(page >> 8),
+                          (uint8_t)page, 0xA5u, 0x5Au, 0x12u, 0x34u };
+        CHECK(bf_host_flash_raw_cmd(pg, NULL, 8) == 0, "flash cap: page program at last page");
+        uint8_t rd[4] = { 0x03u, (uint8_t)(page >> 16), (uint8_t)(page >> 8), (uint8_t)page };
+        uint8_t dmy[4] = { 0u, 0u, 0u, 0u };
+        uint8_t out[4] = { 0u, 0u, 0u, 0u };
+        CHECK(bf_host_flash_raw_cmd2(rd, 4, dmy, out, 4) == 0, "flash cap: read last page");
+        CHECK(out[0] == 0xA5u && out[1] == 0x5Au && out[2] == 0x12u && out[3] == 0x34u,
+              "flash cap: last page data matches");
+
+        /* Адресация замыкается на логический размер (24-bit адрес). */
+        if (size <= 8u * 1024u * 1024u) {
+            uint8_t pg0[8] = { 0x02u, 0x00u, 0x01u, 0x00u, 0x77u, 0x66u, 0x55u, 0x44u };
+            CHECK(bf_host_flash_raw_cmd(pg0, NULL, 8) == 0, "flash cap: program at 0x100");
+            const uint32_t alias = size + 0x100u;
+            uint8_t rd_a[4] = { 0x03u, (uint8_t)(alias >> 16), (uint8_t)(alias >> 8),
+                                (uint8_t)alias };
+            uint8_t out_a[2] = { 0u, 0u };
+            uint8_t dmy_a[2] = { 0u, 0u };
+            CHECK(bf_host_flash_raw_cmd2(rd_a, 4, dmy_a, out_a, 2) == 0 &&
+                  out_a[0] == 0x77u && out_a[1] == 0x66u,
+                  "flash cap: address wraps at logical size");
+        }
+
+        /* Стирание последнего 4KB сектора. */
+        const uint32_t sec = size - 4096u;
+        uint8_t se[4] = { 0x20u, (uint8_t)(sec >> 16), (uint8_t)(sec >> 8), (uint8_t)sec };
+        CHECK(bf_host_flash_raw_cmd(se, NULL, 4) == 0, "flash cap: sector erase last 4KB");
+        uint8_t rd2[4] = { 0x03u, (uint8_t)(sec >> 16), (uint8_t)(sec >> 8), (uint8_t)sec };
+        uint8_t out2[4] = { 0u, 0u, 0u, 0u };
+        CHECK(bf_host_flash_raw_cmd2(rd2, 4, dmy, out2, 4) == 0 &&
+              out2[0] == 0xFFu && out2[1] == 0xFFu && out2[2] == 0xFFu && out2[3] == 0xFFu,
+              "flash cap: sector erased to 0xFF");
+
+        if (i == 2) {
+            /* Blackbox/flashfs видит тот же размер: лог пишется, erase сбрасывает. */
+            uint64_t t = 0;
+            fc_outputs o;
+            memset(&o, 0, sizeof(o));
+            CHECK(arm_sequence(c, &t, &o), "flash cap 4096: armed");
+            fc_rc_input rc = make_rc(1600u, 2000u);
+            step_ticks(c, &t, &rc, 2000u, &o);
+            rc = make_rc(1000u, 1000u);
+            step_ticks(c, &t, &rc, 400u, &o);
+            const uint32_t sz = fc_blackbox_size(c);
+            CHECK(sz > 500u && sz < size, "flash cap 4096: blackbox log within capacity");
+            CHECK(fc_blackbox_capacity(c) == size, "flash cap 4096: capacity unchanged");
+            fc_blackbox_erase(c);
+            CHECK(fc_blackbox_size(c) == 0u, "flash cap 4096: erase -> size 0");
+            CHECK(fc_blackbox_capacity(c) == size, "flash cap 4096: capacity after erase");
+        }
+        fc_destroy(c);
+    }
+    /* Детерминизм: два экземпляра с одной ёмкостью видят одинаковый размер/JEDEC. */
+    fc_config cfg = make_cfg((uint8_t)FC_OSD_MODE_NONE, (uint8_t)FC_VIDEO_PAL, 1u, 8192u, 4u, 1u);
+    uint32_t sz_a = 0u, sz_b = 0u;
+    uint8_t ida[4] = { 0x9Fu, 0, 0, 0 };
+    uint8_t rxa[4] = { 0, 0, 0, 0 };
+    uint8_t rx_b[4] = { 0, 0, 0, 0 };
+    int ok_a = 0, ok_b = 0;
+    for (int run = 0; run < 2; run++) {
+        fc_ctx* c = fc_create(&cfg, NULL);
+        if (run == 0) {
+            ok_a = (c != NULL);
+            sz_a = bf_host_flash_size_bytes();
+            (void)bf_host_flash_raw_cmd(ida, rxa, 4);
+        } else {
+            ok_b = (c != NULL);
+            sz_b = bf_host_flash_size_bytes();
+            (void)bf_host_flash_raw_cmd(ida, rx_b, 4);
+        }
+        if (c) fc_destroy(c);
+    }
+    CHECK(ok_a && ok_b && sz_a == sz_b && sz_a == 8192u * 1024u &&
+          memcmp(rxa, rx_b, 4) == 0, "flash cap: deterministic across instances");
+}
+
 static void test_blackbox_api_and_header(void) {
     printf("-- Blackbox: arm+полёт, .bbl заголовок, seek/erase/capacity --\n");
     fc_config cfg = make_cfg((uint8_t)FC_OSD_MODE_NONE, (uint8_t)FC_VIDEO_PAL, 1u, 16384u, 4u, 1u);
@@ -585,6 +876,8 @@ static void test_blackbox_api_and_header(void) {
           ".bbl firmware revision 4.5.1");
     CHECK(find_bytes(bbl, total, "H looptime:125") != NULL, ".bbl looptime header");
     CHECK(find_bytes(bbl, total, "H P ratio:") != NULL, ".bbl P ratio header");
+    CHECK(find_bytes(bbl, total, "H Firmware date:Dec 16 2026 00:00:00") != NULL,
+          ".bbl firmware date deterministic (T-018)");
 
     /* bb_chunk соответствует данным .bbl по смещению */
     if (first_chunk_len > 0u && (size_t)first_chunk_off + first_chunk_len <= total) {
@@ -738,13 +1031,15 @@ static void test_no_alloc_in_tick(void) {
 }
 
 int main(void) {
-    printf("== fc_sitl_bf OSD/Blackbox test (Betaflight 4.5.1, T-012) ==\n");
+    printf("== fc_sitl_bf OSD/Blackbox test (Betaflight 4.5.1, T-012/T-018) ==\n");
     test_osd_none();
     test_osd_max7456_basic();
     test_osd_max7456_registers();
     test_osd_flags_ntsc_and_mspdp();
+    test_osd_mode_switch();
     test_osd_live_render();
     test_flash_vspi_registers();
+    test_flash_capacity_config();
     test_blackbox_api_and_header();
     test_determinism_combined();
     test_no_alloc_in_tick();
