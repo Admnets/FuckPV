@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "sign_ring",
+  "id": "shared/sign_ring",
+  "seed": 17313,
+  "w": 512,
+  "h": 128,
+  "format": "rgba8",
+  "tileable": false,
+  "mips": true,
+  "params": {}
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "quad",
+  "id": "levels/race_ring/meshes/quad_4x0_8",
+  "seed": 4242,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      4.0,
+      0.8
+    ],
+    "axis": "xz",
+    "two_sided": false
+  }
+}

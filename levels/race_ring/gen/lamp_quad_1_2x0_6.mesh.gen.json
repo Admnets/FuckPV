@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "quad",
+  "id": "levels/race_ring/meshes/lamp_quad_1_2x0_6",
+  "seed": 4246,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      1.2,
+      0.6
+    ],
+    "axis": "xy",
+    "two_sided": true
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "gate_numbers_atlas",
+  "id": "shared/gate_numbers",
+  "seed": 17313,
+  "w": 512,
+  "h": 256,
+  "format": "rgba8",
+  "tileable": false,
+  "mips": true,
+  "params": {}
+}

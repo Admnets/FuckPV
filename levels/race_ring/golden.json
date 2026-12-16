@@ -1,0 +1,484 @@
+{
+  "schema": "mt_level_golden-1.0",
+  "level_id": "race_ring",
+  "source_hash": "0xd8405dad2886210c",
+  "content_hash": "0x0ff81a9e6fd400cc",
+  "mtlvl_sha256": "4188f7ce0c207f87edae7d5f6040f7a19dca916a4d594f4905fe2bb85cdbab1c",
+  "mtlvl_size": 3838472,
+  "lightmap_pages": 1,
+  "lightmap_pages_hash": "0x060b953199f1b286",
+  "lm_index_sha256": "431d6ad172980d1d73f6ba316afca08022b9fca840cb01fdb38249d02c9b3967",
+  "page_000_sha256": "db8398a445172f815c129f45d8c7c6d56b799708ccbdf6d3e148bfcdccc29698",
+  "budgets": {
+    "tri_count": 5776,
+    "mesh_count": 22,
+    "texture_count": 16,
+    "geometry_bytes": 190800,
+    "texture_bytes": 3102312,
+    "lightmap_bytes": 524288,
+    "visible_static_surfaces": 2,
+    "visible_props": 75,
+    "visible_objects": 77,
+    "dynamic_props": 6,
+    "materials": 21,
+    "colliders": 43,
+    "gate_colliders": 33,
+    "grid_cells": 36
+  },
+  "assets": {
+    "textures": [
+      {
+        "id": "tex://shared/asphalt_worn.mttex",
+        "type": "asphalt_worn",
+        "format": "dxt1",
+        "size": [
+          512,
+          512
+        ],
+        "size_bytes": 174832,
+        "sha256": "8e122324aabdc0a4f8b331fa509a7c27781e8e4e475cd20af5e8d6c3589b9cca",
+        "file_hash": "0x5c8d3710e33d4664",
+        "content_hash": "0x5c8d3710e33d4664"
+      },
+      {
+        "id": "tex://shared/banner_start.mttex",
+        "type": "banner_start",
+        "format": "rgba8",
+        "size": [
+          512,
+          128
+        ],
+        "size_bytes": 349588,
+        "sha256": "4edcedb5ccc43cf7e10e3a878166311d83fd2752c0519a1a559f567ef0727fac",
+        "file_hash": "0xec56a3d4db91f772",
+        "content_hash": "0xec56a3d4db91f772"
+      },
+      {
+        "id": "tex://shared/checker_start.mttex",
+        "type": "checker_start",
+        "format": "dxt1",
+        "size": [
+          512,
+          512
+        ],
+        "size_bytes": 174832,
+        "sha256": "8fd633b79f4fb70b905d0c6fff001e69319d73cc48bf077afc6a1ada4116b274",
+        "file_hash": "0x5b4952cd59eb12c4",
+        "content_hash": "0x5b4952cd59eb12c4"
+      },
+      {
+        "id": "tex://shared/chevron_arrow.mttex",
+        "type": "chevron_arrow",
+        "format": "rgba8",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 349580,
+        "sha256": "3789f505d5134cc138be6e0d9e55ba51cf3cf0ff5a05221e18e57fdfb34f2032",
+        "file_hash": "0x04a8a44f50d492eb",
+        "content_hash": "0x04a8a44f50d492eb"
+      },
+      {
+        "id": "tex://shared/concrete_wall.mttex",
+        "type": "concrete_wall",
+        "format": "dxt1",
+        "size": [
+          512,
+          512
+        ],
+        "size_bytes": 174832,
+        "sha256": "11d1022692e9fa1a01711956d118ee1c18102e42703c71d941535d7770042bc6",
+        "file_hash": "0x9624cc093f6169b8",
+        "content_hash": "0x9624cc093f6169b8"
+      },
+      {
+        "id": "tex://shared/corrugated_metal.mttex",
+        "type": "corrugated_metal",
+        "format": "dxt1",
+        "size": [
+          512,
+          512
+        ],
+        "size_bytes": 174832,
+        "sha256": "8d4cd6f4e184405e584e68e79154e0004eb53fb20a95b2ebd8789f10c6d1cc42",
+        "file_hash": "0xaa7dd27309c07376",
+        "content_hash": "0xaa7dd27309c07376"
+      },
+      {
+        "id": "tex://shared/detail_noise.mttex",
+        "type": "detail_noise",
+        "format": "r8",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 87437,
+        "sha256": "b771819898713bcb9c0286d1e0d93cd0bddcf9da6e24a87543f1272291cf11ea",
+        "file_hash": "0x172f0129b27b9fd9",
+        "content_hash": "0x172f0129b27b9fd9"
+      },
+      {
+        "id": "tex://shared/flag_cloth_red.mttex",
+        "type": "flag_cloth_red",
+        "format": "dxt1",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 43760,
+        "sha256": "3c88da9e9b199e160865ff53ae0c19874b5b8985599ec4ec0ebdbe1c633be52e",
+        "file_hash": "0xb4987e8021d6e0d7",
+        "content_hash": "0xb4987e8021d6e0d7"
+      },
+      {
+        "id": "tex://shared/foliage_atlas.mttex",
+        "type": "foliage_atlas",
+        "format": "dxt1",
+        "size": [
+          512,
+          512
+        ],
+        "size_bytes": 174832,
+        "sha256": "bbae4b69f74b42356afeccbf9e24106dfa56626419262531db118b56f3a0be03",
+        "file_hash": "0x7c34cddc6def9909",
+        "content_hash": "0x7c34cddc6def9909"
+      },
+      {
+        "id": "tex://shared/gate_numbers.mttex",
+        "type": "gate_numbers_atlas",
+        "format": "rgba8",
+        "size": [
+          512,
+          256
+        ],
+        "size_bytes": 699108,
+        "sha256": "14c286deeba447c798f28c4d7521f9936a29ea563c49a441cbb4ad930646757f",
+        "file_hash": "0xd41bd7ccb0a53967",
+        "content_hash": "0xd41bd7ccb0a53967"
+      },
+      {
+        "id": "tex://shared/hazard_stripes.mttex",
+        "type": "hazard_stripes",
+        "format": "dxt1",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 43760,
+        "sha256": "2195d96a76818327855e07cab4ec6abe4973c9f452e3430abcd9540b5fce39b9",
+        "file_hash": "0x3de9a83061184841",
+        "content_hash": "0x3de9a83061184841"
+      },
+      {
+        "id": "tex://shared/metal_galvanized.mttex",
+        "type": "metal_galvanized",
+        "format": "dxt1",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 43760,
+        "sha256": "6c7b17aa5a1d1f91ac086dd48d0bb0f5055b0016c0eacd3f465f74532dc6ba82",
+        "file_hash": "0xd578b72d8c69b627",
+        "content_hash": "0xd578b72d8c69b627"
+      },
+      {
+        "id": "tex://shared/metal_painted.mttex",
+        "type": "metal_painted",
+        "format": "dxt1",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 43760,
+        "sha256": "1ca35baeb1f86d3f21f053899a4b3a7af2383743e820d3f78a000ddbd779a9be",
+        "file_hash": "0x819a78399ba9c0a6",
+        "content_hash": "0x819a78399ba9c0a6"
+      },
+      {
+        "id": "tex://shared/sign_ring.mttex",
+        "type": "sign_ring",
+        "format": "rgba8",
+        "size": [
+          512,
+          128
+        ],
+        "size_bytes": 349588,
+        "sha256": "5baa0c0756e734d9371b9a93a2b9b01a56a439e6a2bacf1fbd87f82fef0cba5d",
+        "file_hash": "0xe42a6f854b924524",
+        "content_hash": "0xe42a6f854b924524"
+      },
+      {
+        "id": "tex://shared/terrain_atlas.mttex",
+        "type": "terrain_atlas",
+        "format": "dxt1",
+        "size": [
+          512,
+          512
+        ],
+        "size_bytes": 174832,
+        "sha256": "84986d247b0588751ee0836daccbb0766b33be91d1147bdda58c9275dbbf275a",
+        "file_hash": "0x55965213fb502b4b",
+        "content_hash": "0x55965213fb502b4b"
+      },
+      {
+        "id": "tex://shared/wood_planks.mttex",
+        "type": "wood_planks",
+        "format": "dxt1",
+        "size": [
+          256,
+          256
+        ],
+        "size_bytes": 43760,
+        "sha256": "1fea55d1779817578b2087c184930e8604c1534e91f5e2c51dcc4298a68a6605",
+        "file_hash": "0xf8e8de9658740f38",
+        "content_hash": "0xf8e8de9658740f38"
+      }
+    ],
+    "meshes": [
+      {
+        "id": "mesh://levels/race_ring/meshes/chevron_arrow_quad.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 8,
+        "triangles_lod0": 4,
+        "size_bytes": 368,
+        "sha256": "4e6ddf6679bb258cee104bc7e3a7877a54af033af1405e230dc583579fb665ae",
+        "file_hash": "0x748b76dd92a1d1bc",
+        "content_hash": "0x748b76dd92a1d1bc"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/gate_arch_4x2_8.mtmesh",
+        "type": "gate",
+        "vertex_format": "prop",
+        "vertices": 176,
+        "triangles_lod0": 88,
+        "size_bytes": 6248,
+        "sha256": "0d717e38887f71c361ae3a4f6c306dc75a390f8dd0c68ff5501c3a87a8174611",
+        "file_hash": "0x59e9bb8f8700a1cb",
+        "content_hash": "0x59e9bb8f8700a1cb"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/gate_hex_2_2.mtmesh",
+        "type": "gate",
+        "vertex_format": "prop",
+        "vertices": 192,
+        "triangles_lod0": 88,
+        "size_bytes": 6760,
+        "sha256": "bc77742c9b9e1b31940aa2d177681973d0e0113040f3aaf02e39a1728e8ac1ab",
+        "file_hash": "0xbb48964ac63b1832",
+        "content_hash": "0xbb48964ac63b1832"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/gate_hoop_2_4.mtmesh",
+        "type": "gate",
+        "vertex_format": "prop",
+        "vertices": 288,
+        "triangles_lod0": 136,
+        "size_bytes": 10120,
+        "sha256": "6106f49f64ad32b84c75cffa2ab00ace25d3fd46645497d802d2ab1c17c32c6f",
+        "file_hash": "0xfb0f96b5b68ba319",
+        "content_hash": "0xfb0f96b5b68ba319"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/gate_number_plate.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 4,
+        "triangles_lod0": 2,
+        "size_bytes": 228,
+        "sha256": "c3661a4a8b5ab227a66b8a4c24a5bb04c921bc7b1d7f1c719afcf64cf90a934f",
+        "file_hash": "0xa5a4cd2c929a5470",
+        "content_hash": "0xa5a4cd2c929a5470"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
+        "type": "gate",
+        "vertex_format": "prop",
+        "vertices": 160,
+        "triangles_lod0": 72,
+        "size_bytes": 5640,
+        "sha256": "537d4f4e27f042bcd6e9385d248de0dddb0dd86ec9fb04988b1c99c6a80f2f61",
+        "file_hash": "0x0b19fc7f9a6c32f7",
+        "content_hash": "0x0b19fc7f9a6c32f7"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/gate_square_2_tower.mtmesh",
+        "type": "gate",
+        "vertex_format": "prop",
+        "vertices": 160,
+        "triangles_lod0": 72,
+        "size_bytes": 5640,
+        "sha256": "5ff87759cda5479e3cb3da37026700a618b24522dedf38afbf5a89b8da85026b",
+        "file_hash": "0x92d51d0f848ff824",
+        "content_hash": "0x92d51d0f848ff824"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/hurdle_panel_3x1_5.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 8,
+        "triangles_lod0": 4,
+        "size_bytes": 368,
+        "sha256": "4a995429d289053b5bccb0b0898a6eef94caf9719c4165134019cdba32a3907a",
+        "file_hash": "0x6be8f5911eb95212",
+        "content_hash": "0x6be8f5911eb95212"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/lamp_quad_1_2x0_6.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 8,
+        "triangles_lod0": 4,
+        "size_bytes": 368,
+        "sha256": "774bfb12ce6e1c5173e31db935e25ce48d8cf0eb0adf28f764037cfb138059f1",
+        "file_hash": "0x7f48bbe955bb7015",
+        "content_hash": "0x7f48bbe955bb7015"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/quad_3_6x0_6.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 4,
+        "triangles_lod0": 2,
+        "size_bytes": 228,
+        "sha256": "a3c7a9d4fa6b1cf1080e51384d347721c4cb84c8caa9bb49b9fd25095a2cbc4d",
+        "file_hash": "0xe87a760c7fce95cd",
+        "content_hash": "0xe87a760c7fce95cd"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/quad_4x0_8.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 4,
+        "triangles_lod0": 2,
+        "size_bytes": 228,
+        "sha256": "1d1070ae001e0a4c34e0a65462f02fb1082ed01f6b5fa77be00a4c7733cd65e6",
+        "file_hash": "0xd8a8440be360bc26",
+        "content_hash": "0xd8a8440be360bc26"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/quad_4x1.mtmesh",
+        "type": "quad",
+        "vertex_format": "prop",
+        "vertices": 4,
+        "triangles_lod0": 2,
+        "size_bytes": 228,
+        "sha256": "a76b7329775a2691108296f9438b2cf8b8683f563e4cd6c483be5298756016b8",
+        "file_hash": "0x05b6de6d658835df",
+        "content_hash": "0x05b6de6d658835df"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/start_pad.mtmesh",
+        "type": "terrain",
+        "vertex_format": "world",
+        "vertices": 4,
+        "triangles_lod0": 2,
+        "size_bytes": 228,
+        "sha256": "420c5f139ec1220326c99f366310b63b874b2e4d5ee6270667d3d095d6cfe514",
+        "file_hash": "0xd763cef14b570b69",
+        "content_hash": "0xd763cef14b570b69"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/terrain.mtmesh",
+        "type": "terrain",
+        "vertex_format": "world",
+        "vertices": 2401,
+        "triangles_lod0": 4608,
+        "size_bytes": 104568,
+        "sha256": "1ff63c3484e26e18c3f9a61404bfa8c13cfc96a29a8298329d474b39f171cdf9",
+        "file_hash": "0x3c70b96ea7a09d94",
+        "content_hash": "0x3c70b96ea7a09d94"
+      },
+      {
+        "id": "mesh://levels/race_ring/meshes/warehouse_12x8x6.mtmesh",
+        "type": "building",
+        "vertex_format": "prop",
+        "vertices": 956,
+        "triangles_lod0": 478,
+        "size_bytes": 33548,
+        "sha256": "b1f9fe3855661674ed455a2da9a23215df8173009a110cdd590d6d2239ebbd3c",
+        "file_hash": "0xa4c8d7452a74f300",
+        "content_hash": "0xa4c8d7452a74f300"
+      },
+      {
+        "id": "mesh://shared/meshes/bush.mtmesh",
+        "type": "bush",
+        "vertex_format": "prop",
+        "vertices": 72,
+        "triangles_lod0": 24,
+        "size_bytes": 2536,
+        "sha256": "9f71703370d96e059687164f947f85f57c3f1b4e1345e97f1027358295c43f51",
+        "file_hash": "0xbdb76491d27f67e5",
+        "content_hash": "0xbdb76491d27f67e5"
+      },
+      {
+        "id": "mesh://shared/meshes/container_20ft.mtmesh",
+        "type": "container",
+        "vertex_format": "prop",
+        "vertices": 80,
+        "triangles_lod0": 40,
+        "size_bytes": 2888,
+        "sha256": "c6bd4ae54d3894004406b6af914872da8735d8fee9b8e361fbef86928d6b99cc",
+        "file_hash": "0xb44204ccf831dd30",
+        "content_hash": "0xb44204ccf831dd30"
+      },
+      {
+        "id": "mesh://shared/meshes/flag_1_2x0_8.mtmesh",
+        "type": "flag",
+        "vertex_format": "prop",
+        "vertices": 96,
+        "triangles_lod0": 48,
+        "size_bytes": 3448,
+        "sha256": "4ac7b961e83cd28edc0eaf83f46ab6e87fdc7fc0f3cac831c196f6879bb449f9",
+        "file_hash": "0xe02fc95fff113254",
+        "content_hash": "0xe02fc95fff113254"
+      },
+      {
+        "id": "mesh://shared/meshes/pole_1_6m.mtmesh",
+        "type": "pole",
+        "vertex_format": "prop",
+        "vertices": 48,
+        "triangles_lod0": 20,
+        "size_bytes": 1744,
+        "sha256": "a2a854c77b4dd22457a0929c03efed4b98f2637cf7529784ab5004fb0224f233",
+        "file_hash": "0x758d373b116b4532",
+        "content_hash": "0x758d373b116b4532"
+      },
+      {
+        "id": "mesh://shared/meshes/pole_3m.mtmesh",
+        "type": "pole",
+        "vertex_format": "prop",
+        "vertices": 48,
+        "triangles_lod0": 20,
+        "size_bytes": 1744,
+        "sha256": "9c146c483b083c2cb74265cddd031614856745fc5206dafec6e68dbf57fe7534",
+        "file_hash": "0x51782ff241f99774",
+        "content_hash": "0x51782ff241f99774"
+      },
+      {
+        "id": "mesh://shared/meshes/pole_9m.mtmesh",
+        "type": "pole",
+        "vertex_format": "prop",
+        "vertices": 48,
+        "triangles_lod0": 20,
+        "size_bytes": 1744,
+        "sha256": "da74a64bb3fe83a1914978da97ad6b48840d9bed1201ab378f909552a8e2bac9",
+        "file_hash": "0xcabe7b011d8e07ef",
+        "content_hash": "0xcabe7b011d8e07ef"
+      },
+      {
+        "id": "mesh://shared/meshes/tree.mtmesh",
+        "type": "tree",
+        "vertex_format": "prop",
+        "vertices": 108,
+        "triangles_lod0": 40,
+        "size_bytes": 3784,
+        "sha256": "d9da981a6f606be29888b0fa4c4f9165549d7223b70083450d9fc32411e6b227",
+        "file_hash": "0xe661759f16ddfe23",
+        "content_hash": "0xe661759f16ddfe23"
+      }
+    ]
+  }
+}

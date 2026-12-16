@@ -1,0 +1,14 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "pole",
+  "id": "shared/meshes/pole_9m",
+  "seed": 4223,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 0.08,
+    "height_m": 9.0,
+    "sides": 6,
+    "cap": true
+  }
+}

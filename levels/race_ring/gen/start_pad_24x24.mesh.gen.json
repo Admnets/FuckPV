@@ -1,0 +1,25 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "terrain",
+  "id": "levels/race_ring/meshes/start_pad",
+  "seed": 4202,
+  "vertex_format": "world",
+  "lod": 1,
+  "params": {
+    "origin_m": [
+      -12.0,
+      42.0
+    ],
+    "size_m": [
+      24.0,
+      24.0
+    ],
+    "base_y_m": 0.02,
+    "amp_m": 0.0,
+    "cells": [
+      1,
+      1
+    ],
+    "tile_m": 12.0
+  }
+}

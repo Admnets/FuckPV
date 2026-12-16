@@ -1,0 +1,14 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "flag",
+  "id": "shared/meshes/flag_1_2x0_8",
+  "seed": 4220,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 1.2,
+    "height_m": 0.8,
+    "cols": 6,
+    "rows": 4
+  }
+}

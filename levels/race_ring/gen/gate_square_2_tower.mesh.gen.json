@@ -1,0 +1,29 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "gate",
+  "id": "levels/race_ring/meshes/gate_square_2_tower",
+  "seed": 4212,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "shape": "square",
+    "inner_size": {
+      "width_m": 2.0,
+      "height_m": 2.0
+    },
+    "frame": {
+      "thickness_m": 0.09,
+      "depth_m": 0.12
+    },
+    "feet": "poles",
+    "pole": {
+      "length_m": 0.6,
+      "radius_m": 0.04,
+      "sides": 6
+    },
+    "banner": false,
+    "number_plate": false,
+    "arrow": false,
+    "lights": false
+  }
+}

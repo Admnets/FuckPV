@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "bush",
+  "id": "shared/meshes/bush",
+  "seed": 4251,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 0.6,
+    "blobs": 3
+  }
+}

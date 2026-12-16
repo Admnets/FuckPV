@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "chevron_arrow",
+  "id": "shared/chevron_arrow",
+  "seed": 17313,
+  "w": 256,
+  "h": 256,
+  "format": "rgba8",
+  "tileable": false,
+  "mips": true,
+  "params": {}
+}
