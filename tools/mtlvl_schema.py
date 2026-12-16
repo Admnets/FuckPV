@@ -5,12 +5,17 @@ Implements:
   * a compact JSON-Schema (Draft 2020-12 subset) validator driven by
     research/05_graphics_levels/level_schema.json (V-01);
   * semantic checks: unique ids (V-02), referential integrity (V-03), world bounds
-    (V-04), gate rules G1-G5/G7, path length (V-22), dynamic-prop budget (V-30),
-    resource paths (V-33), NaN/Inf (V-34), negative scale (V-35), quaternion norm
-    (V-36), nav connectivity (V-38), audio radius (V-40).
+    (V-04), gate rules G1-G5/G7, gate corridor G6, apparent width G8, safe-area
+    framing G9, spawn envelope V-11, spawn visibility V-12, checkpoint
+    reachability V-20, climb/descent angle V-21, path length (V-22), dynamic-prop
+    budget (V-30), resource paths (V-33), NaN/Inf (V-34), negative scale (V-35),
+    quaternion norm (V-36), collider geometry duplicates V-37, nav connectivity
+    (V-38), nav edges vs colliders V-39, audio radius (V-40).
 
-Unimplemented checks (documented in docs/handoff/render_retro.md): geometric/asset
-checks V-05..V-21, G6/G8/G9, V-23..V-29, V-31/V-32, V-37, V-39, V-41.
+Checks that need real assets (.mtmesh vertices, textures, lightmaps) are intentionally
+not implemented here: V-05..V-10, V-13..V-19, V-23..V-29, V-31/V-32, V-41. Trimesh
+colliders without mesh data and mesh-based V-37 signatures are reported as explicit
+warnings/skips.
 """
 from __future__ import annotations
 
@@ -21,6 +26,19 @@ from pathlib import Path
 
 RR_DRONE_ENVELOPE_R = 0.16
 BUDGET_CODES = {"V-23", "V-24", "V-25", "V-26", "V-27", "V-28", "V-29", "V-30", "V-41"}
+VALIDATOR_WIDTH_PX = 1280
+VALIDATOR_HEIGHT_PX = 720
+VALIDATOR_HFOV_DEG = 120.0
+VALIDATOR_ASPECT = VALIDATOR_WIDTH_PX / VALIDATOR_HEIGHT_PX
+GATE_MIN_PIXELS = 24.0
+DECISION_DISTANCE_M = 15.0
+G9_CAM_TILT_DEG = 25.0
+G9_SAFE_FRACTION = 0.90
+G9_APPROACH_FRACTIONS = (1.0 / 3.0, 2.0 / 3.0, 1.0)
+CLIMB_LIMIT_DEG = 35.0
+CLIMB_ALLOWED_VIOLATIONS = 1
+DUPLICATE_GEOMETRY_LIMIT_PCT = 5.0
+CYLINDER_PRISM_SEGMENTS = 16
 RES_REF_RE = re.compile(r"^(mesh|tex|mat|snd|prefab)://[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -197,6 +215,257 @@ def _quat_rotate(q, v):
         vy + w * ty + (z * tx - x * tz),
         vz + w * tz + (x * ty - y * tx),
     )
+
+
+def _vadd(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _vsub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _vscale(v, s):
+    return (v[0] * s, v[1] * s, v[2] * s)
+
+
+def _vdot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _vcross(a, b):
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def _vlen(a):
+    return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+
+
+def _vnorm(a):
+    n = _vlen(a)
+    if n <= 1e-12:
+        return (0.0, 0.0, 0.0)
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _vec3_finite(v):
+    if (isinstance(v, (list, tuple)) and len(v) == 3
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                    and math.isfinite(float(x)) for x in v)):
+        return (float(v[0]), float(v[1]), float(v[2]))
+    return None
+
+
+def _quat_unit(q):
+    if (isinstance(q, (list, tuple)) and len(q) == 4
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                    and math.isfinite(float(x)) for x in q)):
+        vals = (float(q[0]), float(q[1]), float(q[2]), float(q[3]))
+        n = math.sqrt(sum(x * x for x in vals))
+        if n > 1e-12:
+            return (vals[0] / n, vals[1] / n, vals[2] / n, vals[3] / n)
+    return (0.0, 0.0, 0.0, 1.0)
+
+
+def _quat_inv(q):
+    return (-q[0], -q[1], -q[2], q[3])
+
+
+def _collider_geom(item, index: int):
+    """Build a CPU geometry proxy for a colliders[] entry.
+
+    box uses its exact OBB; convex uses the world-space AABB projection of its
+    transformed vertices (conservative, same primitive AABB convention as the
+    compiler CBVH); trimesh is kept as a marker because mesh data is absent.
+    """
+    if not isinstance(item, dict):
+        return None
+    ctype = str(item.get("type", "box"))
+    cid = item.get("id")
+    cid = cid if isinstance(cid, str) else f"colliders[{index}]"
+    tr = item.get("transform") if isinstance(item.get("transform"), dict) else {}
+    pos = _vec3_finite(tr.get("position"))
+    if pos is None:
+        pos = (0.0, 0.0, 0.0)
+    rot = _quat_unit(tr.get("rotation"))
+    if ctype == "trimesh":
+        return {"id": cid, "type": "trimesh", "index": index,
+                "pos": pos, "rot": rot}
+    if ctype == "box":
+        he = _vec3_finite(item.get("half_extents"))
+        if he is None:
+            he = (0.0, 0.0, 0.0)
+        half = (abs(he[0]), abs(he[1]), abs(he[2]))
+        geom = {"id": cid, "type": "box", "index": index, "pos": pos,
+                "rot": rot, "inv_rot": _quat_inv(rot), "half": half}
+        geom["corners"] = _box_corners(geom)
+        geom["signature_verts"] = geom["corners"]
+        return geom
+    if ctype == "convex":
+        verts = item.get("vertices")
+        world_verts = []
+        if isinstance(verts, list):
+            for v in verts:
+                vv = _vec3_finite(v)
+                if vv is not None:
+                    world_verts.append(_vadd(pos, _quat_rotate(rot, vv)))
+        if not world_verts:
+            he = _vec3_finite(item.get("half_extents"))
+            if he is None:
+                return None
+            half = (abs(he[0]), abs(he[1]), abs(he[2]))
+            geom = {"id": cid, "type": "convex", "index": index, "pos": pos,
+                    "rot": rot, "inv_rot": _quat_inv(rot), "half": half}
+            geom["corners"] = _box_corners(geom)
+            geom["signature_verts"] = geom["corners"]
+            return geom
+        mn = tuple(min(p[i] for p in world_verts) for i in range(3))
+        mx = tuple(max(p[i] for p in world_verts) for i in range(3))
+        center = tuple((mn[i] + mx[i]) * 0.5 for i in range(3))
+        half = tuple((mx[i] - mn[i]) * 0.5 for i in range(3))
+        geom = {"id": cid, "type": "convex", "index": index, "pos": center,
+                "rot": (0.0, 0.0, 0.0, 1.0), "inv_rot": (0.0, 0.0, 0.0, 1.0),
+                "half": half, "aabb": (mn, mx)}
+        geom["corners"] = _box_corners(geom)
+        geom["signature_verts"] = [tuple(p) for p in world_verts]
+        return geom
+    return None
+
+
+def _box_corners(geom):
+    pos, rot, half = geom["pos"], geom["rot"], geom["half"]
+    out = []
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            for sz in (-1.0, 1.0):
+                local = (sx * half[0], sy * half[1], sz * half[2])
+                r = _quat_rotate(rot, local)
+                out.append((pos[0] + r[0], pos[1] + r[1], pos[2] + r[2]))
+    return out
+
+
+def _geom_local_point(geom, p):
+    return _quat_rotate(geom["inv_rot"], _vsub(p, geom["pos"]))
+
+
+def _point_obb_distance(point, geom):
+    local = _geom_local_point(geom, point)
+    half = geom["half"]
+    d2 = 0.0
+    for i in range(3):
+        over = abs(local[i]) - half[i]
+        if over > 0.0:
+            d2 += over * over
+    return math.sqrt(d2)
+
+
+def _point_in_obb(point, geom):
+    local = _geom_local_point(geom, point)
+    half = geom["half"]
+    return all(abs(local[i]) <= half[i] + 1e-9 for i in range(3))
+
+
+def _segment_obb_interval(a, b, geom):
+    la = _geom_local_point(geom, a)
+    lb = _geom_local_point(geom, b)
+    half = geom["half"]
+    d = (lb[0] - la[0], lb[1] - la[1], lb[2] - la[2])
+    t0, t1 = 0.0, 1.0
+    eps = 1e-9
+    for i in range(3):
+        if abs(d[i]) < 1e-12:
+            if la[i] < -half[i] - eps or la[i] > half[i] + eps:
+                return None
+        else:
+            ta = (-half[i] - la[i]) / d[i]
+            tb = (half[i] - la[i]) / d[i]
+            if ta > tb:
+                ta, tb = tb, ta
+            t0 = max(t0, ta)
+            t1 = min(t1, tb)
+            if t0 > t1 + eps:
+                return None
+    if t1 < 0.0 or t0 > 1.0:
+        return None
+    t0c = max(0.0, min(1.0, t0))
+    t1c = max(0.0, min(1.0, t1))
+    if t0c > t1c + eps:
+        return None
+    return (t0c, t1c)
+
+
+def _build_cylinder_prism(a, b, radius, segments=CYLINDER_PRISM_SEGMENTS):
+    """Circumscribed N-gon prism around a finite cylinder axis a..b."""
+    axis = _vnorm(_vsub(b, a))
+    if _vlen(axis) <= 1e-12 or radius <= 0.0:
+        return None
+    ref = (0.0, 1.0, 0.0) if abs(axis[1]) < 0.9 else (1.0, 0.0, 0.0)
+    u = _vnorm(_vcross(axis, ref))
+    v = _vcross(axis, u)
+    r_vert = radius / math.cos(math.pi / segments)
+    verts = []
+    for center in (a, b):
+        for i in range(segments):
+            ang = 2.0 * math.pi * i / segments
+            off = _vadd(_vscale(u, math.cos(ang) * r_vert),
+                        _vscale(v, math.sin(ang) * r_vert))
+            verts.append(_vadd(center, off))
+    face_axes = [axis]
+    for i in range(segments):
+        ang = 2.0 * math.pi * i / segments + math.pi / segments
+        face_axes.append(_vadd(_vscale(u, math.cos(ang)),
+                               _vscale(v, math.sin(ang))))
+    edge_dirs = [axis]
+    for i in range(segments):
+        a0 = 2.0 * math.pi * i / segments
+        a1 = 2.0 * math.pi * (i + 1) / segments
+        du = math.cos(a1) - math.cos(a0)
+        dv = math.sin(a1) - math.sin(a0)
+        edge_dirs.append(_vnorm(_vadd(_vscale(u, du), _vscale(v, dv))))
+    return {"verts": verts, "face_axes": face_axes, "edge_dirs": edge_dirs}
+
+
+def _project_extent(verts, axis):
+    lo = hi = _vdot(verts[0], axis)
+    for p in verts[1:]:
+        val = _vdot(p, axis)
+        if val < lo:
+            lo = val
+        elif val > hi:
+            hi = val
+    return lo, hi
+
+
+def _prism_intersects_geom(prism, geom):
+    box_verts = geom["corners"]
+    box_axes = [
+        _quat_rotate(geom["rot"], (1.0, 0.0, 0.0)),
+        _quat_rotate(geom["rot"], (0.0, 1.0, 0.0)),
+        _quat_rotate(geom["rot"], (0.0, 0.0, 1.0)),
+    ]
+    eps = 1e-9
+
+    def separated(axis):
+        if _vdot(axis, axis) < 1e-18:
+            return False
+        alo, ahi = _project_extent(prism["verts"], axis)
+        blo, bhi = _project_extent(box_verts, axis)
+        return ahi < blo - eps or bhi < alo - eps
+
+    for ax in box_axes:
+        if separated(ax):
+            return False
+    for ax in prism["face_axes"]:
+        if separated(ax):
+            return False
+    for e1 in prism["edge_dirs"]:
+        for e2 in box_axes:
+            ax = _vcross(e1, e2)
+            if separated(ax):
+                return False
+    return True
 
 
 def _walk_dicts(node, path, cb):
@@ -533,6 +802,397 @@ def semantic_validate(doc: dict) -> list:
                 add("G5", f"$.gates[{gates_sorted[i].get('id')}]",
                     f"horizontal turn {ang:.2f} deg > 90 deg",
                     measured=round(ang, 3), limit=90.0)
+
+    # Geometric checks available from JSON + colliders (T-022)
+    geoms = []
+    for ci, item in enumerate(colliders):
+        geom = _collider_geom(item, ci)
+        if geom is not None:
+            geoms.append(geom)
+    geoms.sort(key=lambda g: (g["id"], g["index"]))
+    trimesh_ids = sorted({g["id"] for g in geoms if g["type"] == "trimesh"})
+    solid_geoms = [g for g in geoms if g["type"] in ("box", "convex")]
+
+    def warn_trimesh(code, check_name):
+        if not trimesh_ids:
+            return
+        add(code, "$.colliders",
+            f"{check_name}: trimesh collider(s) {', '.join(trimesh_ids)} skipped "
+            f"(mesh data unavailable)",
+            severity="warning", measured=len(trimesh_ids), limit=0)
+
+    def gate_inner(gt):
+        inner = gt.get("inner_size") if isinstance(gt.get("inner_size"), dict) else {}
+        w = inner.get("width_m", 1.5)
+        h = inner.get("height_m", 1.5)
+        if (isinstance(w, (int, float)) and not isinstance(w, bool)
+                and math.isfinite(float(w)) and float(w) > 0
+                and isinstance(h, (int, float)) and not isinstance(h, bool)
+                and math.isfinite(float(h)) and float(h) > 0):
+            return float(w), float(h)
+        return None
+
+    def gate_dir(gt):
+        pd = _vec3_finite(gt.get("pass_direction"))
+        if pd is not None:
+            dn = _vnorm(pd)
+            if _vlen(dn) > 1e-9:
+                return dn
+        tr = gt.get("transform") if isinstance(gt.get("transform"), dict) else {}
+        rot = _quat_unit(tr.get("rotation"))
+        dn = _vnorm(_quat_rotate(rot, (0.0, 0.0, -1.0)))
+        return dn if _vlen(dn) > 1e-9 else None
+
+    def corridor_cfg(gt, w):
+        corr = gt.get("corridor") if isinstance(gt.get("corridor"), dict) else {}
+        r = corr.get("radius_m")
+        if not (isinstance(r, (int, float)) and not isinstance(r, bool)
+                and math.isfinite(float(r)) and float(r) > 0):
+            r = max(0.45, 0.15 + w / 4.0)
+        ap = corr.get("approach_m", 18.0)
+        ex = corr.get("exit_m", 12.0)
+        if not (isinstance(ap, (int, float)) and not isinstance(ap, bool)
+                and math.isfinite(float(ap)) and float(ap) >= 0):
+            ap = 18.0
+        if not (isinstance(ex, (int, float)) and not isinstance(ex, bool)
+                and math.isfinite(float(ex)) and float(ex) >= 0):
+            ex = 12.0
+        return float(r), float(ap), float(ex)
+
+    # G6: gate corridor cylinder vs colliders
+    g6_checked = False
+    for gt in gates_sorted:
+        gid = gt.get("id")
+        gp = f"$.gates[{gid}]"
+        pos = gate_pos(gt)
+        d = gate_dir(gt)
+        size = gate_inner(gt)
+        if pos is None or d is None or size is None:
+            continue
+        w, _h = size
+        r, ap, ex = corridor_cfg(gt, w)
+        a = _vsub(tuple(pos), _vscale(d, ap))
+        b = _vadd(tuple(pos), _vscale(d, ex))
+        prism = _build_cylinder_prism(a, b, r)
+        if prism is None:
+            continue
+        g6_checked = True
+        length = ap + ex
+        for geom in solid_geoms:
+            if _prism_intersects_geom(prism, geom):
+                s = _vdot(_vsub(geom["pos"], a), d)
+                s = max(0.0, min(length, s))
+                t_val = s - ap
+                add("G6", f"{gp}.corridor",
+                    f"corridor intersects collider {geom['id']} at t={t_val:.2f} m",
+                    measured=round(t_val, 3), limit=0.0)
+    if g6_checked:
+        warn_trimesh("G6", "G6")
+
+    # G8: apparent gate width at decision distance
+    for gt in gates_sorted:
+        size = gate_inner(gt)
+        if size is None:
+            continue
+        gid = gt.get("id")
+        w, _h = size
+        theta = 2.0 * math.atan(w / (2.0 * DECISION_DISTANCE_M))
+        px = theta * (VALIDATOR_WIDTH_PX / 2.0) / math.tan(
+            math.radians(VALIDATOR_HFOV_DEG / 2.0))
+        if px < GATE_MIN_PIXELS - 1e-9:
+            add("G8", f"$.gates[{gid}].inner_size.width_m",
+                f"gate opening {w:.2f} m at {DECISION_DISTANCE_M:.0f} m appears "
+                f"{px:.1f} px < {GATE_MIN_PIXELS:.0f} px "
+                f"({VALIDATOR_WIDTH_PX} px, HFOV {VALIDATOR_HFOV_DEG:.0f} deg)",
+                measured=round(px, 3), limit=GATE_MIN_PIXELS)
+
+    # G9: inner gate corners inside 90% safe area at 3 approach points
+    def _rot_about(v, axis, angle):
+        c = math.cos(angle)
+        s = math.sin(angle)
+        return _vadd(_vadd(_vscale(v, c), _vscale(_vcross(axis, v), s)),
+                     _vscale(axis, _vdot(axis, v) * (1.0 - c)))
+
+    g9_tan_h = math.tan(math.radians(VALIDATOR_HFOV_DEG / 2.0))
+    g9_tan_v = g9_tan_h / VALIDATOR_ASPECT
+    for gt in gates_sorted:
+        gid = gt.get("id")
+        pos = gate_pos(gt)
+        d = gate_dir(gt)
+        size = gate_inner(gt)
+        if pos is None or d is None or size is None:
+            continue
+        w, h = size
+        tr = gt.get("transform") if isinstance(gt.get("transform"), dict) else {}
+        q = _quat_unit(tr.get("rotation"))
+        horizon = _vnorm((d[0], 0.0, d[2]))
+        if _vlen(horizon) <= 1e-9:
+            fwd0 = _vnorm(_quat_rotate(q, (0.0, 0.0, -1.0)))
+            horizon = _vnorm((fwd0[0], 0.0, fwd0[2]))
+        if _vlen(horizon) <= 1e-9:
+            continue
+        right = _vnorm(_vcross(horizon, (0.0, 1.0, 0.0)))
+        if _vlen(right) <= 1e-9:
+            continue
+        tilt = math.radians(G9_CAM_TILT_DEG)
+        fwd = _vnorm(_rot_about(horizon, right, tilt))
+        upv = _vnorm(_rot_about((0.0, 1.0, 0.0), right, tilt))
+        corners = []
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                local = (sx * w * 0.5, sy * h * 0.5, 0.0)
+                r = _quat_rotate(q, local)
+                corners.append((pos[0] + r[0], pos[1] + r[1], pos[2] + r[2]))
+        _r, ap, _ex = corridor_cfg(gt, w)
+        if ap <= 0.0:
+            continue
+        worst = -1.0
+        worst_detail = None
+        behind = False
+        for frac in G9_APPROACH_FRACTIONS:
+            dist = ap * frac
+            cam = _vsub(tuple(pos), _vscale(d, dist))
+            for ci, corner in enumerate(corners):
+                rel = _vsub(corner, cam)
+                z = _vdot(rel, fwd)
+                if z <= 1e-6:
+                    behind = True
+                    continue
+                nx = _vdot(rel, right) / (z * g9_tan_h)
+                ny = _vdot(rel, upv) / (z * g9_tan_v)
+                val = max(abs(nx), abs(ny))
+                if val > worst:
+                    worst = val
+                    worst_detail = (dist, ci, nx, ny)
+        if behind or worst > G9_SAFE_FRACTION + 1e-9:
+            if worst_detail is not None:
+                dist, ci, nx, ny = worst_detail
+                message = (f"gate inner corner {ci} at approach {dist:.1f} m outside "
+                           f"90% safe area (ndc x={nx:.2f}, y={ny:.2f})")
+                measured = round(worst, 3)
+            else:
+                message = "gate inner corner is behind the approach camera when cam tilt is 25 deg"
+                measured = 999.0
+            add("G9", f"$.gates[{gid}]", message,
+                measured=measured, limit=G9_SAFE_FRACTION)
+
+    # V-11: spawn sphere vs colliders
+    v11_checked = False
+    for si, sp in enumerate(spawns):
+        if not isinstance(sp, dict):
+            continue
+        tr = sp.get("transform") if isinstance(sp.get("transform"), dict) else {}
+        pos = _vec3_finite(tr.get("position"))
+        if pos is None:
+            continue
+        v11_checked = True
+        sid = sp.get("id") if isinstance(sp.get("id"), str) else f"spawn_points[{si}]"
+        for geom in solid_geoms:
+            dist = _point_obb_distance(pos, geom)
+            if dist <= RR_DRONE_ENVELOPE_R + 1e-9:
+                add("V-11", f"$.spawn_points[{si}].transform.position",
+                    f"spawn '{sid}' sphere r={RR_DRONE_ENVELOPE_R:.2f} m intersects "
+                    f"collider '{geom['id']}' (distance {dist:.3f} m)",
+                    measured=round(dist, 4), limit=RR_DRONE_ENVELOPE_R)
+    if v11_checked:
+        warn_trimesh("V-11", "V-11")
+
+    # V-12: race spawn sees the first checkpoint (frustum + raycast)
+    cps_sorted = sorted(
+        [cp for cp in checkpoints if isinstance(cp, dict)],
+        key=lambda c: (int(c.get("index", 0)) if isinstance(c.get("index"), int)
+                       and not isinstance(c.get("index"), bool) else 0))
+    first_cp = None
+    first_cp_pos = None
+    for cp in cps_sorted:
+        tr = cp.get("transform") if isinstance(cp.get("transform"), dict) else {}
+        p = _vec3_finite(tr.get("position"))
+        if p is not None:
+            first_cp = cp
+            first_cp_pos = p
+            break
+    race_spawns = [(i, sp) for i, sp in enumerate(spawns)
+                   if isinstance(sp, dict) and sp.get("kind") == "race"]
+    v12_checked = False
+    if first_cp is not None and first_cp_pos is not None and race_spawns:
+        tan_h = math.tan(math.radians(VALIDATOR_HFOV_DEG / 2.0))
+        tan_v = tan_h / VALIDATOR_ASPECT
+        for si, sp in race_spawns:
+            tr = sp.get("transform") if isinstance(sp.get("transform"), dict) else {}
+            pos = _vec3_finite(tr.get("position"))
+            if pos is None:
+                continue
+            v12_checked = True
+            sid = sp.get("id") if isinstance(sp.get("id"), str) else f"spawn_points[{si}]"
+            q = _quat_unit(tr.get("rotation"))
+            fwd = _vnorm(_quat_rotate(q, (0.0, 0.0, -1.0)))
+            right = _vnorm(_quat_rotate(q, (1.0, 0.0, 0.0)))
+            up = _vnorm(_quat_rotate(q, (0.0, 1.0, 0.0)))
+            if _vlen(fwd) <= 1e-9:
+                continue
+            rel = _vsub(first_cp_pos, pos)
+            z = _vdot(rel, fwd)
+            if z <= 1e-6:
+                add("V-12", f"$.spawn_points[{si}]",
+                    f"spawn '{sid}' does not see first checkpoint "
+                    f"{first_cp.get('index')} (outside 120 deg frustum, z={z:.2f} m)",
+                    measured=None, limit=1.0)
+                continue
+            nx = _vdot(rel, right) / (z * tan_h)
+            ny = _vdot(rel, up) / (z * tan_v)
+            if abs(nx) > 1.0 + 1e-9 or abs(ny) > 1.0 + 1e-9:
+                add("V-12", f"$.spawn_points[{si}]",
+                    f"spawn '{sid}' does not see first checkpoint "
+                    f"{first_cp.get('index')} (outside 120 deg frustum, "
+                    f"ndc x={nx:.2f}, y={ny:.2f})",
+                    measured=round(max(abs(nx), abs(ny)), 3), limit=1.0)
+                continue
+            hits = []
+            for geom in solid_geoms:
+                if _point_in_obb(pos, geom):
+                    continue
+                iv = _segment_obb_interval(pos, first_cp_pos, geom)
+                if iv is not None:
+                    t0, t1 = iv
+                    if t1 > 1e-6 and t0 < 1.0 - 1e-6:
+                        hits.append((max(0.0, t0), geom["id"]))
+            if hits:
+                hits.sort()
+                t_hit, cid = hits[0]
+                add("V-12", f"$.spawn_points[{si}]",
+                    f"spawn '{sid}' cannot see first checkpoint "
+                    f"{first_cp.get('index')}: blocked by collider '{cid}' "
+                    f"at t={t_hit:.2f}",
+                    measured=round(t_hit, 3), limit=0.0)
+    if v12_checked:
+        warn_trimesh("V-12", "V-12")
+
+    # V-20: checkpoint-to-checkpoint reachability
+    cps_with_pos = []
+    for cp in cps_sorted:
+        tr = cp.get("transform") if isinstance(cp.get("transform"), dict) else {}
+        p = _vec3_finite(tr.get("position"))
+        if p is not None:
+            cps_with_pos.append((cp, p))
+    v20_checked = False
+    if len(cps_with_pos) >= 2:
+        n_cp = len(cps_with_pos)
+        for i in range(n_cp):
+            cp_a, pa = cps_with_pos[i]
+            cp_b, pb = cps_with_pos[(i + 1) % n_cp]
+            v20_checked = True
+            for geom in solid_geoms:
+                iv = _segment_obb_interval(pa, pb, geom)
+                if iv is not None:
+                    t0, t1 = iv
+                    if t1 > 1e-6 and t0 < 1.0 - 1e-6:
+                        t_hit = max(0.0, t0)
+                        add("V-20", f"$.checkpoints[{cp_a.get('index')}]",
+                            f"segment checkpoint {cp_a.get('index')}->"
+                            f"{cp_b.get('index')} intersects collider "
+                            f"'{geom['id']}' at t={t_hit:.2f}",
+                            severity="warning",
+                            measured=round(t_hit, 3), limit=0.0)
+    if v20_checked:
+        warn_trimesh("V-20", "V-20")
+
+    # V-21: climb/descent angle between consecutive checkpoints
+    if len(cps_with_pos) >= 2:
+        climb_violations = []
+        n_cp = len(cps_with_pos)
+        for i in range(n_cp):
+            cp_a, pa = cps_with_pos[i]
+            cp_b, pb = cps_with_pos[(i + 1) % n_cp]
+            dx = pb[0] - pa[0]
+            dy = pb[1] - pa[1]
+            dz = pb[2] - pa[2]
+            dh = math.hypot(dx, dz)
+            if dh <= 1e-9:
+                ang = 90.0 if abs(dy) > 1e-9 else 0.0
+            else:
+                ang = math.degrees(math.atan2(abs(dy), dh))
+            if ang > CLIMB_LIMIT_DEG + 1e-6:
+                climb_violations.append((cp_a.get("index"), cp_b.get("index"), ang))
+        if len(climb_violations) > CLIMB_ALLOWED_VIOLATIONS:
+            worst = max(climb_violations, key=lambda v: v[2])
+            add("V-21", "$.checkpoints",
+                f"{len(climb_violations)} checkpoint climb/descent angles > "
+                f"{CLIMB_LIMIT_DEG:.0f} deg (allowed <= {CLIMB_ALLOWED_VIOLATIONS}; "
+                f"worst {worst[2]:.2f} deg CP {worst[0]}->{worst[1]})",
+                measured=len(climb_violations), limit=CLIMB_ALLOWED_VIOLATIONS)
+        elif len(climb_violations) == 1:
+            v = climb_violations[0]
+            add("V-21", "$.checkpoints",
+                f"1 checkpoint climb/descent angle > {CLIMB_LIMIT_DEG:.0f} deg "
+                f"({v[2]:.2f} deg CP {v[0]}->{v[1]}; allowed <= "
+                f"{CLIMB_ALLOWED_VIOLATIONS})",
+                severity="warning", measured=1, limit=CLIMB_ALLOWED_VIOLATIONS)
+
+    # V-37: duplicate geometry among colliders with reliable vertex data
+    comparable = [g for g in geoms if g["type"] in ("box", "convex")]
+    if comparable:
+        seen_sigs = {}
+        duplicates = []
+        for geom in comparable:
+            sig = tuple(sorted(
+                (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+                for p in geom["signature_verts"]))
+            if sig in seen_sigs:
+                duplicates.append((geom["id"], seen_sigs[sig]))
+            else:
+                seen_sigs[sig] = geom["id"]
+        pct = 100.0 * len(duplicates) / len(comparable)
+        if pct > DUPLICATE_GEOMETRY_LIMIT_PCT + 1e-9:
+            first_dup = duplicates[0]
+            add("V-37", "$.colliders",
+                f"duplicate collider geometry: {len(duplicates)} of "
+                f"{len(comparable)} ({pct:.1f}%) > "
+                f"{DUPLICATE_GEOMETRY_LIMIT_PCT:.0f}% "
+                f"(e.g., '{first_dup[0]}' duplicates '{first_dup[1]}')",
+                measured=round(pct, 3), limit=DUPLICATE_GEOMETRY_LIMIT_PCT)
+        if trimesh_ids or static_geo or props:
+            add("V-37", "$.colliders",
+                "mesh-based geometry duplicates skipped (mesh data unavailable); "
+                f"checked {len(comparable)} box/convex collider(s) by world-vertex signature",
+                severity="warning", measured=len(comparable), limit=0)
+    else:
+        add("V-37", "$.colliders",
+            "geometry duplicate check skipped: no box/convex collider geometry "
+            "and no mesh vertex data",
+            severity="warning", measured=0, limit=0)
+
+    # V-39: nav edges not through colliders
+    if nav_edges and nav_nodes:
+        node_pos = {}
+        for nd in nav_nodes:
+            if not isinstance(nd, dict):
+                continue
+            nid = nd.get("id")
+            p = _vec3_finite(nd.get("position"))
+            if (isinstance(nid, int) and not isinstance(nid, bool)
+                    and p is not None):
+                node_pos[nid] = p
+        v39_checked = False
+        for ei, ed in enumerate(nav_edges):
+            if not isinstance(ed, dict):
+                continue
+            a_id, b_id = ed.get("a"), ed.get("b")
+            if a_id not in node_pos or b_id not in node_pos:
+                continue
+            pa, pb = node_pos[a_id], node_pos[b_id]
+            v39_checked = True
+            for geom in solid_geoms:
+                iv = _segment_obb_interval(pa, pb, geom)
+                if iv is not None:
+                    t0, t1 = iv
+                    if t1 > 1e-6 and t0 < 1.0 - 1e-6:
+                        t_hit = max(0.0, t0)
+                        add("V-39", f"$.nav.edges[{ei}]",
+                            f"nav edge {a_id}->{b_id} intersects collider "
+                            f"'{geom['id']}' at t={t_hit:.2f}",
+                            measured=round(t_hit, 3), limit=0.0)
+        if v39_checked:
+            warn_trimesh("V-39", "V-39")
 
     # V-22 race path length
     mode = meta.get("mode")

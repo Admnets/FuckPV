@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import shlex
 import shutil
@@ -76,6 +77,12 @@ def main() -> int:
             check(isinstance(issues, list), "validate --json returns a JSON list")
             check(all(i.get("severity") != "error" for i in issues),
                   f"validate good has no errors: {issues[:3]}")
+            warn_codes = {i.get("code") for i in issues if i.get("severity") == "warning"}
+            check("G6" in warn_codes and "V-11" in warn_codes,
+                  f"trimesh skip warnings reported for G6/V-11 (got {sorted(warn_codes)})")
+            check(any(i.get("code") == "V-37" and i.get("severity") == "warning"
+                      and "skipped" in i.get("message", "") for i in issues),
+                  "V-37 explicit skip warning for mesh geometry")
         except Exception as exc:  # noqa: BLE001
             check(False, f"validate --json parse: {exc}")
 
@@ -190,6 +197,77 @@ def main() -> int:
                 i += 1
         add_case("budget_props", add_dynamic_props, "V-30", want_exit=2)
 
+        def find_gate(d, gid):
+            return next(g for g in d["gates"] if g["id"] == gid)
+
+        def norm3(v):
+            n = math.sqrt(sum(c * c for c in v))
+            return [c / n for c in v]
+
+        def add_test_box(d, cid, pos, half):
+            d["colliders"].append({
+                "id": cid,
+                "type": "box",
+                "transform": {"position": pos},
+                "half_extents": half,
+                "material": {"surface": "concrete"},
+                "flags": ["solid"],
+            })
+
+        def mut_g6(d):
+            g = find_gate(d, "gate_02")
+            p = g["transform"]["position"]
+            dv = norm3(g["pass_direction"])
+            add_test_box(d, "col_test_g6",
+                         [p[i] + dv[i] * 4.0 for i in range(3)], [0.4, 0.4, 0.4])
+        add_case("g6_corridor", mut_g6, "G6")
+
+        add_case("g8_width", lambda d: find_gate(d, "gate_01")["inner_size"]
+                 .__setitem__("width_m", 0.6), "G8")
+        add_case("g9_height", lambda d: find_gate(d, "gate_01")["inner_size"]
+                 .__setitem__("height_m", 8.0), "G9")
+
+        def mut_g9_tilt(d):
+            g = find_gate(d, "gate_01")
+            g["transform"]["rotation"] = [0.45813, -0.346915, 0.200291, 0.793505]
+            g["pass_direction"] = [0.367038, 0.866025, -0.339533]
+        add_case("g9_tilt", mut_g9_tilt, "G9")
+
+        def mut_v11(d):
+            pos = list(d["spawn_points"][0]["transform"]["position"])
+            add_test_box(d, "col_test_v11", pos, [0.5, 0.5, 0.5])
+        add_case("v11_spawn", mut_v11, "V-11")
+
+        def mut_v12_block(d):
+            sp = d["spawn_points"][0]["transform"]["position"]
+            cp = d["checkpoints"][0]["transform"]["position"]
+            mid = [(sp[i] + cp[i]) * 0.5 for i in range(3)]
+            add_test_box(d, "col_test_v12", mid, [0.5, 2.0, 0.5])
+        add_case("v12_blocked", mut_v12_block, "V-12")
+
+        def mut_v12_frustum(d):
+            d["spawn_points"][0]["transform"]["rotation"] = [0.0, 0.4617, 0.0, 0.8870]
+        add_case("v12_frustum", mut_v12_frustum, "V-12")
+
+        def mut_v21(d):
+            cp = next(c for c in d["checkpoints"] if c["index"] == 2)
+            cp["transform"]["position"][1] = 70.0
+        add_case("v21_climb", mut_v21, "V-21")
+
+        def mut_v39(d):
+            nodes = {nd["id"]: nd["position"] for nd in d["nav"]["nodes"]}
+            a, b = nodes[5], nodes[6]
+            mid = [(a[i] + b[i]) * 0.5 for i in range(3)]
+            add_test_box(d, "col_test_v39", mid, [0.4, 0.4, 0.4])
+        add_case("v39_nav_edge", mut_v39, "V-39")
+
+        def mut_v37(d):
+            src = next(c for c in d["colliders"] if c["id"] == "col_container_00")
+            dup = copy.deepcopy(src)
+            dup["id"] = "col_test_v37_dup"
+            d["colliders"].append(dup)
+        add_case("v37_duplicate", mut_v37, "V-37")
+
         for name, p, code, want_exit in bad_cases:
             r = run_tool(tool, ["validate", str(p), "--json"])
             check(r.returncode == want_exit,
@@ -200,6 +278,55 @@ def main() -> int:
                 check(code in codes, f"validate {name} reports {code} (got {sorted(codes)})")
             except Exception as exc:  # noqa: BLE001
                 check(False, f"validate {name} JSON parse: {exc}")
+
+        # V-20: direct CP->CP segment blocked by a new obstacle
+        def mut_v20(d):
+            cp0 = d["checkpoints"][0]["transform"]["position"]
+            cp1 = d["checkpoints"][1]["transform"]["position"]
+            mid = [(cp0[i] + cp1[i]) * 0.5 for i in range(3)]
+            add_test_box(d, "col_test_v20", mid, [2.0, 3.0, 2.0])
+        d = copy.deepcopy(doc)
+        mut_v20(d)
+        p20 = tmp / "v20_blocked.json"
+        p20.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p20), "--json"])
+        check(r.returncode == 0,
+              f"validate v20_blocked exit 0 (heuristic warning) (got {r.returncode}): {r.stderr}")
+        try:
+            issues = json.loads(r.stdout)
+            v20_hits = [i for i in issues if i.get("code") == "V-20"
+                        and "col_test_v20" in i.get("message", "")]
+            check(bool(v20_hits), "validate v20_blocked reports V-20 for col_test_v20")
+            check(all(i.get("severity") == "warning" for i in v20_hits),
+                  "V-20 obstruction is reported as warning")
+            check(any("at t=" in i.get("message", "") for i in v20_hits),
+                  "V-20 message includes collider id and t")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"validate v20_blocked JSON parse: {exc}")
+
+        # V-21: exactly one violation is allowed (<= 1 per research table)
+        def mut_v21_one(d):
+            cp = next(c for c in d["checkpoints"] if c["index"] == 3)
+            cp["transform"]["position"][1] = 42.2
+        d = copy.deepcopy(doc)
+        mut_v21_one(d)
+        p21 = tmp / "v21_single_violation.json"
+        p21.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        r = run_tool(tool, ["validate", str(p21), "--json"])
+        check(r.returncode == 0,
+              f"validate v21 single violation exit 0 (got {r.returncode}): {r.stderr}")
+        try:
+            issues = json.loads(r.stdout)
+            check(not any(i.get("code") == "V-21" and i.get("severity") == "error"
+                          for i in issues),
+                  "V-21 exactly one violation is not an error")
+            check(any(i.get("code") == "V-21" and i.get("severity") == "warning"
+                      for i in issues),
+                  "V-21 exactly one violation reported as warning")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"validate v21_single JSON parse: {exc}")
 
         # compile invalid input: exit 1, no output file
         bad_dup = tmp / "bad_dup_id.json"
