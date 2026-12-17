@@ -9,7 +9,7 @@
     {
       "name": "race_ring",
       "level": "levels/race_ring/race_ring.mtlvl",
-      "level_content_hash": "0x0ff81a9e6fd400cc",
+      "level_content_hash": "0x6b4999df9dd8cf6c",
       "hashes": [
         {
           "name": "start_spawn",
@@ -44,49 +44,49 @@
         {
           "name": "east_ring",
           "spec": "60,30,0,-90.000,-35.000,110",
-          "rr_ref_hash": "0xece0445e90283228"
+          "rr_ref_hash": "0x10f5614c7137efc1"
         }
       ]
     },
     {
       "name": "bando",
       "level": "levels/bando/bando.mtlvl",
-      "level_content_hash": "0x754a90ac7e24085c",
+      "level_content_hash": "0xb4b1f0718ac0a482",
       "hashes": [
         {
           "name": "start_spawn",
           "spec": "14,1.6,34,0.000,0.000,120",
-          "rr_ref_hash": "0x2951ac4d04668891"
+          "rr_ref_hash": "0x3c3fc2d42821634a"
         },
         {
           "name": "site_overview",
           "spec": "20,20,30,30.000,-30.000,110",
-          "rr_ref_hash": "0x36fe65dc2e04a9a5"
+          "rr_ref_hash": "0xcec1704e91579b81"
         },
         {
           "name": "hangar_a",
           "spec": "0,8,-5,-64.600,-3.900,110",
-          "rr_ref_hash": "0x078b09a3942661df"
+          "rr_ref_hash": "0xa055c06d05cda537"
         },
         {
           "name": "container_maze",
           "spec": "-10,5,26,-25.500,-4.900,110",
-          "rr_ref_hash": "0x23d4fafa4e1a02ac"
+          "rr_ref_hash": "0x399269bb649f766d"
         },
         {
           "name": "silo_pipe",
           "spec": "5,8,0,-14.000,5.000,110",
-          "rr_ref_hash": "0x62c1eb8d731c03fd"
+          "rr_ref_hash": "0x5c72d2eea7d7a011"
         },
         {
           "name": "frame_crane",
           "spec": "20,12,30,68.200,-8.800,110",
-          "rr_ref_hash": "0xd3af4c76a0672cf7"
+          "rr_ref_hash": "0xb9553494759ec119"
         },
         {
           "name": "arch_view",
           "spec": "-25,4,18,77.000,-2.000,100",
-          "rr_ref_hash": "0xf9f56729a9e6686e"
+          "rr_ref_hash": "0x4b80f35af582905d"
         }
       ]
     }

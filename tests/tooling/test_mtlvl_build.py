@@ -70,7 +70,8 @@ def _align16(x):
     return (x + 15) & ~15
 
 
-def build_mtmesh(xxh64, vertex_format=0, tri_count=1):
+def build_mtmesh(xxh64, vertex_format=0, tri_count=1,
+                 aabb_min=(0.0, 0.0, 0.0), aabb_max=(1.0, 1.0, 0.0)):
     vc = 3 if tri_count == 1 else 3
     verts = bytearray()
     positions = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
@@ -99,8 +100,8 @@ def build_mtmesh(xxh64, vertex_format=0, tri_count=1):
     buf = bytearray(file_size)
     buf[0:8] = b"MTMSH\x00\x00\x00"
     struct.pack_into("<6I", buf, 8, 1, 64, flags, vertex_format, vc, lod_count)
-    struct.pack_into("<3f", buf, 32, 0.0, 0.0, 0.0)
-    struct.pack_into("<3f", buf, 44, 1.0, 1.0, 0.0)
+    struct.pack_into("<3f", buf, 32, *aabb_min)
+    struct.pack_into("<3f", buf, 44, *aabb_max)
     struct.pack_into("<II", buf, 56, 64, 0)
     struct.pack_into("<4I", buf, 64, 0, index_count, 65536, 0)
     buf[vert_off:vert_off + len(verts)] = verts
@@ -190,6 +191,19 @@ def fix_mtmesh_hash(xxh64, b):
     struct.pack_into("<Q", b, len(b) - 8, xxh64(bytes(b[:-8]), 0))
 
 
+def read_mesh_bounds(assets_dir, mesh_refs):
+    out = {}
+    for ref in mesh_refs:
+        rel = ref[len("mesh://"):] if ref.startswith("mesh://") else ref
+        p = assets_dir / Path(*rel.split("/"))
+        if p.is_file():
+            b = p.read_bytes()
+            if len(b) >= 56 and b[:8] == b"MTMSH\x00\x00\x00":
+                out[ref] = (struct.unpack_from("<3f", b, 32),
+                            struct.unpack_from("<3f", b, 44))
+    return out
+
+
 def parse_mtlvl_sections(data):
     nsec = struct.unpack_from("<I", data, 20)[0]
     out = {}
@@ -255,7 +269,8 @@ def expand_grid_vis(data, secs, cell_count, voff):
     return bytes(out)
 
 
-def check_grid_octree_structure(data, doc, label, require_hidden=False):
+def check_grid_octree_structure(data, doc, label, require_hidden=False,
+                                mesh_bounds=None):
     secs = parse_mtlvl_sections(data)
     for t in ("GRID", "SURF", "PROP", "OCTR"):
         check(t in secs, f"{label}: section {t} present")
@@ -369,29 +384,41 @@ def check_grid_octree_structure(data, doc, label, require_hidden=False):
         tr = sg.get("transform") if isinstance(sg.get("transform"), dict) else {}
         p = tr.get("position") or [0.0, 0.0, 0.0]
         ref_pos[ref] = (float(p[0]), float(p[2]))
-    cell_of_surf = {}
-    for i, (_cx, _cz, fs, sc, _voff) in enumerate(cells):
-        for k in range(sc):
-            cell_of_surf[fs + k] = i
-    bind_ok = len(cell_of_surf) == surf_count and set(cell_of_surf) == set(range(surf_count))
-    for s in range(surf_count):
-        srec = struct.unpack_from("<IIH", data, secs["SURF"]["offset"] + 48 * s)
-        mesh_id = srec[1]
-        if mesh_id >= len(mesh_refs_sorted):
-            bind_ok = False
-            continue
-        ref = mesh_refs_sorted[mesh_id]
-        if ref not in ref_pos:
-            bind_ok = False
-            continue
-        px, pz = ref_pos[ref]
+    # T-057: with --asset-dir a SURF is bound to the cell containing its
+    # .mtmesh AABB centre; without assets it stays on the transform anchor.
+    expected_by_cell = [[] for _ in range(cc)]
+    for sg in static_geo:
+        ref = str(sg.get("mesh", ""))
+        if mesh_bounds is not None and ref in mesh_bounds:
+            mn, mx = mesh_bounds[ref]
+            px = (float(mn[0]) + float(mx[0])) * 0.5
+            pz = (float(mn[2]) + float(mx[2])) * 0.5
+        else:
+            tr = sg.get("transform") if isinstance(sg.get("transform"), dict) else {}
+            p = tr.get("position") or [0.0, 0.0, 0.0]
+            px, pz = float(p[0]), float(p[2])
         cx = int(math.floor((px - ox) / cell))
         cz = int(math.floor((pz - oz) / cell))
         cx = min(max(cx, 0), dim_x - 1)
         cz = min(max(cz, 0), dim_z - 1)
-        if cell_of_surf.get(s) != cz * dim_x + cx:
+        expected_by_cell[cz * dim_x + cx].append(str(sg.get("mesh", "")))
+    bind_ok = surf_count == len(static_geo)
+    for i, (_cx, _cz, fs, sc, _voff) in enumerate(cells):
+        exp_refs = expected_by_cell[i]
+        if len(exp_refs) != sc:
             bind_ok = False
-    check(bind_ok, f"{label}: every SURF bound to its cell anchor, no dupes/loss")
+            continue
+        for k, exp_ref in enumerate(exp_refs):
+            s = fs + k
+            srec = struct.unpack_from("<IIH", data, secs["SURF"]["offset"] + 48 * s)
+            mesh_id = srec[1]
+            if mesh_id >= len(mesh_refs_sorted):
+                bind_ok = False
+                continue
+            if mesh_refs_sorted[mesh_id] != exp_ref:
+                bind_ok = False
+    check(bind_ok, f"{label}: every SURF bound to its cell (AABB or anchor), "
+                   f"no dupes/loss")
     # recursive OCTR
     oo = secs["OCTR"]
     oc = oo["count"]
@@ -805,6 +832,7 @@ def main() -> int:
             p = assets / Path(*rel.split("/"))
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(build_mttex(xxh64, width=64, height=64, fmt=2, mips=1, flags=1))
+        asset_mesh_bounds = read_mesh_bounds(assets, sorted(mesh_refs))
 
         bake_surfs = 0
         for sg in asset_doc.get("static_geometry", []):
@@ -1170,7 +1198,8 @@ def main() -> int:
         check(struct.unpack_from("<I", fixture, 16)[0] == 0xF,
               "fixture header flags == 0xF (LE|NAVG|GRID|PVSD)")
         check_grid_octree_structure(fixture, doc, "fixture", require_hidden=True)
-        check_grid_octree_structure(ab1, asset_doc, "asset", require_hidden=True)
+        check_grid_octree_structure(ab1, asset_doc, "asset", require_hidden=True,
+                                    mesh_bounds=asset_mesh_bounds)
         fix_secs = parse_mtlvl_sections(fixture)
         check("PVSD" in fix_secs and fix_secs["PVSD"]["offset"] < fix_secs["GRID"]["offset"],
               "fixture PVSD precedes GRID in canonical section order")
@@ -1197,7 +1226,8 @@ def main() -> int:
         gbytes2 = gr2.read_bytes() if gr2.exists() else b""
         check(len(gbytes1) > 0 and gbytes1 == gbytes2,
               "grid asset compile deterministic (two runs byte-equal)")
-        gstruct = check_grid_octree_structure(gbytes1, grid_doc, "grid64", require_hidden=True)
+        gstruct = check_grid_octree_structure(gbytes1, grid_doc, "grid64", require_hidden=True,
+                                              mesh_bounds=asset_mesh_bounds)
         check(gstruct and gstruct["cc"] == 25 and gstruct["dim_x"] == 5 and
               gstruct["dim_z"] == 5, "grid64 is 5x5 = 25 cells")
         check("PVSD" in parse_mtlvl_sections(gbytes1), "grid64 has PVSD")
@@ -1223,7 +1253,8 @@ def main() -> int:
                   "grid pvs_mode=none clears PVSD header flag")
             check("PVSD" not in parse_mtlvl_sections(gnbytes),
                   "grid pvs_mode=none omits PVSD")
-            check_grid_octree_structure(gnbytes, grid_none_doc, "grid_none")
+            check_grid_octree_structure(gnbytes, grid_none_doc, "grid_none",
+                                        mesh_bounds=asset_mesh_bounds)
             if checker is not None and checker.exists():
                 r = run_checker(checker, grn)
                 check(r.returncode == 0 and "check: OK" in r.stdout,
@@ -1263,7 +1294,8 @@ def main() -> int:
             check(vis_same, "pvs_compress=none keeps same visibility bitsets")
         gc_path = tmp / "grid_compress_none.mtlvl"
         gc_path.write_bytes(gc1)
-        check_grid_octree_structure(gc1, compress_doc, "grid_compress_none")
+        check_grid_octree_structure(gc1, compress_doc, "grid_compress_none",
+                                    mesh_bounds=asset_mesh_bounds)
         if checker is not None and checker.exists():
             r = run_checker(checker, gc_path)
             check(r.returncode == 0 and "check: OK" in r.stdout,
@@ -1311,11 +1343,19 @@ def main() -> int:
             mut = bytearray(gc1)
             nz_cells = [i for i in range(25)
                         if struct.unpack_from("<I", gc1, goff64 + 32 + 16 * i + 8)[0] > 0]
-            check(len(nz_cells) >= 2, "grid64 has several cells with surfaces")
-            if len(nz_cells) >= 2:
-                c0, c1i = nz_cells[0], nz_cells[1]
+            check(len(nz_cells) >= 1, "grid64 has at least one cell with surfaces")
+            if nz_cells:
+                c0 = nz_cells[0]
                 fs0 = struct.unpack_from("<I", gc1, goff64 + 32 + 16 * c0 + 4)[0]
-                struct.pack_into("<I", mut, goff64 + 32 + 16 * c1i + 4, fs0)
+                sc0 = struct.unpack_from("<I", gc1, goff64 + 32 + 16 * c0 + 8)[0]
+                if c0 + 1 < 25:
+                    c1i = c0 + 1
+                    struct.pack_into("<I", mut, goff64 + 32 + 16 * c1i + 4, fs0)
+                    struct.pack_into("<I", mut, goff64 + 32 + 16 * c1i + 8, 1)
+                else:
+                    c1i = c0 - 1
+                    struct.pack_into("<I", mut, goff64 + 32 + 16 * c1i + 4, 0)
+                    struct.pack_into("<I", mut, goff64 + 32 + 16 * c1i + 8, 1)
                 fix_all_hashes(xxh64, mut)
                 check_c_rejects_t30(mut, "grid_surf_ranges_overlap")
 
@@ -1481,6 +1521,287 @@ def main() -> int:
             struct.pack_into("<H", b, ioff_m, 0xFFFF)
         mtmesh_lod_neg("index_out_of_vertex_range", bad_index_value)
         multi_path.write_bytes(multi_bytes)
+
+        # 5g. T-057: grid PVS >512 cells, budgets, AABB SURF binding
+        large_doc = copy.deepcopy(doc)
+        large_doc["world"]["grid"] = {
+            "cell_size_m": 12.0, "pvs_mode": "heightfield",
+            "pvs_eye_height_m": 1.5,
+        }
+        large_json = tmp / "grid576.json"
+        large_json.write_text(
+            json.dumps(large_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(large_json), "--json"])
+        check(r.returncode == 0,
+              f"T-057 validate 576-cell clone exit 0: {r.stderr}")
+        lg1 = tmp / "grid576_1.mtlvl"
+        lg2 = tmp / "grid576_2.mtlvl"
+        r1 = run_tool(tool, ["compile", str(large_json), "-o", str(lg1),
+                             "--force"])
+        r2 = run_tool(tool, ["compile", str(large_json), "-o", str(lg2),
+                             "--force"])
+        check(r1.returncode == 0 and r2.returncode == 0,
+              f"T-057 576-cell compile exit 0: {r1.stderr}{r2.stderr}")
+        lb1 = lg1.read_bytes() if lg1.exists() else b""
+        lb2 = lg2.read_bytes() if lg2.exists() else b""
+        check(len(lb1) > 0 and lb1 == lb2,
+              "T-057 576-cell PVS deterministic (two runs byte-equal)")
+        lsecs = parse_mtlvl_sections(lb1)
+        check("PVSD" in lsecs and "GRID" in lsecs,
+              "T-057 576-cell level has GRID and PVSD (not all-visible)")
+        if "PVSD" in lsecs and "GRID" in lsecs:
+            go = lsecs["GRID"]
+            ox, oz, dim_x, dim_z, cell_m, cc, _res = struct.unpack_from(
+                "<ffIIfIQ", lb1, go["offset"])
+            check(cc > 512 and dim_x * dim_z == cc,
+                  f"T-057 grid has >512 cells (got {cc})")
+            any_partial = False
+            hidden = False
+            grid_cells = []
+            for i in range(cc):
+                cx, cz, fs, sc, voff = struct.unpack_from(
+                    "<hhIII", lb1, go["offset"] + 32 + 16 * i)
+                grid_cells.append((cx, cz, fs, sc, voff))
+                if voff != 0:
+                    any_partial = True
+            check(any_partial, "T-057 576-cell PVS is not all-visible")
+            for i, (_cx, _cz, _fs, _sc, voff) in enumerate(grid_cells):
+                b = expand_grid_vis(lb1, lsecs, cc, voff)
+                if b is None:
+                    check(False, f"T-057 576-cell PVS cell {i} RLE valid")
+                    break
+                if not (b[i >> 3] & (1 << (i & 7))):
+                    check(False, f"T-057 576-cell PVS cell {i} sees itself")
+                    break
+                if any(((b[j >> 3] >> (j & 7)) & 1) == 0 for j in range(cc)):
+                    hidden = True
+            check(hidden, "T-057 576-cell PVS hides at least one cell pair")
+            lstruct = check_grid_octree_structure(
+                lb1, large_doc, "grid576", require_hidden=True)
+            check(lstruct is not None and lstruct["cc"] == 576,
+                  "T-057 576-cell structure/partition/PVS checks")
+            if checker is not None and checker.exists():
+                r = run_checker(checker, lg1)
+                check(r.returncode == 0 and "check: OK" in r.stdout,
+                      f"C loader accepts 576-cell level: {r.returncode} "
+                      f"{r.stdout}{r.stderr}")
+
+        # T-057: explicit compile budgets instead of silent all-visible
+        huge_doc = copy.deepcopy(doc)
+        huge_doc["world"]["bounds"] = {"min": [-384.0, -2.0, -384.0],
+                                       "max": [384.0, 80.0, 384.0]}
+        huge_doc["world"]["grid"] = {
+            "cell_size_m": 8.0, "pvs_mode": "heightfield",
+            "pvs_eye_height_m": 1.5,
+        }
+        huge_json = tmp / "grid_huge_cells.json"
+        huge_json.write_text(
+            json.dumps(huge_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        huge_out = tmp / "grid_huge_cells.mtlvl"
+        r = run_tool(tool, ["compile", str(huge_json), "-o", str(huge_out),
+                            "--force"])
+        check(r.returncode == 2,
+              f"T-057 >8192 cells budget exit 2 (got {r.returncode}): {r.stderr}")
+        check("MT-E-BUDGET" in r.stderr and "cells" in r.stderr,
+              f"T-057 >8192 cells error names budget/cells: {r.stderr}")
+        check(not huge_out.exists(), "T-057 >8192 cells creates no output")
+
+        pair_doc = copy.deepcopy(doc)
+        pair_doc["world"]["bounds"] = {"min": [-200.0, -2.0, -200.0],
+                                       "max": [200.0, 80.0, 200.0]}
+        pair_doc["world"]["grid"] = {
+            "cell_size_m": 8.0, "pvs_mode": "heightfield",
+            "pvs_eye_height_m": 1.5,
+        }
+        pair_json = tmp / "grid_pair_budget.json"
+        pair_json.write_text(
+            json.dumps(pair_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        pair_out = tmp / "grid_pair_budget.mtlvl"
+        r = run_tool(tool, ["compile", str(pair_json), "-o", str(pair_out),
+                            "--force"])
+        check(r.returncode == 2,
+              f"T-057 pair budget exit 2 (got {r.returncode}): {r.stderr}")
+        check("MT-E-BUDGET" in r.stderr and "LOS pairs" in r.stderr,
+              f"T-057 pair budget error names LOS pairs: {r.stderr}")
+        check(not pair_out.exists(), "T-057 pair budget creates no output")
+
+        pair_none = copy.deepcopy(pair_doc)
+        pair_none["world"]["grid"]["pvs_mode"] = "none"
+        pn_bytes = tool_mod.compile_level(pair_none, 0)
+        pn_secs = parse_mtlvl_sections(pn_bytes)
+        check("GRID" in pn_secs and "PVSD" not in pn_secs,
+              "T-057 pvs_mode=none explicit opt-out omits PVSD on 50x50 grid")
+        pn_flags = struct.unpack_from("<I", pn_bytes, 16)[0]
+        check((pn_flags & 8) == 0 and (pn_flags & 4) != 0,
+              "T-057 pvs_mode=none GRID flag set, PVSD flag clear")
+        pn_go = pn_secs["GRID"]
+        pn_all_zero = all(
+            struct.unpack_from("<I", pn_bytes,
+                               pn_go["offset"] + 32 + 16 * i + 12)[0] == 0
+            for i in range(pn_go["count"]))
+        check(pn_all_zero, "T-057 pvs_mode=none all vis_offset=0")
+
+        # T-057: pvs_compress schema/validator alignment (canon rle|none)
+        comp_ok_doc = copy.deepcopy(doc)
+        comp_ok_doc["format_version"] = "1.1"
+        comp_ok_doc["world"]["grid"]["pvs_compress"] = "none"
+        comp_ok_json = tmp / "grid_compress_schema.json"
+        comp_ok_json.write_text(
+            json.dumps(comp_ok_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(comp_ok_json), "--json"])
+        check(r.returncode == 0,
+              f"T-057 validate grid.pvs_compress=none exit 0: {r.stderr}")
+        comp_out = tmp / "grid_compress_schema.mtlvl"
+        r = run_tool(tool, ["compile", str(comp_ok_json), "-o", str(comp_out),
+                            "--force"])
+        check(r.returncode == 0,
+              f"T-057 CLI compile grid.pvs_compress=none exit 0: {r.stderr}")
+        if comp_out.exists():
+            cbytes = comp_out.read_bytes()
+            csecs = parse_mtlvl_sections(cbytes)
+            if "PVSD" in csecs:
+                run_one_ok = True
+                go = csecs["GRID"]
+                pvs = csecs["PVSD"]
+                for i in range(go["count"]):
+                    voff = struct.unpack_from(
+                        "<I", cbytes, go["offset"] + 32 + 16 * i + 12)[0]
+                    if voff == 0:
+                        continue
+                    pos = pvs["offset"] + voff
+                    end = pvs["offset"] + pvs["size"]
+                    while pos < end:
+                        if cbytes[pos] != 1:
+                            run_one_ok = False
+                            break
+                        pos += 2
+                    if not run_one_ok:
+                        break
+                check(run_one_ok,
+                      "T-057 grid.pvs_compress=none emits run_len=1 RLE pairs")
+        comp_bad_doc = copy.deepcopy(doc)
+        comp_bad_doc["format_version"] = "1.1"
+        comp_bad_doc["world"]["grid"]["pvs_compress"] = "bogus"
+        comp_bad_json = tmp / "grid_compress_bad.json"
+        comp_bad_json.write_text(
+            json.dumps(comp_bad_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        r = run_tool(tool, ["validate", str(comp_bad_json), "--json"])
+        check(r.returncode == 1,
+              f"T-057 validate bad grid.pvs_compress exit 1 (got {r.returncode})")
+        try:
+            bad_issues = json.loads(r.stdout)
+            check("V-01" in find_codes(bad_issues),
+                  f"T-057 bad grid.pvs_compress reports V-01 "
+                  f"({sorted(find_codes(bad_issues))})")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"T-057 bad pvs_compress JSON parse: {exc}")
+
+        # T-057: SURF->GRID by .mtmesh AABB (anchor far from actual geometry)
+        aabb_assets = tmp / "aabb_assets"
+        (aabb_assets / "t057").mkdir(parents=True, exist_ok=True)
+        (aabb_assets / "t057" / "small.mtmesh").write_bytes(
+            build_mtmesh(xxh64, vertex_format=0,
+                         aabb_min=(20.0, 0.0, 20.0),
+                         aabb_max=(24.0, 2.0, 24.0)))
+        (aabb_assets / "t057" / "wide.mtmesh").write_bytes(
+            build_mtmesh(xxh64, vertex_format=0,
+                         aabb_min=(-10.0, 0.0, -4.0),
+                         aabb_max=(10.0, 2.0, 4.0)))
+        aabb_doc = {
+            "meta": {"id": "t057_aabb"},
+            "world": {
+                "bounds": {"min": [-32.0, -2.0, -32.0],
+                           "max": [32.0, 10.0, 32.0]},
+                "geometry_mode": "grid",
+                "grid": {"cell_size_m": 8.0, "pvs_mode": "heightfield",
+                         "pvs_eye_height_m": 1.5},
+            },
+            "static_geometry": [
+                {"id": "sg_a", "mesh": "mesh://t057/small.mtmesh",
+                 "material": {"id": "m_a", "variant": "vertexlit"},
+                 "transform": {"position": [-28.0, 0.0, -28.0]}},
+                {"id": "sg_b", "mesh": "mesh://t057/wide.mtmesh",
+                 "material": {"id": "m_b", "variant": "vertexlit"},
+                 "transform": {"position": [28.0, 0.0, 28.0]}},
+            ],
+            "colliders": [
+                {"id": "ground", "type": "box",
+                 "transform": {"position": [0.0, -1.0, 0.0]},
+                 "half_extents": [32.0, 1.0, 32.0]},
+                {"id": "wall", "type": "box",
+                 "transform": {"position": [0.0, 5.0, -16.0]},
+                 "half_extents": [16.0, 5.0, 1.0]},
+            ],
+        }
+        aabb_bytes = tool_mod.compile_level(aabb_doc, 0,
+                                            asset_dir=aabb_assets)
+        aabb_secs = parse_mtlvl_sections(aabb_bytes)
+        ago = aabb_secs["GRID"]
+        agrid = []
+        for i in range(ago["count"]):
+            cx, cz, fs, sc, voff = struct.unpack_from(
+                "<hhIII", aabb_bytes, ago["offset"] + 32 + 16 * i)
+            agrid.append((cx, cz, fs, sc, voff))
+        mesh_refs_a = doc_mesh_refs(aabb_doc)
+        mesh_refs_a = sorted({ref for ref in mesh_refs_a
+                              if ref.startswith("mesh://t057/")})
+        check(len(mesh_refs_a) == 2, "T-057 AABB test has two mesh refs")
+        cell_a = 6 + 6 * 8
+        cell_b = 4 + 4 * 8
+        check(agrid[cell_a][2:4] == (1, 1),
+              f"T-057 sg_a bound by AABB to cell 54 (got {agrid[cell_a][2:4]})")
+        check(agrid[cell_b][2:4] == (0, 1),
+              f"T-057 sg_b bound by AABB to owner cell 36 "
+              f"(got {agrid[cell_b][2:4]})")
+        check(agrid[0][3] == 0 and agrid[63][3] == 0,
+              "T-057 anchor cells (0,0)/(7,7) are empty under AABB binding")
+        surg = aabb_bytes
+        surf_off = aabb_secs["SURF"]["offset"]
+        m0 = struct.unpack_from("<I", surg, surf_off + 4)[0]
+        m1 = struct.unpack_from("<I", surg, surf_off + 48 + 4)[0]
+        check(mesh_refs_a[m0] == "mesh://t057/wide.mtmesh"
+              and mesh_refs_a[m1] == "mesh://t057/small.mtmesh",
+              "T-057 SURF order follows owner cells (wide=36, small=54)")
+        # spilling wide surface: owner cell 36 sees all and is seen by all
+        a_need = (ago["count"] + 7) // 8
+        owner_bits = expand_grid_vis(aabb_bytes, aabb_secs, ago["count"],
+                                     agrid[cell_b][4])
+        check(owner_bits is not None
+              and all(x == 0xFF for x in owner_bits[:-1])
+              and owner_bits[-1] == 0xFF,
+              "T-057 spilling SURF owner cell is all-visible (vis_offset=0)")
+        all_see_owner = True
+        hidden_pairs = False
+        for i in range(ago["count"]):
+            b = expand_grid_vis(aabb_bytes, aabb_secs, ago["count"],
+                                agrid[i][4])
+            if b is None or not (b[cell_b >> 3] & (1 << (cell_b & 7))):
+                all_see_owner = False
+            if b is not None and any(
+                    ((b[j >> 3] >> (j & 7)) & 1) == 0
+                    for j in range(ago["count"])):
+                hidden_pairs = True
+        check(all_see_owner, "T-057 every cell sees spilling SURF owner cell")
+        check(hidden_pairs, "T-057 PVS still hides blocked cell pairs")
+
+        # without --asset-dir the legacy anchor binding is preserved
+        anchor_bytes = tool_mod.compile_level(aabb_doc, 0)
+        anchor_secs = parse_mtlvl_sections(anchor_bytes)
+        hgo = anchor_secs["GRID"]
+        hgrid = []
+        for i in range(hgo["count"]):
+            cx, cz, fs, sc, voff = struct.unpack_from(
+                "<hhIII", anchor_bytes, hgo["offset"] + 32 + 16 * i)
+            hgrid.append((cx, cz, fs, sc, voff))
+        check(hgrid[0][2:4] == (0, 1) and hgrid[63][2:4] == (1, 1),
+              "T-057 no-asset fallback binds SURF by anchor cells 0 and 63")
+        check(hgrid[cell_a][3] == 0 and hgrid[cell_b][3] == 0,
+              "T-057 no-asset fallback leaves AABB cells empty")
 
         # 6. C loader cross-check
         if checker is not None and checker.exists():

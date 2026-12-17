@@ -568,29 +568,44 @@ def _build_bsp_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
 
 
 # ------------------------------------------------------------------ GRID/PVS ----
-# T-030 grid visibility and SURF binding (canonical format §4.11-4.12):
+# T-030/T-057 grid visibility and SURF binding (canonical format §4.11-4.12):
 #   * GRID cells are row-major (cz outer, cx inner), origin at world.bounds min
 #     XZ, cell_size_m from world.grid; dimensions cover world.bounds.
-#   * Each SURF entry is bound to the cell containing its static_geometry
-#     transform.position (anchor point; valid with or without MESD). SURF is
-#     reordered contiguously per cell in row-major order so every cell owns
-#     [first_surf, first_surf+surf_count) and all cells partition SURF. An
-#     anchor outside the grid is clamped to the nearest cell.
+#   * SURF binding: with --asset-dir the actual mesh AABB from .mtmesh is used.
+#     The owner cell is the cell containing the AABB centre (XZ), clamped to
+#     the grid.  If the AABB does not fit inside the owner cell (world-space
+#     statics, D-35), the owner cell is made mutually visible with all cells,
+#     so "may be visible" is encoded in PVS itself and single-cell surfaces
+#     stay cullable.  Without --asset-dir the anchor
+#     (static_geometry.transform.position) is used exactly as before.
+#     SURF is reordered contiguously per cell in row-major order so every
+#     cell owns [first_surf, first_surf+surf_count) and all cells partition
+#     SURF.  An anchor/centre outside the grid is clamped to the nearest cell.
 #   * pvs_mode='none' leaves every cell vis_offset=0 (sees all) and omits PVSD.
 #     pvs_mode='heightfield' (default) computes conservative cell-centre LOS:
 #     eye points sit pvs_eye_height_m (default 1.5 m) above a simplified
 #     terrain height = min top Y of box/convex colliders covering the cell XZ
 #     (fallback world.bounds.min.y).  Visibility is blocked by solid box/convex
 #     collider AABBs (trimesh skipped) and by terrain height sampled along the
-#     XZ segment every 2 m.  Cells <= 512 are evaluated pairwise (self always
-#     visible); larger grids fall back to all-visible (bounded compile time).
+#     XZ segment every 2 m.  Candidates for a pair are selected by a 2D XZ
+#     projection test (grid-cell buckets when there are many colliders),
+#     which yields the same result as testing every collider without a
+#     quadratic explosion on large worlds; a deterministic pair budget bounds
+#     compile time.  Grids above GRID_PVS_MAX_CELLS (runtime PVS bitset
+#     capacity) or pairs above GRID_PVS_MAX_PAIRS raise BudgetError (exit 2)
+#     instead of the old silent all-visible fallback; pvs_mode='none' remains
+#     the explicit opt-out.
 #   * A bitset that is all-ones (padding bits zero) stores vis_offset=0 (sees
 #     all). Other cells store canonical PVSD RLE pairs (u8 run_len 1..255,
 #     u8 bits) expanded to ceil(cell_count/8) bytes. PVSD payload starts with a
 #     single 0 padding byte so no real RLE stream starts at offset 0 (which is
 #     the canonical "sees all" sentinel). pvs_compress='none' still emits the
-#     canonical pair stream with run_len=1 (no raw bitset layout in v1).
-GRID_PVS_CELL_LIMIT = 512
+#     canonical pair stream with run_len=1 (no raw bitset layout in v1); both
+#     values are validated by the canonical schemas (world.bsp and, in schema
+#     1.1, world.grid).
+GRID_PVS_MAX_CELLS = 8192        # matches RR_FRAME_MAX_VIS_BYTES*8 in runtime
+GRID_PVS_MAX_PAIRS = 2_000_000   # deterministic pairwise LOS work budget
+GRID_PVS_BUCKET_OCC_THRESHOLD = 16
 GRID_LOS_EYE_HEIGHT_M = 1.5
 GRID_LOS_SAMPLE_M = 2.0
 
@@ -653,10 +668,188 @@ def _collect_solid_collider_aabbs(colliders):
     return occs
 
 
-def _grid_pvs_visible(a, b, occs, fallback_y):
-    for (mn, mx) in occs:
+def _segment_xz_intersects_aabb(ax, az, bx, bz, mn, mx):
+    """2D segment/AABB slab test (closed); a superset filter for LOS blockers."""
+    t0 = 0.0
+    t1 = 1.0
+    dx = bx - ax
+    if abs(dx) < 1e-12:
+        if ax < mn[0] or ax > mx[0]:
+            return False
+    else:
+        ta = (mn[0] - ax) / dx
+        tb = (mx[0] - ax) / dx
+        if ta > tb:
+            ta, tb = tb, ta
+        if ta > t0:
+            t0 = ta
+        if tb < t1:
+            t1 = tb
+        if t0 > t1:
+            return False
+    dz = bz - az
+    if abs(dz) < 1e-12:
+        if az < mn[2] or az > mx[2]:
+            return False
+    else:
+        ta = (mn[2] - az) / dz
+        tb = (mx[2] - az) / dz
+        if ta > tb:
+            ta, tb = tb, ta
+        if ta > t0:
+            t0 = ta
+        if tb < t1:
+            t1 = tb
+        if t0 > t1:
+            return False
+    return True
+
+
+def _build_collider_buckets(occs, ox, oz, cell, dim_x, dim_z):
+    """Grid-cell spatial index of collider AABBs (XZ), deterministic order."""
+    buckets = [[] for _ in range(dim_x * dim_z)]
+    gx1 = ox + dim_x * cell
+    gz1 = oz + dim_z * cell
+    for oi, (mn, mx) in enumerate(occs):
+        if mx[0] < ox or mn[0] > gx1 or mx[2] < oz or mn[2] > gz1:
+            continue
+        cx0 = int(math.floor((mn[0] - ox) / cell))
+        cx1 = int(math.floor((mx[0] - ox) / cell))
+        cz0 = int(math.floor((mn[2] - oz) / cell))
+        cz1 = int(math.floor((mx[2] - oz) / cell))
+        if cx0 < 0:
+            cx0 = 0
+        if cz0 < 0:
+            cz0 = 0
+        if cx1 >= dim_x:
+            cx1 = dim_x - 1
+        if cz1 >= dim_z:
+            cz1 = dim_z - 1
+        for cz in range(cz0, cz1 + 1):
+            row = cz * dim_x
+            for cx in range(cx0, cx1 + 1):
+                buckets[row + cx].append(oi)
+    return buckets
+
+
+def _segment_candidate_cell_ids(x0, z0, x1, z1, ox, oz, cell, dim_x, dim_z):
+    """Supercover grid traversal of the XZ segment between two cell centres."""
+    ix = int(math.floor((x0 - ox) / cell))
+    iz = int(math.floor((z0 - oz) / cell))
+    tx = int(math.floor((x1 - ox) / cell))
+    tz = int(math.floor((z1 - oz) / cell))
+    if ix < 0:
+        ix = 0
+    elif ix >= dim_x:
+        ix = dim_x - 1
+    if iz < 0:
+        iz = 0
+    elif iz >= dim_z:
+        iz = dim_z - 1
+    if tx < 0:
+        tx = 0
+    elif tx >= dim_x:
+        tx = dim_x - 1
+    if tz < 0:
+        tz = 0
+    elif tz >= dim_z:
+        tz = dim_z - 1
+    cells = [iz * dim_x + ix]
+    if ix == tx and iz == tz:
+        return cells
+    dx = x1 - x0
+    dz = z1 - z0
+    if dx > 0:
+        stepx = 1
+        tmaxx = (ox + (ix + 1) * cell - x0) / dx
+        tdeltax = cell / dx
+    elif dx < 0:
+        stepx = -1
+        tmaxx = (ox + ix * cell - x0) / dx
+        tdeltax = -cell / dx
+    else:
+        stepx = 0
+        tmaxx = float("inf")
+        tdeltax = float("inf")
+    if dz > 0:
+        stepz = 1
+        tmaxz = (oz + (iz + 1) * cell - z0) / dz
+        tdeltaz = cell / dz
+    elif dz < 0:
+        stepz = -1
+        tmaxz = (oz + iz * cell - z0) / dz
+        tdeltaz = -cell / dz
+    else:
+        stepz = 0
+        tmaxz = float("inf")
+        tdeltaz = float("inf")
+    guard = 2 * (dim_x + dim_z) + 8
+    while (ix != tx or iz != tz) and guard > 0:
+        guard -= 1
+        if tmaxx < tmaxz:
+            ix += stepx
+            tmaxx += tdeltax
+        elif tmaxz < tmaxx:
+            iz += stepz
+            tmaxz += tdeltaz
+        else:
+            # Exact corner crossing: supercover includes both side cells.
+            sx = ix + stepx
+            sz = iz
+            if 0 <= sx < dim_x and 0 <= sz < dim_z:
+                cells.append(sz * dim_x + sx)
+            sx = ix
+            sz = iz + stepz
+            if 0 <= sx < dim_x and 0 <= sz < dim_z:
+                cells.append(sz * dim_x + sx)
+            ix += stepx
+            iz += stepz
+            tmaxx += tdeltax
+            tmaxz += tdeltaz
+        if 0 <= ix < dim_x and 0 <= iz < dim_z:
+            cells.append(iz * dim_x + ix)
+        else:
+            break
+    return cells
+
+
+def _grid_pvs_visible(a, b, occs, fallback_y, accel=None):
+    if not occs:
+        candidates = ()
+    elif accel is not None and len(occs) > GRID_PVS_BUCKET_OCC_THRESHOLD:
+        cells = _segment_candidate_cell_ids(
+            a[0], a[2], b[0], b[2], accel["ox"], accel["oz"], accel["cell"],
+            accel["dim_x"], accel["dim_z"])
+        stamp = accel["stamp"] + 1
+        accel["stamp"] = stamp
+        seen = accel["seen"]
+        buckets = accel["buckets"]
+        idxs = []
+        for cid in cells:
+            for oi in buckets[cid]:
+                if seen[oi] != stamp:
+                    seen[oi] = stamp
+                    idxs.append(oi)
+        candidates = [occs[oi] for oi in idxs]
+    else:
+        candidates = occs
+    ax = a[0]
+    az = a[2]
+    bx = b[0]
+    bz = b[2]
+    cand = []
+    for (mn, mx) in candidates:
+        if _segment_xz_intersects_aabb(ax, az, bx, bz, mn, mx):
+            cand.append((mn, mx))
+    for (mn, mx) in cand:
         if _segment_intersects_aabb_solid(a, b, mn, mx):
             return False
+    top = max((mx[1] for (_mn, mx) in cand), default=None)
+    if top is None or fallback_y > top:
+        top = fallback_y
+    min_y = a[1] if a[1] < b[1] else b[1]
+    if min_y > top + 0.01:
+        return True
     dx = b[0] - a[0]
     dy = b[1] - a[1]
     dz = b[2] - a[2]
@@ -668,13 +861,19 @@ def _grid_pvs_visible(a, b, occs, fallback_y):
             sx = a[0] + dx * t
             sz = a[2] + dz * t
             sy = a[1] + dy * t
-            gy = _ground_height_at(sx, sz, occs, fallback_y)
+            best = None
+            for (mn, mx) in cand:
+                if mn[0] <= sx <= mx[0] and mn[2] <= sz <= mx[2]:
+                    if best is None or mx[1] < best:
+                        best = mx[1]
+            gy = fallback_y if best is None else best
             if sy < gy + 0.01:
                 return False
     return True
 
 
-def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
+def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo,
+                       mesh_assets=None) -> dict:
     """Build GRID (+ optional PVSD) and SURF order for geometry_mode='grid'."""
     grid_cfg = world.get("grid") if isinstance(world.get("grid"), dict) else {}
     cell = _f32(grid_cfg.get("cell_size_m", 24.0), "grid.cell_size_m")
@@ -698,10 +897,23 @@ def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
     cell_count = dim_x * dim_z
 
     groups = [[] for _ in range(cell_count)]
+    spill_cells = set()
     for orig_i, sg in enumerate(static_geo):
         pos, _rot, _scale = _transform(sg)
-        cx = int(math.floor((pos[0] - bmin[0]) / cell))
-        cz = int(math.floor((pos[2] - bmin[2]) / cell))
+        asset = None
+        if mesh_assets:
+            asset = mesh_assets.get(str(sg.get("mesh", "")))
+        if asset is not None:
+            amin = asset["aabb_min"]
+            amax = asset["aabb_max"]
+            ccx = (float(amin[0]) + float(amax[0])) * 0.5
+            ccz = (float(amin[2]) + float(amax[2])) * 0.5
+        else:
+            amin = amax = None
+            ccx = pos[0]
+            ccz = pos[2]
+        cx = int(math.floor((ccx - bmin[0]) / cell))
+        cz = int(math.floor((ccz - bmin[2]) / cell))
         if cx < 0:
             cx = 0
         elif cx >= dim_x:
@@ -710,7 +922,14 @@ def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
             cz = 0
         elif cz >= dim_z:
             cz = dim_z - 1
-        groups[cz * dim_x + cx].append(orig_i)
+        idx_cell = cz * dim_x + cx
+        groups[idx_cell].append(orig_i)
+        if asset is not None:
+            cminx = bmin[0] + cx * cell
+            cminz = bmin[2] + cz * cell
+            if (amin[0] < cminx - 1.0e-3 or amax[0] > cminx + cell + 1.0e-3
+                    or amin[2] < cminz - 1.0e-3 or amax[2] > cminz + cell + 1.0e-3):
+                spill_cells.add(idx_cell)
 
     surf_order = []
     cell_ranges = []
@@ -740,11 +959,31 @@ def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
     fallback_y = bmin[1]
     vis_offsets = [0] * cell_count
     pvsd_payload = None
-    if pvs_mode == "heightfield" and cell_count <= GRID_PVS_CELL_LIMIT:
+    if pvs_mode == "heightfield":
+        if cell_count > GRID_PVS_MAX_CELLS:
+            raise BudgetError(
+                f"grid PVS: {cell_count} cells exceeds compile/runtime budget "
+                f"{GRID_PVS_MAX_CELLS} (increase grid.cell_size_m or set "
+                f"world.grid.pvs_mode='none')")
+        pairs = cell_count * (cell_count - 1) // 2
+        if pairs > GRID_PVS_MAX_PAIRS:
+            raise BudgetError(
+                f"grid PVS: {cell_count} cells ({pairs} LOS pairs) exceeds "
+                f"deterministic compile budget {GRID_PVS_MAX_PAIRS} pairs "
+                f"(increase grid.cell_size_m or set world.grid.pvs_mode='none')")
         eyes = []
         for (wx, wz) in centers:
             gy = _ground_height_at(wx, wz, occs, fallback_y)
             eyes.append((wx, gy + eye_h, wz))
+        accel = None
+        if len(occs) > GRID_PVS_BUCKET_OCC_THRESHOLD:
+            accel = {
+                "buckets": _build_collider_buckets(
+                    occs, bmin[0], bmin[2], cell, dim_x, dim_z),
+                "ox": bmin[0], "oz": bmin[2], "cell": cell,
+                "dim_x": dim_x, "dim_z": dim_z,
+                "seen": [0] * len(occs), "stamp": 0,
+            }
         need = (cell_count + 7) // 8
         full = bytearray(b"\xFF" * need)
         if (cell_count & 7) != 0:
@@ -753,9 +992,16 @@ def _build_grid_layout(world: dict, bmin, bmax, colliders, static_geo) -> dict:
         for i in range(cell_count):
             bitsets[i][i >> 3] |= 1 << (i & 7)
             for j in range(i + 1, cell_count):
-                if _grid_pvs_visible(eyes[i], eyes[j], occs, fallback_y):
+                if _grid_pvs_visible(eyes[i], eyes[j], occs, fallback_y, accel):
                     bitsets[i][j >> 3] |= 1 << (j & 7)
                     bitsets[j][i >> 3] |= 1 << (i & 7)
+        for owner in sorted(spill_cells):
+            # Multi-cell / spilling surface in the owner cell: mark the owner
+            # as mutually visible with every cell (symmetric, conservative).
+            bitsets[owner][:] = full
+            for k in range(cell_count):
+                if k != owner:
+                    bitsets[k][owner >> 3] |= 1 << (owner & 7)
         partial = []
         for i in range(cell_count):
             if bitsets[i] != full:
@@ -1669,7 +1915,9 @@ def compile_level(doc: dict, build_flags: int = 0, asset_dir=None,
     if geom_mode == "bsp":
         bsp_layout = _build_bsp_layout(world, bmin, bmax, colliders, static_geo)
     else:
-        grid_layout = _build_grid_layout(world, bmin, bmax, colliders, static_geo)
+        grid_layout = _build_grid_layout(
+            world, bmin, bmax, colliders, static_geo,
+            mesh_assets=mesh_assets if asset_dir is not None else None)
 
     # SURF (48 B each); bsp: grouped per leaf; grid: grouped per GRID cell
     if static_geo:

@@ -436,6 +436,13 @@
               "minimum": 0.3,
               "maximum": 6.0,
               "default": 1.5
+            },
+            "pvs_compress": {
+              "enum": [
+                "rle",
+                "none"
+              ],
+              "default": "rle"
             }
           }
         },

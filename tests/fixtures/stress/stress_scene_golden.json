@@ -6,8 +6,8 @@
     "fixture": "tests/fixtures/stress/stress_scene.mtlvl",
     "generator": "tests/fixtures/stress/make_stress_scene.py",
     "fixture_size": 216312,
-    "fixture_sha256": "d881a0e42cb9549a5215a924415dbac5cf5e571b85c07cade7e4d5d4dbff5660",
-    "content_hash": "0x40d45830720bc72f",
+    "fixture_sha256": "a776a3edd391d5787317c85aefb52fa7dc2d8c331345f7f5896aa355341f3038",
+    "content_hash": "0x2262468b75b42dbf",
     "source_hash": "0xdc02227e3ff8e0ba",
     "level_id": "0x02ff00c9",
     "mesh_count": 4,
@@ -75,14 +75,33 @@
       "1280x720": "0xfc0f94f442049c1a"
     },
     "fps_runs": {
-      "640x360": [4383.02, 4327.73, 4251.07],
-      "1280x720": [3027.87, 3103.71, 3013.56]
+      "640x360": [
+        4383.02,
+        4327.73,
+        4251.07
+      ],
+      "1280x720": [
+        3027.87,
+        3103.71,
+        3013.56
+      ]
     },
     "ms_per_frame_runs": {
-      "640x360": [0.2282, 0.2311, 0.2352],
-      "1280x720": [0.3303, 0.3222, 0.3318]
+      "640x360": [
+        0.2282,
+        0.2311,
+        0.2352
+      ],
+      "1280x720": [
+        0.3303,
+        0.3222,
+        0.3318
+      ]
     },
-    "cpu_ref_ms_runs": [133.1, 116.2],
+    "cpu_ref_ms_runs": [
+      133.1,
+      116.2
+    ],
     "ssim_cpu_vs_gl_640x360": 0.999485,
     "outlier_pixels_cpu_vs_gl_640x360": 5,
     "total_vram_estimate_bytes_1280x720": 9400520

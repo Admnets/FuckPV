@@ -7,7 +7,7 @@
     {
       "name": "race_ring",
       "level": "levels/race_ring/race_ring.mtlvl",
-      "level_content_hash": "0x0ff81a9e6fd400cc",
+      "level_content_hash": "0x6b4999df9dd8cf6c",
       "cameras": [
         {
           "name": "start_spawn",
@@ -49,7 +49,7 @@
     {
       "name": "bando",
       "level": "levels/bando/bando.mtlvl",
-      "level_content_hash": "0x754a90ac7e24085c",
+      "level_content_hash": "0xb4b1f0718ac0a482",
       "cameras": [
         {
           "name": "start_spawn",

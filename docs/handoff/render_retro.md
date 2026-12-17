@@ -1792,6 +1792,119 @@ FPS 3 027,87 ≥60 (RX 550, NO_POST), текстуры 143 360 Б ≤64 МБ, г
 draw-call/triangle путь кадра, а не объём уникальных ассетов (VRAM-бюджеты с большим
 запасом); WebGL1/llvmpipe FPS-гейт не применяется (SKIP 77 без GL / software-режим).
 
+## T-057: PVS/SURF→GRID (техдолг перед Stage 4, зона Dev-H/Dev-D, без правок `src/render/`)
+
+**Файлы:** `tools/mtlvl_build.py`, `tools/schemas/level_schema_1_1.json`,
+`tests/tooling/test_mtlvl_build.py`, `levels/bando/{bando.mtlvl,golden.json}`,
+`levels/race_ring/{race_ring.mtlvl,golden.json}`,
+`tests/fixtures/rr_ref/level_render_{cameras,hashes}.json`,
+`tests/fixtures/stress/{stress_scene.mtlvl,stress_scene_golden.json}`,
+`docs/handoff/render_retro.md`. `include/mt_api/`, `research/`, `src/render/` не менялись.
+
+**1. Heightfield-LOS PVS без лимита 512 (детерминированно, с бюджетами).**
+- `GRID_PVS_CELL_LIMIT = 512` (молчаливый all-visible выше порога) удалён.
+  `pvs_mode="heightfield"` считает попарную LOS между центрами ячеек для любого
+  числа ячеек в пределах бюджетов; канонический `PVSD` (RLE-пары `run_len 1..255`,
+  leading padding byte `0`, `vis_offset=0` = all-ones/видит всё, симметрия,
+  padding-биты нулевые) не менялся.
+- Ускорение без изменения результатов: для пары ячеек кандидаты-коллайдеры
+  отбираются 2D XZ-проекцией отрезка (точный супермножество-фильтр); при >16
+  box/convex-коллайдерах — сеточные бакеты по ячейкам GRID и supercover DDA по
+  XZ-отрезку. Проверка «линия выше всех top Y кандидатов» пропускает сэмплирование
+  terrain-высоты (2 м) без изменения решения. Сверка с полным перебором на
+  случайной сетке (300 пар, 28 коллайдеров) — 0 расхождений; фикстура
+  `example_level.mtlvl` побайтово не изменилась (быстрее: layout 0,38 → 0,06 с).
+- Явные детерминированные бюджеты компиляции: `GRID_PVS_MAX_CELLS = 8192`
+  (совпадает с `RR_FRAME_MAX_VIS_BYTES * 8` рантайма) и
+  `GRID_PVS_MAX_PAIRS = 2_000_000` пар LOS. Превышение → `BudgetError`
+  (CLI exit 2 `MT-E-BUDGET`, выходной файл не пишется, сообщение называет число
+  ячеек/пар и предлагает `cell_size_m` или `pvs_mode='none'`). `pvs_mode='none'`
+  остаётся явным opt-out на любой сетке (без PVSD, все `vis_offset=0`).
+  Для 576 ячеек (12×12 м на фикстуре) PVSD непустой, не all-visible; 50×50 → пара
+  >2M → exit 2; 96×96 → >8192 → exit 2.
+- BSP-ветка не менялась (остаётся лимит 256 листьев → all-visible и anchor-привязка
+  SURF); это вне объёма T-057 (кандидат на отдельную задачу при необходимости).
+
+**2. Привязка `SURF→GRID` по фактическому AABB `.mtmesh`.**
+- При `--asset-dir` владелец SURF — ячейка GRID, содержащая центр XZ AABB
+  `.mtmesh` (`aabb_min/aabb_max`, те же, что пишутся в `MESI` и использует
+  рантайм; статика D-35 в world-space, `static_geometry.transform` в MESD/SURF не
+  применяется), с клампом к сетке. Если AABB не помещается в ячейку владельца
+  (выходит за её границы более чем на 1e-3 — та же толерантность, что у
+  рантайм-проверки T-042), ячейка владельца в PVS делается взаимно видимой со
+  всеми ячейками (симметрично; её битсет all-ones → `vis_offset=0`, все остальные
+  получают её бит). Так консервативность для «широких» world-space поверхностей
+  закодирована в самом PVS, а поверхности, целиком лежащие в одной ячейке,
+  привязываются корректно и снова отсекаются PVS. Без `--asset-dir` поведение
+  прежнее — anchor `transform.position` (фикстура 1.0 байт-в-байт).
+- Инвариант канона «ячейки разбивают SURF» сохранён: SURF переупорядочиваются
+  непрерывно по ячейкам (row-major), диапазоны не пересекаются и покрывают все
+  SURF; формат `.mtlvl` v1 не менялся.
+- Рантайм-консерватизм T-042 в `src/render/rr_core.c` (принудительный показ SURF
+  с AABB вне ячейки) **не правился** (зона Dev-D) и остаётся работоспособным:
+  для односторонних SURF он больше не срабатывает, для широких — дублирует
+  уже консервативный PVS. Для T-058/T-059 (Dev-D): убрать/сузить эту проверку —
+  либо полагаться на консервативный PVS компилятора, либо проверять видимость
+  всех ячеек, пересекаемых mesh AABB (даст более агрессивное отсечение широких
+  SURF); SSIM/golden при этом не должны измениться на текущем контенте.
+
+**3. `pvs_compress` (схема/валидатор/канон).**
+- Каноническая JSON-схема 1.0 задаёт `pvs_compress ∈ {rle, none}` только у
+  `world.bsp`; канонический бинарный `PVSD` содержит только RLE-пары (сырого
+  битсета нет). Компилятор поддерживает оба значения для `world.bsp` и
+  `world.grid`: `none` = канонический RLE-поток с `run_len=1` на каждый байт
+  (семантика «без сжатия» в рамках канона v1).
+- В каноническую схему 1.1 (`tools/schemas/level_schema_1_1.json`) добавлено
+  `world.grid.pvs_compress` (`enum rle|none`, default `rle`); валидатор теперь
+  принимает `none`/`rle` и отклоняет иные значения `V-01` (1.0-схема не
+  менялась — канон). CLI `compile` с `grid.pvs_compress=none` проверяет
+  `run_len=1`.
+
+**4. Тесты и перегенерация фикстур/уровней.**
+- `tests/tooling/test_mtlvl_build.py` — **1400 проверок** (было 1309): 576 ячеек
+  (>512) → непустой корректный PVSD не all-visible, RLE/симметрия/self/скрытые
+  пары, детерминизм ×2, C-загрузчик; бюджеты >8192 ячеек и >2M пар → exit 2
+  `MT-E-BUDGET` без файла; `pvs_mode=none` на 50×50; `grid.pvs_compress` 1.1
+  валидация/компиляция/негатив V-01; AABB-привязка (anchor далеко от
+  геометрии → SURF в ячейке AABB; широкий AABB → owner all-visible и виден
+  всем ячейкам при сохранившемся скрытии пар; без ассетов — прежний anchor).
+- `example_level.mtlvl` и `synthetic_assets.mtlvl` — **без изменений** (15816 Б,
+  `content_hash=0x7a2a3b5f73850db7`; 152760 Б, SHA-256 `fd5b72be…`, `content_hash=0x24579457bc416759`).
+- `levels/race_ring` (pvs_mode=none, изменился порядок SURF по AABB-ячейкам):
+  `race_ring.mtlvl` 3 838 472 Б, `content_hash 0x0ff81a9e6fd400cc → 0x6b4999df9dd8cf6c`,
+  SHA-256 `4188f7ce… → 32a11ca1728c21d93fcb9689e379c81f99667f0181187838fa1218aed300c6f5`,
+  `source_hash` без изменений; `golden.json` обновлён; `rr_ref` golden
+  `east_ring 0xece0445e90283228 → 0x10f5614c7137efc1` (остальные 6 ракурсов
+  совпали; порядок отрисовки двумерных SURF изменился).
+- `levels/bando` (35 ячеек heightfield; SURF по AABB + консервативный PVS для
+  широких поверхностей): `bando.mtlvl` 3 365 768 → 3 365 656 Б,
+  `content_hash 0x754a90ac7e24085c → 0xb4b1f0718ac0a482`, SHA-256
+  `670b9c43… → 0b3b0eda1d1ab8bbe8752077372fd6c80c22c67fb7d80bd63aaf3c68d08f31f8`,
+  `header_hash 0x2fa1cb1c… → 0xdfddde00d70eba9a`, `file_hash 0x678a2c16… → 0x24a994a6633eb57a`,
+  `uuid`/`source_hash` без изменений; `golden.json` обновлён. Изменился порядок
+  SURF (и, как следствие, прозрачности/наложения) — все 7 `rr_ref_hash` bando
+  перегенерированы (`start_spawn 0x2951ac4d… → 0x3c3fc2d4…`, `site_overview
+  0x36fe65dc… → 0xcec1704e…`, `hangar_a 0x078b09a3… → 0xa055c06d…`,
+  `container_maze 0x23d4fafa… → 0x399269bb…`, `silo_pipe 0x62c1eb8d… → 0x5c72d2ee…`,
+  `frame_crane 0xd3af4c76… → 0xb9553494…`, `arch_view 0xf9f56729… → 0x4b80f35a…`).
+  `level_render_cameras/hashes` `level_content_hash` обновлены.
+- `tests/fixtures/stress/stress_scene.mtlvl` (2 world-space SURF, широкая
+  земля/стена): 216 312 Б (размер тот же), `content_hash 0x40d45830720bc72f →
+  0x2262468b75b42dbf`, SHA-256 `d881a0e4… → a776a3edd391d5787317c85aefb52fa7dc2d8c331345f7f5896aa355341f3038`;
+  `stress_scene_golden.json` обновлён (stats/CPU hash не изменились).
+- `render_golden_test`: **569/0**; SSIM/пороги не менялись — race_ring mean
+  0.996930 min 0.993143, bando mean 0.993400 min 0.985959, max outlier 0.004397.
+  `mtool_mtlvl_1_1` — 158/0. `render_stress_scene_test` — 145/0.
+  Default `ctest --test-dir C:\Temp\build-t057 -LE slow -j4` — **35/35 PASS**
+  (30,85 с); slow `ctest -L slow -j2` — **2/2 PASS** (47,83 с: `level_race_ring_test_slow`
+  41,82 с, `level_bando_test` 47,82 с). Сборка C-части: CMake Release/Ninja/GCC 16.2.0.
+
+**Остатки/отклонения:** `src/render/` не менялся (рантайм-консерватизм T-042
+оставлен для Dev-D, см. п.2); BSP >256 листьев по-прежнему all-visible;
+`static_geometry.transform` для MESD/SURF не применяется (D-35), AABB берётся из
+`.mtmesh` как есть (world-space); в 1.0-схеме `world.grid.pvs_compress` не
+принимается валидатором (только API/1.1).
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
@@ -1807,7 +1920,9 @@ draw-call/triangle путь кадра, а не объём уникальных 
 - `mtbake`: потоки/`--jobs` с фиксированным слиянием, полный hero-флаг поверхности/полный
   `hero_share` в отчёте, реальная производительность на большой сцене (интеграция
   `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` — T-039).
-- `SURF→GRID`/PVS для >512 ячеек (пока all-visible), полная схема/валидатор `pvs_compress`;
+- `SURF→GRID`/PVS для >512 ячеек, AABB-привязка SURF и `pvs_compress` в схеме 1.1
+  **закрыты в T-057** (см. раздел T-057); остаётся рантайм-часть Dev-D (убрать/сузить
+  T-042-консерватизм в `src/render/rr_core.c`) и BSP-лимит 256 листьев;
   проверки валидатора, требующие ассетов: V-05/08 (тримеш-треугольники) и V-32 (декодер
   `.mtlvl → JSON`) — остаются warning-пропусками; V-23/V-24/V-27/V-28/V-29/V-41 и V-26 по
   реальным ассетам закрыты в T-039; V-06/V-07/V-41 проверяют доступную часть, V-09/V-10/V-25/
@@ -1825,5 +1940,5 @@ Stage 3 принят по рендеру реальных уровней (T-042)
 Stage 3.
 Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и
 perf-бюджет с постобработкой; оставшиеся проверки валидатора с ассетами (V-05/08 тримеш, V-32);
-`SURF→GRID` для >512 ячеек; полный движок JSON Schema 2020-12; `rr_level_raycast` для
+`SURF→GRID` для >512 ячеек закрыт в T-057; полный движок JSON Schema 2020-12; `rr_level_raycast` для
 convex/trimesh.
