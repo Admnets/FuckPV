@@ -1,0 +1,13 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "flag_cloth",
+  "id": "shared/props/flag/flag_cloth",
+  "seed": 4101,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "base_color": "#b23a2c",
+    "dirty_color": "#8a2a20"
+  }
+}

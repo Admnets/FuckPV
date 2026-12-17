@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "corrugated_metal",
+  "id": "shared/obstacles/container_20ft/container_corrugated",
+  "seed": 2101,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "rust_color": "#7a4b32"
+  }
+}

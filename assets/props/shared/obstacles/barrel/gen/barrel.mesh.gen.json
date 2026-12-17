@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "barrel",
+  "id": "shared/obstacles/barrel/barrel",
+  "seed": 3001,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "radius_m": 0.3,
+    "height_m": 0.9,
+    "sides": 8
+  }
+}

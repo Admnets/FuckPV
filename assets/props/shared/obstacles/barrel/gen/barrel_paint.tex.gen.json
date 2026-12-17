@@ -1,0 +1,13 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "metal_painted",
+  "id": "shared/obstacles/barrel/barrel_paint",
+  "seed": 3101,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "paint_a": "#8a3b2a",
+    "paint_b": "#6e2f22"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "wood_planks",
+  "id": "shared/obstacles/crate/crate_planks",
+  "seed": 3104,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "planks": 6
+  }
+}

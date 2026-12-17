@@ -1,0 +1,14 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "flag",
+  "id": "shared/props/flag/flag",
+  "seed": 4001,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "width_m": 1.2,
+    "height_m": 0.8,
+    "cols": 6,
+    "rows": 4
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "metal_galvanized",
+  "id": "shared/props/light_pole/light_pole_metal",
+  "seed": 5101,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "spangle_cells": 10
+  }
+}

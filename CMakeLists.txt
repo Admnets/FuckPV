@@ -749,6 +749,8 @@ if(MT_BUILD_TESTS)
             --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
             --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_gen_mesh")
 
+  add_test(NAME props_catalog_test COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_props_catalog.py" --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py" --props-dir "${CMAKE_SOURCE_DIR}/assets/props" --builder "${CMAKE_SOURCE_DIR}/tools/props_catalog_build.py")
+
   add_test(NAME shader_gen_test
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_shader_gen.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"

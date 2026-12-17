@@ -1,0 +1,14 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "pole",
+  "id": "shared/props/pole_3m/pole_3m",
+  "seed": 5002,
+  "lod": 1,
+  "vertex_format": "prop",
+  "params": {
+    "radius_m": 0.04,
+    "height_m": 3.0,
+    "sides": 6,
+    "cap": true
+  }
+}

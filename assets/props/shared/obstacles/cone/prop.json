@@ -1,0 +1,184 @@
+{
+  "schema": "mt_prop-1.0",
+  "format_version": "1.0",
+  "id": "shared/obstacles/cone",
+  "uri": "prefab://shared/obstacles/cone",
+  "version": "1.0.0",
+  "type": "obstacle",
+  "name": "Traffic cone 0.6 m",
+  "description": "Low-poly marker cone 0.6 m with hazard stripes.",
+  "license": "CC0-1.0",
+  "tags": [
+    "cone",
+    "marker",
+    "obstacle",
+    "shared",
+    "bando"
+  ],
+  "dimensions_m": {
+    "width": 0.36,
+    "height": 0.6,
+    "depth": 0.36,
+    "bounds_min": [
+      -0.18,
+      0.0,
+      -0.18
+    ],
+    "bounds_max": [
+      0.18,
+      0.6,
+      0.18
+    ]
+  },
+  "anchor": {
+    "origin": "bottom_center",
+    "offset_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_axis": "-Z",
+    "up_axis": "+Y",
+    "snap_m": 0.25,
+    "rotation_step_deg": 15
+  },
+  "mesh": {
+    "uri": "mesh://shared/obstacles/cone/cone.mtmesh",
+    "vertex_format": "prop",
+    "vertex_count": 50,
+    "triangles_lod0": 22,
+    "index_count_lod0": 66,
+    "lods": [
+      {
+        "level": 0,
+        "triangles": 22,
+        "index_count": 66,
+        "target_ratio_q16": 65536
+      },
+      {
+        "level": 1,
+        "triangles": 10,
+        "index_count": 30,
+        "target_ratio_q16": 29491
+      },
+      {
+        "level": 2,
+        "triangles": 4,
+        "index_count": 12,
+        "target_ratio_q16": 10486
+      }
+    ],
+    "aabb_min": [
+      -0.18,
+      0.0,
+      -0.18
+    ],
+    "aabb_max": [
+      0.18,
+      0.6,
+      0.18
+    ]
+  },
+  "materials": [
+    {
+      "slot": "body",
+      "id": "mat://shared/obstacles/cone/body",
+      "variant": "prop",
+      "tint": [
+        1.0,
+        0.78,
+        0.55,
+        1.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ],
+      "emissive": 0.0,
+      "flags": [],
+      "diffuse": "tex://shared/obstacles/cone/cone_stripes.mttex"
+    }
+  ],
+  "collision": {
+    "type": "box",
+    "half_extents": [
+      0.18,
+      0.3,
+      0.18
+    ],
+    "offset_m": [
+      0.0,
+      0.3,
+      0.0
+    ],
+    "surface": "plastic",
+    "friction": 0.5,
+    "restitution": 0.2,
+    "flags": [
+      "solid"
+    ]
+  },
+  "placement": {
+    "default_static": true,
+    "default_shadow": "blob",
+    "allow_material_patch": true,
+    "allow_collider_override": true
+  },
+  "capabilities": {
+    "pass_through_opening": false,
+    "lightmap": false,
+    "track_gate": false,
+    "track_obstacle": false,
+    "destructible": false
+  },
+  "budget": {
+    "triangles_lod0": 22,
+    "texture_bytes": 10992,
+    "geometry_bytes": 1936
+  },
+  "provenance": {
+    "generator": "meshgen/cone@1",
+    "tool": "mtool 1.3.0 gen-mesh/gen-texture",
+    "spec": "gen/cone.mesh.gen.json",
+    "spec_hash": "0x0b54c41f46569f0f",
+    "seed": 3002
+  },
+  "files": [
+    {
+      "path": "prop.json",
+      "role": "manifest",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "cone.mtmesh",
+      "role": "mesh",
+      "content_hash": "0x8ccd9964155f84d5",
+      "file_hash": "0x8ccd9964155f84d5",
+      "size_bytes": 1936
+    },
+    {
+      "path": "cone_stripes.mttex",
+      "role": "texture",
+      "content_hash": "0x20a515139f720bb3",
+      "file_hash": "0x20a515139f720bb3",
+      "size_bytes": 10992
+    },
+    {
+      "path": "gen/cone.mesh.gen.json",
+      "role": "mesh_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "gen/cone_stripes.tex.gen.json",
+      "role": "texture_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    }
+  ],
+  "warnings": []
+}

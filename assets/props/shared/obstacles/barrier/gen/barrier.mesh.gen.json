@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "barrier",
+  "id": "shared/obstacles/barrier/barrier",
+  "seed": 3003,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "width_m": 1.5,
+    "height_m": 0.8,
+    "depth_m": 0.3
+  }
+}

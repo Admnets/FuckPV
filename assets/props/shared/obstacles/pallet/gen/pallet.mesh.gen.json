@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "pallet",
+  "id": "shared/obstacles/pallet/pallet",
+  "seed": 3005,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "width_m": 1.2,
+    "depth_m": 0.8,
+    "height_m": 0.15
+  }
+}

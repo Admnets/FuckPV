@@ -1,0 +1,165 @@
+{
+  "schema": "mt_prop-1.0",
+  "format_version": "1.0",
+  "id": "shared/gates/gate_hoop_2m",
+  "uri": "prefab://shared/gates/gate_hoop_2m",
+  "version": "1.0.0",
+  "type": "gate",
+  "name": "Hoop gate 2.4 x 2.4 m",
+  "description": "Circular hoop gate 2.4 m with poles; used by race_ring and bando.",
+  "license": "CC0-1.0",
+  "tags": [
+    "gate",
+    "shared",
+    "race_ring",
+    "track_element",
+    "bando",
+    "hoop"
+  ],
+  "dimensions_m": {
+    "width": 2.72928,
+    "height": 4.28,
+    "depth": 0.12,
+    "bounds_min": [
+      -1.36464,
+      -2.99,
+      -0.06
+    ],
+    "bounds_max": [
+      1.36464,
+      1.29,
+      0.06
+    ]
+  },
+  "anchor": {
+    "origin": "center",
+    "offset_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_axis": "-Z",
+    "up_axis": "+Y",
+    "snap_m": 0.25,
+    "rotation_step_deg": 15,
+    "pass_axis": "-Z"
+  },
+  "mesh": {
+    "uri": "mesh://shared/gates/gate_hoop_2m/gate_hoop_2m.mtmesh",
+    "vertex_format": "prop",
+    "vertex_count": 288,
+    "triangles_lod0": 136,
+    "index_count_lod0": 408,
+    "lods": [
+      {
+        "level": 0,
+        "triangles": 136,
+        "index_count": 408,
+        "target_ratio_q16": 65536
+      }
+    ],
+    "aabb_min": [
+      -1.36464,
+      -2.99,
+      -0.06
+    ],
+    "aabb_max": [
+      1.36464,
+      1.29,
+      0.06
+    ]
+  },
+  "materials": [
+    {
+      "slot": "frame",
+      "id": "mat://shared/gates/gate_hoop_2m/frame",
+      "variant": "prop",
+      "tint": [
+        0.9,
+        0.92,
+        0.95,
+        1.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ],
+      "alpha_ref": 0.5,
+      "emissive": 0.0,
+      "flags": [],
+      "diffuse": "tex://shared/gates/gate_hoop_2m/gate_frame.mttex"
+    }
+  ],
+  "collision": {
+    "type": "none",
+    "surface": "metal",
+    "friction": 0.5,
+    "restitution": 0.1,
+    "flags": [
+      "solid"
+    ]
+  },
+  "placement": {
+    "default_static": true,
+    "default_shadow": "blob",
+    "allow_material_patch": true,
+    "allow_collider_override": true
+  },
+  "capabilities": {
+    "pass_through_opening": true,
+    "lightmap": false,
+    "track_gate": true,
+    "track_obstacle": false,
+    "destructible": false
+  },
+  "budget": {
+    "triangles_lod0": 136,
+    "texture_bytes": 10992,
+    "geometry_bytes": 10120
+  },
+  "provenance": {
+    "generator": "meshgen/gate@1",
+    "tool": "mtool 1.3.0 gen-mesh/gen-texture",
+    "spec": "gen/gate_hoop_2m.mesh.gen.json",
+    "spec_hash": "0xc42a2594909b1817",
+    "seed": 1004
+  },
+  "files": [
+    {
+      "path": "prop.json",
+      "role": "manifest",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "gate_hoop_2m.mtmesh",
+      "role": "mesh",
+      "content_hash": "0xe02e1a5d8dabe728",
+      "file_hash": "0xe02e1a5d8dabe728",
+      "size_bytes": 10120
+    },
+    {
+      "path": "gate_frame.mttex",
+      "role": "texture",
+      "content_hash": "0x66ed97ad6677805c",
+      "file_hash": "0x66ed97ad6677805c",
+      "size_bytes": 10992
+    },
+    {
+      "path": "gen/gate_hoop_2m.mesh.gen.json",
+      "role": "mesh_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "gen/gate_frame.tex.gen.json",
+      "role": "texture_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    }
+  ],
+  "warnings": []
+}

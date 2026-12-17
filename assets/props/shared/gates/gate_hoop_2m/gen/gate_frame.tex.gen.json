@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "metal_galvanized",
+  "id": "shared/gates/gate_hoop_2m/gate_frame",
+  "seed": 1104,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "spangle_cells": 12
+  }
+}

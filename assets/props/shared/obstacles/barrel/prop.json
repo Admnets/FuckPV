@@ -1,0 +1,183 @@
+{
+  "schema": "mt_prop-1.0",
+  "format_version": "1.0",
+  "id": "shared/obstacles/barrel",
+  "uri": "prefab://shared/obstacles/barrel",
+  "version": "1.0.0",
+  "type": "obstacle",
+  "name": "Steel barrel 0.9 m",
+  "description": "Steel drum 0.6 m diameter, 0.9 m high, octagonal LOD0.",
+  "license": "CC0-1.0",
+  "tags": [
+    "barrel",
+    "obstacle",
+    "shared",
+    "bando"
+  ],
+  "dimensions_m": {
+    "width": 0.6,
+    "height": 0.9,
+    "depth": 0.6,
+    "bounds_min": [
+      -0.3,
+      0.0,
+      -0.3
+    ],
+    "bounds_max": [
+      0.3,
+      0.9,
+      0.3
+    ]
+  },
+  "anchor": {
+    "origin": "bottom_center",
+    "offset_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_axis": "-Z",
+    "up_axis": "+Y",
+    "snap_m": 0.25,
+    "rotation_step_deg": 15
+  },
+  "mesh": {
+    "uri": "mesh://shared/obstacles/barrel/barrel.mtmesh",
+    "vertex_format": "prop",
+    "vertex_count": 68,
+    "triangles_lod0": 28,
+    "index_count_lod0": 84,
+    "lods": [
+      {
+        "level": 0,
+        "triangles": 28,
+        "index_count": 84,
+        "target_ratio_q16": 65536
+      },
+      {
+        "level": 1,
+        "triangles": 13,
+        "index_count": 39,
+        "target_ratio_q16": 29491
+      },
+      {
+        "level": 2,
+        "triangles": 5,
+        "index_count": 15,
+        "target_ratio_q16": 10486
+      }
+    ],
+    "aabb_min": [
+      -0.3,
+      0.0,
+      -0.3
+    ],
+    "aabb_max": [
+      0.3,
+      0.9,
+      0.3
+    ]
+  },
+  "materials": [
+    {
+      "slot": "body",
+      "id": "mat://shared/obstacles/barrel/body",
+      "variant": "prop",
+      "tint": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ],
+      "emissive": 0.0,
+      "flags": [],
+      "diffuse": "tex://shared/obstacles/barrel/barrel_paint.mttex"
+    }
+  ],
+  "collision": {
+    "type": "box",
+    "half_extents": [
+      0.3,
+      0.45,
+      0.3
+    ],
+    "offset_m": [
+      0.0,
+      0.45,
+      0.0
+    ],
+    "surface": "metal",
+    "friction": 0.5,
+    "restitution": 0.15,
+    "flags": [
+      "solid"
+    ]
+  },
+  "placement": {
+    "default_static": true,
+    "default_shadow": "blob",
+    "allow_material_patch": true,
+    "allow_collider_override": true
+  },
+  "capabilities": {
+    "pass_through_opening": false,
+    "lightmap": false,
+    "track_gate": false,
+    "track_obstacle": false,
+    "destructible": false
+  },
+  "budget": {
+    "triangles_lod0": 28,
+    "texture_bytes": 10992,
+    "geometry_bytes": 2572
+  },
+  "provenance": {
+    "generator": "meshgen/barrel@1",
+    "tool": "mtool 1.3.0 gen-mesh/gen-texture",
+    "spec": "gen/barrel.mesh.gen.json",
+    "spec_hash": "0x4e1544146e0df116",
+    "seed": 3001
+  },
+  "files": [
+    {
+      "path": "prop.json",
+      "role": "manifest",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "barrel.mtmesh",
+      "role": "mesh",
+      "content_hash": "0x08134bb653fca5bc",
+      "file_hash": "0x08134bb653fca5bc",
+      "size_bytes": 2572
+    },
+    {
+      "path": "barrel_paint.mttex",
+      "role": "texture",
+      "content_hash": "0x79890039f030b4fc",
+      "file_hash": "0x79890039f030b4fc",
+      "size_bytes": 10992
+    },
+    {
+      "path": "gen/barrel.mesh.gen.json",
+      "role": "mesh_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "gen/barrel_paint.tex.gen.json",
+      "role": "texture_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    }
+  ],
+  "warnings": []
+}

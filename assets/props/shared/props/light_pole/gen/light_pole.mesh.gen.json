@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "light_pole",
+  "id": "shared/props/light_pole/light_pole",
+  "seed": 5001,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "height_m": 9.0,
+    "radius_m": 0.08,
+    "arm_m": 1.2
+  }
+}

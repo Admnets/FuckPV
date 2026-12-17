@@ -1,0 +1,30 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "gate",
+  "id": "shared/gates/gate_hoop_2m/gate_hoop_2m",
+  "seed": 1004,
+  "lod": 1,
+  "vertex_format": "prop",
+  "params": {
+    "shape": "hoop",
+    "inner_size": {
+      "width_m": 2.4,
+      "height_m": 2.4
+    },
+    "frame": {
+      "thickness_m": 0.09,
+      "depth_m": 0.12
+    },
+    "feet": "poles",
+    "banner": false,
+    "number_plate": false,
+    "arrow": false,
+    "lights": false,
+    "pole": {
+      "length_m": 1.7,
+      "radius_m": 0.04,
+      "sides": 6
+    },
+    "hoop_segments": 12
+  }
+}

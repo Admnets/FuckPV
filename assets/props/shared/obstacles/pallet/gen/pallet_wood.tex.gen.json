@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "wood_planks_old",
+  "id": "shared/obstacles/pallet/pallet_wood",
+  "seed": 3105,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "planks": 5
+  }
+}

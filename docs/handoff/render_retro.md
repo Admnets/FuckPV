@@ -1956,6 +1956,72 @@ draw-call/triangle путь кадра, а не объём уникальных 
 `.mtmesh` как есть (world-space); в 1.0-схеме `world.grid.pvs_compress` не
 принимается валидатором (только API/1.1).
 
+## T-064: наполнение каталога `assets/props` (техдолг перед Stage 4, зона Dev-H)
+
+**Файлы:** `tools/props_catalog_build.py` (новый stdlib-сборщик каталога),
+`assets/props/catalog.json`, `assets/props/README.md`, `assets/props/shared/**` (16 пропов:
+`prop.json`, `.mtmesh`, `.mttex`, `gen/*.gen.json`; всего 82 файла, ~392 КБ),
+`tests/tooling/test_props_catalog.py`, `CMakeLists.txt` (одна строка —
+`add_test(NAME props_catalog_test ...)`), `docs/handoff/render_retro.md`.
+`include/mt_api/`, `research/`, `src/`, `levels/` не менялись; новых зависимостей нет.
+
+**Формат и состав.** Каталог собран по фактическому формату `tools/props_catalog.py`
+(ресёрч 01 §14, ADR-029): раскладка `assets/props/<namespace>/<category>/<id>/`
+(`prop.json` `mt_prop-1.0`, `<id>.mtmesh`, `<tex>.mttex`, `gen/*.mesh.gen.json`/
+`*.tex.gen.json`), индекс `catalog.json` `mt_props_catalog-1.0` (записи отсортированы по
+`id`, `manifest_hash` = xxHash64 канонического JSON манифеста, `catalog_hash` =
+xxHash64 канонического JSON индекса без `catalog_hash`; `catalog_hash=0x7dd5fff860859815`).
+16 переиспользуемых пропов покрывают повторяющиеся объекты MVP-уровней:
+4 ворот `shared/gates/{gate_square_2m,gate_arch_4m,gate_hex_2m,gate_hoop_2m}` (`gate`,
+`collision=none`, `capabilities.pass_through_opening/track_gate=true`, `pass_axis=-Z`);
+6 препятствий `shared/obstacles/{container_20ft,barrel,cone,barrier,crate,pallet}`
+(`container`/`obstacle`, box-коллайдеры); `shared/props/{flag,banner,light_pole,pole_3m,
+tree,bush}` (`flag`, `marker`, `obstacle`, `vegetation`; флаг — `default_static=false` +
+`animation.kind=flag`, флаг/баннер `two_sided`). Все ассеты — процедурная генерация
+`tools/mtgen` (лицензия `CC0-1.0`): текстуры 128×128 DXT1 (баннер 256×64 RGBA8),
+меши LOD0..LOD2 (ворота/стойка — LOD0, `vertex_format=prop`), AABB/габариты/счётчики
+вершин и LOD взяты из отчётов `gen-mesh`, хеши бинарных файлов — xxHash64 seed 0; текстовые
+спеки в `files[]` — с нулевыми плейсхолдерами (presence проверяется валидатором,
+целостность — по каноническому `provenance.spec_hash`), чтобы `core.autocrlf` не влиял
+на хеши.
+
+**Сборка и перегенерация.** `tools/props_catalog_build.py` пишет `gen/*.gen.json`,
+двумя пакетными вызовами `mtool gen-texture`/`gen-mesh` (`--asset-dir`, `--report`)
+генерирует `.mttex`/`.mtmesh`, затем собирает манифесты (проверяются
+`validate_manifest` с `base_dir`) и `catalog.json` (проверяется `validate_catalog`,
+загрузкой `PropsResolver`). Команда перегенерации:
+`python tools/props_catalog_build.py --out assets/props --force`; два прогона в чистые
+каталоги байт-в-байт идентичны (81 генерируемый файл; README в сравнение не входит).
+
+**Тест `props_catalog_test` (`tests/tooling/test_props_catalog.py`, 992 проверки, 0 fails,
+~11 с в ctest).** Проверяет: индексацию `catalog.json` (сортировка, типы, хеши,
+загрузку `PropsResolver`), каждый `prop.json` (валидация схемы и файлов/размеров/хешей,
+совпадение `manifest_hash` с записью индекса, id/uri/type/version), заголовки и хвостовые
+xxHash64 `.mtmesh`/`.mttex`, соответствие AABB/габаритов/LOD-таблицы/`vertex_format`
+манифесту, `budget`, наличие `gen/*.gen.json` и совпадение `provenance.spec_hash` с
+каноническим хешем спеки, компактность (<2 МиБ); детерминизм ×2 (`props_catalog_build.py`
+в два временных каталога — одинаковый набор файлов и байты) и побайтовое совпадение
+закоммиченного `assets/props` со сборкой; резолв `prefab://` из `--props-dir assets/props`
+(библиотека + негатив `P-01`), `mtool validate` (0 ошибок, нет `P-*`) и двойной
+`mtool compile` демо-уровня 1.1 с префабами (`PROP=4`, `SURF=1`, `MATL=5`, `tri_count`
+ground+префабы, `MATL.diffuse_tex` привязаны к `TEXI`, вывод байт-в-байт, `check-source`).
+
+**Гейты T-064:** сборка Cleanroom Release/Ninja/GCC 16.2.0 — PASS; default
+`ctest --test-dir C:\Temp\build-t064 -LE slow -j4` — **36/36 PASS** (50,33 с, в т.ч.
+`props_catalog_test` 10,93 с); прямой прогон теста — `checks=992 fails=0`; `check_deps.py`
+— OK (14 модулей, граф ацикличен); `check_flags.py` — OK (25 файлов, gcc). Уровни
+`levels/race_ring`/`levels/bando` и их golden/`.mtlvl` не изменялись (inline `props[]`
+сохранены; перевод уровней на `prefab://` — отдельная задача).
+
+**Отклонения/открытые вопросы:** `.mtmesh`/`.mttex` закоммичены вместе с манифестами и
+спеками (резолверу и `validate --props-dir` нужны реальные файлы в чистом checkout;
+тест дополнительно сверяет их побайтово с пересборкой из специй); `static_geometry`-
+префабы (`capabilities.lightmap=true`) в каталог не включались — каталог покрывает
+`props[]`; коллайдер контейнера `[3.03, 1.295, 1.25]` учитывает гофру (визуальный AABB
+2.5 м по Z против номинальных 2.44 м); флаг имеет `anchor.origin=custom` (offset
+`[0.6,0,0]`, пивот в левом нижнем углу меша); текстуры 128×128 выбраны ради компактности
+и скорости детерминированной перегенерации.
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/

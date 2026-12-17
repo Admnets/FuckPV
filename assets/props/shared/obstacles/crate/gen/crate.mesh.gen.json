@@ -1,0 +1,15 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "crate",
+  "id": "shared/obstacles/crate/crate",
+  "seed": 3004,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "size_m": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  }
+}

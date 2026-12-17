@@ -1,0 +1,13 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "banner_bando",
+  "id": "shared/props/banner/banner_text",
+  "seed": 4102,
+  "w": 256,
+  "h": 64,
+  "format": "rgba8",
+  "params": {
+    "text": "BANDO",
+    "wear": 0.2
+  }
+}

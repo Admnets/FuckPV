@@ -1,0 +1,24 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "gate",
+  "id": "shared/gates/gate_arch_4m/gate_arch_4m",
+  "seed": 1002,
+  "lod": 1,
+  "vertex_format": "prop",
+  "params": {
+    "shape": "arch",
+    "inner_size": {
+      "width_m": 4.0,
+      "height_m": 2.8
+    },
+    "frame": {
+      "thickness_m": 0.09,
+      "depth_m": 0.12
+    },
+    "feet": "none",
+    "banner": false,
+    "number_plate": false,
+    "arrow": false,
+    "lights": false
+  }
+}

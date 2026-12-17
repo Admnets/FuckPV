@@ -1,0 +1,14 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "hazard_stripes",
+  "id": "shared/obstacles/barrier/barrier_stripes",
+  "seed": 3103,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "yellow": "#c79a2e",
+    "dark": "#262624",
+    "repeats": 6
+  }
+}

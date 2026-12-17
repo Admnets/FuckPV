@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "metal_galvanized",
+  "id": "shared/props/pole_3m/pole_metal",
+  "seed": 5102,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "spangle_cells": 8
+  }
+}

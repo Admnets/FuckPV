@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "cone",
+  "id": "shared/obstacles/cone/cone",
+  "seed": 3002,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "radius_m": 0.18,
+    "height_m": 0.6,
+    "sides": 8
+  }
+}

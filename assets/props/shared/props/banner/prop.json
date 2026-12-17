@@ -1,0 +1,176 @@
+{
+  "schema": "mt_prop-1.0",
+  "format_version": "1.0",
+  "id": "shared/props/banner",
+  "uri": "prefab://shared/props/banner",
+  "version": "1.0.0",
+  "type": "flag",
+  "name": "Banner 2.0 x 0.5 m",
+  "description": "Two-sided banner 2.0 x 0.5 m with rods and lettering texture.",
+  "license": "CC0-1.0",
+  "tags": [
+    "banner",
+    "flag",
+    "shared",
+    "bando"
+  ],
+  "dimensions_m": {
+    "width": 2.1,
+    "height": 0.55,
+    "depth": 0.05,
+    "bounds_min": [
+      -1.05,
+      -0.275,
+      -0.025
+    ],
+    "bounds_max": [
+      1.05,
+      0.275,
+      0.025
+    ]
+  },
+  "anchor": {
+    "origin": "center",
+    "offset_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_axis": "-Z",
+    "up_axis": "+Y",
+    "snap_m": 0.25,
+    "rotation_step_deg": 15
+  },
+  "mesh": {
+    "uri": "mesh://shared/props/banner/banner.mtmesh",
+    "vertex_format": "prop",
+    "vertex_count": 36,
+    "triangles_lod0": 18,
+    "index_count_lod0": 54,
+    "lods": [
+      {
+        "level": 0,
+        "triangles": 18,
+        "index_count": 54,
+        "target_ratio_q16": 65536
+      },
+      {
+        "level": 1,
+        "triangles": 9,
+        "index_count": 27,
+        "target_ratio_q16": 29491
+      },
+      {
+        "level": 2,
+        "triangles": 3,
+        "index_count": 9,
+        "target_ratio_q16": 10486
+      }
+    ],
+    "aabb_min": [
+      -1.05,
+      -0.275,
+      -0.025
+    ],
+    "aabb_max": [
+      1.05,
+      0.275,
+      0.025
+    ]
+  },
+  "materials": [
+    {
+      "slot": "cloth",
+      "id": "mat://shared/props/banner/cloth",
+      "variant": "prop",
+      "tint": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ],
+      "alpha_ref": 0.5,
+      "emissive": 0.0,
+      "flags": [
+        "two_sided"
+      ],
+      "diffuse": "tex://shared/props/banner/banner_text.mttex"
+    }
+  ],
+  "collision": {
+    "type": "none",
+    "surface": "plastic",
+    "friction": 0.5,
+    "restitution": 0.1,
+    "flags": [
+      "solid"
+    ]
+  },
+  "placement": {
+    "default_static": true,
+    "default_shadow": "none",
+    "allow_material_patch": true,
+    "allow_collider_override": true
+  },
+  "capabilities": {
+    "pass_through_opening": false,
+    "lightmap": false,
+    "track_gate": false,
+    "track_obstacle": false,
+    "destructible": false
+  },
+  "budget": {
+    "triangles_lod0": 18,
+    "texture_bytes": 87444,
+    "geometry_bytes": 1452
+  },
+  "provenance": {
+    "generator": "meshgen/banner@1",
+    "tool": "mtool 1.3.0 gen-mesh/gen-texture",
+    "spec": "gen/banner.mesh.gen.json",
+    "spec_hash": "0x577cb517343b5e90",
+    "seed": 4002
+  },
+  "files": [
+    {
+      "path": "prop.json",
+      "role": "manifest",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "banner.mtmesh",
+      "role": "mesh",
+      "content_hash": "0xad17dc2c5515a861",
+      "file_hash": "0xad17dc2c5515a861",
+      "size_bytes": 1452
+    },
+    {
+      "path": "banner_text.mttex",
+      "role": "texture",
+      "content_hash": "0x98dafd806fc8da5a",
+      "file_hash": "0x98dafd806fc8da5a",
+      "size_bytes": 87444
+    },
+    {
+      "path": "gen/banner.mesh.gen.json",
+      "role": "mesh_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    },
+    {
+      "path": "gen/banner_text.tex.gen.json",
+      "role": "texture_spec",
+      "content_hash": "0x0000000000000000",
+      "file_hash": "0x0000000000000000",
+      "size_bytes": 0
+    }
+  ],
+  "warnings": []
+}

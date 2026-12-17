@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "foliage_atlas",
+  "id": "shared/props/bush/bush_foliage",
+  "seed": 5104,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {}
+}

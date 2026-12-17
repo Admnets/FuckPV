@@ -1,0 +1,243 @@
+{
+  "schema": "mt_props_catalog-1.0",
+  "format_version": "1.0",
+  "catalog_id": "shared",
+  "description": "Reusable props catalog for FuckPV MVP levels (race_ring, bando); procedural CC0-1.0 assets.",
+  "props": [
+    {
+      "id": "shared/gates/gate_arch_4m",
+      "uri": "prefab://shared/gates/gate_arch_4m",
+      "path": "shared/gates/gate_arch_4m/prop.json",
+      "type": "gate",
+      "version": "1.0.0",
+      "tags": [
+        "gate",
+        "shared",
+        "race_ring",
+        "track_element",
+        "arch"
+      ],
+      "manifest_hash": "0x305596b6186eb5f7"
+    },
+    {
+      "id": "shared/gates/gate_hex_2m",
+      "uri": "prefab://shared/gates/gate_hex_2m",
+      "path": "shared/gates/gate_hex_2m/prop.json",
+      "type": "gate",
+      "version": "1.0.0",
+      "tags": [
+        "gate",
+        "shared",
+        "race_ring",
+        "track_element",
+        "hex"
+      ],
+      "manifest_hash": "0xc0791f8931cac224"
+    },
+    {
+      "id": "shared/gates/gate_hoop_2m",
+      "uri": "prefab://shared/gates/gate_hoop_2m",
+      "path": "shared/gates/gate_hoop_2m/prop.json",
+      "type": "gate",
+      "version": "1.0.0",
+      "tags": [
+        "gate",
+        "shared",
+        "race_ring",
+        "track_element",
+        "bando",
+        "hoop"
+      ],
+      "manifest_hash": "0xf236bd4432784941"
+    },
+    {
+      "id": "shared/gates/gate_square_2m",
+      "uri": "prefab://shared/gates/gate_square_2m",
+      "path": "shared/gates/gate_square_2m/prop.json",
+      "type": "gate",
+      "version": "1.0.0",
+      "tags": [
+        "gate",
+        "shared",
+        "race_ring",
+        "track_element",
+        "square"
+      ],
+      "manifest_hash": "0x0c3a226a4f062a8d"
+    },
+    {
+      "id": "shared/obstacles/barrel",
+      "uri": "prefab://shared/obstacles/barrel",
+      "path": "shared/obstacles/barrel/prop.json",
+      "type": "obstacle",
+      "version": "1.0.0",
+      "tags": [
+        "barrel",
+        "obstacle",
+        "shared",
+        "bando"
+      ],
+      "manifest_hash": "0xe77b014f5be4c39e"
+    },
+    {
+      "id": "shared/obstacles/barrier",
+      "uri": "prefab://shared/obstacles/barrier",
+      "path": "shared/obstacles/barrier/prop.json",
+      "type": "obstacle",
+      "version": "1.0.0",
+      "tags": [
+        "barrier",
+        "obstacle",
+        "shared",
+        "race_ring",
+        "bando"
+      ],
+      "manifest_hash": "0xdf07fe7875858912"
+    },
+    {
+      "id": "shared/obstacles/cone",
+      "uri": "prefab://shared/obstacles/cone",
+      "path": "shared/obstacles/cone/prop.json",
+      "type": "obstacle",
+      "version": "1.0.0",
+      "tags": [
+        "cone",
+        "marker",
+        "obstacle",
+        "shared",
+        "bando"
+      ],
+      "manifest_hash": "0x5cf5a0c53b925a29"
+    },
+    {
+      "id": "shared/obstacles/container_20ft",
+      "uri": "prefab://shared/obstacles/container_20ft",
+      "path": "shared/obstacles/container_20ft/prop.json",
+      "type": "container",
+      "version": "1.0.0",
+      "tags": [
+        "container",
+        "obstacle",
+        "shared",
+        "race_ring",
+        "bando"
+      ],
+      "manifest_hash": "0x000f888454d23511"
+    },
+    {
+      "id": "shared/obstacles/crate",
+      "uri": "prefab://shared/obstacles/crate",
+      "path": "shared/obstacles/crate/prop.json",
+      "type": "obstacle",
+      "version": "1.0.0",
+      "tags": [
+        "crate",
+        "obstacle",
+        "shared",
+        "bando"
+      ],
+      "manifest_hash": "0x602034e169e5a770"
+    },
+    {
+      "id": "shared/obstacles/pallet",
+      "uri": "prefab://shared/obstacles/pallet",
+      "path": "shared/obstacles/pallet/prop.json",
+      "type": "obstacle",
+      "version": "1.0.0",
+      "tags": [
+        "pallet",
+        "obstacle",
+        "shared",
+        "bando"
+      ],
+      "manifest_hash": "0x74e8c344d599fdd5"
+    },
+    {
+      "id": "shared/props/banner",
+      "uri": "prefab://shared/props/banner",
+      "path": "shared/props/banner/prop.json",
+      "type": "flag",
+      "version": "1.0.0",
+      "tags": [
+        "banner",
+        "flag",
+        "shared",
+        "bando"
+      ],
+      "manifest_hash": "0xa997529516d761c1"
+    },
+    {
+      "id": "shared/props/bush",
+      "uri": "prefab://shared/props/bush",
+      "path": "shared/props/bush/prop.json",
+      "type": "vegetation",
+      "version": "1.0.0",
+      "tags": [
+        "bush",
+        "vegetation",
+        "shared",
+        "race_ring"
+      ],
+      "manifest_hash": "0x44b7e39a13372cd6"
+    },
+    {
+      "id": "shared/props/flag",
+      "uri": "prefab://shared/props/flag",
+      "path": "shared/props/flag/prop.json",
+      "type": "flag",
+      "version": "1.0.0",
+      "tags": [
+        "flag",
+        "shared",
+        "race_ring",
+        "bando",
+        "dynamic"
+      ],
+      "manifest_hash": "0x82efcb0785faa85b"
+    },
+    {
+      "id": "shared/props/light_pole",
+      "uri": "prefab://shared/props/light_pole",
+      "path": "shared/props/light_pole/prop.json",
+      "type": "obstacle",
+      "version": "1.0.0",
+      "tags": [
+        "light_pole",
+        "lamp",
+        "obstacle",
+        "shared",
+        "bando"
+      ],
+      "manifest_hash": "0x85407ca52a73422a"
+    },
+    {
+      "id": "shared/props/pole_3m",
+      "uri": "prefab://shared/props/pole_3m",
+      "path": "shared/props/pole_3m/prop.json",
+      "type": "marker",
+      "version": "1.0.0",
+      "tags": [
+        "pole",
+        "marker",
+        "shared",
+        "race_ring"
+      ],
+      "manifest_hash": "0x5c183298c0d69591"
+    },
+    {
+      "id": "shared/props/tree",
+      "uri": "prefab://shared/props/tree",
+      "path": "shared/props/tree/prop.json",
+      "type": "vegetation",
+      "version": "1.0.0",
+      "tags": [
+        "tree",
+        "vegetation",
+        "shared",
+        "race_ring"
+      ],
+      "manifest_hash": "0x1767584627e5be94"
+    }
+  ],
+  "catalog_hash": "0x7dd5fff860859815"
+}

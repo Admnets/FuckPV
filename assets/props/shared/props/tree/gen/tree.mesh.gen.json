@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "tree",
+  "id": "shared/props/tree/tree",
+  "seed": 5003,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "trunk_radius_m": 0.18,
+    "trunk_height_m": 3.0,
+    "canopy_radius_m": 1.6,
+    "blobs": 3,
+    "sides": 6,
+    "seed": 5003
+  }
+}

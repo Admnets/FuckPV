@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "banner",
+  "id": "shared/props/banner/banner",
+  "seed": 4002,
+  "lod": 3,
+  "vertex_format": "prop",
+  "params": {
+    "width_m": 2.0,
+    "height_m": 0.5,
+    "rods": true
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "hazard_stripes",
+  "id": "shared/obstacles/cone/cone_stripes",
+  "seed": 3102,
+  "w": 128,
+  "h": 128,
+  "format": "dxt1",
+  "params": {
+    "yellow": "#d96a1e",
+    "dark": "#2a2a28",
+    "repeats": 4
+  }
+}
