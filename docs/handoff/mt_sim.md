@@ -159,3 +159,17 @@ clang-cl), T-018 (MSP DisplayPort, шрифт OSD, capacity, `H Firmware date`);
 Windows reference; подтверждение на Linux — CI. Горизонтальный дрейф ~100 м за 60 с — из-за
 rate-режима без position hold (как у `hover_fc`). Реальный Betaflight PID/микшер/фильтры не
 менялись; отличаются только host-настройки (yaw PID P/I = 20/20 для SITL-растения).
+
+---
+
+## T-066 — реализация `mt_api_version_string()` (ADR-030 §6)
+
+Добавлен `src/app/mt_api_version.c` — определение `const char* mt_api_version_string(void)`
+возвращает строку `"1.1"` (соответствует `MT_API_VERSION 0x0110`), без зависимостей, аллокаций
+и времени, C17/WASM-совместимо. В `CMakeLists.txt` добавлена статическая библиотека `mt_api`
+(через `mt_add_deterministic_module`), линкуемая в `mt_sim` и `fc_e2e_bridge`; новый тест
+`api_version_contract` (`tests/unit/test_api_version.c`) проверяет строку `"1.1"`,
+`MT_API_VERSION == 0x0110` и `MT_API_CONTRACT_VERSION == MT_API_VERSION`.
+Golden-реплеи/хеши не менялись. Проверки (Windows GCC 16.2.0): cleanroom `ctest -LE slow -j4`
+38/38 PASS, stub 37/37 PASS; `check_deps` OK (14), `check_flags` OK (25/23), `check_symbols` OK
+(7 библиотек, 48940/47143 инструкции).

@@ -34,6 +34,9 @@ set_property(CACHE MT_FC_BACKEND PROPERTY STRINGS betaflight cleanroom stub)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(DeterminismFlags)
 
+# T-066 (ADR-030 §6): реализация строки версии публичного контракта mt_api.
+mt_add_deterministic_module(mt_api SOURCES src/app/mt_api_version.c)
+
 mt_add_deterministic_module(core_math SOURCES
   src/core/math/core_math.c src/core/math/mt_xxh64.c)
 
@@ -426,7 +429,7 @@ add_executable(mt_sim
   src/app/mt_default_desc.c
   src/app/mt_preset.c)
 target_include_directories(mt_sim PRIVATE src/app src/core/math)
-target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl)
+target_link_libraries(mt_sim PRIVATE core_math core_physics fc_sitl mt_api)
 target_compile_definitions(mt_sim PRIVATE MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 if(MT_FC_BACKEND STREQUAL "cleanroom")
   target_compile_definitions(mt_sim PRIVATE MT_FC_BACKEND_CLEANROOM=1)
@@ -449,7 +452,7 @@ if(MT_FC_BACKEND STREQUAL "betaflight")
     src/app/mt_sim_fc.c
     src/app/mt_default_desc.c)
   target_include_directories(fc_e2e_bridge PRIVATE src/app src/core/math)
-  target_link_libraries(fc_e2e_bridge PRIVATE core_math core_physics fc_sitl)
+  target_link_libraries(fc_e2e_bridge PRIVATE core_math core_physics fc_sitl mt_api)
   set_target_properties(fc_e2e_bridge PROPERTIES
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(WIN32)
@@ -652,6 +655,17 @@ if(MT_BUILD_TESTS)
   add_executable(test_headers tests/headers_all.c)
   target_include_directories(test_headers PRIVATE include)
   add_test(NAME headers_compile COMMAND test_headers)
+
+  # T-066 (ADR-030 §6): контракт версии mt_api — строка "1.1" и макросы.
+  add_executable(test_api_version tests/unit/test_api_version.c)
+  target_link_libraries(test_api_version PRIVATE mt_api)
+  set_target_properties(test_api_version PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_api_version PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME api_version_contract COMMAND test_api_version)
 
   add_executable(test_presets tests/unit/test_presets.c
     src/app/mt_preset.c src/app/mt_default_desc.c)
@@ -953,8 +967,8 @@ if(EMSCRIPTEN)
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456
       -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
   endforeach()
-  foreach(tgt test_detmath test_core_math_extra test_headers test_rr_shader
-          test_rr_core)
+  foreach(tgt test_detmath test_core_math_extra test_headers test_api_version
+          test_rr_shader test_rr_core)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
   endforeach()
   foreach(tgt test_core_body test_core_powertrain test_core_physics test_core_physics_refs)
