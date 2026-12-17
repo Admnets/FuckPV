@@ -713,3 +713,12 @@
 - decisions: PR #54 (T-050) принят и слит squash 1a996d0; AUDIT-007a A-004 закрыт (стресс-сцена проверяет 84–87.5% бюджетных лимитов); очередь 2 (T-049..T-051) полностью выполнена; T-052 (противоречие warnings validate) остаётся awaiting PO; A-001 fixed — требуется повторный аудит новым номером отчёта для fixed-verified
 - next: Запросить у PO подтверждение T-052 и решение о запуске повторного аудита Stage 3 новым номером отчёта (AUDIT-008) для fixed-verified по A-001
 - refs: PR #54; merge 1a996d0; T-050; AUDIT-007a A-004; T-049; T-051; L-073
+
+## L-075 — 2026-12-17 — Запланирована post-MVP задача T-053: реальная эмуляция прошивки Bluejay (требует ресерча)
+- actor: orchestrator (current model, T3)
+- task: По запросу PO/пользователя добавлена post-MVP задача T-053: ресерч осуществимости реальной эмуляции прошивки Bluejay (BLHeli_S rev 16.7, CIP-51/EFM8BB1/BB2 + периферия АЦП/BEMF/PCA/таймеры/flash/EEPROM) с детерминизмом и бюджетами, учётом GPL-3.0; при положительном решении — реализация исполнения реальной прошивки Bluejay для управления виртуальными моторами с подключением ESC Configurator; при отрицательном — обоснованный отказ. Зафиксировано, что сейчас Betaflight↔ESC: DShot-контракт (dshot[i] 0..2047, bidir DShot telemetry eRPM/temp → dshotTelemetryState/RPM-фильтр), но физический DShot-выход не моделируется — на Betaflight-бэкенде моторный выход идёт через host-PWM (PWM_TYPE_STANDARD), а Bluejay — поведенческий FSM pt_esc.c
+- files: docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs only; факты о текущем протоколе сверены с docs/handoff/fc_sitl.md и src/fc_sitl/fc_betaflight.c / bf_host.h
+- decisions: T-053 добавлена в доску как planned — post-MVP, требует ресерча (сначала отчёт-ресерч, затем ADR/решение PO); не запускать в рамках MVP/Stage 4; текущая поведенческая модель Bluejay (pt_esc.c) сохраняется
+- next: После MVP (Stage 6 / v0.1): при необходимости запустить Deep Researcher по T-053 (осуществимость реальной эмуляции Bluejay) и далее ADR; MVP-задачи не меняются
+- refs: T-053; research/03_powertrain_battery/bluejay_emulation.md; docs/handoff/fc_sitl.md; docs/handoff/core_powertrain.md; pt_esc.c
