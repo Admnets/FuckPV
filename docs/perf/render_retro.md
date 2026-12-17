@@ -466,3 +466,139 @@ outlier ≤ 0,5 % — **выполнен** (248/248 проверок, 0 FAIL). �
 (включая `render_golden_test`); `check_deps` OK (14 модулей), `check_flags` OK (25 файлов),
 `check_symbols` OK (7 библиотек / 46 754 инструкции cleanroom, 45 243 stub). WASM (Emscripten 7.0.5, Node 24.19.0): сборка OK, `ctest` **24/24 PASS**
 (host-only `render_golden_test` в WASM не регистрируется).
+
+## 17. T-042: реальные уровни `race_ring` / `bando` — SSIM, bench NO_POST, бюджеты
+
+**Статус:** T-042, Stage 3, ветка `task/T-042-level-render-acceptance`.
+**Стенд:** Windows 10 x64, Intel Core i5-7500, GCC 16.2.0 (w64devkit), Release, strict-FP;
+Python 3.13.3/3.15.2; реальный GL: `GL_VENDOR=ATI Technologies Inc.`,
+`GL_RENDERER=Radeon RX550/550 Series`, `GL_VERSION=4.6.0 Compatibility Profile Context
+25.8.1.250617`, `GLSL=4.60` (рендерер использует диалект GLSL 120 / путь GL 2.1).
+**Уровни:** `levels/race_ring/race_ring.mtlvl` (3 838 472 Б, 5 776 tris, 16 текстур,
+1 LM 512², `content_hash=0x0ff81a9e6fd400cc`) и `levels/bando/bando.mtlvl` (3 365 768 Б,
+11 842 tris, 17 текстур, 1 LM 512², `content_hash=0x754a90ac7e24085c`). Сами уровни и
+`research/` не изменялись.
+
+### 17.1 Определения сцен
+
+`research/05_graphics_levels/perf_budget.md` §3 задаёт три сцены: A — бандо-локация (BSP,
+интерьер+двор), B — гоночная трасса (grid, 6 ворот), C — фристайл-спот (grid, плотные
+пропы). В MVP (`docs/PRODUCT_DECISIONS.md`) два уровня, поэтому честно зафиксированы:
+`bando` — аналог сцены A (grid-вал, двор/контейнеры/ангар/силос/кран), `race_ring` — аналог
+сцены B (grid-арена, 6 ворот). Отдельного уровня для сцены C (плотный фристайл-спот) нет;
+как стресс-ракурс с максимумом видимых draw calls/треугольников на реальном контенте
+дополнительно измерен `bando` `yard_overview` (`10,26,45,0.000,-40.000,110`), а «худший» из
+golden-ракурсов каждого уровня выбран по максимуму draw calls/triangles.
+
+### 17.2 Золотые кадры `rr_ref` и SSIM против реального GL
+
+Фикстуры: `tests/fixtures/rr_ref/level_render_cameras.json` (7 ракурсов `race_ring` +
+7 ракурсов `bando`, числовые `spec` `x,y,z,yaw,pitch[,fov]`, 640×360) и
+`tests/fixtures/rr_ref/level_render_hashes.json` (по одному `rr_ref_hash` на ракурс; каждый
+хеш снят двумя прогонами `mt_ref_render`, PNG и хеши байт-в-байт совпали, все 14 хешей
+различны). PNG-эталоны в репозиторий не коммитятся — CPU-кадр рендерится на лету.
+`tests/tooling/test_render_golden.py` (ctest `render_golden_test`, host-only,
+`SKIP_RETURN_CODE 77`) проверяет: fixture-схему; детерминизм `rr_ref` ×2 на каждом ракурсе;
+совпадение `rr_ref_hash` с golden; непустой кадр; негативные CLI/format-ошибки на реальных
+уровнях (плохая камера/неизвестный аргумент → 1, отсутствующий файл → 3, обрезанный
+`.mtlvl` → 1 `MT-E-FORMAT`); реальный GL-кадр (`mt_gl_smoke`) и SSIM/outlier через
+`tools/mt_ssim.py` по каждому ракурсу с **неизменёнными** порогами SSIM ≥ 0,98 и
+outlier ≤ 0,5 %.
+
+| Уровень / ракурс | spec (`x,y,z,yaw,pitch,fov`) | `rr_ref_hash` | SSIM (luma) | outlier `|ΔY|>8/255` |
+|---|---|---|---:|---:|
+| `race_ring/start_spawn` | `10.331,1.2,54.105,59.420,0.000,120` | `0x89dda5b325d6fe72` | 0,998714 | 0,0282 % (65 px) |
+| `race_ring/start_gate` | `0,4.0,62,0.000,-4.000,110` | `0x4a2692bce582951e` | 0,998767 | 0,0221 % (51 px) |
+| `race_ring/arena_overview` | `0,28,20,0.000,-55.000,110` | `0xbed418689352e4a6` | 0,994539 | 0,0694 % (160 px) |
+| `race_ring/gate_01_west` | `-22,4,30,-70.000,-4.400,110` | `0x4b31f9ac7fe02284` | 0,998244 | 0,0174 % (40 px) |
+| `race_ring/warehouse_corner` | `14,6,16,-41.200,-8.000,100` | `0x55f9a378aef959b1` | 0,996523 | 0,0304 % (70 px) |
+| `race_ring/tower_gate_03` | `20,10,-18,-47.000,-7.900,110` | `0x08b122d9512b4b4c` | 0,997833 | 0,0161 % (37 px) |
+| `race_ring/east_ring` | `60,30,0,-90.000,-35.000,110` | `0xece0445e90283228` | 0,996561 | 0,0404 % (93 px) |
+| `bando/start_spawn` | `14,1.6,34,0.000,0.000,120` | `0x2951ac4d04668891` | 0,992726 | 0,2205 % (508 px) |
+| `bando/site_overview` | `20,20,30,30.000,-30.000,110` | `0x36fe65dc2e04a9a5` | 0,984230 | 0,4023 % (927 px) |
+| `bando/hangar_a` | `0,8,-5,-64.600,-3.900,110` | `0x078b09a3942661df` | 0,997139 | 0,0334 % (77 px) |
+| `bando/container_maze` | `-10,5,26,-25.500,-4.900,110` | `0x23d4fafa4e1a02ac` | 0,997351 | 0,3477 % (801 px) |
+| `bando/silo_pipe` | `5,8,0,-14.000,5.000,110` | `0x62c1eb8d731c03fd` | 0,991276 | 0,1354 % (312 px) |
+| `bando/frame_crane` | `20,12,30,68.200,-8.800,110` | `0xd3af4c76a0672cf7` | 0,990767 | 0,1823 % (420 px) |
+| `bando/arch_view` | `-25,4,18,77.000,-2.000,100` | `0xf9f56729a9e6686e` | 0,994858 | 0,0499 % (115 px) |
+
+Сводка (`render_golden_test`, RX 550): `race_ring` — mean SSIM **0,997312**, min **0,994539**
+(`arena_overview`), max outlier **0,000694** (160 px); `bando` — mean SSIM **0,992621**, min
+**0,984230** (`site_overview`), max outlier **0,004023** (927 px). Все 14 ракурсов проходят
+порог SSIM ≥ 0,98 и outlier ≤ 0,005; тест: `checks=569 fails=0`, **20,3 с** отдельно
+(65,5 с под параллельной нагрузкой default-набора). Остаточные пиксели — 1-px расхождения
+силуэтов/тонких рёбер (субпиксельные правила растеризации CPU/GPU) и мип-переходы на
+дальних объектах; систематической ошибки освещения/текстур нет.
+
+**Исправления паритета T-042 (без подгонки эталона под GPU, порог не ослаблялся):**
+- `shaders/src/alpha_test.glsl` — в fragment-стадии не были объявлены `u_sun`/`u_sun_color`
+  (реальный GL не компилировал программу на уровнях с alpha-test пропами); добавлены
+  объявления, `u_tint`, нормаль через `u_normal` (world-space поворот пропа).
+- `shaders/src/world_lightmap.glsl` — добавлены `u_uv` (uv_scale/offset статики),
+  `u_tint`, `u_lm_rect` (маппинг `SURF.lightmap_rect` в страницу LM); detail/база
+  сохраняют формулу.
+- `shaders/src/prop_vertexlit.glsl` — `u_tint`, `u_static` (ветка статики
+  `RR_VF_WORLD` с `ca` в `a_color.x`: `tint * (sun*ndl + ambient)*ca` вместо проповой
+  формулы с vertex color).
+- `src/render/rr_ref.c` — класс материала и emissive-класс 3 (tint*emissive), коэффициент
+  солнца 0.35 для alpha_test, вершинные нормали (интерполяция + поворот/масштаб пропа +
+  flip на backface для two-sided alpha_test), вершинный туман с клампом на вершинах (как в
+  шейдерах), сэмплирование мип-цепи с аналитическим экранным LOD (трилинейно для
+  `LINEAR_MIPMAP_LINEAR`, nearest-mip для nearest). Synthetic golden T-034 не изменился.
+- `src/render/rr_core.c`, `rr_shader.{h,c}` — новые uniform-слоты (`u_uv`, `u_lm_rect`,
+  `u_static`), emissive uniform `(1,1,1,emissive)`, `u_normal` для class 2 и identity для
+  статики, **консервативный PVS**: SURF с мешем, выходящим за AABB своей ячейки/листа
+  (world-space статика D-35 с единым якорем), не отсекается PVS (иначе в `bando` сцена
+  могла пропадать целиком при камерах вне видимости ячейки (0,0,0)). Мипмаппинг GL
+  оставлен включённым (`LINEAR_MIPMAP_LINEAR`), а не отключён под эталон.
+
+### 17.3 Перф-замеры `mt_gl_smoke --bench` (NO_POST, RX 550)
+
+Методика — как в T-035 §15.1: `--bench 600`, warmup 3 кадра, `RR_FLAG_NO_POST`, скрытое
+окно/FBO без swap/vsync, `glFinish` включён в замер, `rr_capture`/PNG — вне замера; 3
+прогона на каждую пару сцена×разрешение. Хеши кадров одинаковы во всех 3 прогонах.
+
+| Сцена (уровень/ракурс) | Разрешение | total_ms (3 прогона) | мс/кадр (median) | FPS (median) | FPS min–max |
+|---|---|---:|---:|---:|---:|
+| `race_ring/start_spawn` (`spawn`, типичный) | 640×360 | 70,099 / 66,089 / 69,507 | 0,1158 | 8 632,26 | 8 559–9 079 |
+| `race_ring/start_spawn` | 1280×720 | 132,498 / 136,713 / 134,151 | 0,2236 | 4 472,58 | 4 389–4 528 |
+| `race_ring/start_gate` (худший из golden: 66 DC / 6 948 tris) | 640×360 | 71,324 / 72,338 / 77,026 | 0,1206 | 8 294,43 | 7 790–8 412 |
+| `race_ring/start_gate` | 1280×720 | 139,690 / 143,284 / 141,614 | 0,2360 | 4 236,87 | 4 188–4 295 |
+| `bando/start_spawn` (`spawn`, худший из golden: 85 DC / 12 380 tris) | 640×360 | 89,144 / 91,064 / 89,099 | 0,1486 | 6 730,67 | 6 589–6 734 |
+| `bando/start_spawn` | 1280×720 | 140,823 / 134,332 / 134,026 | 0,2239 | 4 466,56 | 4 261–4 477 |
+| `bando/site_overview` (overview, 56 DC / 11 256 tris) | 640×360 | 79,349 / 77,904 / 74,130 | 0,1298 | 7 701,75 | 7 562–8 094 |
+| `bando/site_overview` | 1280×720 | 135,238 / 133,575 / 139,135 | 0,2254 | 4 436,62 | 4 312–4 492 |
+| `bando/yard_overview` (стресс-ракурс, 110 DC / 13 186 tris) | 640×360 | 112,619 / 99,806 / 117,740 | 0,1877 | 5 327,69 | 5 096–6 012 |
+| `bando/yard_overview` | 1280×720 | 133,750 / 140,069 / 138,667 | 0,2311 | 4 326,90 | 4 284–4 486 |
+
+| Сцена/ракурс | draw_calls | triangles | batches | state_changes | objects drawn/culled | texture_bytes | buffer_bytes | vram_estimate_kb (640×360 / 1280×720) | hash 640×360 / 1280×720 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `race_ring/start_spawn` | 42 | 6 238 | 17 | 97 | 41 / 36 | 3 626 485 | 190 720 | 2 250 / 9 000 | `0xe49aa2fe05d98d25` / `0x06c81824f4529645` |
+| `race_ring/start_gate` | 66 | 6 948 | 22 | 147 | 65 / 12 | 3 626 485 | 190 720 | 2 250 / 9 000 | `0x71707461530bc027` / `0x5a5260956115dc02` |
+| `bando/start_spawn` | 85 | 12 380 | 26 | 195 | 84 / 27 | 2 490 545 | 834 444 | 2 250 / 9 000 | `0x4eb3ff1a2b84da72` / `0xe2ec10b9ec7df584` |
+| `bando/site_overview` | 56 | 11 256 | 24 | 135 | 55 / 56 | 2 490 545 | 834 444 | 2 250 / 9 000 | `0x97250b174af4e4f3` / `0x50d37a82e260238d` |
+| `bando/yard_overview` (стресс) | 110 | 13 186 | 28 | 246 | 109 / 2 | 2 490 545 | 834 444 | 2 250 / 9 000 | `0xaaa3d7f1f5d0cec2` / `0x8c71784cea63453f` |
+
+`texture_bytes` включает текстуры и лайтмап уровня; `buffer_bytes` — VBO/IBO геометрии;
+`vram_estimate_kb` — арифметическая оценка render target (2×RGBA8 + D16: 2 250 КБ при
+640×360, 9 000 КБ при 1280×720), не замер драйвера. В `--bench` нет постобработки
+(`NO_POST`), OSD/UI/частиц (ограничение Stage 3, D-30).
+
+### 17.4 Сверка с бюджетами Stage 3 (реальные сцены)
+
+| Бюджет | Лимит | Факт (максимум по измеренным сценам) | Вердикт |
+|---|---|---|---:|
+| draw calls в кадре | ≤ 250 | 110 (`bando/yard_overview`, стресс); 85 (`bando/start_spawn`); 66 (`race_ring/start_gate`) | **PASS** |
+| треугольники в кадре | ≤ 150 000 | 13 186 (`bando/yard_overview`); 12 380 (`bando/start_spawn`); 6 948 (`race_ring/start_gate`) | **PASS** |
+| текстуры/лайтмапы в VRAM | ≤ 64 МБ | 3 626 485 Б (3,46 МиБ) `race_ring`; 2 490 545 Б (2,38 МиБ) `bando` | **PASS** |
+| геометрия / буферы | ≤ 24 МБ / ≤ 8 МБ | 834 444 Б буферов (`bando`); 190 720 Б (`race_ring`) | **PASS** |
+| суммарная оценка VRAM (1280×720, tex+buf+RT) | ≤ 96 МБ (V-41) | 13 033 205 Б ≈ 12,43 МиБ (`race_ring`); 12 540 989 Б ≈ 11,96 МиБ (`bando`) | **PASS** |
+| FPS при 1280×720 | ≥ 60 FPS (≤ 16,67 мс) | min median **4 236,87 FPS** (0,2360 мс, `race_ring/start_gate`); `bando` 4 436–4 467; стресс 4 327 | **PASS** (RX 550, NO_POST) |
+| лайтмапы | ≤ 8 страниц | 1 страница 512² RGB565 на уровень (golden.json) | **PASS** |
+| state changes (цель research §3) | ≤ 120 (p99) | 97–246 (рост из-за per-item MVP/текстур без merge статики, D-30) | **не входит в гейты T-042; превышение зафиксировано** |
+
+**Ограничения/оговорки:** FPS сняты на Windows RX 550 (GPU класса выше эталона C3), с
+`NO_POST` и без OSD/UI/постобработки; полный игровой кадр Stage 4 и эталон 8600 GT не
+проверялись. На CI без GPU GL-тесты (`render_golden_test`, `mt_gl_smoke_test`) корректно
+получают SKIP 77; локально GL-путь проверен на реальном контексте. Linux EGL/GLX +
+llvmpipe не запускались (нет среды).

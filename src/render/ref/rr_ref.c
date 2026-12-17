@@ -49,6 +49,8 @@ typedef struct {
     float u0, v0, u1, v1;
     float ca;
     float cr, cg, cb;
+    float nx, ny, nz;
+    float fog;
 } rr_clip_vtx;
 
 typedef struct {
@@ -58,6 +60,8 @@ typedef struct {
     float u0, v0, u1, v1;
     float ca;
     float cr, cg, cb;
+    float nx, ny, nz;
+    float fog;
 } rr_screen_vtx;
 
 typedef struct {
@@ -66,10 +70,12 @@ typedef struct {
     float uv_off[2];
     float alpha_ref;
     float emissive;
+    uint32_t mat_class;
+    uint32_t mat_flags;
     int unlit;
     int alpha_test;
     int has_tex;
-    uint32_t tex_fmt, tex_w, tex_h, tex_flags;
+    uint32_t tex_fmt, tex_w, tex_h, tex_flags, tex_mip_count;
     const uint8_t* tex_data;
     uint32_t tex_size;
     int has_lm;
@@ -304,16 +310,60 @@ static int rr_wrap_coord(int i, int n, uint32_t flags) {
     return i;
 }
 
-static void rr_texture_texel(const rr_mat_desc* m, int ix, int iy, uint8_t rgba[4]) {
+static uint32_t rr_mip_dim(uint32_t v, uint32_t m) {
+    uint32_t r = (m >= 31u) ? 1u : (v >> m);
+    return (r != 0u) ? r : 1u;
+}
+
+static uint64_t rr_mip_bytes_fmt(uint32_t fmt, uint32_t w, uint32_t h, uint32_t m) {
+    uint32_t ww = rr_mip_dim(w, m);
+    uint32_t hh = rr_mip_dim(h, m);
+    switch (fmt) {
+        case 0u: return (uint64_t)ww * (uint64_t)hh * 4u;
+        case 1u: return (uint64_t)ww * (uint64_t)hh * 2u;
+        case 2u: {
+            uint32_t bw = ww / 4u;
+            uint32_t bh = hh / 4u;
+            if (bw == 0u) bw = 1u;
+            if (bh == 0u) bh = 1u;
+            return (uint64_t)bw * (uint64_t)bh * 8u;
+        }
+        case 7u: return (uint64_t)ww * (uint64_t)hh;
+        default: return 0u;
+    }
+}
+
+static int rr_mip_view(const rr_mat_desc* m, uint32_t mip, uint32_t* ww,
+                       uint32_t* hh, const uint8_t** data, uint32_t* size) {
+    uint64_t off = 0u;
+    uint64_t sz;
+    if (!m->tex_data || mip >= m->tex_mip_count) return 0;
+    for (uint32_t i = 0u; i < mip; i++) {
+        uint64_t b = rr_mip_bytes_fmt(m->tex_fmt, m->tex_w, m->tex_h, i);
+        if (b == 0u || off > (uint64_t)m->tex_size || b > (uint64_t)m->tex_size - off) return 0;
+        off += b;
+    }
+    sz = rr_mip_bytes_fmt(m->tex_fmt, m->tex_w, m->tex_h, mip);
+    if (sz == 0u || off > (uint64_t)m->tex_size || sz > (uint64_t)m->tex_size - off) return 0;
+    *ww = rr_mip_dim(m->tex_w, mip);
+    *hh = rr_mip_dim(m->tex_h, mip);
+    *data = m->tex_data + (size_t)off;
+    *size = (uint32_t)sz;
+    return 1;
+}
+
+static void rr_texture_texel_mip(const rr_mat_desc* m, uint32_t mip, int ix, int iy,
+                                 uint8_t rgba[4]) {
     rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
-    int wx = rr_wrap_coord(ix, (int)m->tex_w, m->tex_flags);
-    int wy = rr_wrap_coord(iy, (int)m->tex_h, m->tex_flags);
+    uint32_t ww, hh, sz;
+    const uint8_t* d;
+    if (!rr_mip_view(m, mip, &ww, &hh, &d, &sz)) return;
+    int wx = rr_wrap_coord(ix, (int)ww, m->tex_flags);
+    int wy = rr_wrap_coord(iy, (int)hh, m->tex_flags);
     uint32_t px = (uint32_t)wx, py = (uint32_t)wy;
-    const uint8_t* d = m->tex_data;
-    uint32_t sz = m->tex_size;
     switch (m->tex_fmt) {
         case 0u: {
-            uint32_t off = (py * m->tex_w + px) * 4u;
+            uint32_t off = (py * ww + px) * 4u;
             if (off <= sz && sz - off >= 4u) {
                 rgba[0] = d[off]; rgba[1] = d[off + 1u];
                 rgba[2] = d[off + 2u]; rgba[3] = d[off + 3u];
@@ -322,17 +372,17 @@ static void rr_texture_texel(const rr_mat_desc* m, int ix, int iy, uint8_t rgba[
         }
         case 1u: {
             uint16_t c;
-            if (rr_read_u16_ok(d, sz, (py * m->tex_w + px) * 2u, &c)) {
+            if (rr_read_u16_ok(d, sz, (py * ww + px) * 2u, &c)) {
                 rr_rgb565_rgb(c, rgba);
                 rgba[3] = 255;
             }
             break;
         }
         case 2u:
-            rr_dxt1_texel(d, sz, m->tex_w, m->tex_h, px, py, rgba);
+            rr_dxt1_texel(d, sz, ww, hh, px, py, rgba);
             break;
         case 7u: {
-            uint32_t off = py * m->tex_w + px;
+            uint32_t off = py * ww + px;
             if (off < sz) {
                 rgba[0] = d[off]; rgba[1] = d[off]; rgba[2] = d[off]; rgba[3] = 255;
             }
@@ -343,33 +393,81 @@ static void rr_texture_texel(const rr_mat_desc* m, int ix, int iy, uint8_t rgba[
     }
 }
 
-/* Texture filtering matches the GL sampler configured from TEXI.flags:
- * RR_TEX_FILTER_NEAREST -> GL_NEAREST, otherwise GL_LINEAR (mip 0 only;
- * mip-mapped chains are a documented rr_ref limitation). */
-static void rr_sample_texture(const rr_mat_desc* m, float u, float v, uint8_t rgba[4]) {
+static void rr_sample_mip_bilinear(const rr_mat_desc* m, uint32_t mip, float u,
+                                   float v, uint8_t rgba[4]) {
     rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
-    if (!m->has_tex || !m->tex_data || m->tex_w == 0u || m->tex_h == 0u) return;
-    if ((m->tex_flags & RR_TEX_FILTER_NEAREST) != 0u) {
-        rr_texture_texel(m, rr_tex_coord_floor(u * (float)m->tex_w),
-                         rr_tex_coord_floor(v * (float)m->tex_h), rgba);
-        return;
-    }
-    float fu = u * (float)m->tex_w - 0.5f;
-    float fv = v * (float)m->tex_h - 0.5f;
+    uint32_t ww = rr_mip_dim(m->tex_w, mip);
+    uint32_t hh = rr_mip_dim(m->tex_h, mip);
+    float fu = u * (float)ww - 0.5f;
+    float fv = v * (float)hh - 0.5f;
     int ix0 = rr_tex_coord_floor(fu);
     int iy0 = rr_tex_coord_floor(fv);
     float tx = fu - (float)ix0;
     float ty = fv - (float)iy0;
     uint8_t c00[4], c10[4], c01[4], c11[4];
-    rr_texture_texel(m, ix0, iy0, c00);
-    rr_texture_texel(m, ix0 + 1, iy0, c10);
-    rr_texture_texel(m, ix0, iy0 + 1, c01);
-    rr_texture_texel(m, ix0 + 1, iy0 + 1, c11);
+    rr_texture_texel_mip(m, mip, ix0, iy0, c00);
+    rr_texture_texel_mip(m, mip, ix0 + 1, iy0, c10);
+    rr_texture_texel_mip(m, mip, ix0, iy0 + 1, c01);
+    rr_texture_texel_mip(m, mip, ix0 + 1, iy0 + 1, c11);
     for (int k = 0; k < 4; k++) {
         float top = (float)c00[k] + ((float)c10[k] - (float)c00[k]) * tx;
         float bot = (float)c01[k] + ((float)c11[k] - (float)c01[k]) * tx;
         float val = top + (bot - top) * ty;
         rgba[k] = (uint8_t)rr_clampf(val + 0.5f, 0.0f, 255.0f);
+    }
+}
+
+/* Texture filtering matches the GL sampler configured from TEXI.flags:
+ * nearest or bilinear, plus GL LINEAR_MIPMAP_LINEAR trilinear selection when
+ * the texture carries a mip chain (mip_count > 1). */
+static void rr_sample_texture(const rr_mat_desc* m, float u, float v, float lod,
+                              uint8_t rgba[4]) {
+    uint32_t mips = (m->tex_mip_count > 1u) ? m->tex_mip_count : 1u;
+    int nearest = (m->tex_flags & RR_TEX_FILTER_NEAREST) != 0u;
+    rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
+    if (!m->has_tex || !m->tex_data || m->tex_w == 0u || m->tex_h == 0u) return;
+    if (mips <= 1u) {
+        if (nearest) {
+            rr_texture_texel_mip(m, 0u, rr_tex_coord_floor(u * (float)m->tex_w),
+                                 rr_tex_coord_floor(v * (float)m->tex_h), rgba);
+        } else {
+            rr_sample_mip_bilinear(m, 0u, u, v, rgba);
+        }
+        return;
+    }
+    {
+        float lam = lod;
+        float maxl = (float)(mips - 1u);
+        if (!(lam > 0.0f)) lam = 0.0f;
+        if (lam > maxl) lam = maxl;
+        if (nearest) {
+            uint32_t mi = (uint32_t)(lam + 0.5f);
+            uint32_t ww, hh;
+            if (mi >= mips) mi = mips - 1u;
+            ww = rr_mip_dim(m->tex_w, mi);
+            hh = rr_mip_dim(m->tex_h, mi);
+            rr_texture_texel_mip(m, mi, rr_tex_coord_floor(u * (float)ww),
+                                 rr_tex_coord_floor(v * (float)hh), rgba);
+        } else {
+            uint32_t m0 = (uint32_t)lam;
+            float frac = lam - (float)m0;
+            uint8_t c0[4];
+            if (m0 >= mips - 1u) {
+                m0 = mips - 1u;
+                frac = 0.0f;
+            }
+            rr_sample_mip_bilinear(m, m0, u, v, c0);
+            if (frac > 0.0f) {
+                uint8_t c1[4];
+                rr_sample_mip_bilinear(m, m0 + 1u, u, v, c1);
+                for (int k = 0; k < 4; k++) {
+                    float val = (float)c0[k] + ((float)c1[k] - (float)c0[k]) * frac;
+                    rgba[k] = (uint8_t)rr_clampf(val + 0.5f, 0.0f, 255.0f);
+                }
+            } else {
+                rgba[0] = c0[0]; rgba[1] = c0[1]; rgba[2] = c0[2]; rgba[3] = c0[3];
+            }
+        }
     }
 }
 
@@ -460,6 +558,11 @@ static void rr_prepare_material(const rr_ref* rr, const rr_sec* matl, uint32_t m
         out->uv_off[0] = rr__rd_f32(p + 52);
         out->uv_off[1] = rr__rd_f32(p + 56);
     }
+    if (matl && mat_id < matl->count) {
+        const uint8_t* p = rr->lvl->image + (size_t)(matl->offset + 64ull * (uint64_t)mat_id);
+        out->mat_class = rr__rd_u32(p + 4);
+        out->mat_flags = flags;
+    }
     out->unlit = ((flags & 2u) != 0u) || ((surf_flags & 4u) != 0u);
     out->alpha_test = (flags & 8u) != 0u;
     if (diffuse_tex != 0xFFFFFFFFu) {
@@ -470,6 +573,7 @@ static void rr_prepare_material(const rr_ref* rr, const rr_sec* matl, uint32_t m
             out->tex_w = tv.width;
             out->tex_h = tv.height;
             out->tex_flags = tv.flags;
+            out->tex_mip_count = (tv.mip_count > 1u) ? tv.mip_count : 1u;
             out->tex_data = tv.data;
             out->tex_size = tv.data_size;
         }
@@ -495,13 +599,22 @@ static void rr_prepare_material(const rr_ref* rr, const rr_sec* matl, uint32_t m
 
 static int rr_read_vertex(const uint8_t* base, uint32_t vfmt, uint32_t stride,
                           uint32_t idx, float pos[3], float uv0[2], float uv1[2],
-                          float* ca, float col[3]) {
+                          float* ca, float col[3], float nrm[3]) {
     const uint8_t* p = base + (size_t)idx * (size_t)stride;
     pos[0] = rr__rd_f32(p + 0);
     pos[1] = rr__rd_f32(p + 4);
     pos[2] = rr__rd_f32(p + 8);
     col[0] = 1.0f; col[1] = 1.0f; col[2] = 1.0f;
+    nrm[0] = 0.0f; nrm[1] = 1.0f; nrm[2] = 0.0f;
     uv1[0] = 0.0f; uv1[1] = 0.0f;
+    {
+        int8_t bx = (int8_t)p[12];
+        int8_t by = (int8_t)p[13];
+        int8_t bz = (int8_t)p[14];
+        nrm[0] = rr_clampf((float)bx / 127.0f, -1.0f, 1.0f);
+        nrm[1] = rr_clampf((float)by / 127.0f, -1.0f, 1.0f);
+        nrm[2] = rr_clampf((float)bz / 127.0f, -1.0f, 1.0f);
+    }
     if (vfmt == 0u) {
         *ca = (float)p[15] / 255.0f;
         uv0[0] = rr__rd_f32(p + 16);
@@ -521,22 +634,6 @@ static int rr_read_vertex(const uint8_t* base, uint32_t vfmt, uint32_t stride,
         return 0;
     }
     return 1;
-}
-
-static void rr_face_normal(const float p0[3], const float p1[3], const float p2[3],
-                           float n[3]) {
-    float ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
-    float bx = p2[0] - p0[0], by = p2[1] - p0[1], bz = p2[2] - p0[2];
-    float nx = ay * bz - az * by;
-    float ny = az * bx - ax * bz;
-    float nz = ax * by - ay * bx;
-    float len2 = nx * nx + ny * ny + nz * nz;
-    if (len2 > 1.0e-20f) {
-        float inv = 1.0f / sqrtf(len2);
-        n[0] = nx * inv; n[1] = ny * inv; n[2] = nz * inv;
-    } else {
-        n[0] = 0.0f; n[1] = 1.0f; n[2] = 0.0f;
-    }
 }
 
 /* ------------------------------------------------------- clip / projection */
@@ -567,6 +664,10 @@ static rr_clip_vtx rr_lerp_clip(const rr_clip_vtx* a, const rr_clip_vtx* b, floa
     v.cr = a->cr * d + b->cr * t;
     v.cg = a->cg * d + b->cg * t;
     v.cb = a->cb * d + b->cb * t;
+    v.nx = a->nx * d + b->nx * t;
+    v.ny = a->ny * d + b->ny * t;
+    v.nz = a->nz * d + b->nz * t;
+    v.fog = a->fog * d + b->fog * t;
     return v;
 }
 
@@ -618,6 +719,8 @@ static int rr_project_vtx(const rr_clip_vtx* v, int vx, int vy, int vw, int vh,
     out->u1 = v->u1; out->v1 = v->v1;
     out->ca = v->ca;
     out->cr = v->cr; out->cg = v->cg; out->cb = v->cb;
+    out->nx = v->nx; out->ny = v->ny; out->nz = v->nz;
+    out->fog = v->fog;
     return 1;
 }
 
@@ -628,16 +731,17 @@ typedef struct {
     const rr_mat_desc* m;
     int is_prop;
     int cull_back;
-    float n[3];
+    int flip_backface;
 } rr_draw_ctx;
 
 static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
                           float u1, float v1, float ca, float cr, float cg,
-                          float cb, float inv_w, uint8_t out[3]) {
+                          float cb, float nx, float ny, float nz, float lod,
+                          float fog, uint8_t out[3]) {
     const rr_ref* rr = ctx->rr;
     const rr_mat_desc* m = ctx->m;
     uint8_t tex[4];
-    rr_sample_texture(m, u0, v0, tex);
+    rr_sample_texture(m, u0, v0, lod, tex);
     if (m->alpha_test) {
         float a = (float)tex[3] / 255.0f;
         if (a < m->alpha_ref) return 0;
@@ -645,13 +749,32 @@ static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
     float alb_r = ((float)tex[0] / 255.0f) * m->tint[0];
     float alb_g = ((float)tex[1] / 255.0f) * m->tint[1];
     float alb_b = ((float)tex[2] / 255.0f) * m->tint[2];
+    float nlen2 = nx * nx + ny * ny + nz * nz;
+    if (nlen2 > 1.0e-20f) {
+        float inv = 1.0f / sqrtf(nlen2);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+    } else {
+        nx = 0.0f;
+        ny = 1.0f;
+        nz = 0.0f;
+    }
     float r, g, b;
-    if (ctx->is_prop) {
-        float ndl = rr_maxf(rr->sun_dir[0] * ctx->n[0] + rr->sun_dir[1] * ctx->n[1] +
-                            rr->sun_dir[2] * ctx->n[2], 0.0f) * rr->sun_intensity;
-        float sr = rr->sun_color[0] * ndl * 0.5f;
-        float sg = rr->sun_color[1] * ndl * 0.5f;
-        float sb = rr->sun_color[2] * ndl * 0.5f;
+    if (m->unlit || m->mat_class == 3u) {
+        float scale = (m->mat_class == 3u)
+                          ? (m->emissive > 0.0f ? m->emissive : 1.0f)
+                          : (1.0f + m->emissive);
+        r = alb_r * scale;
+        g = alb_g * scale;
+        b = alb_b * scale;
+    } else if (ctx->is_prop) {
+        float coeff = (m->mat_class == 2u) ? 0.35f : 0.5f;
+        float ndl = rr_maxf(rr->sun_dir[0] * nx + rr->sun_dir[1] * ny +
+                            rr->sun_dir[2] * nz, 0.0f) * rr->sun_intensity;
+        float sr = rr->sun_color[0] * ndl * coeff;
+        float sg = rr->sun_color[1] * ndl * coeff;
+        float sb = rr->sun_color[2] * ndl * coeff;
         float ar = rr->ambient[0] * rr->ambient_intensity * ca;
         float ag = rr->ambient[1] * rr->ambient_intensity * ca;
         float ab = rr->ambient[2] * rr->ambient_intensity * ca;
@@ -661,11 +784,6 @@ static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
         r = alb_r * lr;
         g = alb_g * lg;
         b = alb_b * lb;
-    } else if (m->unlit) {
-        float scale = 1.0f + m->emissive;
-        r = alb_r * scale;
-        g = alb_g * scale;
-        b = alb_b * scale;
     } else {
         float ar = rr->ambient[0] * rr->ambient_intensity * ca;
         float ag = rr->ambient[1] * rr->ambient_intensity * ca;
@@ -681,8 +799,8 @@ static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
             lg += ((float)lm[1] / 255.0f) * s;
             lb += ((float)lm[2] / 255.0f) * s;
         } else {
-            float ndl = rr_maxf(rr->sun_dir[0] * ctx->n[0] + rr->sun_dir[1] * ctx->n[1] +
-                                rr->sun_dir[2] * ctx->n[2], 0.0f) * rr->sun_intensity;
+            float ndl = rr_maxf(rr->sun_dir[0] * nx + rr->sun_dir[1] * ny +
+                                rr->sun_dir[2] * nz, 0.0f) * rr->sun_intensity;
             lr += rr->sun_color[0] * ndl * ca;
             lg += rr->sun_color[1] * ndl * ca;
             lb += rr->sun_color[2] * ndl * ca;
@@ -696,13 +814,13 @@ static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
             b += alb_b * m->emissive;
         }
     }
-    if (rr->fog_end > rr->fog_start) {
-        float dist = (inv_w > 1.0e-12f) ? (1.0f / inv_w) : 1.0e9f;
-        float f = (dist - rr->fog_start) / (rr->fog_end - rr->fog_start);
-        f = rr_clampf(f, 0.0f, 1.0f);
-        r = r + (rr->fog_color[0] - r) * f;
-        g = g + (rr->fog_color[1] - g) * f;
-        b = b + (rr->fog_color[2] - b) * f;
+    {
+        float f = rr_clampf(fog, 0.0f, 1.0f);
+        if (f > 0.0f) {
+            r = r + (rr->fog_color[0] - r) * f;
+            g = g + (rr->fog_color[1] - g) * f;
+            b = b + (rr->fog_color[2] - b) * f;
+        }
     }
     out[0] = (uint8_t)rr_clampf(r * 255.0f + 0.5f, 0.0f, 255.0f);
     out[1] = (uint8_t)rr_clampf(g * 255.0f + 0.5f, 0.0f, 255.0f);
@@ -730,6 +848,7 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
                           int vx, int vy, int vw, int vh,
                           rr_screen_vtx a, rr_screen_vtx b, rr_screen_vtx c) {
     int64_t area = rr_edge(a.x, a.y, b.x, b.y, c.x, c.y);
+    int back = (area > 0);
     if (area == 0) return;
     if (ctx->cull_back) {
         /* GL front_face(CCW) + cull(BACK): front faces have negative edge
@@ -765,6 +884,24 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
     float area_f = (float)area;
     int with_alpha = (out->format == 0u);
     uint32_t bpp = with_alpha ? 4u : 3u;
+    float ax = (float)a.x * (1.0f / 256.0f);
+    float ay = (float)a.y * (1.0f / 256.0f);
+    float bx = (float)b.x * (1.0f / 256.0f);
+    float by = (float)b.y * (1.0f / 256.0f);
+    float cx = (float)c.x * (1.0f / 256.0f);
+    float cy = (float)c.y * (1.0f / 256.0f);
+    float sarea = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    float inv_sarea = (sarea != 0.0f) ? (1.0f / sarea) : 0.0f;
+    float dw0_dx = (by - cy) * inv_sarea;
+    float dw0_dy = (cx - bx) * inv_sarea;
+    float dw1_dx = (cy - ay) * inv_sarea;
+    float dw1_dy = (ax - cx) * inv_sarea;
+    float dw2_dx = (ay - by) * inv_sarea;
+    float dw2_dy = (bx - ax) * inv_sarea;
+    int use_lod = (ctx->m->has_tex && ctx->m->tex_mip_count > 1u &&
+                   ctx->m->tex_w > 0u && ctx->m->tex_h > 0u) ? 1 : 0;
+    float qa = a.inv_w, qb = b.inv_w, qc = c.inv_w;
+    float tw = (float)ctx->m->tex_w, th = (float)ctx->m->tex_h;
     for (int y = y0; y <= y1; y++) {
         int32_t py = (int32_t)((int64_t)y * RR_REF_FP_ONE) + 128;
         for (int x = x0; x <= x1; x++) {
@@ -796,6 +933,29 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
                         w2 * c.u1 * c.inv_w) * invw_den;
             float v1 = (w0 * a.v1 * a.inv_w + w1 * b.v1 * b.inv_w +
                         w2 * c.v1 * c.inv_w) * invw_den;
+            float lod = 0.0f;
+            if (use_lod) {
+                float aux_dx = dw0_dx * a.u0 * qa + dw1_dx * b.u0 * qb + dw2_dx * c.u0 * qc;
+                float aux_dy = dw0_dy * a.u0 * qa + dw1_dy * b.u0 * qb + dw2_dy * c.u0 * qc;
+                float avx_dx = dw0_dx * a.v0 * qa + dw1_dx * b.v0 * qb + dw2_dx * c.v0 * qc;
+                float avx_dy = dw0_dy * a.v0 * qa + dw1_dy * b.v0 * qb + dw2_dy * c.v0 * qc;
+                float ddx = dw0_dx * qa + dw1_dx * qb + dw2_dx * qc;
+                float ddy = dw0_dy * qa + dw1_dy * qb + dw2_dy * qc;
+                float uu = (w0 * a.u0 * qa + w1 * b.u0 * qb + w2 * c.u0 * qc) * invw_den;
+                float vv = (w0 * a.v0 * qa + w1 * b.v0 * qb + w2 * c.v0 * qc) * invw_den;
+                float du_dx = (aux_dx - uu * ddx) * invw_den;
+                float du_dy = (aux_dy - uu * ddy) * invw_den;
+                float dv_dx = (avx_dx - vv * ddx) * invw_den;
+                float dv_dy = (avx_dy - vv * ddy) * invw_den;
+                float rx = du_dx * tw;
+                float ry = dv_dx * th;
+                float sx = du_dy * tw;
+                float sy = dv_dy * th;
+                float r2x = rx * rx + ry * ry;
+                float r2y = sx * sx + sy * sy;
+                float rho = sqrtf(r2x > r2y ? r2x : r2y);
+                lod = (rho > 0.0f) ? rr_log2f(rho) : 0.0f;
+            }
             float ca = (w0 * a.ca * a.inv_w + w1 * b.ca * b.inv_w +
                         w2 * c.ca * c.inv_w) * invw_den;
             float cr = (w0 * a.cr * a.inv_w + w1 * b.cr * b.inv_w +
@@ -804,8 +964,22 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
                         w2 * c.cg * c.inv_w) * invw_den;
             float cb = (w0 * a.cb * a.inv_w + w1 * b.cb * b.inv_w +
                         w2 * c.cb * c.inv_w) * invw_den;
+            float nx = (w0 * a.nx * a.inv_w + w1 * b.nx * b.inv_w +
+                        w2 * c.nx * c.inv_w) * invw_den;
+            float ny = (w0 * a.ny * a.inv_w + w1 * b.ny * b.inv_w +
+                        w2 * c.ny * c.inv_w) * invw_den;
+            float nz = (w0 * a.nz * a.inv_w + w1 * b.nz * b.inv_w +
+                        w2 * c.nz * c.inv_w) * invw_den;
+            float fg = (w0 * a.fog * a.inv_w + w1 * b.fog * b.inv_w +
+                        w2 * c.fog * c.inv_w) * invw_den;
+            if (!ctx->cull_back && ctx->flip_backface && back) {
+                nx = -nx;
+                ny = -ny;
+                nz = -nz;
+            }
             uint8_t rgb[3];
-            if (!rr_shade_pixel(ctx, u0, v0, u1, v1, ca, cr, cg, cb, inv_w, rgb)) {
+            if (!rr_shade_pixel(ctx, u0, v0, u1, v1, ca, cr, cg, cb,
+                                nx, ny, nz, lod, fg, rgb)) {
                 continue;
             }
             rr->zbuf[zi] = dz;
@@ -839,6 +1013,7 @@ static void rr_emit_triangle(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
 static void rr_transform_vertex(const float mvp[16], float x, float y, float z,
                                 float u0, float v0, float u1, float v1,
                                 float ca, float cr, float cg, float cb,
+                                float nx, float ny, float nz,
                                 rr_clip_vtx* out) {
     out->cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
     out->cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
@@ -847,6 +1022,7 @@ static void rr_transform_vertex(const float mvp[16], float x, float y, float z,
     out->u0 = u0; out->v0 = v0; out->u1 = u1; out->v1 = v1;
     out->ca = ca;
     out->cr = cr; out->cg = cg; out->cb = cb;
+    out->nx = nx; out->ny = ny; out->nz = nz;
 }
 
 /* ------------------------------------------------------------------ public */
@@ -1001,6 +1177,14 @@ static void rr_draw_sky(const rr_ref* r, const rr_frame_desc* f, rr_image* out,
     }
 }
 
+static float rr_vertex_fog(const rr_ref* r, float w) {
+    if (r->fog_end > r->fog_start) {
+        float f = (w - r->fog_start) / (r->fog_end - r->fog_start);
+        return rr_clampf(f, 0.0f, 1.0f);
+    }
+    return 0.0f;
+}
+
 static void rr_draw_mesh_triangles(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
                                    const rr__mesh_view* mv, uint32_t first_idx,
                                    uint32_t idx_count, const float model_quat[4],
@@ -1019,15 +1203,15 @@ static void rr_draw_mesh_triangles(rr_ref* rr, rr_image* out, const rr_draw_ctx*
         id[1] = rr__mesh_index_at(mv, t + 1u);
         id[2] = rr__mesh_index_at(mv, t + 2u);
         float wp[3][3];
-        float uv0[3][2], uv1[3][2], ca[3], col[3][3];
+        float uv0[3][2], uv1[3][2], ca[3], col[3][3], nrm[3][3];
         rr_clip_vtx tri[3];
         int bad = 0;
         for (int k = 0; k < 3; k++) {
             if (id[k] >= mv->vertex_count) { bad = 1; break; }
-            float lp[3], lu0[2], lu1[2];
+            float lp[3], lu0[2], lu1[2], ln[3];
             float lca = 1.0f, lcol[3] = { 1.0f, 1.0f, 1.0f };
             if (!rr_read_vertex(mv->vertices, vfmt, stride, id[k], lp, lu0, lu1,
-                                &lca, lcol)) {
+                                &lca, lcol, ln)) {
                 bad = 1;
                 break;
             }
@@ -1035,16 +1219,23 @@ static void rr_draw_mesh_triangles(rr_ref* rr, rr_image* out, const rr_draw_ctx*
                 float sx = model_scale ? model_scale[0] : 1.0f;
                 float sy = model_scale ? model_scale[1] : 1.0f;
                 float sz = model_scale ? model_scale[2] : 1.0f;
+                float isx = (sx > 1.0e-8f || sx < -1.0e-8f) ? (1.0f / sx) : 1.0f;
+                float isy = (sy > 1.0e-8f || sy < -1.0e-8f) ? (1.0f / sy) : 1.0f;
+                float isz = (sz > 1.0e-8f || sz < -1.0e-8f) ? (1.0f / sz) : 1.0f;
                 float rx, ry, rz;
                 rr_quat_rot(model_quat[0], model_quat[1], model_quat[2], model_quat[3],
                             lp[0] * sx, lp[1] * sy, lp[2] * sz, &rx, &ry, &rz);
                 wp[k][0] = model_pos[0] + rx;
                 wp[k][1] = model_pos[1] + ry;
                 wp[k][2] = model_pos[2] + rz;
+                rr_quat_rot(model_quat[0], model_quat[1], model_quat[2], model_quat[3],
+                            ln[0] * isx, ln[1] * isy, ln[2] * isz,
+                            &nrm[k][0], &nrm[k][1], &nrm[k][2]);
             } else {
                 wp[k][0] = lp[0]; wp[k][1] = lp[1]; wp[k][2] = lp[2];
                 lu0[0] = lu0[0] * mat->uv_scale[0] + mat->uv_off[0];
                 lu0[1] = lu0[1] * mat->uv_scale[1] + mat->uv_off[1];
+                nrm[k][0] = ln[0]; nrm[k][1] = ln[1]; nrm[k][2] = ln[2];
             }
             uv0[k][0] = lu0[0]; uv0[k][1] = lu0[1];
             uv1[k][0] = lu1[0]; uv1[k][1] = lu1[1];
@@ -1053,14 +1244,14 @@ static void rr_draw_mesh_triangles(rr_ref* rr, rr_image* out, const rr_draw_ctx*
         }
         if (bad) continue;
         (void)uv1; (void)col;
-        rr_draw_ctx call_ctx = *ctx;
-        rr_face_normal(wp[0], wp[1], wp[2], call_ctx.n);
         for (int k = 0; k < 3; k++) {
             rr_transform_vertex(mvp, wp[k][0], wp[k][1], wp[k][2],
                                 uv0[k][0], uv0[k][1], uv1[k][0], uv1[k][1],
-                                ca[k], col[k][0], col[k][1], col[k][2], &tri[k]);
+                                ca[k], col[k][0], col[k][1], col[k][2],
+                                nrm[k][0], nrm[k][1], nrm[k][2], &tri[k]);
+            tri[k].fog = rr_vertex_fog(rr, tri[k].cw);
         }
-        rr_emit_triangle(rr, out, &call_ctx, tri, vx, vy, vw, vh);
+        rr_emit_triangle(rr, out, ctx, tri, vx, vy, vw, vh);
     }
 }
 
@@ -1180,7 +1371,7 @@ mt_status rr_ref_render(rr_ref* r, const rr_frame_desc* f, rr_image* out) {
             ctx.m = &mat;
             ctx.is_prop = 0;
             ctx.cull_back = (!mat.alpha_test);
-            ctx.n[0] = 0.0f; ctx.n[1] = 1.0f; ctx.n[2] = 0.0f;
+            ctx.flip_backface = (mat.mat_class == 2u) ? 1 : 0;
             rr_draw_mesh_triangles(r, out, &ctx, &mv, first_idx, idx_count,
                                    NULL, NULL, NULL, mvp, &mat, vx, vy, vw, vh);
         }
@@ -1207,7 +1398,7 @@ mt_status rr_ref_render(rr_ref* r, const rr_frame_desc* f, rr_image* out) {
             ctx.m = &mat;
             ctx.is_prop = 1;
             ctx.cull_back = (!mat.alpha_test);
-            ctx.n[0] = 0.0f; ctx.n[1] = 1.0f; ctx.n[2] = 0.0f;
+            ctx.flip_backface = (mat.mat_class == 2u) ? 1 : 0;
             rr_draw_mesh_triangles(r, out, &ctx, &mv, 0u, mv.index_count,
                                    rot, pos, scale, mvp, &mat, vx, vy, vw, vh);
         }

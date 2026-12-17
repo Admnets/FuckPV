@@ -1,0 +1,94 @@
+{
+  "format_version": 1,
+  "description": "Golden rr_ref_hash values for the real-level cameras in level_render_cameras.json (640x360) rendered by mt_ref_render. Each hash is the 64-bit rr_ref_hash printed by mt_ref_render as hash=0x<16 hex> (xxHash64 seed 0 over the canonical LE header (format,width,height,stride) plus RGB8 pixels). Values were produced twice per camera with byte-identical PNGs and equal hashes. For the GL comparison (mt_gl_smoke) SSIM is computed on luma and rr_ref_hash is not compared against GPU output.",
+  "tool": "mt_ref_render",
+  "hash_algorithm": "rr_ref_hash",
+  "width": 640,
+  "height": 360,
+  "levels": [
+    {
+      "name": "race_ring",
+      "level": "levels/race_ring/race_ring.mtlvl",
+      "level_content_hash": "0x0ff81a9e6fd400cc",
+      "hashes": [
+        {
+          "name": "start_spawn",
+          "spec": "10.331,1.2,54.105,59.420,0.000,120",
+          "rr_ref_hash": "0x89dda5b325d6fe72"
+        },
+        {
+          "name": "start_gate",
+          "spec": "0,4.0,62,0.000,-4.000,110",
+          "rr_ref_hash": "0x4a2692bce582951e"
+        },
+        {
+          "name": "arena_overview",
+          "spec": "0,28,20,0.000,-55.000,110",
+          "rr_ref_hash": "0xbed418689352e4a6"
+        },
+        {
+          "name": "gate_01_west",
+          "spec": "-22,4,30,-70.000,-4.400,110",
+          "rr_ref_hash": "0x4b31f9ac7fe02284"
+        },
+        {
+          "name": "warehouse_corner",
+          "spec": "14,6,16,-41.200,-8.000,100",
+          "rr_ref_hash": "0x55f9a378aef959b1"
+        },
+        {
+          "name": "tower_gate_03",
+          "spec": "20,10,-18,-47.000,-7.900,110",
+          "rr_ref_hash": "0x08b122d9512b4b4c"
+        },
+        {
+          "name": "east_ring",
+          "spec": "60,30,0,-90.000,-35.000,110",
+          "rr_ref_hash": "0xece0445e90283228"
+        }
+      ]
+    },
+    {
+      "name": "bando",
+      "level": "levels/bando/bando.mtlvl",
+      "level_content_hash": "0x754a90ac7e24085c",
+      "hashes": [
+        {
+          "name": "start_spawn",
+          "spec": "14,1.6,34,0.000,0.000,120",
+          "rr_ref_hash": "0x2951ac4d04668891"
+        },
+        {
+          "name": "site_overview",
+          "spec": "20,20,30,30.000,-30.000,110",
+          "rr_ref_hash": "0x36fe65dc2e04a9a5"
+        },
+        {
+          "name": "hangar_a",
+          "spec": "0,8,-5,-64.600,-3.900,110",
+          "rr_ref_hash": "0x078b09a3942661df"
+        },
+        {
+          "name": "container_maze",
+          "spec": "-10,5,26,-25.500,-4.900,110",
+          "rr_ref_hash": "0x23d4fafa4e1a02ac"
+        },
+        {
+          "name": "silo_pipe",
+          "spec": "5,8,0,-14.000,5.000,110",
+          "rr_ref_hash": "0x62c1eb8d731c03fd"
+        },
+        {
+          "name": "frame_crane",
+          "spec": "20,12,30,68.200,-8.800,110",
+          "rr_ref_hash": "0xd3af4c76a0672cf7"
+        },
+        {
+          "name": "arch_view",
+          "spec": "-25,4,18,77.000,-2.000,100",
+          "rr_ref_hash": "0xf9f56729a9e6686e"
+        }
+      ]
+    }
+  ]
+}

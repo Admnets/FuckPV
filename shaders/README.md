@@ -27,9 +27,13 @@
 | 12 | `debug_line` | DEBUG | линии/боксы коллайдеров и коридоров ворот | 1 | 1 | 0 | 3 | исходник |
 
 Всего 25 линкуемых программ (12 базовых × варианты), ×2 диалекта = 50 `char[]`-блобов.
-Четыре референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`, `osd_glyph.glsl`,
-`post_distort.glsl`) перенесены из `research/05_graphics_levels/shaders/src/` байт-в-байт
-(в исходниках остались UTF-8 BOM и CRLF — генератор нормализует их в LF без BOM).
+Четыре референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`,
+`osd_glyph.glsl`, `post_distort.glsl`) перенесены из `research/05_graphics_levels/shaders/src/`;
+`osd_glyph.glsl` и `post_distort.glsl` остаются байт-в-байт копиями (BOM/CRLF, генератор
+нормализует их в LF без BOM), а `world_lightmap.glsl` и `alpha_test.glsl` в T-042 дополнены
+паритетными правками для реальных уровней (см. `tests/tooling/test_shader_gen.py` и
+`docs/handoff/render_retro.md`): `u_tint`/`u_uv`/`u_lm_rect` (материал и rect лайтмапа),
+`u_normal` и недостающие объявления `u_sun`/`u_sun_color` во fragment-стадии `alpha_test`.
 `variants.json` — копия канона из research.
 
 Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
@@ -118,8 +122,10 @@
 | `post_grade` | `a_pos` (vec2) | — | `u_scene`, `u_osd`, `u_dither`, `u_lift`, `u_gamma`, `u_gain`, `u_scan`, `u_osd_params`, `u_dither_params` | `base`, `RR_NO_SCANLINES` |
 | `debug_line` | `a_pos`, `a_color` | `u_view_proj` | `u_color` | `base` |
 
-Референсные программы (`world_lightmap`, `alpha_test`, `osd_glyph`, `post_distort`) не
-изменялись; их имена униформов — в комментариях заголовков исходников.
+Имена униформов референсных программ (`world_lightmap`, `alpha_test`, `osd_glyph`,
+`post_distort`) — в комментариях заголовков исходников; в T-042 к `world_lightmap` добавлены
+`u_uv`, `u_tint`, `u_lm_rect`, к `alpha_test` — `u_normal`, `u_sun`, `u_sun_color`, `u_tint`. К
+`prop_vertexlit` добавлены `u_tint` и `u_static` (ветка статики world-формата).
 
 ## 7. Генератор `tools/shader_gen.py`
 

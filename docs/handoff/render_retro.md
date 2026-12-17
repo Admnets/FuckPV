@@ -1617,18 +1617,90 @@ V-26 >8 страниц по чартам), регрессия 1.0-фикстур
 `test_mtlvl_1_1.py` (ранее ожидала `MATL.diffuse_tex/detail_tex=0xFFFFFFFF`,
 теперь проверяет индексы `TEXI`; 158 проверок). Cleanroom `ctest` — 32/32 PASS.
 
+## T-042: приёмка рендера реальных уровней `race_ring`/`bando` (Stage 3, PR — см. STATUS)
+
+**Файлы (только зона Dev-D/Dev-G + docs handoff/perf):**
+- `shaders/src/alpha_test.glsl`, `shaders/src/world_lightmap.glsl`,
+  `shaders/src/prop_vertexlit.glsl`, `shaders/README.md`;
+- `src/render/rr_core.c`, `src/render/ref/rr_ref.c`, `src/render/rr_shader.h`,
+  `src/render/rr_shader.c`;
+- `tests/fixtures/rr_ref/level_render_cameras.json`,
+  `tests/fixtures/rr_ref/level_render_hashes.json`;
+- `tests/tooling/test_render_golden.py`, `tools/mt_gl_smoke.c` (не менялся — уже принимает
+  `--level`/числовую камеру/`--bench`), `tests/unit/test_rr_core.c` (обновлено ожидание
+  числа uniform-вызовов), `tests/tooling/test_shader_gen.py` (документированные T-042
+  дополнения к двум референсным шейдерам), `CMakeLists.txt` (аргументы/COST
+  `render_golden_test`), `docs/perf/render_retro.md`, `docs/handoff/render_retro.md`.
+
+**Что сделано:**
+1. **Паритет реальных уровней rr_ref ↔ GL** (порог SSIM/outlier не ослаблялся, эталон не
+   подгонялся):
+   - исправлена реальная ошибка компиляции `alpha_test` в GL: `u_sun`/`u_sun_color` не были
+     объявлены во fragment-стадии (на synthetic-фикстуре шейдер не компилировался);
+   - GL: `u_tint`, `u_uv` (uv_scale/offset статики), `u_lm_rect` (маппинг rect лайтмапа),
+     нормаль alpha_test через `u_normal`, ветка статики `RR_VF_WORLD` в `prop_vertexlit`
+     (`u_static`), emissive `u_emissive=(1,1,1,emissive)`;
+   - `rr_ref`: класс материала и emissive-класс 3, коэффициент солнца 0.35 для alpha_test,
+     вершинные нормали (поворот/масштаб пропа, интерполяция, flip на backface для
+     two-sided alpha_test), вершинный туман с клампом на вершинах (как в шейдерах),
+     сэмплирование мип-цепи с аналитическим экранным LOD (трилинейно для
+     `LINEAR_MIPMAP_LINEAR`); synthetic golden T-034 сохранён (хеши совпали);
+   - GL-мипмаппинг (`LINEAR_MIPMAP_LINEAR`) оставлен включённым; PVS сделан консервативным:
+     SURF с mesh AABB вне своей ячейки/листа (world-space статика D-35 с якорем (0,0,0)) не
+     отсекается PVS (иначе в `bando` при камерах вне видимости ячейки (0,0,0) пропадала вся
+     статика).
+2. **Golden/SSIM реальных уровней:** 7 детерминированных ракурсов `race_ring` + 7 `bando`
+   зафиксированы в `level_render_cameras.json`; `rr_ref_hash` для каждого снят дважды
+   (PNG/хеши байт-в-байт совпали, все различны) в `level_render_hashes.json`. `render_golden_test`
+   расширен фазой реальных уровней: fixture-схема, детерминизм ×2, golden-хеши, непустые
+   кадры, негативные CLI/format-кейсы, GL-кадры, SSIM/outlier по каждому ракурсу
+   (пороги 0,98 / 0,5 %). Итог: `checks=569 fails=0`; `race_ring` mean SSIM **0,997312**, min
+   **0,994539**, max outlier **0,000694** (160 px); `bando` mean SSIM **0,992621**, min
+   **0,984230**, max outlier **0,004023** (927 px) — все 14 ракурсов PASS. Остаточные
+   пиксели — 1-px отличия силуэтов/тонких рёбер (субпиксельная растеризация) и мип-переходы.
+3. **Перф-замеры `mt_gl_smoke --bench` (NO_POST, warmup 3, `glFinish`, без swap/vsync,
+   `N=600`, 3 прогона, RX 550):** реальные сцены — `race_ring` (аналог B: spawn 42 DC /
+   6 238 tris, худший `start_gate` 66 DC / 6 948 tris), `bando` (аналог A: spawn 85 DC /
+   12 380 tris, `site_overview` 56 DC / 11 256 tris, стресс `yard_overview` 110 DC /
+   13 186 tris); сцены C (плотный фристайл) в MVP нет. 1280×720: median FPS 4 236,87
+   (`race_ring/start_gate`) — 4 466,56 (`bando/start_spawn`), 4 327 (стресс); 640×360:
+   5 328–8 632 FPS. `texture_bytes` 3 626 485 Б (`race_ring`) / 2 490 545 Б (`bando`);
+   `buffer_bytes` 190 720 / 834 444 Б; `vram_estimate_kb` 2 250 (640×360) / 9 000 (1280×720);
+   всего оценка VRAM при 1280×720 ≈ 12,43 / 11,96 МиБ. Бюджеты Stage 3: ≤250 DC **PASS**
+   (max 110), ≤150k tris **PASS** (max 13 186), VRAM ≤64 МБ **PASS** (≤3,46 МиБ текстур),
+   60+ FPS **PASS** (min median 4 236 FPS). **Не выполнена** цель research по
+   `state_changes ≤120` (97–246; per-item draw без merge, D-30) — в гейты T-042 не входит,
+   зафиксировано в `docs/perf/render_retro.md` §17.4. Полный кадр Stage 4 (post/OSD/UI) и
+   эталон 8600 GT не проверялись; CI без GPU → SKIP 77; Linux/llvmpipe не запускался.
+4. **Тесты/гейты:** default `ctest -LE slow -j 4` — **34/34 PASS** (82,83 с на полном
+   прогоне; повторный чистый прогон 99,31 с — вариативность доминирующего
+   `level_race_ring_test`: 81,7–97,9 с; `render_golden_test` отдельно 20,3 с, 65,5 с под
+   параллельной нагрузкой); `check_deps` OK (14), `check_flags` OK (25 файлов),
+   `check_symbols` OK (7 библиотек / 47 876 инструкций, Windows);
+   `render_golden_test` `SKIP_RETURN_CODE 77` (без GL — SKIP). `test_shader_gen.py` теперь
+   проверяет, что `world_lightmap.glsl`/`alpha_test.glsl` совпадают с research-эталоном
+   после обратной подстановки документированных T-042 правок, а `osd_glyph.glsl`/
+   `post_distort.glsl` остаются байт-в-байт.
+
+**Отклонения/открытые вопросы:** `state_changes` превышает ориентир research (см. выше);
+`INFO.horizon_color` по-прежнему не используется шейдером (не влияет на SSIM, фон рисует
+sky); detail-вариант `world_lightmap` не включается (SURF.flags=0 на реальных уровнях, оба
+пути его игнорируют); Linux/llvmpipe и WebGL1-smoke остаются на следующие среды/Stage 5;
+PVS-консерватизм для world-space статики — временная мера до исправления привязки SURF к
+ячейкам/компилятора (зона levels/compiler вне T-042).
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
-  WIREFRAME/VSYNC`, `lightmap_rect` кроме полной страницы, `tint/uv_scale/uv_offset`, ветер и
-  two-sided cull (Stage 4); интеграция `rr_shader_use_material/uniform_loc` доведена в T-031,
-  алиасы `a_ca/a_uv/a_col` закрыты в T-037 (алиас-биндинги в `rr_shader.c`).
+  WIREFRAME/VSYNC`, ветер и two-sided cull (Stage 4); `lightmap_rect`, `tint/uv_scale/uv_offset`
+  и emissive для реальных уровней закрыты в T-042; интеграция
+  `rr_shader_use_material/uniform_loc` доведена в T-031, алиасы `a_ca/a_uv/a_col` закрыты в
+  T-037 (алиас-биндинги в `rr_shader.c`).
 - Linux EGL/GLX + llvmpipe smoke (локально не запускался — нужна Linux/llvmpipe-среда);
-  WebGL1-таблица/браузерный smoke (Stage 5); перф-замеры и бюджеты на реальных сценах A/B/C
-  (≤250 draw calls, ≤150k tris, 60 FPS, VRAM ≤64 МБ) — synthetic-замер T-035 это не доказывает.
-- Паритет `rr_ref`/GL на реальных уровнях: `rr_ref` применяет `tint/uv_scale/uv_offset/emissive`
-  статики, GL-путь — нет (D-30); `rr_ref` сэмплирует только mip 0; `INFO.horizon_color` не
-  используется шейдером.
+  WebGL1-таблица/браузерный smoke (Stage 5); полный кадр Stage 4 (post/OSD/UI) и эталон
+  8600 GT не измерялись; `state_changes ≤120` (merge статики) — кандидат на оптимизацию.
+- Паритет `rr_ref`/GL: `INFO.horizon_color` не используется шейдером; detail-вариант
+  `world_lightmap` не включается; мипы и вершинный туман выровнены в T-042.
 - `mtbake`: потоки/`--jobs` с фиксированным слиянием, полный hero-флаг поверхности/полный
   `hero_share` в отчёте, реальная производительность на большой сцене (интеграция
   `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` — T-039).
@@ -1645,8 +1717,8 @@ V-26 >8 страниц по чартам), регрессия 1.0-фикстур
 
 ## Следующий шаг
 
-Закрыть остатки Stage 3 до независимого аудита: Linux EGL/GLX + llvmpipe smoke и
-WebGL1-совместимость (нужны соответствующие среды; WebGL1 — Stage 5); перф-замеры на реальных
-сценах A/B/C; контент `race_ring`/`bando` (T-040/T-041) через пайплайн T-039; оставшиеся
-проверки валидатора с ассетами (V-05/08 тримеш, V-32); `SURF→GRID` для >512 ячеек; полный
-движок JSON Schema 2020-12; `rr_level_raycast` для convex/trimesh.
+Stage 3 принят по рендеру реальных уровней (T-042); далее — независимый `AUDIT-007`.
+Остатки: Linux EGL/GLX + llvmpipe smoke и WebGL1-совместимость (нужны соответствующие среды;
+WebGL1 — Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и perf-бюджет с постобработкой;
+оставшиеся проверки валидатора с ассетами (V-05/08 тримеш, V-32); `SURF→GRID` для >512 ячеек;
+полный движок JSON Schema 2020-12; `rr_level_raycast` для convex/trimesh.

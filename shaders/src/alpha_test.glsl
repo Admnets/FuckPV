@@ -22,6 +22,7 @@ attribute vec2 a_uv0;
 attribute vec4 a_color;   // rgb: baked irradiance, a: AO
 
 uniform mat4 u_mvp;
+uniform mat3 u_normal;
 uniform vec4 u_wind;      // xyz: direction (unit), w: amplitude at card tip
 uniform vec4 u_time;      // x: seconds, y: frequency, z: alpharef, w: alpha test enable
 uniform vec4 u_fog;       // x: start, y: end, z: density, w: mode
@@ -58,7 +59,7 @@ void main() {
     v_fog = clamp(f, 0.0, 1.0);
 
     v_uv = a_uv0;
-    v_nrm = a_nrm;
+    v_nrm = u_normal * a_nrm;
     v_color = a_color;
 }
 
@@ -77,6 +78,9 @@ uniform sampler2D u_albedo;
 uniform vec4 u_alpha;      // x: reference 0..1, y: 1 = enabled
 uniform vec4 u_fog_color;
 uniform vec4 u_ambient;    // rgb, a: intensity
+uniform vec4 u_sun;        // xyz: direction to sun, w: intensity
+uniform vec4 u_sun_color;  // rgb
+uniform vec4 u_tint;       // rgb: material tint
 
 varying vec2  v_uv;
 varying vec3  v_nrm;
@@ -100,7 +104,7 @@ void main() {
 
     float ndl = max(dot(n, u_sun.xyz), 0.0) * u_sun.w;
     // AO multiplies both terms; the baked vertex colour already contains bounce.
-    vec3 c = t.rgb * (v_color.rgb + u_sun_color.rgb * ndl * 0.35 + u_ambient.rgb * u_ambient.a * v_color.a);
+    vec3 c = t.rgb * u_tint.rgb * (v_color.rgb + u_sun_color.rgb * ndl * 0.35 + u_ambient.rgb * u_ambient.a * v_color.a);
 
     c = mix(c, u_fog_color.rgb, v_fog);
     gl_FragColor = vec4(c, 1.0);

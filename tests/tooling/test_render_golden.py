@@ -19,6 +19,15 @@ Phase 3 (real GL frame vs CPU reference):
   are computed by tools/mt_ssim.py with threshold 0.98 and max outlier 0.005.
   Any camera below threshold fails the test honestly (the threshold is not
   relaxed and the golden is not fitted to the GPU).
+
+Phase 4 (real levels race_ring / bando, T-042, optional via --levels-cameras):
+  validates tests/fixtures/rr_ref/level_render_{cameras,hashes}.json, renders
+  every camera twice with mt_ref_render (byte-identical PNG + deterministic
+  rr_ref_hash matching golden, non-empty frame), checks negative CLI/format
+  errors on the real levels, then renders the same cameras with mt_gl_smoke
+  (real GL path) and compares each camera against CPU via tools/mt_ssim.py
+  (SSIM >= 0.98, outlier <= 0.005, no relaxed thresholds). Without a GL
+  context the test still reports CTest SKIP (exit 77), like phase 3.
 """
 from __future__ import annotations
 
@@ -182,6 +191,9 @@ def main() -> int:
     ap.add_argument("--cameras", required=True)
     ap.add_argument("--hashes", required=True)
     ap.add_argument("--ssim-tool", required=True)
+    ap.add_argument("--levels-cameras", default=None)
+    ap.add_argument("--levels-hashes", default=None)
+    ap.add_argument("--repo-root", default=None)
     ap.add_argument("--workdir", default=None)
     args = ap.parse_args()
 
@@ -489,6 +501,280 @@ def main() -> int:
                   f"max_outlier_limit={MAX_OUTLIER}")
         if gl_available is None:
             print("INFO: GL comparison did not run")
+
+        # ---------------------------------------------------------- phase 4
+        # Real levels race_ring / bando (T-042): golden rr_ref hashes +
+        # determinism + real GL SSIM per camera.
+        if args.levels_cameras and args.levels_hashes:
+            lc_path = Path(args.levels_cameras).resolve()
+            lh_path = Path(args.levels_hashes).resolve()
+            repo_root = (Path(args.repo_root).resolve() if args.repo_root
+                         else lc_path.parents[3])
+            check(lc_path.is_file() and lh_path.is_file(),
+                  f"level fixtures exist: {lc_path}, {lh_path}")
+            if lc_path.is_file() and lh_path.is_file():
+                try:
+                    lc_doc = json.loads(lc_path.read_text(encoding="utf-8"))
+                    lh_doc = json.loads(lh_path.read_text(encoding="utf-8"))
+                except Exception as exc:  # noqa: BLE001
+                    check(False, f"level fixtures JSON load failed: {exc}")
+                    lc_doc = {}
+                    lh_doc = {}
+                check(lc_doc.get("format_version") == 1 and
+                      lh_doc.get("format_version") == 1,
+                      "level fixtures format_version=1")
+                check(lc_doc.get("width") == WIDTH and
+                      lc_doc.get("height") == HEIGHT and
+                      lh_doc.get("width") == WIDTH and
+                      lh_doc.get("height") == HEIGHT,
+                      "level fixtures size 640x360")
+                check(lh_doc.get("tool") == "mt_ref_render" and
+                      lh_doc.get("hash_algorithm") == "rr_ref_hash",
+                      "level hashes tool/hash_algorithm documented")
+                lc_levels = lc_doc.get("levels", [])
+                lh_levels = lh_doc.get("levels", [])
+                check(isinstance(lc_levels, list) and len(lc_levels) >= 2,
+                      f"level cameras has >=2 levels "
+                      f"(got {len(lc_levels) if isinstance(lc_levels, list) else 'n/a'})")
+                check(isinstance(lh_levels, list) and len(lh_levels) == len(lc_levels),
+                      "level hashes list length matches cameras")
+                check({lv.get("name") for lv in lh_levels} ==
+                      {lv.get("name") for lv in lc_levels},
+                      "level fixture names match")
+                hash_by_level = {lv.get("name"): lv for lv in lh_levels}
+                all_level_results = []
+                for lv in lc_levels:
+                    lname = lv.get("name")
+                    lrel = lv.get("level")
+                    lhash = lv.get("level_content_hash")
+                    check(isinstance(lname, str) and lname in ("race_ring", "bando"),
+                          f"level name expected race_ring/bando (got {lname!r})")
+                    check(isinstance(lrel, str) and lrel.endswith(".mtlvl"),
+                          f"level path {lname}: {lrel}")
+                    check(isinstance(lhash, str) and
+                          re.match(r"^0x[0-9a-f]{16}$", lhash) is not None,
+                          f"level content hash well-formed {lname}")
+                    level_path = repo_root / str(lrel)
+                    check(level_path.is_file(), f"level file exists: {level_path}")
+                    check(level_path.is_file() and level_path.stat().st_size > 1024,
+                          f"level file non-trivial: {level_path}")
+                    lcams = lv.get("cameras", [])
+                    check(isinstance(lcams, list) and len(lcams) >= 4,
+                          f"{lname}: >=4 cameras (got {len(lcams) if isinstance(lcams, list) else 'n/a'})")
+                    lnames = [c.get("name") for c in lcams]
+                    lspecs = [c.get("spec") for c in lcams]
+                    check(len(set(lnames)) == len(lnames) and
+                          all(isinstance(n, str) and n for n in lnames),
+                          f"{lname}: camera names unique/non-empty")
+                    check(len(set(lspecs)) == len(lspecs) and
+                          all(isinstance(s, str) and spec_re.match(s) for s in lspecs),
+                          f"{lname}: camera specs unique numeric x,y,z,yaw,pitch[,fov]")
+                    lh_entry = hash_by_level.get(lname, {})
+                    check(lh_entry.get("level") == lrel and
+                          lh_entry.get("level_content_hash") == lhash,
+                          f"{lname}: hash fixture level/content_hash match")
+                    lh_map = {}
+                    for h in lh_entry.get("hashes", []):
+                        if (isinstance(h, dict) and
+                                re.match(r"^0x[0-9a-f]{16}$",
+                                         h.get("rr_ref_hash", ""))):
+                            lh_map[h.get("name")] = h
+                    check(set(lh_map) == set(lnames),
+                          f"{lname}: level hashes one entry per camera")
+                    for c in lcams:
+                        h = lh_map.get(c["name"])
+                        check(h is not None and h.get("spec") == c["spec"],
+                              f"{lname}/{c['name']}: hash fixture spec matches")
+
+                    # Negative CLI / format checks on the real level.
+                    bad_out = outdir / f"lvl_{lname}_bad.png"
+                    r = run_tool(ref_tool, ["--level", str(level_path),
+                                            "--camera", "nonsense",
+                                            "--out", str(bad_out)])
+                    check(r.returncode == 1 and not bad_out.exists(),
+                          f"{lname}: bad camera exit 1, no output "
+                          f"(got {r.returncode}): {r.stderr.strip()}")
+                    r = run_tool(ref_tool, ["--level", str(level_path),
+                                            "--bogus", "--out", str(bad_out)])
+                    check(r.returncode == 1 and not bad_out.exists(),
+                          f"{lname}: unknown arg exit 1 "
+                          f"(got {r.returncode}): {r.stderr.strip()}")
+                    r = run_tool(ref_tool, ["--level",
+                                            str(outdir / "missing_level.mtlvl"),
+                                            "--out", str(bad_out)])
+                    check(r.returncode == 3 and not bad_out.exists(),
+                          f"{lname}: missing level exit 3 (got {r.returncode})")
+                    corrupt = outdir / f"lvl_{lname}_corrupt.mtlvl"
+                    corrupt.write_bytes(level_path.read_bytes()[:256])
+                    r = run_tool(ref_tool, ["--level", str(corrupt),
+                                            "--out", str(bad_out)])
+                    check(r.returncode == 1 and "MT-E-FORMAT" in r.stderr and
+                          not bad_out.exists(),
+                          f"{lname}: corrupt level exit 1 MT-E-FORMAT "
+                          f"(got {r.returncode}): {r.stderr.strip()}")
+
+                    # CPU reference phase: deterministic frames + golden hashes.
+                    lref_pngs = []
+                    lref_hashes = {}
+                    for c in lcams:
+                        cname = c["name"]
+                        spec = c["spec"]
+                        p1 = outdir / f"lvl_{lname}_{cname}_ref.png"
+                        p2 = outdir / f"lvl_{lname}_{cname}_ref_b.png"
+                        r1 = run_tool(ref_tool, [
+                            "--level", str(level_path), "--width", str(WIDTH),
+                            "--height", str(HEIGHT), "--camera", spec,
+                            "--out", str(p1)])
+                        check(r1.returncode == 0,
+                              f"lvl {lname}/{cname}: ref exit 0 "
+                              f"(got {r1.returncode}): {r1.stderr.strip()}")
+                        h1 = parse_ref_hash(r1.stdout)
+                        check("mt_ref_render: OK" in r1.stdout and h1 is not None,
+                              f"lvl {lname}/{cname}: stdout OK/hash: {r1.stdout.strip()}")
+                        exp = lh_map.get(cname, {}).get("rr_ref_hash")
+                        check(h1 is not None and h1 == exp,
+                              f"lvl {lname}/{cname}: rr_ref_hash {h1} == golden {exp}")
+                        check(p1.exists(), f"lvl {lname}/{cname}: PNG written")
+                        if p1.exists():
+                            try:
+                                fst = frame_stats(read_png_rgb, p1)
+                                check(fst["width"] == WIDTH and
+                                      fst["height"] == HEIGHT,
+                                      f"lvl {lname}/{cname}: size "
+                                      f"{fst['width']}x{fst['height']}")
+                                check(fst["unique"] > 1,
+                                      f"lvl {lname}/{cname}: unique colours > 1 "
+                                      f"(got {fst['unique']})")
+                                check(fst["nonblack_fraction"] > 0.5 and
+                                      fst["mean_luma"] > 0.0,
+                                      f"lvl {lname}/{cname}: frame not black "
+                                      f"(nonblack={fst['nonblack_fraction']:.3f} "
+                                      f"mean={fst['mean_luma']:.2f})")
+                            except Exception as exc:  # noqa: BLE001
+                                check(False, f"lvl {lname}/{cname}: PNG parse failed: {exc}")
+                        r2 = run_tool(ref_tool, [
+                            "--level", str(level_path), "--width", str(WIDTH),
+                            "--height", str(HEIGHT), "--camera", spec,
+                            "--out", str(p2)])
+                        check(r2.returncode == 0,
+                              f"lvl {lname}/{cname}: second ref exit 0: {r2.stderr.strip()}")
+                        h2 = parse_ref_hash(r2.stdout)
+                        check(h2 == h1,
+                              f"lvl {lname}/{cname}: deterministic hash across two runs")
+                        check(p1.exists() and p2.exists() and
+                              p1.read_bytes() == p2.read_bytes(),
+                              f"lvl {lname}/{cname}: deterministic PNG across two runs")
+                        lref_pngs.append(p1)
+                        lref_hashes[cname] = h1
+                    check(len(set(lref_hashes.values())) == len(lref_hashes),
+                          f"lvl {lname}: all {len(lref_hashes)} ref frames distinct")
+
+                    # Real GL phase: same cameras, then SSIM against CPU.
+                    lgl_pngs = []
+                    lgl_ok = True
+                    for idx, c in enumerate(lcams):
+                        cname = c["name"]
+                        spec = c["spec"]
+                        gp = outdir / f"lvl_{lname}_{cname}_gl.png"
+                        r = run_tool(gl_tool, [
+                            "--level", str(level_path), "--width", str(WIDTH),
+                            "--height", str(HEIGHT), "--camera", spec,
+                            "--out", str(gp)])
+                        if idx == 0 and r.returncode == 2:
+                            print("SKIP: no GL 2.1 context available: "
+                                  f"{r.stderr.strip()}")
+                            return 77
+                        check(r.returncode == 0,
+                              f"lvl {lname}/{cname}: gl exit 0 "
+                              f"(got {r.returncode}): {r.stderr.strip()}")
+                        if r.returncode != 0:
+                            lgl_ok = False
+                            lgl_pngs.append(None)
+                            continue
+                        st = parse_gl_stats(r.stdout)
+                        check(st is not None,
+                              f"lvl {lname}/{cname}: gl stats parsed: {r.stdout.strip()}")
+                        if st:
+                            check(st["draw_calls"] > 0,
+                                  f"lvl {lname}/{cname}: draw_calls > 0 "
+                                  f"(got {st['draw_calls']})")
+                            check(st["triangles"] > 0,
+                                  f"lvl {lname}/{cname}: triangles > 0 "
+                                  f"(got {st['triangles']})")
+                        if gp.exists():
+                            try:
+                                fst = frame_stats(read_png_rgb, gp)
+                                check(fst["width"] == WIDTH and
+                                      fst["height"] == HEIGHT,
+                                      f"lvl {lname}/{cname}: gl size "
+                                      f"{fst['width']}x{fst['height']}")
+                                check(fst["unique"] > 1,
+                                      f"lvl {lname}/{cname}: gl unique colours > 1 "
+                                      f"(got {fst['unique']})")
+                                check(fst["nonblack_fraction"] > 0.5,
+                                      f"lvl {lname}/{cname}: gl frame not black "
+                                      f"(nonblack={fst['nonblack_fraction']:.3f})")
+                            except Exception as exc:  # noqa: BLE001
+                                check(False, f"lvl {lname}/{cname}: gl PNG parse failed: {exc}")
+                            lgl_pngs.append(gp)
+                        else:
+                            check(False, f"lvl {lname}/{cname}: gl PNG written")
+                            lgl_ok = False
+                            lgl_pngs.append(None)
+                    if lgl_ok and len(lgl_pngs) == len(lcams):
+                        ssim_args = []
+                        for rp, gp in zip(lref_pngs, lgl_pngs):
+                            ssim_args += ["--ref", str(rp), "--test", str(gp)]
+                        ssim_args += ["--threshold", str(THRESHOLD),
+                                      "--max-outlier", str(MAX_OUTLIER), "--json"]
+                        ms = run_py(ssim_tool, ssim_args)
+                        check(ms.returncode in (0, 1),
+                              f"lvl {lname}: mt_ssim exit 0/1 "
+                              f"(got {ms.returncode}): {ms.stderr.strip()}")
+                        try:
+                            mj = json.loads(ms.stdout)
+                            pfl = mj.get("per_frame", [])
+                            check(mj.get("frames") == len(lcams) and
+                                  len(pfl) == len(lcams),
+                                  f"lvl {lname}: mt_ssim frames={len(lcams)}")
+                            for i, c in enumerate(lcams):
+                                if i >= len(pfl):
+                                    break
+                                pf = pfl[i]
+                                ssim_v = pf["ssim"]
+                                out_v = pf["outlier_fraction"]
+                                check(ssim_v >= THRESHOLD,
+                                      f"lvl {lname}/{c['name']}: SSIM "
+                                      f"{ssim_v:.6f} >= {THRESHOLD}")
+                                check(out_v <= MAX_OUTLIER,
+                                      f"lvl {lname}/{c['name']}: outlier "
+                                      f"{out_v:.6f} <= {MAX_OUTLIER}")
+                                print(f"INFO: level {lname}/{c['name']}: "
+                                      f"ssim={ssim_v:.6f} "
+                                      f"outlier={out_v:.6f} "
+                                      f"({pf.get('outlier_pixels', 'n/a')}/"
+                                      f"{pf.get('pixels', 'n/a')} px)")
+                                all_level_results.append((lname, c['name'],
+                                                          ssim_v, out_v))
+                            print(f"INFO: level {lname} comparison: "
+                                  f"frames={len(pfl)} "
+                                  f"mean_ssim={mj.get('ssim', 0.0):.6f} "
+                                  f"min_ssim={min(p['ssim'] for p in pfl):.6f} "
+                                  f"max_outlier="
+                                  f"{max(p['outlier_fraction'] for p in pfl):.6f}")
+                        except Exception as exc:  # noqa: BLE001
+                            check(False, f"lvl {lname}: mt_ssim JSON parse failed: {exc}")
+                if all_level_results:
+                    print(f"INFO: real-level golden comparison: "
+                          f"frames={len(all_level_results)} "
+                          f"levels={len(lc_levels)} "
+                          f"min_ssim="
+                          f"{min(x[2] for x in all_level_results):.6f} "
+                          f"max_outlier="
+                          f"{max(x[3] for x in all_level_results):.6f} "
+                          f"threshold={THRESHOLD} "
+                          f"max_outlier_limit={MAX_OUTLIER}")
+
         leftovers = sorted(p.name for p in outdir.glob("*.tmp"))
         check(not leftovers, f"no .tmp leftovers (got {leftovers})")
     finally:

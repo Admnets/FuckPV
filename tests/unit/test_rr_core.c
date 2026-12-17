@@ -4236,7 +4236,7 @@ static void test_frame_synthetic_render(void) {
     CHECK(mock_calls[EV_UNIFORM_MATRIX3FV] == 1,
           "render uploads 1 mat3 normal uniform");
     CHECK(mock_calls[EV_UNIFORM1I] == 4, "render sets 4 sampler uniforms");
-    CHECK(mock_calls[EV_UNIFORM4F] == 13, "render sets 13 vec4 uniforms");
+    CHECK(mock_calls[EV_UNIFORM4F] == 18, "render sets 18 vec4 uniforms");
     CHECK(mock_calls[EV_ACTIVE_TEXTURE] >= 4, "render switches texture units");
     CHECK(mock_calls[EV_BIND_TEXTURE] >= 6, "render binds material/lightmap");
     CHECK(mock_live_programs == 3 && mock_live_shaders == 0,

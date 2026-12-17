@@ -79,6 +79,9 @@ typedef enum {
     RR_UNIFORM_OSD_PARAMS,
     RR_UNIFORM_DITHER_PARAMS,
     RR_UNIFORM_VIEW_PROJ,
+    RR_UNIFORM_UV,
+    RR_UNIFORM_LM_RECT,
+    RR_UNIFORM_STATIC,
     RR_UNIFORM_COUNT
 } rr_shader_uniform;
 

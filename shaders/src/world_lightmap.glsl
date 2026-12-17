@@ -29,6 +29,7 @@ attribute float a_ca;
 uniform mat4 u_mvp;
 uniform vec4 u_fog;      // x: start_m, y: end_m, z: density, w: mode 0=none 1=linear 2=exp2
 uniform vec4 u_ambient;  // rgb: global ambient (linear), a: ambient intensity
+uniform vec4 u_uv;       // xy: uv scale, zw: uv offset
 
 varying vec2  v_uv0;
 varying vec2  v_uv1;
@@ -57,7 +58,7 @@ void main() {
     // which lets time-of-day tint the level without re-baking.
     v_light = vec4(u_ambient.rgb * u_ambient.a * a_ca, a_ca);
 
-    v_uv0 = a_uv0;
+    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;
     v_uv1 = a_uv1;
 }
 
@@ -79,6 +80,8 @@ uniform sampler2D u_detail;
 #endif
 uniform vec4 u_lm;         // x: overbright scale, y: detail tiling, z: unused, w: unused
 uniform vec4 u_fog_color;  // rgb: fog colour
+uniform vec4 u_tint;       // rgb: material tint
+uniform vec4 u_lm_rect;    // xy: rect min uv, zw: rect max uv
 
 varying vec2  v_uv0;
 varying vec2  v_uv1;
@@ -86,16 +89,18 @@ varying float v_fog;
 varying vec4  v_light;
 
 void main() {
-    vec3 albedo = texture2D(u_diffuse, v_uv0).rgb;
+    vec2 uv0 = v_uv0;
+    vec3 albedo = texture2D(u_diffuse, uv0).rgb * u_tint.rgb;
 
 #ifdef RR_DETAIL
     // Two-tap detail: the classic 2002-2005 trick to hide 256px tiling.
-    vec3 det = texture2D(u_detail, v_uv0 * u_lm.y).rgb;
+    vec3 det = texture2D(u_detail, uv0 * u_lm.y).rgb;
     albedo *= det * 2.0;
 #endif
 
     // RGB565 lightmap stores radiance / overbright_scale; multiply it back.
-    vec3 lm = texture2D(u_lightmap, v_uv1).rgb * u_lm.x;
+    vec2 lm_uv = u_lm_rect.xy + v_uv1 * (u_lm_rect.zw - u_lm_rect.xy);
+    vec3 lm = texture2D(u_lightmap, lm_uv).rgb * u_lm.x;
     vec3 c = albedo * (lm * v_light.a + v_light.rgb);
 
     c = mix(c, u_fog_color.rgb, v_fog);

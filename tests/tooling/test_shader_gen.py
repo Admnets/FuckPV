@@ -227,16 +227,62 @@ def main() -> int:
             check(pattern.search(code) is None,
                   f"{src.name}: forbidden construct '{label}' in source")
 
-    # The four reference sources are byte copies of the research archive.
+    # Four reference sources come from the research archive. osd_glyph and
+    # post_distort stay byte-identical; world_lightmap and alpha_test carry
+    # the documented T-042 real-level parity additions (tint/uv/lm_rect,
+    # normal transform, fragment-stage u_sun/u_sun_color declarations).
     research_src = repo_root / "research" / "05_graphics_levels" / "shaders" / "src"
     if research_src.is_dir():
-        for name in ("world_lightmap.glsl", "alpha_test.glsl",
-                     "osd_glyph.glsl", "post_distort.glsl"):
+        def _norm_ref(p):
+            return (p.read_text(encoding="utf-8-sig")
+                    .replace("\r\n", "\n").replace("\r", "\n"))
+        for name in ("osd_glyph.glsl", "post_distort.glsl"):
             check(
                 (shaders_dir / "src" / name).read_bytes()
                 == (research_src / name).read_bytes(),
                 f"{name}: identical to research reference source",
             )
+        parity_edits = {
+            "world_lightmap.glsl": [
+                ("uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n", ""),
+                ("    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;\n",
+                 "    v_uv0 = a_uv0;\n"),
+                ("uniform vec4 u_tint;       // rgb: material tint\n"
+                 "uniform vec4 u_lm_rect;    // xy: rect min uv, zw: rect max uv\n",
+                 ""),
+                ("    vec2 uv0 = v_uv0;\n"
+                 "    vec3 albedo = texture2D(u_diffuse, uv0).rgb * u_tint.rgb;\n",
+                 "    vec3 albedo = texture2D(u_diffuse, v_uv0).rgb;\n"),
+                ("    vec3 det = texture2D(u_detail, uv0 * u_lm.y).rgb;\n",
+                 "    vec3 det = texture2D(u_detail, v_uv0 * u_lm.y).rgb;\n"),
+                ("    vec2 lm_uv = u_lm_rect.xy + v_uv1 * "
+                 "(u_lm_rect.zw - u_lm_rect.xy);\n"
+                 "    vec3 lm = texture2D(u_lightmap, lm_uv).rgb * u_lm.x;\n",
+                 "    vec3 lm = texture2D(u_lightmap, v_uv1).rgb * u_lm.x;\n"),
+            ],
+            "alpha_test.glsl": [
+                ("uniform mat4 u_mvp;\nuniform mat3 u_normal;\n",
+                 "uniform mat4 u_mvp;\n"),
+                ("    v_nrm = u_normal * a_nrm;\n", "    v_nrm = a_nrm;\n"),
+                ("uniform vec4 u_sun;        // xyz: direction to sun, w: intensity\n"
+                 "uniform vec4 u_sun_color;  // rgb\n"
+                 "uniform vec4 u_tint;       // rgb: material tint\n",
+                 ""),
+                ("    vec3 c = t.rgb * u_tint.rgb * (v_color.rgb",
+                 "    vec3 c = t.rgb * (v_color.rgb"),
+            ],
+        }
+        for name, edits in parity_edits.items():
+            cur = _norm_ref(shaders_dir / "src" / name)
+            ref = _norm_ref(research_src / name)
+            for new, old in edits:
+                check(cur.count(new) == 1,
+                      f"{name}: T-042 parity edit present once "
+                      f"({new.splitlines()[0]!r})")
+                cur = cur.replace(new, old)
+            check(cur == ref,
+                  f"{name}: research reference plus documented T-042 "
+                  f"parity additions")
 
     with tempfile.TemporaryDirectory(prefix="shader_gen_test_") as td:
         tmp = Path(td)

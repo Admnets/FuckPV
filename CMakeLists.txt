@@ -785,6 +785,9 @@ if(MT_BUILD_TESTS)
                 --cameras "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/golden_cameras.json"
                 --hashes "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/golden_hashes.json"
                 --ssim-tool "${CMAKE_SOURCE_DIR}/tools/mt_ssim.py"
+                --levels-cameras "${CMAKE_SOURCE_DIR}/tests/fixtures/rr_ref/level_render_cameras.json"
+                --levels-hashes "${CMAKE_SOURCE_DIR}/tests/fixtures/rr_ref/level_render_hashes.json"
+                --repo-root "${CMAKE_SOURCE_DIR}"
                 --workdir "${CMAKE_CURRENT_BINARY_DIR}/render_golden_test_work")
       set_tests_properties(render_golden_test PROPERTIES SKIP_RETURN_CODE 77)
     endif()
@@ -907,7 +910,7 @@ if(MT_BUILD_TESTS)
       "level_race_ring_test_slow=120" "level_bando_test=120"
       "level_race_ring_test=60" "level_bando_fast=60"
       "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_gen_texture_test=20"
-      "mtool_lightmap_test=20" "render_golden_test=15" "mt_gl_smoke_test=15"
+      "mtool_lightmap_test=20" "render_golden_test=35" "mt_gl_smoke_test=15"
       "mtool_preview_test=12" "mtool_gen_mesh_test=10")
     string(REPLACE "=" ";" _kv "${_cost}")
     list(GET _kv 0 _tn)

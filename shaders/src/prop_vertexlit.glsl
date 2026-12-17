@@ -54,6 +54,8 @@ uniform vec4 u_ambient;   // rgb: ambient colour, a: ambient intensity
 uniform vec4 u_emissive;  // rgb: emissive tint, a: overbright scale
 #endif
 uniform vec4 u_fog_color; // rgb: fog colour
+uniform vec4 u_tint;      // rgb: material tint
+uniform vec4 u_static;    // x: 1 = static world vertexlit (ca in a_color.x), 0 = prop
 
 varying vec2  v_uv;
 varying vec3  v_nrm;
@@ -64,12 +66,19 @@ void main() {
     vec4 t = texture2D(u_albedo, v_uv);
 
 #ifdef RR_EMISSIVE
-    vec3 c = t.rgb * u_emissive.rgb * u_emissive.a;
+    vec3 c = t.rgb * u_tint.rgb * u_emissive.rgb * u_emissive.a;
 #else
     vec3 n = normalize(v_nrm);
     float ndl = max(dot(n, u_sun.xyz), 0.0) * u_sun.w;
-    vec3 c = t.rgb * (v_color.rgb + u_sun_color.rgb * ndl * 0.5
-                      + u_ambient.rgb * u_ambient.a * v_color.a);
+    vec3 lit;
+    if (u_static.x > 0.5) {
+        float ca = v_color.x;
+        lit = (u_sun_color.rgb * ndl + u_ambient.rgb * u_ambient.a) * ca;
+    } else {
+        lit = v_color.rgb + u_sun_color.rgb * ndl * 0.5
+              + u_ambient.rgb * u_ambient.a * v_color.a;
+    }
+    vec3 c = t.rgb * u_tint.rgb * lit;
 #endif
 
     c = mix(c, u_fog_color.rgb, v_fog);

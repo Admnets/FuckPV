@@ -2517,6 +2517,7 @@ typedef struct {
     float tint[4];
     float emissive;
     float uv_scale[2];
+    float uv_offset[2];
     float model[16];
     float normal[9];
 } rr_frame_item;
@@ -2918,6 +2919,63 @@ static void frame_build_surf_visibility(rr_frame_build* fb) {
                 }
             }
         }
+        /* Conservative PVS: a SURF whose mesh AABB extends outside its
+         * cell/leaf (e.g. world-space static geometry with a single anchor,
+         * D-35) is never culled by cell visibility. */
+        {
+            rr__grid_view gridv;
+            int have_grid;
+            memset(&gridv, 0, sizeof(gridv));
+            have_grid = is_grid ? rr__level_grid_get(lv, &gridv) : 0;
+            for (j = 0u; j < count; j++) {
+                uint32_t first = 0u;
+                uint32_t sc = 0u;
+                float bmin0 = 0.0f, bmin2 = 0.0f, bmax0 = 0.0f, bmax2 = 0.0f;
+                int have_bounds = 0;
+                if (is_grid) {
+                    rr__grid_cell_view cv;
+                    if (have_grid && gridv.cell_size_m > 0.0f &&
+                        rr__level_grid_cell_get(lv, j, &cv)) {
+                        first = cv.first_surf;
+                        sc = cv.surf_count;
+                        bmin0 = gridv.origin_x + (float)cv.cx * gridv.cell_size_m;
+                        bmin2 = gridv.origin_z + (float)cv.cz * gridv.cell_size_m;
+                        bmax0 = bmin0 + gridv.cell_size_m;
+                        bmax2 = bmin2 + gridv.cell_size_m;
+                        have_bounds = 1;
+                    }
+                } else {
+                    rr__leaf_view lf;
+                    if (rr__level_leaf_get(lv, j, &lf)) {
+                        first = lf.first_surface;
+                        sc = lf.surface_count;
+                        bmin0 = lf.mins[0];
+                        bmin2 = lf.mins[2];
+                        bmax0 = lf.maxs[0];
+                        bmax2 = lf.maxs[2];
+                        have_bounds = 1;
+                    }
+                }
+                if (!have_bounds || sc == 0u) continue;
+                for (uint32_t si = 0u; si < sc; si++) {
+                    uint32_t s = first + si;
+                    rr__surf_view sv;
+                    const rr_level_mesh_slot* m;
+                    if (s >= fb->surf_count) break;
+                    if ((fb->surf_vis[s >> 3] >> (s & 7u)) & 1u) continue;
+                    if (!rr__level_surf_get(lv, s, &sv)) continue;
+                    if (sv.mesh_id >= g_level_mesh_count) continue;
+                    m = &g_lvl_meshes[sv.mesh_id];
+                    if (!m->valid || !m->has_gl || m->vertex_count == 0u) continue;
+                    if (m->aabb_min[0] < bmin0 - 1.0e-3f ||
+                        m->aabb_max[0] > bmax0 + 1.0e-3f ||
+                        m->aabb_min[2] < bmin2 - 1.0e-3f ||
+                        m->aabb_max[2] > bmax2 + 1.0e-3f) {
+                        fb->surf_vis[s >> 3] |= (uint8_t)(1u << (s & 7u));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3159,6 +3217,8 @@ static void frame_build_items(rr_frame_build* fb) {
         it.emissive = mi.emissive;
         it.uv_scale[0] = mi.uv_scale[0];
         it.uv_scale[1] = mi.uv_scale[1];
+        it.uv_offset[0] = mi.uv_offset[0];
+        it.uv_offset[1] = mi.uv_offset[1];
         (void)frame_add_item(fb, &it);
     }
 
@@ -3245,6 +3305,8 @@ static void frame_build_items(rr_frame_build* fb) {
         it.emissive = mi.emissive;
         it.uv_scale[0] = mi.uv_scale[0];
         it.uv_scale[1] = mi.uv_scale[1];
+        it.uv_offset[0] = mi.uv_offset[0];
+        it.uv_offset[1] = mi.uv_offset[1];
         memcpy(it.model, model, sizeof(float) * 16u);
         memcpy(it.normal, normal, sizeof(float) * 9u);
         (void)frame_add_item(fb, &it);
@@ -3455,9 +3517,34 @@ static void frame_set_batch_uniforms(rr_shader_program* prog,
     float fog_mode = frame_fog_mode(env);
     if (cls == 0u) {
         float overbright = 1.0f;
+        float rx = 0.0f;
+        float ry = 0.0f;
+        float rz = 1.0f;
+        float rw = 1.0f;
+        float uvs_x = 1.0f;
+        float uvs_y = 1.0f;
+        float uvo_x = 0.0f;
+        float uvo_y = 0.0f;
+        if (first->lightmap_rect[2] > first->lightmap_rect[0] &&
+            first->lightmap_rect[3] > first->lightmap_rect[1]) {
+            rx = first->lightmap_rect[0];
+            ry = first->lightmap_rect[1];
+            rz = first->lightmap_rect[2];
+            rw = first->lightmap_rect[3];
+        }
+        if (first->kind == 0u) {
+            uvs_x = first->uv_scale[0];
+            uvs_y = first->uv_scale[1];
+            uvo_x = first->uv_offset[0];
+            uvo_y = first->uv_offset[1];
+        }
         frame_u1i(prog, RR_UNIFORM_DIFFUSE, 0);
         frame_u1i(prog, RR_UNIFORM_LIGHTMAP, 1);
         frame_u1i(prog, RR_UNIFORM_DETAIL, 2);
+        frame_u4f(prog, RR_UNIFORM_TINT, first->tint[0], first->tint[1],
+                  first->tint[2], 1.0f);
+        frame_u4f(prog, RR_UNIFORM_UV, uvs_x, uvs_y, uvo_x, uvo_y);
+        frame_u4f(prog, RR_UNIFORM_LM_RECT, rx, ry, rz, rw);
         frame_u4f(prog, RR_UNIFORM_FOG, env->fog_start, env->fog_end,
                   env->fog_density, fog_mode);
         frame_u4f(prog, RR_UNIFORM_AMBIENT, env->ambient_color[0],
@@ -3474,6 +3561,10 @@ static void frame_set_batch_uniforms(rr_shader_program* prog,
                   env->fog_color[1], env->fog_color[2], 1.0f);
     } else if (cls == 1u || cls == 3u) {
         frame_u1i(prog, RR_UNIFORM_ALBEDO, 0);
+        frame_u4f(prog, RR_UNIFORM_TINT, first->tint[0], first->tint[1],
+                  first->tint[2], 1.0f);
+        frame_u4f(prog, RR_UNIFORM_STATIC,
+                  (first->kind == 0u) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
         frame_u4f(prog, RR_UNIFORM_FOG, env->fog_start, env->fog_end,
                   env->fog_density, fog_mode);
         frame_u4f(prog, RR_UNIFORM_SUN, env->sun_dir[0], env->sun_dir[1],
@@ -3487,11 +3578,13 @@ static void frame_set_batch_uniforms(rr_shader_program* prog,
                   env->fog_color[1], env->fog_color[2], 1.0f);
         if (cls == 3u ||
             (first->mat_flags & RR_SHADER_MATF_EMISSIVE) != 0u) {
-            frame_u4f(prog, RR_UNIFORM_EMISSIVE, first->emissive,
-                      first->emissive, first->emissive, 1.0f);
+            float em = (first->emissive > 0.0f) ? first->emissive : 1.0f;
+            frame_u4f(prog, RR_UNIFORM_EMISSIVE, 1.0f, 1.0f, 1.0f, em);
         }
     } else if (cls == 2u) {
         frame_u1i(prog, RR_UNIFORM_ALBEDO, 0);
+        frame_u4f(prog, RR_UNIFORM_TINT, first->tint[0], first->tint[1],
+                  first->tint[2], 1.0f);
         frame_u4f(prog, RR_UNIFORM_FOG, env->fog_start, env->fog_end,
                   env->fog_density, fog_mode);
         frame_u4f(prog, RR_UNIFORM_SUN, env->sun_dir[0], env->sun_dir[1],
@@ -3605,12 +3698,18 @@ static rr_status frame_emit_batch(rr_frame_ctx* ctx, const rr_frame_build* fb,
         frame_set_attribs_format(ctx, m->format);
 
         if (it->kind == 0u) {
+            static const float k_identity3[9] = { 1.0f, 0.0f, 0.0f,
+                                                  0.0f, 1.0f, 0.0f,
+                                                  0.0f, 0.0f, 1.0f };
             frame_mat4(ctx, prog, RR_UNIFORM_MVP, ctx->vp);
+            if (cls == 1u || cls == 3u || cls == 2u) {
+                frame_mat3(ctx, prog, RR_UNIFORM_NORMAL, k_identity3);
+            }
         } else {
             float mvp[16];
             frame_mat4_mul(ctx->vp, it->model, mvp);
             frame_mat4(ctx, prog, RR_UNIFORM_MVP, mvp);
-            if (cls == 1u || cls == 3u) {
+            if (cls == 1u || cls == 3u || cls == 2u) {
                 frame_mat3(ctx, prog, RR_UNIFORM_NORMAL, it->normal);
             }
         }

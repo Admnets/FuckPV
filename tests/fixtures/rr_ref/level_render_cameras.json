@@ -1,0 +1,92 @@
+{
+  "format_version": 1,
+  "description": "Deterministic numeric camera angles for CPU rr_ref golden frames of the real MVP levels race_ring (T-040) and bando (T-041) at 640x360 (T-042). Each spec is 'x,y,z,yaw,pitch[,fov]' (metres, degrees; yaw 0 looks along -Z, positive yaw turns to +X, positive pitch looks up; fov is horizontal, default 120) as parsed by both mt_ref_render and mt_gl_smoke. No PNG golden is stored: frames are rendered on the fly from the committed .mtlvl levels.",
+  "width": 640,
+  "height": 360,
+  "levels": [
+    {
+      "name": "race_ring",
+      "level": "levels/race_ring/race_ring.mtlvl",
+      "level_content_hash": "0x0ff81a9e6fd400cc",
+      "cameras": [
+        {
+          "name": "start_spawn",
+          "spec": "10.331,1.2,54.105,59.420,0.000,120",
+          "description": "Freestyle spawn view down the start straight toward gate G0 and the warehouse."
+        },
+        {
+          "name": "start_gate",
+          "spec": "0,4.0,62,0.000,-4.000,110",
+          "description": "Front view of the start arch gate G0 from behind the start line."
+        },
+        {
+          "name": "arena_overview",
+          "spec": "0,28,20,0.000,-55.000,110",
+          "description": "Elevated overview of the arena loop, warehouse, container tower and gates."
+        },
+        {
+          "name": "gate_01_west",
+          "spec": "-22,4,30,-70.000,-4.400,110",
+          "description": "Approach from the ring centre toward the west gate G1."
+        },
+        {
+          "name": "warehouse_corner",
+          "spec": "14,6,16,-41.200,-8.000,100",
+          "description": "Three-quarter view of the central warehouse and start area from the east side."
+        },
+        {
+          "name": "tower_gate_03",
+          "spec": "20,10,-18,-47.000,-7.900,110",
+          "description": "View toward the container-tower gate G3 from the north-east."
+        },
+        {
+          "name": "east_ring",
+          "spec": "60,30,0,-90.000,-35.000,110",
+          "description": "Side overview from above the east perimeter looking across the loop (G4/G5)."
+        }
+      ]
+    },
+    {
+      "name": "bando",
+      "level": "levels/bando/bando.mtlvl",
+      "level_content_hash": "0x754a90ac7e24085c",
+      "cameras": [
+        {
+          "name": "start_spawn",
+          "spec": "14,1.6,34,0.000,0.000,120",
+          "description": "Freestyle spawn view from the yard toward the container maze and pipe rack."
+        },
+        {
+          "name": "site_overview",
+          "spec": "20,20,30,30.000,-30.000,110",
+          "description": "Elevated overview from the yard toward the container maze, construction frame and crane."
+        },
+        {
+          "name": "hangar_a",
+          "spec": "0,8,-5,-64.600,-3.900,110",
+          "description": "View into the yard toward hangar A on the west side."
+        },
+        {
+          "name": "container_maze",
+          "spec": "-10,5,26,-25.500,-4.900,110",
+          "description": "View across the container maze stacks from the south-east edge."
+        },
+        {
+          "name": "silo_pipe",
+          "spec": "5,8,0,-14.000,5.000,110",
+          "description": "View from the yard toward the silo and pipe rack to the north."
+        },
+        {
+          "name": "frame_crane",
+          "spec": "20,12,30,68.200,-8.800,110",
+          "description": "View of the construction frame, scaffolding and tower crane on the east side."
+        },
+        {
+          "name": "arch_view",
+          "spec": "-25,4,18,77.000,-2.000,100",
+          "description": "View toward the arch portal from the west side of the yard."
+        }
+      ]
+    }
+  ]
+}
