@@ -401,6 +401,135 @@ static size_t tcp_collect_text(fc_msp_bridge* b, fc_bridge_io* io,
     return kept;
 }
 
+static size_t tcp_collect_until(fc_msp_bridge* b, fc_bridge_io* io,
+                                test_sock_t s, char* text, size_t cap,
+                                const char* needle, int max_iter,
+                                int* disconnected) {
+    size_t kept = 0u;
+    if (cap > 0u) text[0] = '\0';
+    if (disconnected) *disconnected = 0;
+    for (int i = 0; i < max_iter; i++) {
+        fc_msp_bridge_step(b, 60u);
+        const int ev = fc_bridge_io_service(io, 0);
+        if (ev & (FC_IO_EV_DISCONNECTED | FC_IO_EV_ERROR)) {
+            if (disconnected) *disconnected = 1;
+        }
+        for (;;) {
+            if (kept + 1u >= cap) break;
+            const int n = client_read(s, (uint8_t*)text + kept, cap - 1u - kept);
+            if (n > 0) kept += (size_t)n;
+            else {
+                if (n == -2 && disconnected) *disconnected = 1;
+                break;
+            }
+        }
+        text[kept] = '\0';
+        if (needle && contains(text, needle)) break;
+        if (disconnected && *disconnected) break;
+    }
+    return kept;
+}
+
+static void test_tcp_cli_get_without_args(void) {
+    printf("-- TCP loopback: CLI get without args regression, help, diff all, save --\n");
+    CHECK(test_sock_init() == 0, "get: sockets init");
+    fc_msp_bridge_opts opts;
+    fc_msp_bridge_opts_default(&opts);
+    opts.master_seed = 888u;
+    fc_msp_bridge* b = fc_msp_bridge_create(&opts);
+    CHECK(b != NULL, "get: bridge create");
+    if (!b) return;
+    char err[128];
+    err[0] = '\0';
+    uint16_t port = 0u;
+    fc_transport* tr = fc_transport_tcp_server("127.0.0.1", 0u, &port, err, sizeof(err));
+    CHECK(tr != NULL && port != 0u, "get: server listens on ephemeral port");
+    if (!tr) { destroy_bridge(b); return; }
+    fc_bridge_io* io = fc_bridge_io_create(tr, b);
+    CHECK(io != NULL, "get: io create");
+    if (!io) { fc_transport_destroy(tr); destroy_bridge(b); return; }
+    fc_msp_bridge_step(b, 400u);
+
+    test_sock_t c = client_open(port);
+    CHECK(c != TEST_SOCK_INVALID, "get: client connects");
+    if (c == TEST_SOCK_INVALID) {
+        fc_bridge_io_destroy(io);
+        fc_transport_destroy(tr);
+        destroy_bridge(b);
+        return;
+    }
+    int ev = service_until(b, io, FC_IO_EV_CONNECTED, 100);
+    CHECK((ev & FC_IO_EV_CONNECTED) != 0, "get: server accepted client");
+
+    static char text[131072];
+    int disconnected = 0;
+    CHECK(client_send_all(b, io, c, (const uint8_t*)"#", 1u) == 0,
+          "get: send '#'");
+    size_t n = tcp_collect_until(b, io, c, text, sizeof(text),
+                                 "Entering CLI Mode", 200, &disconnected);
+    CHECK(n > 0u && contains(text, "Entering CLI Mode"), "get: CLI entered");
+    CHECK(!disconnected, "get: still connected after CLI enter");
+
+    /* Регрессия T-054: `get` без аргумента перебирает весь valueTable.
+     * Настройки незалинкованных PG (например, beeper_dshot_beacon_tone /
+     * PG_BEEPER_CONFIG при USE_DSHOT) не должны разыменовывать NULL. */
+    CHECK(client_send_all(b, io, c, (const uint8_t*)"get\n", 4u) == 0,
+          "get: send CLI get without args");
+    n = tcp_collect_until(b, io, c, text, sizeof(text),
+                          "mid_rc = 1500", 600, &disconnected);
+    CHECK(!disconnected, "get: no disconnect/crash on CLI get");
+    CHECK(n > 1000u, "get: CLI get output non-trivial");
+    CHECK(contains(text, "mid_rc = 1500"), "get: CLI get prints linked setting");
+    CHECK(contains(text, "gyro_hardware_lpf = "),
+          "get: CLI get prints first linked setting");
+
+    /* После get CLI продолжает обрабатывать команды (команда завершилась). */
+    CHECK(client_send_all(b, io, c, (const uint8_t*)"version\n", 8u) == 0,
+          "get: send version after get");
+    n = tcp_collect_until(b, io, c, text, sizeof(text),
+                          "Betaflight", 600, &disconnected);
+    CHECK(!disconnected, "get: still connected after get");
+    CHECK(contains(text, "Betaflight") && contains(text, "4.5.1"),
+          "get: CLI version after get");
+
+    const char* unknown_cmd = "get not_a_setting_xyz\n";
+    CHECK(client_send_all(b, io, c, (const uint8_t*)unknown_cmd,
+                          strlen(unknown_cmd)) == 0,
+          "get: send unknown setting name");
+    n = tcp_collect_until(b, io, c, text, sizeof(text),
+                          "INVALID NAME", 200, &disconnected);
+    CHECK(!disconnected && contains(text, "INVALID NAME"),
+          "get: unknown CLI setting returns CLI error");
+
+    CHECK(client_send_all(b, io, c, (const uint8_t*)"help\n", 5u) == 0,
+          "get: send help");
+    n = tcp_collect_until(b, io, c, text, sizeof(text),
+                          "get - get variable value", 300, &disconnected);
+    CHECK(!disconnected && contains(text, "get - get variable value"),
+          "get: CLI help lists get");
+
+    CHECK(client_send_all(b, io, c, (const uint8_t*)"diff all\n", 9u) == 0,
+          "get: send diff all");
+    n = tcp_collect_until(b, io, c, text, sizeof(text),
+                          "board_name SITL", 300, &disconnected);
+    CHECK(!disconnected && contains(text, "board_name SITL"),
+          "get: CLI diff all after get");
+
+    CHECK(client_send_all(b, io, c, (const uint8_t*)"save\n", 5u) == 0,
+          "get: send save");
+    n = tcp_collect_until(b, io, c, text, sizeof(text),
+                          "saving", 200, &disconnected);
+    CHECK(!disconnected && (contains(text, "saving") || contains(text, "Saving")),
+          "get: CLI save acknowledged");
+    fc_msp_bridge_step(b, 50u);
+    CHECK(fc_msp_bridge_reboot_pending(b), "get: save requests reboot");
+
+    test_sock_close(c);
+    fc_bridge_io_destroy(io);
+    fc_transport_destroy(tr);
+    destroy_bridge(b);
+}
+
 static void test_tcp_loopback(void) {
     printf("-- TCP loopback: partial MSP/CLI frames, disconnect, reconnect --\n");
     CHECK(test_sock_init() == 0, "tcp: sockets init");
@@ -552,6 +681,7 @@ int main(void) {
     test_core_hash_invariant();
     test_blackbox_dump();
     test_tcp_loopback();
+    test_tcp_cli_get_without_args();
     printf("== checks=%d fails=%d ==\n", checks, fails);
     return fails ? 1 : 0;
 }

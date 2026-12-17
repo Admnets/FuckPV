@@ -1,0 +1,72 @@
+From: FuckPV T-054
+Subject: [PATCH 0022/0022] cli: skip settings of unlinked optional PGs in get/set
+
+T-054: в host-сборке подключены не все PG-модули, но valueTable
+содержит настройки опциональных PG (например, beeper_dshot_beacon_tone
+из PG_BEEPER_CONFIG при USE_DSHOT, pg/beeper.c в сборку не входит).
+Патч 0016 научил cliGetValuePointer возвращать NULL для отсутствующего
+PG и пропускать такие значения в dumpPgValue, но cliGet без аргумента
+(cliPrintVar -> printValuePointer) и cliSet/cliSetVar всё ещё
+разыменовывали NULL (APPCRASH 0xc0000005). Пропускаем записи без
+зарегистрированного PG в cliGet и списке cliSet, возвращаем CLI-ошибку
+для set <недоступная настройка> и защищаем cliPrintVar/cliSetVar.
+
+diff --git a/src/main/cli/cli.c b/src/main/cli/cli.c
+--- a/src/main/cli/cli.c
++++ b/src/main/cli/cli.c
+@@ -803,6 +803,10 @@
+ static void cliPrintVar(const char *cmdName, const clivalue_t *var, bool full)
+ {
+     const void *ptr = cliGetValuePointer(var);
++    /* FC_SITL: optional PG modules may not be linked in the desktop/host build. */
++    if (!ptr) {
++        return;
++    }
+ 
+     printValuePointer(cmdName, var, ptr, full);
+ }
+@@ -866,6 +870,10 @@
+ static void cliSetVar(const clivalue_t *var, const uint32_t value)
+ {
+     void *ptr = cliGetValuePointer(var);
++    /* FC_SITL: optional PG modules may not be linked in the desktop/host build. */
++    if (!ptr) {
++        return;
++    }
+     uint32_t workValue;
+     uint32_t mask;
+ 
+@@ -4340,6 +4348,10 @@
+     for (uint32_t i = 0; i < valueTableEntryCount; i++) {
+         if (strcasestr(valueTable[i].name, cmdline)) {
+             val = &valueTable[i];
++            /* FC_SITL: skip settings whose optional PG is not linked in the host build. */
++            if (!cliGetValuePointer(val)) {
++                continue;
++            }
+             if (matchedCommands > 0) {
+                 cliPrintLinefeed();
+             }
+@@ -4408,6 +4420,10 @@
+ 
+         for (uint32_t i = 0; i < valueTableEntryCount; i++) {
+             const clivalue_t *val = &valueTable[i];
++            /* FC_SITL: skip settings whose optional PG is not linked in the host build. */
++            if (!cliGetValuePointer(val)) {
++                continue;
++            }
+             cliPrintf("%s = ", valueTable[i].name);
+             cliPrintVar(cmdName, val, len); // when len is 1 (when * is passed as argument), it will print min/max values as well, for gui
+             cliPrintLinefeed();
+@@ -4427,6 +4443,11 @@
+             return;
+         }
+         const clivalue_t *val = &valueTable[index];
++        /* FC_SITL: need an error instead of a NULL dereference if the PG is not linked. */
++        if (!cliGetValuePointer(val)) {
++            cliPrintErrorLinef(cmdName, ERROR_INVALID_NAME, cmdline);
++            return;
++        }
+ 
+         bool valueChanged = false;
+         int16_t value  = 0;
