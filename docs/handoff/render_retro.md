@@ -1689,6 +1689,59 @@ sky); detail-вариант `world_lightmap` не включается (SURF.fla
 PVS-консерватизм для world-space статики — временная мера до исправления привязки SURF к
 ячейкам/компилятора (зона levels/compiler вне T-042).
 
+## Linux EGL/GLX + Mesa llvmpipe smoke (T-047, Stage 3, закрытие A-001 AUDIT-007a/007b)
+
+**Файлы:** `.github/workflows/ci.yml` (job `llvmpipe-smoke`), `src/platform/mt_platform.c`
+(фикс surfaceless-EGL), `tests/tooling/test_mt_gl_smoke.py` (strict-режим
+`--require-renderer`/`MT_GL_REQUIRE_RENDERER`), `docs/perf/render_retro.md` §18,
+`docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`.
+
+1. **CI job `llvmpipe-smoke`** (`ubuntu-latest`, timeout 30 мин, на PR и push): apt-пакеты
+   `ninja-build cmake gcc binutils mesa-utils libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+   libglx-mesa0 libx11-6 xvfb`; configure default cleanroom + build `mt_gl_smoke`
+   `mt_ref_render`; probe и bench — **EGL surfaceless без X-сервера**, ctest — под
+   `xvfb-run -a`; `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe`,
+   `MT_GL_REQUIRE_RENDERER=llvmpipe`. Job падает, если тест SKIP(77), нет рендера
+   `llvmpipe`, не выполнены фазы golden (`frames=9`/`frames=14`) или `checks=... fails=0`;
+   логи — артефакт `llvmpipe-smoke-logs`.
+2. **Дефект Linux-пути (исправлен):** `try_egl` искал только `eglGetPlatformDisplayEXT` через
+   `dlsym`; glvnd-`libEGL` 1.7.0 экспортирует core EGL 1.5 `eglGetPlatformDisplay`, поэтому
+   без `DISPLAY` surfaceless-контекст не поднимался (`MT-E-GL-UNAVAILABLE: ... no EGL/GLX OpenGL
+   context available`). Теперь резолвятся оба символа (EXT — также через `eglGetProcAddress`),
+   оба surfaceless-дисплея (`0x31DD`) пробуются до `eglGetDisplay(NULL)`; GLX/X11 — fallback.
+3. **Фактический прогон (CI run `49991134097`, job `154094795894`, success, 50 с):**
+   `GL_VENDOR=Mesa`, `GL_RENDERER=llvmpipe (LLVM 22.1.2, 256 bits)`,
+   `GL_VERSION=4.6 (Compatibility Profile) Mesa 26.2.4-1ubuntu1~26.04.1`, `GLSL=4.60`;
+   Ubuntu runner image `ubuntu-26.04` (`libegl-mesa0/libgl1-mesa-dri/libglx-mesa0 26.2.4`,
+   `libegl1/libgl1 1.7.0-3`). Probe: `mt_gl_smoke: OK ... draw_calls=3 triangles=26 batches=3
+   state_changes=7 pvs_leafs=4 visible_leafs=4 objects_culled=0 objects_drawn=2
+   overflow_cmds=0 hash=0x619775204626036f ... bytes=691678`.
+   `mt_gl_smoke_test` — **98 проверок, 0 fails** (0,64 с, не SKIP; 97 базовых + strict
+   renderer); `render_golden_test` — **569 проверок, 0 fails** (10,44 с, не SKIP);
+   `ctest -R '^(mt_gl_smoke_test|render_golden_test)$' -V` — 100% passed out of 2, 11,12 с.
+4. **SSIM на llvmpipe (пороги не менялись: ≥0,98 / outlier ≤0,005):** synthetic 9 ракурсов —
+   mean 0,999992, min 0,999969 (`prop_close`), max outlier 0,000043; `race_ring` 7 ракурсов —
+   mean 0,998454, min 0,996357 (`arena_overview`), max outlier 0,000690; `bando` 7 ракурсов —
+   mean 0,993512, min 0,984758 (`site_overview`), max outlier 0,004019 (926 px); все 14
+   реальных ракурсов PASS. GL-хеши llvmpipe отличаются от RX 550 (software-растеризация), но
+   golden сравнивает GL с CPU `rr_ref` по SSIM.
+5. **Bench llvmpipe (NO_POST, warmup 3, glFinish, без Xvfb):** synthetic 640×360 N=30 —
+   0,7864 мс/кадр (1 271,62 FPS), 1280×720 N=10 — 3,0411 мс/кадр (328,82 FPS);
+   `race_ring/start_spawn` 640×360 N=5 — 3,1638 мс/кадр (316,07 FPS), 42 DC / 6 238 tris,
+   state_changes=95; `bando/yard_overview` (стресс) 1280×720 N=3 — 11,9655 мс/кадр
+   (83,57 FPS), 110 DC / 13 186 tris, state_changes=246. Это замеры CPU-растеризатора, не
+   GPU-бюджет 60 FPS; полный перечень/оговорки — `docs/perf/render_retro.md` §18.5.
+6. **Локально (Windows, свежая сборка):** `ctest -LE slow -j 4` — 34/34 PASS (85,69 с),
+   `check_deps` OK (14), `check_flags` OK (25), `check_symbols` OK (7 библиотек / 47 876
+   инструкций). `test_mt_gl_smoke.py` без strict-режима сохраняет прежнее поведение (GL нет →
+   SKIP 77; на RX 550 — обычный PASS).
+
+**Остатки/открытые вопросы:** WebGL1-таблица и браузерный smoke — Stage 5 (Emscripten-заглушка);
+llvmpipe FPS не заменяет замер целевого GPU/полного кадра Stage 4; `render_golden_test` не
+имеет собственного strict-флага (в CI job проверяются отсутствие SKIP, наличие обеих фаз
+golden и `checks=... fails=0`, а рендерер проверяется probe-шагом тем же бинарником и
+strict-режимом `mt_gl_smoke_test`).
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
@@ -1696,7 +1749,7 @@ PVS-консерватизм для world-space статики — времен�
   и emissive для реальных уровней закрыты в T-042; интеграция
   `rr_shader_use_material/uniform_loc` доведена в T-031, алиасы `a_ca/a_uv/a_col` закрыты в
   T-037 (алиас-биндинги в `rr_shader.c`).
-- Linux EGL/GLX + llvmpipe smoke (локально не запускался — нужна Linux/llvmpipe-среда);
+- Linux EGL/GLX + llvmpipe smoke **закрыт в T-047** (CI job `llvmpipe-smoke`, см. раздел выше);
   WebGL1-таблица/браузерный smoke (Stage 5); полный кадр Stage 4 (post/OSD/UI) и эталон
   8600 GT не измерялись; `state_changes ≤120` (merge статики) — кандидат на оптимизацию.
 - Паритет `rr_ref`/GL: `INFO.horizon_color` не используется шейдером; detail-вариант
@@ -1717,8 +1770,10 @@ PVS-консерватизм для world-space статики — времен�
 
 ## Следующий шаг
 
-Stage 3 принят по рендеру реальных уровней (T-042); далее — независимый `AUDIT-007`.
-Остатки: Linux EGL/GLX + llvmpipe smoke и WebGL1-совместимость (нужны соответствующие среды;
-WebGL1 — Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и perf-бюджет с постобработкой;
-оставшиеся проверки валидатора с ассетами (V-05/08 тримеш, V-32); `SURF→GRID` для >512 ячеек;
-полный движок JSON Schema 2020-12; `rr_level_raycast` для convex/trimesh.
+Stage 3 принят по рендеру реальных уровней (T-042); Linux EGL/GLX + Mesa llvmpipe smoke
+закрыт в T-047 (CI job `llvmpipe-smoke`, §18 perf-дока); далее — повторный независимый аудит
+Stage 3.
+Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и
+perf-бюджет с постобработкой; оставшиеся проверки валидатора с ассетами (V-05/08 тримеш, V-32);
+`SURF→GRID` для >512 ячеек; полный движок JSON Schema 2020-12; `rr_level_raycast` для
+convex/trimesh.

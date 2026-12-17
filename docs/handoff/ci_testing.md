@@ -135,3 +135,51 @@ ctest --test-dir <build> -L slow -j 2
   `level_race_ring_test_slow` выбрано так, чтобы старый `-E "level_(race_ring|bando)_test"`
   в `ci.yml` также исключал его в QEMU ARM64. Временный `ci/T-046-workflows.patch` удалён
   после применения.
+
+## 7. Job `llvmpipe-smoke` (T-047): Linux EGL/GLX + Mesa llvmpipe
+
+**Назначение:** exit-критерий Stage 3 «llvmpipe smoke» (AUDIT-007a/007b A-001) — реальный
+headless GL-smoke и SSIM golden на Mesa llvmpipe, а не SKIP 77. Запускается на каждом PR и
+push в `main` (`ubuntu-latest`, timeout 30 мин); длится ~50 с (CI run `49991134097`, job
+`154094795894`: setup/apt 17 с, configure 2 с, build 7 с, probe 1 с, ctest 11 с, bench <1 с).
+
+**Шаги:**
+1. apt: `ninja-build cmake gcc binutils mesa-utils libegl1 libegl-mesa0 libgl1
+   libgl1-mesa-dri libglx-mesa0 libx11-6 xvfb` (на `ubuntu-26.04`: Mesa 26.2.4,
+   `libegl1/libgl1 1.7.0-3`); печатаются версии пакетов и путь `swrast_dri.so`.
+2. Configure default cleanroom (`gcc`, Release, Ninja) и build только `mt_gl_smoke
+   mt_ref_render`.
+3. Probe **без X-сервера** (EGL surfaceless, `EGL_PLATFORM_SURFACELESS_MESA` через
+   `mt_platform.c`): `mt_gl_smoke` на synthetic-фикстуре 640×360; шаг падает, если нет
+   `GL_RENDERER=.*llvmpipe`, `GL_VERSION` или `mt_gl_smoke: OK`.
+4. `xvfb-run -a ctest --test-dir build/llvmpipe -R '^(mt_gl_smoke_test|render_golden_test)$'
+   -V --no-tests=error` с `MT_GL_REQUIRE_RENDERER=llvmpipe`. Шаг падает при `Skipped`/`SKIP: no
+   GL`, если нет фаз golden (`INFO: render golden comparison: frames=9`, `INFO: real-level
+   golden comparison: frames=14`), не «100% tests passed ... out of 2» (поддерживаются оба
+   формата ctest: CMake 3/4) или меньше двух `checks=... fails=0`.
+5. Bench **без X-сервера** (EGL surfaceless): synthetic 640×360 (`--bench 30`), 1280×720
+   (`--bench 10`), `race_ring/start_spawn` 640×360 (`--bench 5`), `bando/yard_overview`
+   1280×720 (`--bench 3`); требуется строка `mt_gl_smoke: BENCH`.
+6. Артефакт `llvmpipe-smoke-logs` (`gl_llvmpipe_probe.log`, `gl_llvmpipe_ctest.log`,
+   `gl_llvmpipe_bench.log`, retention 14 дней; выгружается и при падении).
+
+**Окружение:** `LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`, `MT_GL_REQUIRE_RENDERER=llvmpipe`
+(strict-режим `tests/tooling/test_mt_gl_smoke.py`: отсутствие GL → FAIL вместо SKIP 77 +
+проверка подстроки в `GL_RENDERER`). Без переменной поведение локально/на Windows прежнее.
+
+**Результат T-047 (факт):** `GL_VENDOR=Mesa`, `GL_RENDERER=llvmpipe (LLVM 22.1.2, 256 bits)`,
+`GL_VERSION=4.6 (Compatibility Profile) Mesa 26.2.4-1ubuntu1~26.04.1`, `GLSL=4.60`;
+`mt_gl_smoke_test` 98/0 (0,64 с), `render_golden_test` 569/0 (10,44 с; synthetic mean SSIM
+0,999992, race_ring 0,998454, bando 0,993512, min 0,984758, max outlier 0,004019 — пороги не
+менялись); bench: synthetic 640 0,7864 мс/кадр (1 271,62 FPS), 720p 3,0411 мс/кадр
+(328,82 FPS), race_ring spawn 640 3,1638 мс/кадр (316,07 FPS), bando/yard_overview 720p
+11,9655 мс/кадр (83,57 FPS). Подробно — `docs/perf/render_retro.md` §18.
+
+**CI-история отладки:** run `49988710619` и `49989251930` — grep `GL_RENDERER` в ctest-логе
+(строки префиксуются `N: `, а на успехе GL-строки не печатаются); `49989918370` — CMake 4
+печатает «100% tests passed out of 2» без «, 0 tests failed»; `49990530441` — выявлен дефект
+Linux surfaceless-пути (`mt_platform.c` искал только `eglGetPlatformDisplayEXT`; исправлено на
+core EGL 1.5 `eglGetPlatformDisplay` + EXT/eglGetProcAddress); `49991134097` — success.
+
+**Локальный аналог (Linux):** команды — `docs/DEV_SETUP.md` §6 (подраздел «EGL/GLX +
+llvmpipe smoke»); для Windows-машины без Linux — только CI job (WSL/Docker отсутствуют).

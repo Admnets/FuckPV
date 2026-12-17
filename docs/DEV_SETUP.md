@@ -143,6 +143,26 @@ python3 scripts/check_symbols.py --build-dir build/linux --platform linux
 Кросс-ARM64 (опционально): `cmake/toolchains/aarch64-linux.cmake`, запуск тестов через
 `qemu-aarch64` и `MT_RUN_PREFIX` (см. `ci/stage0.yml`).
 
+### 6.1. EGL/GLX + Mesa llvmpipe smoke (T-047, Linux)
+
+```bash
+sudo apt-get update && sudo apt-get install -y ninja-build cmake gcc binutils \
+  mesa-utils libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 xvfb
+cmake -S . -B build/llvmpipe -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc
+cmake --build build/llvmpipe --target mt_gl_smoke mt_ref_render
+# probe/bench — EGL surfaceless без X-сервера (после фикса T-047 в mt_platform.c):
+LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe build/llvmpipe/mt_gl_smoke \
+  --level tests/fixtures/rr_ref/synthetic_assets.mtlvl --width 640 --height 360 \
+  --camera preview --out /tmp/smoke.png
+# тесты GL/golden под Xvfb; strict-режим запрещает SKIP 77 и требует llvmpipe:
+LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe \
+  xvfb-run -a ctest --test-dir build/llvmpipe \
+  -R '^(mt_gl_smoke_test|render_golden_test)$' -V --no-tests=error
+```
+Ожидается `GL_RENDERER=llvmpipe (LLVM …)`, `mt_gl_smoke_test` 98/0, `render_golden_test`
+569/0 (SSIM ≥ 0,98 / outlier ≤ 0,5 % без ослабления). В CI это job `llvmpipe-smoke`
+(`.github/workflows/ci.yml`); результаты T-047 — `docs/perf/render_retro.md` §18.
+
 ## 7. Полезные команды симулятора
 
 ```powershell
@@ -200,6 +220,7 @@ Golden: `tests/determinism/golden/*.hashes`.
 | `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk` v14, pin SHA), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest -LE slow` под Node (в WASM-сборке нет `mtbake`/level-тестов: `det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest` и др.) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
 | `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest -LE slow -j 4` (default/fast) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
 | `linux-x64-slow` (T-046) | ubuntu-latest, GCC, Python 3.12; `if:` push `main` / `schedule` / `workflow_dispatch` (НЕ на PR) | configure default cleanroom → build → `ctest -L slow -j 2` (полный double-run детерминизма: `level_race_ring_test_slow`, `level_bando_test` после T-041; timeout 30 мин) → артефакт hash-логов |
+| `llvmpipe-smoke` (T-047) | ubuntu-latest, GCC, Python 3.12, Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`) | configure default cleanroom → build `mt_gl_smoke`/`mt_ref_render` → probe EGL surfaceless без X (`GL_RENDERER=.*llvmpipe`) → `xvfb-run -a ctest -R '^(mt_gl_smoke_test\|render_golden_test)$' -V` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe` (SKIP 77/не-llvmpipe = fail) → bench synthetic + `race_ring`/`bando` → артефакт `llvmpipe-smoke-logs` |
 
 Метки CTest (T-046): `level` — все level-тесты (fast и slow; исключаются в QEMU ARM64 и
 betaflight-job'ах), `slow` — только полный double-run (`ctest -L slow`). Default-набор —

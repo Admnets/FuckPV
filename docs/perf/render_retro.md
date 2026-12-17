@@ -601,4 +601,154 @@ outlier ≤ 0,5 %.
 `NO_POST` и без OSD/UI/постобработки; полный игровой кадр Stage 4 и эталон 8600 GT не
 проверялись. На CI без GPU GL-тесты (`render_golden_test`, `mt_gl_smoke_test`) корректно
 получают SKIP 77; локально GL-путь проверен на реальном контексте. Linux EGL/GLX +
-llvmpipe не запускались (нет среды).
+llvmpipe не запускались (нет среды) — **закрыто в T-047, см. §18**.
+
+## 18. T-047: Linux EGL/GLX + Mesa llvmpipe smoke (headless)
+
+**Статус:** T-047, Stage 3, ветка `task/T-047-llvmpipe-smoke`; закрывает exit-критерий Stage 3
+«llvmpipe smoke» (находка A-001 обоих аудиторов AUDIT-007a/007b, MAJOR). Локальной
+Linux/llvmpipe-среды нет (WSL без дистрибутива, Docker отсутствует), поэтому прогон выполнен
+новым job'ом `llvmpipe-smoke` в GitHub Actions (`ubuntu-latest`): CI run
+[49991134097](https://github.com/kotik-1337/FuckPV/actions/runs/49991134097) — **success**,
+job `llvmpipe-smoke`
+([154094795894](https://github.com/kotik-1337/FuckPV/actions/runs/49991134097/job/154094795894)) —
+**success за 50 с** (06:20:41Z → 06:21:31Z).
+
+### 18.1 Среда и GL-контекст
+
+- Runner: GitHub Actions `ubuntu-latest` (runner image `ubuntu-26.04`, версия `20261129.15.1`).
+- Пакеты Mesa/DRI: `libegl-mesa0 26.2.4-1ubuntu1~26.04.1`, `libgl1-mesa-dri
+  26.2.4-1ubuntu1~26.04.1`, `libglx-mesa0 26.2.4-1ubuntu1~26.04.1`, `libegl1 1.7.0-3`,
+  `libgl1 1.7.0-3`, `mesa-utils 9.0.0-2build1`, `xvfb 2:21.1.22-1ubuntu1.3`; software DRI
+  `/usr/lib/x86_64-linux-gnu/dri/swrast_dri.so -> libdril_dri.so`.
+- Сборка: default cleanroom, gcc (Ubuntu 26.04 apt), CMake/Ninja, Release, Python 3.12.16;
+  цели `mt_gl_smoke` и `mt_ref_render`.
+- Контекст (probe-шаг, **EGL surfaceless без X-сервера**: `xvfb-run` в probe/bench не
+  использовался; ctest-шаг запускался под `xvfb-run -a`):
+  ```text
+  GL_VENDOR=Mesa
+  GL_RENDERER=llvmpipe (LLVM 22.1.2, 256 bits)
+  GL_VERSION=4.6 (Compatibility Profile) Mesa 26.2.4-1ubuntu1~26.04.1
+  GLSL=4.60
+  ```
+- Окружение: `LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`; для ctest —
+  `MT_GL_REQUIRE_RENDERER=llvmpipe` (strict-режим `tests/tooling/test_mt_gl_smoke.py`:
+  отсутствие GL → FAIL вместо SKIP 77 + проверка подстроки в `GL_RENDERER`).
+
+### 18.2 Дефект Linux-пути и исправление (`src/platform/mt_platform.c`)
+
+Реальный дефект выявлен прогоном без X-сервера (job run `49990530441`, шаг bench):
+`mt_gl_smoke` завершался `MT-E-GL-UNAVAILABLE: mt_gl_create failed (no EGL/GLX OpenGL context
+available (libEGL/libGL/X11))` — surfaceless-контекст не поднимался, хотя под `xvfb-run` GL
+работал. Причина: `try_egl` получал платформенный дисплей только через
+`dlsym(libEGL, "eglGetPlatformDisplayEXT")`; glvnd-`libEGL` (`libegl1 1.7.0`) экспортирует
+core-символ EGL 1.5 `eglGetPlatformDisplay`, а EXT-символ — не как прямой экспорт, поэтому
+surfaceless-кандидат не добавлялся, оставался только `eglGetDisplay(NULL)`, который без
+`DISPLAY` не инициализируется. Исправление (минимальное, в зоне T-047): резолвить core
+`eglGetPlatformDisplay` (EGL 1.5) и EXT-вариант (dlsym или `eglGetProcAddress`), пробовать оба
+surfaceless-дисплея (`EGL_PLATFORM_SURFACELESS_MESA = 0x31DD`) до `eglGetDisplay(NULL)`;
+`displays[]` расширен до 3 кандидатов. После исправления surfaceless-проба и bench работают
+без X-сервера, GLX/X11 остаётся fallback-веткой.
+
+### 18.3 Smoke (проба и статистика)
+
+Probe (EGL surfaceless, без X): synthetic-фикстура, 640×360, камера `preview`:
+```text
+mt_gl_smoke: OK level=tests/fixtures/rr_ref/synthetic_assets.mtlvl width=640 height=360
+draw_calls=3 triangles=26 batches=3 state_changes=7 pvs_leafs=4 visible_leafs=4
+objects_culled=0 objects_drawn=2 overflow_cmds=0 hash=0x619775204626036f
+out=gl_llvmpipe_out/smoke_640x360.png bytes=691678
+```
+Статистика совпадает с Windows RX 550 (`draw_calls=3`, `triangles=26`, `batches=3`,
+`state_changes=7`, PNG 691 678 Б); `hash` кадра llvmpipe отличается от DX-драйвера
+(`0x619775204626036f` против `0x1d820dbba7be50b6`) — различие правил растеризации
+software/GPU, `render_golden_test` сравнивает GL-кадр с CPU `rr_ref` по SSIM, а не по GL-хешу.
+
+### 18.4 Тесты и SSIM на llvmpipe
+
+Шаг ctest (`xvfb-run -a`, `MT_GL_REQUIRE_RENDERER=llvmpipe`, ctest 4.x на Ubuntu 26.04):
+
+| Тест | Результат | Проверок | Время |
+|---|---|---:|---:|
+| `mt_gl_smoke_test` | **Passed** (не SKIP) | 98 / 0 fails (97 базовых + strict renderer) | 0,64 с |
+| `render_golden_test` | **Passed** (не SKIP) | 569 / 0 fails | 10,44 с |
+| `ctest -R '^(mt_gl_smoke_test\|render_golden_test)$' -V` | 100% passed out of 2 | — | 11,12 с |
+
+Пороги **не менялись**: SSIM ≥ 0,98, outlier (|ΔY|>8/255) ≤ 0,5 % (0,005).
+Сводка из лога:
+```text
+INFO: render golden comparison: frames=9 mean_ssim=0.999992 min_ssim=0.999969 max_outlier=0.000043 threshold=0.98 max_outlier_limit=0.005
+INFO: level race_ring comparison: frames=7 mean_ssim=0.998454 min_ssim=0.996357 max_outlier=0.000690
+INFO: level bando comparison: frames=7 mean_ssim=0.993512 min_ssim=0.984758 max_outlier=0.004019
+INFO: real-level golden comparison: frames=14 levels=2 min_ssim=0.984758 max_outlier=0.004019 threshold=0.98 max_outlier_limit=0.005
+```
+
+Synthetic golden (9 ракурсов, GL llvmpipe vs CPU `rr_ref`, 640×360):
+
+| Ракурс | SSIM | outlier |
+|---|---:|---:|
+| `front_spawn` | 0,999999 | 0,000000 |
+| `front_high` | 0,999996 | 0,000000 |
+| `right_side` | 0,999989 | 0,000004 |
+| `left_side` | 0,999981 | 0,000043 |
+| `back` | 0,999998 | 0,000000 |
+| `corner_left_low` | 0,999997 | 0,000000 |
+| `corner_right_high` | 0,999997 | 0,000000 |
+| `top_down` | 0,999999 | 0,000000 |
+| `prop_close` | 0,999969 | 0,000000 |
+
+Реальные уровни (14 ракурсов, GL llvmpipe vs CPU `rr_ref`, 640×360):
+
+| Уровень / ракурс | SSIM | outlier (px) |
+|---|---:|---:|
+| `race_ring/start_spawn` | 0,999220 | 0,000278 (64) |
+| `race_ring/start_gate` | 0,999312 | 0,000221 (51) |
+| `race_ring/arena_overview` | 0,996357 | 0,000690 (159) |
+| `race_ring/gate_01_west` | 0,999324 | 0,000174 (40) |
+| `race_ring/warehouse_corner` | 0,997885 | 0,000291 (67) |
+| `race_ring/tower_gate_03` | 0,999070 | 0,000156 (36) |
+| `race_ring/east_ring` | 0,998010 | 0,000404 (93) |
+| `bando/start_spawn` | 0,993337 | 0,002188 (504) |
+| `bando/site_overview` | 0,984758 | 0,004019 (926) |
+| `bando/hangar_a` | 0,997732 | 0,000321 (74) |
+| `bando/container_maze` | 0,999299 | 0,000087 (20) |
+| `bando/silo_pipe` | 0,992015 | 0,001272 (293) |
+| `bando/frame_crane` | 0,991439 | 0,001827 (421) |
+| `bando/arch_view` | 0,996003 | 0,000477 (110) |
+
+Итог: все 23 GL-кадра (9 synthetic + 14 реальных) проходят порог; минимум SSIM **0,984758**
+(`bando/site_overview`), максимум outlier **0,004019** (926 px) — на уровне значений RX 550
+(0,984230 / 0,004023), порог не ослаблялся, эталоны не подгонялись.
+
+### 18.5 `--bench` на llvmpipe (EGL surfaceless, без X)
+
+Методика §15.1 (`RR_FLAG_NO_POST`, warmup 3, `glFinish`, без swap/vsync, `rr_capture`/PNG вне
+замера); N намеренно небольшие — это смоук-замеры software-растеризатора, а не бюджет 60 FPS
+на GPU (`bando/yard_overview` — стресс-ракурс 110 DC / 13 186 tris):
+
+| Сцена / ракурс | Разрешение | N | total_ms | мс/кадр | FPS | DC | tris | batches | state_changes | texture_bytes | buffer_bytes | vram_kb | hash |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| synthetic `preview` | 640×360 | 30 | 23,592 | 0,7864 | 1 271,62 | 3 | 26 | 3 | 7 | 149 504 | 1 680 | 2 250 | `0x619775204626036f` |
+| synthetic `preview` | 1280×720 | 10 | 30,411 | 3,0411 | 328,82 | 3 | 26 | 3 | 7 | 149 504 | 1 680 | 9 000 | `0x69f2f2ec47833164` |
+| `race_ring/start_spawn` | 640×360 | 5 | 15,819 | 3,1638 | 316,07 | 42 | 6 238 | 17 | 95 | 3 626 485 | 190 720 | 2 250 | `0xa4741729e328b735` |
+| `bando/yard_overview` (стресс) | 1280×720 | 3 | 35,896 | 11,9655 | 83,57 | 110 | 13 186 | 28 | 246 | 2 490 545 | 834 444 | 9 000 | `0x31b50735a4c2e8b7` |
+
+Оговорки: llvmpipe — CPU-растеризатор, его FPS (83,57 на 720p стресс-ракурсе) не является
+замером целевого GPU и не заменяет perf-бюджет Stage 3 на RX 550 (§17.3–17.4); GL-хеши
+llvmpipe не совпадают с RX 550 (разные правила растеризации/фильтрации), SSIM против CPU
+`rr_ref` при этом в пороге; `state_changes` `race_ring/start_spawn` 95 против 97 на RX 550
+(порядок равных ключей сортировки батчей между платформами; не гейт).
+
+### 18.6 Прогоны job'а `llvmpipe-smoke` (история отладки CI)
+
+| Run | Итог | Причина |
+|---|---|---|
+| `49988710619` | fail | первый прогон: GL-путь и оба теста прошли на llvmpipe, но grep искал `^GL_RENDERER` в `ctest -V`-логе (строки с префиксом `23: `) |
+| `49989251930` | fail | grep `GL_RENDERER` в ctest-логе: успешные тесты не печатают GL-строки; добавлена проверка фаз golden (`frames=9`/`frames=14`) и strict-режим |
+| `49989918370` | fail | ctest CMake 4 печатает «100% tests passed out of 2» без «, 0 tests failed» — регулярка расширена |
+| `49990530441` | fail | шаг bench без Xvfb: выявлен дефект Linux surfaceless-пути (см. §18.2) |
+| `49991134097` | **success** | после исправления `mt_platform.c`: probe/bench surfaceless без X, ctest под `xvfb-run -a`, job 50 с; артефакт `llvmpipe-smoke-logs` (`gl_llvmpipe_probe.log`, `gl_llvmpipe_ctest.log`, `gl_llvmpipe_bench.log`) |
+
+Локально (Windows, свежая сборка `C:\Temp\fpv-build-t047`): `ctest -LE slow -j 4` — 34/34 PASS
+(85,69 с); `check_deps` OK (14), `check_flags` OK (25), `check_symbols` OK (7 библиотек/47 876
+инструкций); `test_mt_gl_smoke.py` без strict-режима на RX 550 работает как прежде.

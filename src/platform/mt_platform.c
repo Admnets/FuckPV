@@ -18,6 +18,7 @@
 #include "mt_api/mt_platform.h"
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,7 +314,9 @@ static int try_egl(mt_gl_context* ctx) {
     void* lib_gl = NULL;
     void* (*p_get_proc)(const char*) = NULL;
     void* (*p_get_display)(void*) = NULL;
-    void* (*p_get_platform_display)(unsigned int, void*, const int*) = NULL;
+    void* (*p_get_platform_display)(unsigned int, void*, const intptr_t*) = NULL;
+    void* (*p_get_platform_display_ext)(unsigned int, void*,
+                                        const int*) = NULL;
     unsigned int (*p_initialize)(void*, int*, int*) = NULL;
     unsigned int (*p_bind_api)(unsigned int) = NULL;
     unsigned int (*p_choose_config)(void*, const int*, void**, int,
@@ -325,7 +328,7 @@ static int try_egl(mt_gl_context* ctx) {
     unsigned int (*p_destroy_surface)(void*, void*) = NULL;
     unsigned int (*p_destroy_context)(void*, void*) = NULL;
     unsigned int (*p_terminate)(void*) = NULL;
-    void* displays[2];
+    void* displays[3];
     int ndisp = 0;
     int i;
 
@@ -343,8 +346,20 @@ static int try_egl(mt_gl_context* ctx) {
         dlclose(lib);
         return 0;
     }
-    (void)dlsym_fn(lib, "eglGetPlatformDisplayEXT", &p_get_platform_display,
+    /* EGL 1.5 core entry point (glvnd libEGL exports this one); the EXT
+     * variant is resolved directly when exported or via eglGetProcAddress. */
+    (void)dlsym_fn(lib, "eglGetPlatformDisplay", &p_get_platform_display,
                    sizeof(p_get_platform_display));
+    (void)dlsym_fn(lib, "eglGetPlatformDisplayEXT",
+                   &p_get_platform_display_ext,
+                   sizeof(p_get_platform_display_ext));
+    if (!p_get_platform_display && !p_get_platform_display_ext) {
+        void* sym = p_get_proc("eglGetPlatformDisplayEXT");
+        if (sym) {
+            (void)fn_from_void(sym, &p_get_platform_display_ext,
+                               sizeof(p_get_platform_display_ext));
+        }
+    }
     (void)dlsym_fn(lib, "eglCreatePbufferSurface", &p_create_pbuffer,
                    sizeof(p_create_pbuffer));
     (void)dlsym_fn(lib, "eglSwapBuffers", &p_swap_buffers,
@@ -357,11 +372,17 @@ static int try_egl(mt_gl_context* ctx) {
 
     if (p_get_platform_display) {
         void* dpy = p_get_platform_display(0x31DDu, NULL, NULL);
-        if (dpy) displays[ndisp++] = dpy;
+        if (dpy && ndisp < 3) displays[ndisp++] = dpy;
+    }
+    if (p_get_platform_display_ext) {
+        void* dpy = p_get_platform_display_ext(0x31DDu, NULL, NULL);
+        if (dpy && (ndisp == 0 || dpy != displays[0]) && ndisp < 3) {
+            displays[ndisp++] = dpy;
+        }
     }
     {
         void* dpy = p_get_display(NULL);
-        if (dpy && (ndisp == 0 || dpy != displays[0])) {
+        if (dpy && (ndisp == 0 || dpy != displays[0]) && ndisp < 3) {
             displays[ndisp++] = dpy;
         }
     }

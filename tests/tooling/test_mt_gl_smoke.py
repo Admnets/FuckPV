@@ -9,6 +9,12 @@ Covers: GL_VENDOR/RENDERER/VERSION lines, stats (draw_calls/triangles/batches),
 PNG structure, determinism, camera change, example level, overwrite
 protection, argument/IO/format exit codes, and the --bench N mode (argument
 validation, stats/hash/PNG determinism, 1280x720 support, timing fields).
+
+Strict mode (T-047, Linux/llvmpipe CI): --require-renderer SUBSTR or env
+MT_GL_REQUIRE_RENDERER turns a missing GL context into a hard failure instead
+of SKIP (77) and asserts that the reported GL_RENDERER contains SUBSTR
+(case-insensitive, e.g. "llvmpipe"). Without it the default behaviour (SKIP
+on no GL) is unchanged for local/Windows runs.
 """
 from __future__ import annotations
 
@@ -200,7 +206,10 @@ def main() -> int:
     ap.add_argument("--level", required=True)
     ap.add_argument("--example-level", required=True)
     ap.add_argument("--workdir", default=None)
+    ap.add_argument("--require-renderer", default=None)
     args = ap.parse_args()
+    require_renderer = (args.require_renderer or
+                        os.environ.get("MT_GL_REQUIRE_RENDERER", "")).strip()
 
     tool = Path(args.tool).resolve()
     level = Path(args.level).resolve()
@@ -221,6 +230,11 @@ def main() -> int:
                              "--height", "90", "--camera", "preview",
                              "--out", str(p1)])
         if r1.returncode == 2:
+            if require_renderer:
+                check(False, "GL 2.1 context required (renderer "
+                             f"'{require_renderer}'): {r1.stderr.strip()}")
+                print(f"checks={checks} fails={fails}")
+                return 1
             print("SKIP: no GL 2.1 context available: "
                   f"{r1.stderr.strip()}")
             return 77
@@ -255,6 +269,12 @@ def main() -> int:
                   f"rendered image has geometry/colours "
                   f"(unique={info1['unique']})")
         check("GL_RENDERER=" in r1.stdout, "renderer reported")
+        if require_renderer:
+            m_r = re.search(r"^GL_RENDERER=(.+)$", r1.stdout, re.MULTILINE)
+            renderer = m_r.group(1).strip() if m_r else ""
+            check(require_renderer.lower() in renderer.lower(),
+                  f"GL_RENDERER '{renderer}' contains required "
+                  f"'{require_renderer}'")
         check("mt_gl_smoke: BENCH" not in r1.stdout,
               "default output has no bench line")
 
