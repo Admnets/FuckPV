@@ -1,0 +1,83 @@
+{
+  "format_version": 1,
+  "data_date": "2026-12-17",
+  "role": "Deep Researcher (T-067)",
+  "note": "k_source=estimate означает оценку (производители дисторсию не публикуют); sensor_w_mm/sensor_h_mm — эталон camera.h 1/3\" 4:3; sensor_real_mm — метаданные. model=1 (MT_LENS_EQUIDISTANT), aspect_mode=0 (MT_ASPECT_STRETCH).",
+  "profiles": [
+    {
+      "id": "caddx_ratel2",
+      "label": "Caddx Ratel 2 (MN01-2000R), 1/1.8\" 2.1 mm",
+      "source_url": "https://www.caddxfpv.com/products/ratel-2-1-1-8inch-starlight-sensor-freestyle-fpv-camera",
+      "sensor_format": "1/1.8\"",
+      "sensor_real_mm": [7.18, 5.32],
+      "sensor_tvl": 1200,
+      "lens_mount": "M12",
+      "focal_mm_phys": 2.1,
+      "spec": {"hfov_deg": null, "vfov_deg": null, "dfov_deg": 165.0, "note": "DFOV 165 из каталогов; HFOV=0.8*DFOV=132 (расчёт), принято 131 как дефолт camera.h"},
+      "mt_lens_desc": {"model": 1, "hfov_deg": 131.0, "sensor_w_mm": 4.8, "sensor_h_mm": 3.6, "zoom": 1.0, "k1": -0.015, "k2": 0.004, "p1": 0.0, "p2": 0.0, "aspect_mode": 0},
+      "k_source": "camera.h default (equidistant + residual BC)",
+      "aspect_modes": [0, 2]
+    },
+    {
+      "id": "foxeer_predator5_m8",
+      "label": "Foxeer Micro Predator 5 M8 (HS1249), 1/3\" 1.7 mm",
+      "source_url": "https://www.foxeer.com/foxeer-micro-predator-5-racing-fpv-camera-m8-lens-4ms-latency-super-wdr-g-304",
+      "sensor_format": "1/3\"",
+      "sensor_real_mm": [4.8, 3.6],
+      "sensor_tvl": 1000,
+      "lens_mount": "M8",
+      "focal_mm_phys": 1.7,
+      "spec": {"hfov_deg": 125.0, "vfov_deg": null, "dfov_deg": 155.0, "note": "FOV-H 125 / FOV-D 155 официально"},
+      "mt_lens_desc": {"model": 1, "hfov_deg": 125.0, "sensor_w_mm": 4.8, "sensor_h_mm": 3.6, "zoom": 1.0, "k1": -0.12, "k2": 0.04, "p1": 0.0, "p2": 0.0, "aspect_mode": 0},
+      "k_source": "estimate: fisheye/wide M8 1.7mm",
+      "aspect_modes": [0, 2]
+    },
+    {
+      "id": "runcam_phoenix2_sp_v3",
+      "label": "RunCam Phoenix 2 SP V3 (PHOENIX2-SPV3), 1/2.8\" 2.1 mm",
+      "source_url": "https://runcam.com/products/runcam-phoenix-2-sp",
+      "sensor_format": "1/2.8\"",
+      "sensor_real_mm": [5.37, 4.04],
+      "sensor_tvl": 1500,
+      "lens_mount": "M8",
+      "focal_mm_phys": 2.1,
+      "spec": {"hfov_deg": 122.0, "vfov_deg": 92.0, "dfov_deg": 155.0, "note": "4:3 D155 H122 V92; 16:9 D138 H122 V68; Rolling Shutter официально"},
+      "mt_lens_desc": {"model": 1, "hfov_deg": 122.0, "sensor_w_mm": 4.8, "sensor_h_mm": 3.6, "zoom": 1.0, "k1": -0.04, "k2": 0.01, "p1": 0.0, "p2": 0.0, "aspect_mode": 0},
+      "k_source": "estimate: low-distortion 2.1mm",
+      "aspect_modes": [0, 2]
+    },
+    {
+      "id": "foxeer_toothless2_wide",
+      "label": "Foxeer Micro Toothless 2 (HS1246), 4:3 WIDE, 1/2\" 1.7 mm",
+      "source_url": "https://www.foxeer.com/foxeer-micro-toothless-2-fov-switchable-fpv-starlight-camera-1-2-sensor-super-hdr-g-281",
+      "sensor_format": "1/2\"",
+      "sensor_real_mm": [6.4, 4.8],
+      "sensor_tvl": 1200,
+      "lens_mount": "M12",
+      "focal_mm_phys": 1.7,
+      "spec": {"hfov_deg": 145.0, "vfov_deg": null, "dfov_deg": 180.0, "note": "4:3 WIDE H145 D180; NARROW H125 D160; 16:9 H145 D165 официально"},
+      "mt_lens_desc": {"model": 1, "hfov_deg": 145.0, "sensor_w_mm": 4.8, "sensor_h_mm": 3.6, "zoom": 1.0, "k1": -0.16, "k2": 0.05, "p1": 0.0, "p2": 0.0, "aspect_mode": 0},
+      "k_source": "estimate: wide 1.7mm 1/2\"",
+      "aspect_modes": [0, 2]
+    },
+    {
+      "id": "caddx_ant",
+      "label": "Caddx Ant (Nano/Micro), 1/3\" 1.8 mm",
+      "source_url": "https://mydrone.ru/caddx-ant",
+      "sensor_format": "1/3\"",
+      "sensor_real_mm": [4.8, 3.6],
+      "sensor_tvl": 1200,
+      "lens_mount": "M8",
+      "focal_mm_phys": 1.8,
+      "spec": {"hfov_deg": null, "vfov_deg": null, "dfov_deg": 165.0, "note": "FOV 165 (каталог); hfov принят 150 (оценка по классу 1.8мм 1/3\"); 0.8*D=132"},
+      "mt_lens_desc": {"model": 1, "hfov_deg": 150.0, "sensor_w_mm": 4.8, "sensor_h_mm": 3.6, "zoom": 1.0, "k1": -0.2, "k2": 0.07, "p1": 0.0, "p2": 0.0, "aspect_mode": 0},
+      "k_source": "estimate: fisheye/wide 1.8mm",
+      "aspect_modes": [0, 2]
+    }
+  ],
+  "variants": [
+    {"id": "foxeer_predator5_m12", "label": "Foxeer Micro Predator 5 Full Cased M12 1.7mm (HS1248)", "source_url": "https://www.foxeer.com/foxeer-micro-predator-5-racing-fpv-camera-m8-lens-g-303", "hfov_deg": 130.0, "dfov_deg": 165.0, "focal_mm_phys": 1.7, "sensor_format": "1/3\"", "sensor_tvl": 1000, "k1": -0.12, "k2": 0.04, "k_source": "estimate"},
+    {"id": "runcam_phoenix2_std", "label": "RunCam Phoenix 2 Standard (PHOENIX2-SL), 1/2\" 2.1 mm M12", "source_url": "https://runcam.com/products/runcam-phoenix-2", "hfov_deg": 124.0, "dfov_deg": 155.0, "focal_mm_phys": 2.1, "sensor_format": "1/2\"", "sensor_tvl": 1000, "k1": -0.06, "k2": 0.02, "k_source": "estimate: hfov=0.8*155"},
+    {"id": "runcam_micro_eagle", "label": "RunCam Micro Eagle, 1/1.8\" 2.1 mm M12", "source_url": "https://www.easymanua.ls/runcam/micro-eagle/manual", "hfov_deg": 131.0, "dfov_deg": 170.0, "focal_mm_phys": 2.1, "sensor_format": "1/1.8\"", "sensor_tvl": 800, "k1": -0.015, "k2": 0.004, "k_source": "camera.h default; HFOV принят 131 (1/3\" эквивалент)"}
+  ]
+}
