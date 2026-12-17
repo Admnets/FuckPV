@@ -1,0 +1,87 @@
+/* Концепция 3 — Авиационный 2000-х (MFD). 15 цветов палитры (лимит 16). */
+:root {
+  --bg: #0C1620; --panel: #13212D; --panel2: #1A2E3C; --light: #243F50; --border: #3C6075;
+  --dim: #6F93A6; --text: #D8EAF3; --cyan: #45C8F0; --green: #4FE08C; --amber: #FFC857;
+  --orange: #E08A3C; --red: #FF5A4A; --blue: #2B7FB8; --white: #F2F8FB; --black: #060A0E;
+}
+.stage { background: var(--bg); font-family: Tahoma, "Segoe UI", Arial, sans-serif; color: var(--text); }
+.screen { background: var(--bg); font-size: 16px; }
+.dim { color: var(--dim); } .sm { font-size: 12px; } .mono { font-family: Consolas, "Lucida Console", monospace; }
+.cyan { color: var(--cyan); } .green { color: var(--green); } .amber { color: var(--amber); }
+.brand { font-size: 16px; font-weight: bold; }
+
+.topstrip { display: flex; background: var(--panel); border: 1px solid var(--border); }
+.topstrip .seg { display: flex; align-items: center; gap: 6px; padding: 0 12px; border-right: 1px solid var(--border); }
+.topstrip .seg:last-child { border-right: 0; }
+
+/* 9-slice MFD-панель: 1px срез угла (прозрачный пиксель в атласе), внутренняя рамка */
+.mfd { background: var(--panel); border: 1px solid var(--border); position: absolute;
+  clip-path: polygon(1px 0, 100% 0, 100% calc(100% - 1px), calc(100% - 1px) 100%, 0 100%, 0 1px); }
+.mfd::after { content: ""; position: absolute; left: 4px; top: 4px; right: 4px; bottom: 4px;
+  border: 1px solid var(--light); pointer-events: none; }
+.mfdhead { position: absolute; left: 0; top: 0; right: 0; height: 36px; background: var(--panel2);
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 16px;
+  font-size: 12px; font-weight: bold; color: var(--cyan); }
+.mfdhead.amberhead { color: var(--amber); border-bottom-color: var(--amber); }
+
+.softkey { height: 56px; margin-bottom: 10px; display: flex; align-items: center; padding: 0 14px;
+  background: var(--panel2); border: 1px solid var(--border); font-size: 16px; }
+.softkey.focus { background: var(--cyan); color: var(--bg); border-color: var(--white); font-weight: bold; }
+.softkey .keyno { width: 40px; font-family: Consolas, monospace; font-size: 12px; color: var(--dim); }
+.softkey.focus .keyno, .softkey.focus .sh { color: var(--bg); }
+.softkey .sh { margin-left: auto; font-size: 12px; color: var(--dim); }
+.vline { width: 1px; background: var(--border); }
+.title16 { font-size: 16px; font-weight: bold; }
+.well { border: 1px solid var(--border); background: var(--bg); }
+.row { display: flex; justify-content: space-between; align-items: center; height: 30px; }
+.tapebar { height: 8px; border: 1px solid var(--border); background: var(--bg); }
+.tapebar span { display: block; height: 100%; background: var(--cyan); }
+.cell2 { border: 1px solid var(--border); background: var(--bg); padding: 10px 12px; margin-bottom: 8px; }
+.cell2 .cl { font-size: 12px; color: var(--dim); }
+.cell2 .cv { font-size: 16px; margin-top: 4px; }
+.mfdsoftabs { position: absolute; left: 16px; right: 16px; bottom: 8px; height: 30px; display: flex;
+  align-items: center; gap: 22px; font-size: 12px; color: var(--dim); border-top: 1px solid var(--border); }
+.mfdsoftabs b { color: var(--cyan); }
+
+/* LEVELS */
+.pcard { position: absolute; left: 16px; right: 16px; height: 136px; background: var(--bg);
+  border: 1px solid var(--border); padding: 12px 14px; }
+.pcard.sel { border-color: var(--cyan); border-left: 4px solid var(--cyan); background: var(--panel2); }
+.pctitle { font-size: 16px; font-weight: bold; }
+.pcard.sel .pctitle { color: var(--cyan); }
+.row2 { margin-top: 8px; }
+.tag { display: inline-block; font-size: 12px; padding: 1px 8px; margin-left: 8px; border: 1px solid var(--cyan); color: var(--cyan); font-weight: normal; }
+.lcard { position: absolute; left: 16px; right: 16px; height: 164px; background: var(--bg);
+  border: 1px solid var(--border); padding: 14px 16px; }
+.lcard.sel { border-color: var(--cyan); border-left: 4px solid var(--cyan); background: var(--panel2); }
+.lctop { display: flex; align-items: center; gap: 14px; }
+.tagbig { margin-left: auto; font-size: 12px; font-weight: bold; padding: 4px 8px; background: var(--cyan); color: var(--bg); }
+
+/* FLIGHT */
+.scene { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; }
+.tape { position: absolute; background: rgba(6,10,14,.58); border: 1px solid var(--border); padding: 8px; }
+.tapelabel { position: absolute; left: 8px; top: 8px; }
+.tick { position: absolute; left: 8px; width: 18px; height: 1px; background: var(--border); }
+.tick.r { left: auto; right: 8px; }
+.tapeval { position: absolute; left: 8px; top: 136px; font-size: 16px; font-weight: bold; color: var(--cyan); }
+.tapeunit { position: absolute; left: 8px; top: 160px; }
+.tape.r .tapelabel, .tape.r .tapeval, .tape.r .tapeunit { left: auto; right: 8px; text-align: right; }
+.osd { position: absolute; font-size: 16px; color: var(--white); background: rgba(6,10,14,.58); padding: 2px 6px; }
+.veil { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; background: rgba(6,10,14,.74); }
+.softbar { display: flex; align-items: center; justify-content: center; gap: 24px; font-size: 12px;
+  background: rgba(6,10,14,.82); border: 1px solid var(--border); color: var(--dim); }
+.softbar b { color: var(--cyan); }
+
+/* SETTINGS */
+.tab { display: inline-block; padding: 4px 12px; font-size: 12px; font-weight: bold; border: 1px solid var(--border);
+  color: var(--dim); background: var(--panel2); }
+.tab.on { background: var(--cyan); color: var(--bg); border-color: var(--cyan); }
+.setcol { position: absolute; top: 56px; width: 520px; }
+.srow { display: flex; align-items: center; height: 48px; padding: 0 8px; border-bottom: 1px solid var(--light); font-size: 16px; border-left: 4px solid transparent; }
+.srow.focus { background: var(--panel2); border-left-color: var(--cyan); color: var(--cyan); }
+.srow .sk { white-space: nowrap; }
+.srow .lead { flex: 1; height: 1px; border-bottom: 1px dotted var(--border); margin: 0 8px; align-self: center; }
+.srow .sv { width: 170px; text-align: right; font-family: Consolas, monospace; }
+.srow .arr { color: var(--cyan); margin: 0 4px; }
+.srow.focus .sv { color: var(--cyan); }
+

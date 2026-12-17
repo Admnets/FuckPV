@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>T-068 — Галерея концепций UI (ретро 2000–2005)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0e10; color: #d8dce0; font: 14px/1.5 "Segoe UI", Tahoma, Arial, sans-serif; }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 28px 0 10px; }
+  p.lead { color: #9aa3ab; margin: 0 0 18px; max-width: 1100px; }
+  a { color: #8fd3ff; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  @media (max-width: 1340px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: #17191c; border: 1px solid #2a2e33; padding: 12px; }
+  .preview { width: 100%; aspect-ratio: 16 / 10; overflow: hidden; background: #000; border: 1px solid #2a2e33; position: relative; }
+  .preview iframe { width: 1280px; height: 800px; border: 0; transform: scale(0.5); transform-origin: top left; pointer-events: none; }
+  .card h3 { margin: 10px 0 4px; font-size: 16px; }
+  .card p { margin: 0 0 8px; color: #aab2b9; font-size: 13px; }
+  .sw { display: flex; gap: 3px; margin: 8px 0; }
+  .sw span { width: 18px; height: 18px; border: 1px solid #000; display: inline-block; }
+  .meta { font: 12px/1.5 Consolas, monospace; color: #8b949c; }
+  .open { display: inline-block; margin-top: 8px; padding: 6px 12px; background: #d8b24a; color: #111; font-weight: bold; text-decoration: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { border: 1px solid #2a2e33; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #1d2024; font-weight: 600; }
+  code { font-family: Consolas, monospace; font-size: 12px; color: #c9e3b4; }
+  .hint { background: #151b16; border: 1px solid #2b3a2b; padding: 10px 12px; margin: 16px 0; color: #b9ccb9; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>T-068 — Концепции UI «ретро 2000–2005»</h1>
+  <p class="lead">Пять визуальных направлений для MVP-экранов FuckPV: <b>MAIN</b> (меню), <b>LEVELS</b> (пресет 3&quot;/5&quot;/7&quot; + уровень race_ring / bando),
+  <b>FLIGHT</b> (HUD + область OSD 30×16), <b>PAUSE</b>, <b>MODAL</b> (подтверждение выхода) и <b>SETTINGS</b>.
+  Виртуальный холст 1280×720, безопасные поля 64×36, переключатель RU/EN и проверка масштаба 1.5 (1920×1080) — внутри каждого макета.</p>
+  <div class="hint">HTML/CSS — только design-time документ. Рантайм — императивный <code>ui_layer</code> на C17 через
+  <code>rr_draw_list_*</code> в <code>RR_PASS_UI</code>: плоские квады, 9-slice, растровые атласы R8 (IBM Plex Sans 16 px,
+  JetBrains Mono 8×16), 12 px small font, ≤ 16 цветов на концепцию, без blur/теней/градиентов/скруглений.
+  В каждом макете ниже есть раздел «Соответствие ограничениям стека» и оценка бюджета команд.</div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="preview"><iframe src="night-crt-osd/index.html#s-main" title="Концепция 1: ночной CRT"></iframe></div>
+      <h3>1 · Ночной CRT / OSD-терминал</h3>
+      <p>Фосфорно-зелёный и янтарный на почти чёрном, тонкие двойные рамки-визиры, моноширинные данные. Максимально близко к аналоговому OSD и палитре из <code>ui_assets.md</code>.</p>
+      <div class="sw"><span style="background:#050A0C"></span><span style="background:#0C1B1F"></span><span style="background:#16363C"></span><span style="background:#6E9A94"></span><span style="background:#D8F4EC"></span><span style="background:#35E29A"></span><span style="background:#FFC24D"></span><span style="background:#4BE0FF"></span><span style="background:#FF5A36"></span></div>
+      <div class="meta">14 цветов · рамка-визир 9-slice · ≈ 120–170 команд/экран · контраст текста 17.1:1</div>
+      <a class="open" href="night-crt-osd/index.html">Открыть макет →</a>
+    </div>
+
+    <div class="card">
+      <div class="preview"><iframe src="industrial-utilitarian/index.html#s-main" title="Концепция 2: индустриальный"></iframe></div>
+      <h3>2 · Индустриальный утилитарный</h3>
+      <p>Стальные плиты с 2px кантами, жёлто-чёрная разметка, крупные кнопки-блоки, плотные ячейки данных. Настроение промзоны <code>bando</code> и индустриальных меню Quake III / UT2004.</p>
+      <div class="sw"><span style="background:#17191A"></span><span style="background:#23272A"></span><span style="background:#3D4448"></span><span style="background:#8E979B"></span><span style="background:#E6E8E9"></span><span style="background:#F2B705"></span><span style="background:#E2641E"></span><span style="background:#6FBF4A"></span><span style="background:#D9432F"></span></div>
+      <div class="meta">14 цветов · плита 9-slice 2px · ≈ 130–180 команд/экран · контраст текста 14.4:1</div>
+      <a class="open" href="industrial-utilitarian/index.html">Открыть макет →</a>
+    </div>
+
+    <div class="card">
+      <div class="preview"><iframe src="aviation-2000s/index.html#s-main" title="Концепция 3: авиационная"></iframe></div>
+      <h3>3 · Авиационный 2000-х (MFD)</h3>
+      <p>Стеклянная кабина Falcon 4.0 / Flight Simulator 2004: тёмный сине-серый корпус, бирюзовые линии, сегментированная верхняя строка, софт-клавиши, в FLIGHT — ленты скорости и высоты по краям.</p>
+      <div class="sw"><span style="background:#0C1620"></span><span style="background:#13212D"></span><span style="background:#243F50"></span><span style="background:#3C6075"></span><span style="background:#6F93A6"></span><span style="background:#D8EAF3"></span><span style="background:#45C8F0"></span><span style="background:#4FE08C"></span><span style="background:#FFC857"></span><span style="background:#FF5A4A"></span></div>
+      <div class="meta">15 цветов · MFD 9-slice с 1px срезом · ≈ 140–190 команд/экран · контраст текста 14.8:1</div>
+      <a class="open" href="aviation-2000s/index.html">Открыть макет →</a>
+    </div>
+
+    <div class="card">
+      <div class="preview"><iframe src="magazine-dark/index.html#s-main" title="Концепция 4: журнальный тёмный"></iframe></div>
+      <h3>4 · Журнальный тёмный (охристо-синий)</h3>
+      <p>Тёмный журнальный разворот: мастхед, тонкие линейки, номерные оглавления-меню, врезка с ключевыми числами. Спокойный, читаемый и самый дешёвый по командам вариант.</p>
+      <div class="sw"><span style="background:#14181C"></span><span style="background:#201E1A"></span><span style="background:#4A4335"></span><span style="background:#B9AE95"></span><span style="background:#F2E8D4"></span><span style="background:#D9932F"></span><span style="background:#E0A93B"></span><span style="background:#F7E3A1"></span><span style="background:#6FA36B"></span></div>
+      <div class="meta">14 цветов · в основном 1–2px линейки · ≈ 50–160 команд/экран · контраст текста 14.7:1</div>
+      <a class="open" href="magazine-dark/index.html">Открыть макет →</a>
+    </div>
+
+    <div class="card">
+      <div class="preview"><iframe src="daylight-contrast/index.html#s-main" title="Концепция 5: светлый контрастный"></iframe></div>
+      <h3>5 · Светлый контрастный (утилита 2000-х)</h3>
+      <p>Окна и панели в духе Windows 2000: синий заголовок, двухтоновые фаски, вдавленные поля значений, голубая плашка фокуса. Максимальная читаемость при ярком свете.</p>
+      <div class="sw"><span style="background:#EAE7DD"></span><span style="background:#F5F3EC"></span><span style="background:#DCD9CD"></span><span style="background:#15181C"></span><span style="background:#5B6068"></span><span style="background:#1D4F91"></span><span style="background:#C85A17"></span><span style="background:#2E6E3A"></span><span style="background:#A8281E"></span></div>
+      <div class="meta">15 цветов · фаска 9-slice 32×32 · ≈ 150–210 команд/экран · контраст текста 16.0:1</div>
+      <a class="open" href="daylight-contrast/index.html">Открыть макет →</a>
+    </div>
+  </div>
+
+  <h2>Сравнение по критериям T-068 (кратко; подробно — <code>../report.md</code> §3)</h2>
+  <table>
+    <tr><th>Критерий</th><th>1 · Ночной CRT</th><th>2 · Индустриальный</th><th>3 · Авиационный</th><th>4 · Журнальный</th><th>5 · Светлый</th></tr>
+    <tr><td>Ретро-идентичность 2000–2005</td><td>5</td><td>4</td><td>5</td><td>4</td><td>4</td></tr>
+    <tr><td>Читаемость HUD 1280×720 / 640×360</td><td>5 / 4</td><td>5 / 4</td><td>4 / 3</td><td>4 / 4</td><td>5 / 4</td></tr>
+    <tr><td>Реализуемость примитивами стека</td><td>5</td><td>5</td><td>4</td><td>5</td><td>4</td></tr>
+    <tr><td>Стоимость ассетов / команд</td><td>низкая / средняя</td><td>средняя / средняя</td><td>средняя / высокая</td><td>низкая / низкая</td><td>средняя / высокая</td></tr>
+    <tr><td>Доступность / контраст (WCAG по ключевым парам)</td><td>AAA текст, AA dim</td><td>AAA текст, AA dim</td><td>AAA текст, AA dim</td><td>AAA текст, AAA dim</td><td>AAA текст, AA dim</td></tr>
+    <tr><td>RU/EN строки (запас панелей)</td><td>средний</td><td>хороший</td><td>хороший</td><td>хороший</td><td>средний</td></tr>
+    <tr><td>Близость к палитре/ассетам research 06</td><td>очень высокая</td><td>средняя</td><td>средняя</td><td>низкая</td><td>низкая</td></tr>
+  </table>
+
+  <h2>Рекомендация для Product Owner (не решение)</h2>
+  <p>За основу предлагается <b>концепция 1 «Ночной CRT / OSD-терминал»</b> — как наиболее целостная для FPV-тренажёра,
+  совместимая с существующей палитрой <code>ui_assets.md</code> и дешёвая в командах; у концепции 3 полезно позаимствовать
+  идею вертикальных лент HUD, у концепции 4 — спокойную вёрстку SETTINGS. Окончательный выбор — за Product Owner
+  (вопросы в <code>../report.md</code> §10).</p>
+</div>
+</body>
+</html>

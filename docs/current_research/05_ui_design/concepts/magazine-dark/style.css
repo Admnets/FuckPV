@@ -1,0 +1,68 @@
+/* Концепция 4 — Журнальный тёмный (охристо-синий). 14 цветов палитры (лимит 16). */
+:root {
+  --bg: #14181c; --panel: #201E1A; --panel2: #2A2823; --line: #4A4335; --dim: #B9AE95;
+  --text: #F2E8D4; --muted: #9A8F77; --ochre: #D9932F; --amber: #E0A93B; --cream: #F7E3A1;
+  --ok: #6FA36B; --err: #C8502F; --white: #FFFFFF; --black: #11100E;
+}
+.stage { background: var(--bg); font-family: Tahoma, "Segoe UI", Arial, sans-serif; color: var(--text); }
+.screen { background: var(--bg); font-size: 16px; }
+.dim { color: var(--dim); } .sm { font-size: 12px; } .mono { font-family: Consolas, "Lucida Console", monospace; }
+.ochre { color: var(--ochre); } .yellow { color: var(--amber); }
+.masthead { font-size: 16px; font-weight: bold; color: var(--cream); }
+.kicker { font-size: 12px; font-weight: bold; color: var(--ochre); }
+.rule { background: var(--line); }
+
+.toc { margin-top: 14px; }
+.trow { display: flex; align-items: center; height: 44px; border-bottom: 1px solid var(--line); padding: 0 12px; }
+.trow .tno { width: 54px; font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
+.trow .ttl { font-size: 16px; }
+.trow .tpage { margin-left: auto; color: var(--muted); font-family: Consolas, monospace; font-size: 12px; }
+.trow.focus { background: var(--ochre); color: var(--bg); border-bottom-color: var(--ochre); }
+.trow.focus .tno, .trow.focus .tpage { color: var(--bg); }
+
+.feature { border-top: 2px solid var(--ochre); background: var(--panel); padding: 16px 18px; }
+.srcline { font-size: 16px; font-weight: bold; color: var(--cream); margin-top: 8px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 24px; }
+.num { font-family: Consolas, monospace; font-size: 16px; color: var(--cream); margin-top: 2px; }
+
+/* LEVELS */
+.pr { border-top: 1px solid var(--line); padding: 12px 4px; margin-bottom: 6px; }
+.pr.sel { border-top: 2px solid var(--ochre); background: var(--panel); padding-left: 12px; padding-right: 12px; }
+.prhead { display: flex; align-items: baseline; gap: 10px; }
+.prno { font-family: Consolas, monospace; font-size: 16px; color: var(--ochre); font-weight: bold; }
+.prname { font-size: 16px; font-weight: bold; }
+.pr.sel .prname { color: var(--cream); }
+.prtag { margin-left: auto; font-size: 12px; color: var(--bg); background: var(--ochre); padding: 1px 6px; }
+.prmeta { display: flex; gap: 14px; font-family: Consolas, monospace; font-size: 12px; color: var(--dim); margin-top: 6px; }
+.pr .sm, .prmeta { margin-top: 4px; }
+.pr .prmeta { font-size: 16px; }
+
+.lv { display: flex; border: 1px solid var(--line); background: var(--panel); padding: 14px 16px; }
+.lv.sel { border-color: var(--ochre); border-left: 4px solid var(--ochre); }
+.lvno { width: 56px; font-family: Consolas, monospace; font-size: 16px; color: var(--ochre); font-weight: bold; }
+.lvbody { flex: 1; }
+.lvname { font-size: 16px; font-weight: bold; }
+.lv.sel .lvname { color: var(--cream); }
+.lvgo { margin-left: auto; align-self: center; font-size: 12px; font-weight: bold; background: var(--ochre); color: var(--bg); padding: 4px 8px; }
+
+/* FLIGHT */
+.scene { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; }
+.veil { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; background: rgba(20,24,28,.74); }
+
+/* PAUSE / MODAL */
+.pull { background: var(--panel); border: 1px solid var(--line); }
+.pulltab { height: 44px; display: flex; align-items: center; padding: 0 24px; background: var(--ochre); color: var(--bg); font-size: 16px; font-weight: bold; }
+.pulltab.ambertab { background: var(--amber); }
+.pbtn { height: 46px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); font-size: 16px; }
+.pbtn.focus { background: var(--ochre); color: var(--bg); border-color: var(--ochre); font-weight: bold; }
+
+/* SETTINGS */
+.ftab { display: inline-block; padding: 4px 2px; margin-right: 20px; font-size: 12px; font-weight: bold; color: var(--dim); border-bottom: 2px solid transparent; }
+.ftab.on { color: var(--ochre); border-bottom-color: var(--ochre); }
+.sline { display: flex; align-items: center; height: 48px; padding: 0 10px; border-bottom: 1px solid var(--line); font-size: 16px; }
+.sline.focus { background: var(--ochre); color: var(--bg); }
+.sline .lead { flex: 1; min-width: 16px; height: 1px; border-bottom: 1px dotted var(--line); margin: 0 8px; align-self: center; }
+.sline.focus .lead { border-bottom-color: var(--bg); }
+.sline .sv { width: 170px; text-align: right; font-family: Consolas, monospace; }
+.sline .arr { color: var(--ochre); margin: 0 4px; }
+.sline.focus .arr, .sline.focus .sv, .sline.focus .ochre, .sline.focus .dim { color: var(--bg); }

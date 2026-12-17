@@ -1,0 +1,80 @@
+/* Концепция 1 — Ночной CRT / OSD-терминал. 14 цветов палитры (лимит 16). */
+:root {
+  --bg: #050A0C; --bg2: #081215; --panel: #0C1B1F; --panel2: #0F2E2C;
+  --line: #16363C; --line2: #2B6A6E; --hi: #D8F4EC; --dim: #6E9A94;
+  --ok: #35E29A; --amber: #FFC24D; --cyan: #4BE0FF; --err: #FF5A36; --warn: #FFD23F; --black: #000000;
+}
+.stage { background: var(--bg); font-family: Consolas, "Lucida Console", "Courier New", monospace; color: var(--hi); }
+.screen { background: var(--bg); font-size: 16px; }
+.dim { color: var(--dim); } .sm { font-size: 12px; } 
+.mono { font-family: Consolas, "Lucida Console", monospace; }
+.ok { color: var(--ok); } .amber { color: var(--amber); } .warn { color: var(--warn); } .cyan { color: var(--cyan); }
+.scanline-top { position: absolute; left: 0; top: 0; width: 1280px; height: 1px; background: var(--line2); }
+.brand { font-size: 16px; font-weight: bold; color: var(--hi); }
+.brand .slash { color: var(--amber); }
+.h1 { font-size: 16px; font-weight: bold; }
+.bigline { font-size: 16px; font-weight: bold; color: var(--amber); }
+
+/* 9-slice панель: внешний 1px + внутренний 1px (2 концентричных прямоугольника) */
+.frame { background: var(--panel); outline: 1px solid var(--line2); outline-offset: 0; border: none;
+  position: absolute; }
+.frame::after { content: ""; position: absolute; left: 3px; top: 3px; right: 3px; bottom: 3px;
+  border: 1px solid var(--line); pointer-events: none; }
+.tt { position: absolute; left: 18px; top: 10px; font-size: 12px;  color: var(--ok); }
+.tt .dim { color: var(--dim); }
+.corner { position: absolute; width: 10px; height: 10px; border: 2px solid var(--line2); }
+.corner.tl { left: 50px; top: 22px; border-right: 0; border-bottom: 0; }
+.corner.tr { right: 50px; top: 22px; border-left: 0; border-bottom: 0; }
+.corner.bl { left: 50px; bottom: 30px; border-right: 0; border-top: 0; }
+.corner.br { right: 50px; bottom: 30px; border-left: 0; border-top: 0; }
+
+.menu { position: absolute; left: 24px; top: 56px; width: calc(100% - 48px); }
+.mrow { display: flex; align-items: center; height: 40px; padding: 0 12px; font-size: 16px; }
+.mrow.focus { background: var(--amber); color: var(--bg); font-weight: bold; }
+.mrow .cur { width: 22px; font-weight: bold; }
+.mrow .mkey { width: 34px; font-size: 12px; color: var(--dim); }
+.mrow.focus .mkey, .mrow.focus .mhint { color: var(--bg); }
+.mrow .mhint { margin-left: auto; }
+.kv { display: flex; justify-content: space-between; border-bottom: 1px dotted var(--line); }
+
+.hintbar { display: flex; align-items: center; justify-content: center; gap: 26px; font-size: 12px;
+  color: var(--dim); border: 1px solid var(--line); background: rgba(8,18,21,.9);  }
+.hintbar b { color: var(--ok); }
+
+/* LEVELS */
+.pcard { position: absolute; left: 18px; right: 18px; height: 126px; padding: 14px 16px; border: 1px solid var(--line); background: var(--bg2); }
+.pcard.sel { border-color: var(--amber); background: var(--panel2); }
+.pcard.sel .ptitle { color: var(--amber); }
+.ptitle { font-size: 16px; font-weight: bold;  }
+.selbar { position: absolute; left: 0; top: 0; width: 6px; height: 100%; background: var(--amber); }
+.tag { display: inline-block; font-size: 12px; padding: 2px 8px; border: 1px solid var(--amber); color: var(--amber);  }
+.lrow { position: absolute; left: 18px; right: 18px; height: 128px; border: 1px solid var(--line); background: var(--bg2); }
+.lrow.sel { border-color: var(--amber); background: var(--panel2); }
+.lrow.sel .ptitle { color: var(--amber); }
+
+/* FLIGHT */
+.scene { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; }
+.hudplate { height: 28px; padding: 0 10px; display: flex; align-items: center; gap: 6px; background: rgba(5,10,12,.82); border: 1px solid var(--line); font-size: 12px;  }
+.osd { position: absolute; font-size: 16px; color: var(--hi); background: rgba(5,10,12,.55); padding: 1px 4px; }
+.veil { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; background: rgba(5,10,12,.72); }
+.pausebox { border-color: var(--line2); }
+.modalbox { border-color: var(--amber); background: var(--panel); }
+.btn { height: 44px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line2); font-size: 16px;  }
+.btn.focus { background: var(--amber); color: var(--bg); border-color: var(--amber); font-weight: bold; }
+
+/* SETTINGS */
+.tab { display: inline-block; padding: 3px 14px; font-size: 12px;  border: 1px solid var(--line); color: var(--dim); margin-right: 6px; }
+.tab.on { background: var(--amber); color: var(--bg); border-color: var(--amber); font-weight: bold; }
+.setcol { position: absolute; top: 50px; width: 520px; }
+.srow { display: flex; height: 46px; align-items: center; padding: 0 12px; border-bottom: 1px dotted var(--line); font-size: 16px; }
+.srow.focus { background: var(--amber); color: var(--bg); font-weight: bold; }
+.srow .sk { flex: 1; }
+.srow .sv { width: 190px; text-align: right; font-family: Consolas, monospace; }
+.srow .arrow { color: var(--ok); margin: 0 4px; }
+.srow.focus .arrow { color: var(--bg); }
+.srow.focus .sv { color: var(--bg); }
+
+
+
+.srow.focus .ok, .srow.focus .dim, .srow.focus .arrow, .srow.focus .sv { color: var(--bg); }
+

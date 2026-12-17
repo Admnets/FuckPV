@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Концепция 5 — Светлый контрастный · T-068</title>
+<link rel="stylesheet" href="../shared/mock-core.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <a href="../index.html">← Галерея концепций</a>
+  <span class="sp"></span>
+  <button data-screen="s-main">MAIN</button>
+  <button data-screen="s-levels">LEVELS</button>
+  <button data-screen="s-flight">FLIGHT</button>
+  <button data-screen="s-pause">PAUSE</button>
+  <button data-screen="s-modal">MODAL</button>
+  <button data-screen="s-settings">SETTINGS</button>
+  <span class="sp"></span>
+  <button data-lang="ru">RU</button>
+  <button data-lang="en">EN</button>
+</header>
+
+<div class="stage-wrap">
+<div class="stage" id="stage">
+
+<!-- ============================== MAIN ============================== -->
+<section class="screen on" id="s-main">
+  <div class="win abs" style="left:96px;top:84px;width:1088px;height:552px">
+    <div class="titlebar"><span>FUCKPV — <span data-ru="ГЛАВНОЕ МЕНЮ" data-en="MAIN MENU">ГЛАВНОЕ МЕНЮ</span></span><span class="wctl">_ &nbsp; □ &nbsp; ×</span></div>
+    <div class="abs bevel" style="left:16px;top:52px;width:440px;height:410px;padding:14px">
+      <div class="sm dim" style="margin-bottom:10px" data-ru="ВЫБЕРИТЕ РАЗДЕЛ" data-en="CHOOSE A SECTION">ВЫБЕРИТЕ РАЗДЕЛ</div>
+      <div class="mbtn focus"><span class="mk">01</span><span data-ru="ПОЛЁТ" data-en="FLY">ПОЛЁТ</span><span class="marr">→</span></div>
+      <div class="mbtn"><span class="mk">02</span><span data-ru="НАСТРОЙКИ" data-en="SETTINGS">НАСТРОЙКИ</span><span class="marr">→</span></div>
+      <div class="mbtn"><span class="mk">03</span><span data-ru="ВЫХОД" data-en="QUIT">ВЫХОД</span><span class="marr">→</span></div>
+      <div class="sm dim" style="margin-top:20px;line-height:18px">
+        <span data-ru="Enter — открыть раздел. Esc — выход из приложения." data-en="Enter — open section. Esc — quit app.">Enter — открыть раздел. Esc — выход из приложения.</span>
+      </div>
+    </div>
+
+    <div class="abs bevel" style="left:472px;top:52px;width:600px;height:410px;padding:14px">
+      <div class="sm dim" style="margin-bottom:8px" data-ru="ТЕКУЩИЙ ПРЕСЕТ" data-en="ACTIVE PRESET">ТЕКУЩИЙ ПРЕСЕТ</div>
+      <div class="field" style="padding:12px 14px">
+        <div class="big">5&quot; FREESTYLE</div>
+        <div class="sm dim">2306 1750KV · 6S 1300 LiPo · 51466</div>
+      </div>
+      <div class="grid2" style="margin-top:12px">
+        <div class="field small"><span class="fl" data-ru="УРОВЕНЬ" data-en="LEVEL">УРОВЕНЬ</span><span class="fv mono">RACE_RING</span></div>
+        <div class="field small"><span class="fl" data-ru="РЕЖИМ" data-en="MODE">РЕЖИМ</span><span class="fv" data-ru="СВОБОДНЫЙ ПОЛЁТ" data-en="FREE FLIGHT">СВОБОДНЫЙ ПОЛЁТ</span></div>
+        <div class="field small"><span class="fl">AUW</span><span class="fv mono">600 г</span></div>
+        <div class="field small"><span class="fl">T/W</span><span class="fv mono">9.3</span></div>
+        <div class="field small"><span class="fl" data-ru="ВРЕМЯ (МИКС)" data-en="TIME (MIXED)">ВРЕМЯ (МИКС)</span><span class="fv mono">~3.0 мин</span></div>
+        <div class="field small"><span class="fl" data-ru="ВВОД" data-en="INPUT">ВВОД</span><span class="fv" data-ru="КЛАВИАТУРА" data-en="KEYBOARD">КЛАВИАТУРА</span></div>
+      </div>
+      <div class="sm dim" style="margin-top:12px;line-height:18px">
+        <span data-ru="Пресеты 3&quot; / 5&quot; / 7&quot; и уровни race_ring / bando выбираются на экране УРОВНИ. Гонка, таймер и рекорды — вне MVP." data-en="Presets 3&quot; / 5&quot; / 7&quot; and levels race_ring / bando are chosen on LEVELS. Race, timer and records are out of MVP.">Пресеты 3&quot; / 5&quot; / 7&quot; и уровни race_ring / bando выбираются на экране УРОВНИ. Гонка, таймер и рекорды — вне MVP.</span>
+      </div>
+    </div>
+
+    <div class="statusbar abs" style="left:16px;bottom:12px;width:1056px;height:30px">
+      <span><b>↑↓</b> <span data-ru="выбор" data-en="select">выбор</span></span>
+      <span><b>Enter</b> <span data-ru="открыть" data-en="open">открыть</span></span>
+      <span><b>L</b> RU/EN</span>
+      <span><b>F3</b> <span data-ru="статистика" data-en="stats">статистика</span></span>
+      <span class="sp"></span>
+      <span>FPS 60</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== LEVELS ============================== -->
+<section class="screen" id="s-levels">
+  <div class="win abs" style="left:80px;top:76px;width:1120px;height:568px">
+    <div class="titlebar"><span>FUCKPV — <span data-ru="УРОВНИ" data-en="LEVELS">УРОВНИ</span></span><span class="wctl">_ &nbsp; □ &nbsp; ×</span></div>
+    <div class="abs sm dim" style="left:18px;top:40px" data-ru="ПРЕСЕТ → УРОВЕНЬ · РЕЖИМ: СВОБОДНЫЙ ПОЛЁТ" data-en="PRESET → LEVEL · MODE: FREE FLIGHT">ПРЕСЕТ → УРОВЕНЬ · РЕЖИМ: СВОБОДНЫЙ ПОЛЁТ</div>
+
+    <div class="abs bevel" style="left:16px;top:64px;width:352px;height:386px;padding:12px">
+      <div class="panelh" data-ru="ПРЕСЕТ ДРОНА" data-en="DRONE PRESET">ПРЕСЕТ ДРОНА</div>
+      <div class="row3">
+        <span class="radio"></span>
+        <div class="rbody">
+          <div class="rt">3&quot; CINEWHOOP</div>
+          <div class="sm dim">1404 4600KV · 4S 850 · 3×2.5×3</div>
+          <div class="rmono">AUW 275 г · T/W ≈5.6</div>
+        </div>
+      </div>
+      <div class="row3 sel">
+        <span class="radio on"></span>
+        <div class="rbody">
+          <div class="rt">5&quot; FREESTYLE</div>
+          <div class="sm dim">2306 1750KV · 6S 1300 · 51466</div>
+          <div class="rmono">AUW 600 г · T/W 9.3 · ~3.0 мин</div>
+        </div>
+      </div>
+      <div class="row3">
+        <span class="radio"></span>
+        <div class="rbody">
+          <div class="rt">7&quot; LONG-RANGE</div>
+          <div class="sm dim">2807 1300KV · 6S Li-Ion 4.5 Ач · 7×4×3</div>
+          <div class="rmono">AUW 940 г · T/W ≈5.2</div>
+        </div>
+      </div>
+      <div class="sm dim" style="margin-top:8px" data-ru="←→ — сменить пресет" data-en="←→ — change preset">←→ — сменить пресет</div>
+    </div>
+
+    <div class="abs bevel" style="left:384px;top:64px;width:720px;height:386px;padding:12px">
+      <div class="panelh" data-ru="УРОВЕНЬ" data-en="LEVEL">УРОВЕНЬ</div>
+      <div class="row3 sel focus2" style="align-items:flex-start">
+        <span class="radio on"></span>
+        <div class="rbody">
+          <div class="rt">race_ring <span class="dim">— «КОЛЬЦО»</span></div>
+          <div class="sm dim" style="margin-top:4px;line-height:18px" data-ru="Арена 160×160 м · 6 ворот-пропов · петля 289,5 м · открытый бетон" data-en="160×160 m arena · 6 gate props · 289.5 m loop · open concrete">Арена 160×160 м · 6 ворот-пропов · петля 289,5 м · открытый бетон</div>
+          <div class="rmono">ТИП: <span data-ru="СВОБОДНЫЙ ПОЛЁТ" data-en="FREE FLIGHT">СВОБОДНЫЙ ПОЛЁТ</span> · СЛОЖНОСТЬ ★★☆</div>
+        </div>
+      </div>
+      <div class="row3" style="align-items:flex-start">
+        <span class="radio"></span>
+        <div class="rbody">
+          <div class="rt">bando <span class="dim">— «ПРОМЗОНА»</span></div>
+          <div class="sm dim" style="margin-top:4px;line-height:18px" data-ru="Дворы, склады и ангары · крытые проходы · близкие препятствия" data-en="Yards, warehouses and hangars · covered passages · tight obstacles">Дворы, склады и ангары · крытые проходы · близкие препятствия</div>
+          <div class="rmono">ТИП: <span data-ru="СВОБОДНЫЙ ПОЛЁТ" data-en="FREE FLIGHT">СВОБОДНЫЙ ПОЛЁТ</span> · СЛОЖНОСТЬ ★★★</div>
+        </div>
+      </div>
+      <div class="sm dim" style="margin-top:6px;line-height:18px">
+        <span data-ru="Оба уровня доступны сразу. Гонка, таймер и рекорды — вне MVP." data-en="Both levels are available at once. Race, timer and records are out of MVP.">Оба уровня доступны сразу. Гонка, таймер и рекорды — вне MVP.</span>
+      </div>
+    </div>
+
+    <div class="abs" style="left:16px;right:16px;top:466px;height:36px;display:flex;gap:8px;justify-content:flex-end">
+      <div class="wbtn focus"><span data-ru="ЛЕТАТЬ" data-en="FLY">ЛЕТАТЬ</span> <span class="sm">Enter</span></div>
+      <div class="wbtn"><span data-ru="НАЗАД" data-en="BACK">НАЗАД</span> <span class="sm">Esc</span></div>
+    </div>
+
+    <div class="statusbar abs" style="left:16px;bottom:14px;width:1088px;height:30px">
+      <span><b>↑↓</b> <span data-ru="уровень" data-en="level">уровень</span></span>
+      <span><b>←→</b> <span data-ru="пресет" data-en="preset">пресет</span></span>
+      <span><b>Enter</b> <span data-ru="летать" data-en="fly">летать</span></span>
+      <span><b>Esc</b> <span data-ru="назад" data-en="back">назад</span></span>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== FLIGHT ============================== -->
+<section class="screen" id="s-flight">
+  <svg class="scene" viewBox="0 0 1280 720" aria-hidden="true">
+    <rect x="0" y="0" width="1280" height="300" fill="#6f9fc0"/>
+    <rect x="0" y="300" width="1280" height="220" fill="#b9cfd8"/>
+    <rect x="0" y="520" width="1280" height="200" fill="#8a8f7c"/>
+    <rect x="0" y="520" width="1280" height="16" fill="#6f7563"/>
+    <rect x="120" y="260" width="160" height="280" fill="#6d7c86"/>
+    <rect x="150" y="286" width="36" height="24" fill="#d7e4ea"/>
+    <rect x="210" y="286" width="36" height="24" fill="#4d5a63"/>
+    <rect x="960" y="210" width="200" height="330" fill="#5f6f79"/>
+    <rect x="990" y="240" width="44" height="28" fill="#e2edf1"/>
+    <rect x="1060" y="240" width="44" height="28" fill="#e2edf1"/>
+    <polygon points="560,430 760,380 815,478 610,545" fill="none" stroke="#c8501a" stroke-width="7"/>
+    <polygon points="604,462 730,424 762,486 632,530" fill="none" stroke="#f5f3ec" stroke-width="2"/>
+  </svg>
+
+  <div class="hudplate abs" style="left:64px;top:36px;height:34px;display:flex;align-items:center;padding:0 12px">
+    <span class="dot"></span> RACE_RING <span class="dim">/</span> 5&quot; FREESTYLE
+  </div>
+  <div class="hudplate abs mono" style="right:64px;top:36px;height:34px;display:flex;align-items:center;padding:0 12px">FPS 60</div>
+
+  <!-- OSD 30x16 (буфер FC, read-only) -->
+  <div class="osd mono" style="left:64px;top:96px"><span class="ogreen">LQ 98</span> &nbsp; RSSI -62 dBm</div>
+  <div class="osd mono" style="right:64px;top:96px">ALT 012 M</div>
+  <div class="osd mono" style="left:64px;bottom:108px">BAT 21.2V &nbsp; CUR 18.4A</div>
+  <div class="osd mono" style="right:64px;bottom:108px">THR 47% &nbsp; <span class="oamber">ARMED</span></div>
+  <div class="osd mono" style="left:50%;top:50%;transform:translate(-50%,-50%)">+</div>
+  <div class="abs sm" style="left:50%;transform:translateX(-50%);bottom:104px;background:rgba(11,12,13,.65);color:#f5f3ec;padding:2px 8px">OSD 30×16 — буфер FC (read-only)</div>
+
+  <div class="statusbar light abs" style="left:64px;top:644px;width:1152px;height:36px">
+    <span><b>P</b> <span data-ru="пауза" data-en="pause">пауза</span></span>
+    <span><b>R</b> <span data-ru="рестарт" data-en="restart">рестарт</span></span>
+    <span><b>O</b> OSD</span>
+    <span><b>F3</b> <span data-ru="статистика" data-en="stats">статистика</span></span>
+  </div>
+</section>
+
+<!-- ============================== PAUSE ============================== -->
+<section class="screen" id="s-pause">
+  <svg class="scene" viewBox="0 0 1280 720" aria-hidden="true">
+    <rect x="0" y="0" width="1280" height="300" fill="#6f9fc0"/>
+    <rect x="0" y="300" width="1280" height="220" fill="#b9cfd8"/>
+    <rect x="0" y="520" width="1280" height="200" fill="#8a8f7c"/>
+    <rect x="120" y="260" width="160" height="280" fill="#6d7c86"/>
+    <rect x="960" y="210" width="200" height="330" fill="#5f6f79"/>
+    <polygon points="560,430 760,380 815,478 610,545" fill="none" stroke="#c8501a" stroke-width="7"/>
+  </svg>
+  <div class="veil"></div>
+  <div class="win abs" style="left:390px;top:126px;width:500px;height:468px">
+    <div class="titlebar"><span data-ru="ПАУЗА" data-en="PAUSED">ПАУЗА</span><span class="wctl">_ &nbsp; □ &nbsp; ×</span></div>
+    <div class="sm dim" style="position:absolute;left:18px;top:46px">RACE_RING · 5&quot; FREESTYLE · <span data-ru="СВОБОДНЫЙ ПОЛЁТ" data-en="FREE FLIGHT">СВОБОДНЫЙ ПОЛЁТ</span></div>
+    <div class="abs" style="left:18px;right:18px;top:78px">
+      <div class="mbtn2 focus"><span data-ru="ПРОДОЛЖИТЬ" data-en="RESUME">ПРОДОЛЖИТЬ</span><span class="key">P/Esc</span></div>
+      <div class="mbtn2"><span data-ru="РЕСТАРТ" data-en="RESTART">РЕСТАРТ</span><span class="key">R</span></div>
+      <div class="mbtn2"><span data-ru="НАСТРОЙКИ" data-en="SETTINGS">НАСТРОЙКИ</span><span class="key">S</span></div>
+      <div class="mbtn2"><span data-ru="ВЫЙТИ В МЕНЮ" data-en="EXIT TO MENU">ВЫЙТИ В МЕНЮ</span><span class="key">Q</span></div>
+    </div>
+    <div class="sm dim" style="position:absolute;left:18px;right:18px;bottom:14px;border-top:1px solid var(--line2);padding-top:8px">
+      <span data-ru="Симуляция заморожена на текущем тике; стики в меню — навигация." data-en="Simulation frozen at current tick; sticks navigate the menu.">Симуляция заморожена на текущем тике; стики в меню — навигация.</span>
+    </div>
+  </div>
+  <div class="statusbar light abs" style="left:64px;top:644px;width:1152px;height:36px">
+    <span><b>↑↓</b> <span data-ru="выбор" data-en="select">выбор</span></span>
+    <span><b>Enter</b> <span data-ru="подтвердить" data-en="confirm">подтвердить</span></span>
+    <span><b>P/Esc</b> <span data-ru="продолжить" data-en="resume">продолжить</span></span>
+  </div>
+</section>
+
+<!-- ============================== MODAL ============================== -->
+<section class="screen" id="s-modal">
+  <svg class="scene" viewBox="0 0 1280 720" aria-hidden="true">
+    <rect x="0" y="0" width="1280" height="300" fill="#6f9fc0"/>
+    <rect x="0" y="300" width="1280" height="220" fill="#b9cfd8"/>
+    <rect x="0" y="520" width="1280" height="200" fill="#8a8f7c"/>
+    <polygon points="560,430 760,380 815,478 610,545" fill="none" stroke="#c8501a" stroke-width="7"/>
+  </svg>
+  <div class="veil"></div>
+  <div class="win abs" style="left:390px;top:126px;width:500px;height:468px;opacity:.3"></div>
+  <div class="win abs" style="left:360px;top:238px;width:560px;height:240px">
+    <div class="titlebar titlered"><span data-ru="ВЫЙТИ В МЕНЮ?" data-en="EXIT TO MENU?">ВЫЙТИ В МЕНЮ?</span><span class="wctl">×</span></div>
+    <div style="padding:16px 18px 0;line-height:22px">
+      <span data-ru="Полёт будет остановлен. Текущая сессия не сохраняется (в MVP нет рекордов и таймера)." data-en="The flight will stop. The current session is not saved (MVP has no records or timer).">Полёт будет остановлен. Текущая сессия не сохраняется (в MVP нет рекордов и таймера).</span>
+    </div>
+    <div class="sm dim" style="padding:8px 18px 0">
+      <span data-ru="Фокус по умолчанию — «Отмена»." data-en="Default focus is Cancel.">Фокус по умолчанию — «Отмена».</span>
+    </div>
+    <div style="position:absolute;left:18px;right:18px;bottom:16px;display:flex;gap:10px;justify-content:flex-end">
+      <div class="wbtn focus"><span data-ru="ОТМЕНА" data-en="CANCEL">ОТМЕНА</span></div>
+      <div class="wbtn"><span data-ru="ДА, ВЫЙТИ" data-en="YES, EXIT">ДА, ВЫЙТИ</span></div>
+    </div>
+  </div>
+  <div class="statusbar light abs" style="left:64px;top:644px;width:1152px;height:36px">
+    <span><b>←→</b> <span data-ru="выбор" data-en="select">выбор</span></span>
+    <span><b>Enter</b> <span data-ru="подтвердить" data-en="confirm">подтвердить</span></span>
+    <span><b>Esc</b> <span data-ru="отмена" data-en="cancel">отмена</span></span>
+  </div>
+</section>
+
+<!-- ============================== SETTINGS ============================== -->
+<section class="screen" id="s-settings">
+  <div class="win abs" style="left:80px;top:76px;width:1120px;height:568px">
+    <div class="titlebar"><span>FUCKPV — <span data-ru="НАСТРОЙКИ" data-en="SETTINGS">НАСТРОЙКИ</span></span><span class="wctl">_ &nbsp; □ &nbsp; ×</span></div>
+    <div class="abs" style="left:16px;top:40px;display:flex;gap:4px">
+      <span class="wtab on" data-ru="ИНТЕРФЕЙС" data-en="INTERFACE">ИНТЕРФЕЙС</span>
+      <span class="wtab" data-ru="ВВОД" data-en="INPUT">ВВОД</span>
+    </div>
+    <div class="abs mono" style="right:18px;top:46px;font-size:12px"><span class="dim">L —</span> RU/EN</div>
+
+    <div class="abs bevel" style="left:16px;top:80px;width:528px;height:400px;padding:12px">
+      <div class="panelh" data-ru="ИНТЕРФЕЙС" data-en="INTERFACE">ИНТЕРФЕЙС</div>
+      <div class="srow focus"><span class="sk" data-ru="Язык" data-en="Language">Язык</span><span class="pfield"><span class="pbtn">◄</span><span class="pval">RU</span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Единицы" data-en="Units">Единицы</span><span class="pfield"><span class="pbtn">◄</span><span class="pval" data-ru="м/с, м" data-en="m/s, m">м/с, м</span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Масштаб HUD" data-en="HUD scale">Масштаб HUD</span><span class="pfield"><span class="pbtn">◄</span><span class="pval">100 %</span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Прозрачность OSD" data-en="OSD opacity">Прозрачность OSD</span><span class="pfield"><span class="pbtn">◄</span><span class="pval">80 %</span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Подсказки" data-en="Hints">Подсказки</span><span class="pfield"><span class="pbtn">◄</span><span class="pval" data-ru="ВКЛ" data-en="ON">ВКЛ</span><span class="pbtn">►</span></span></div>
+    </div>
+
+    <div class="abs bevel" style="left:560px;top:80px;width:544px;height:400px;padding:12px">
+      <div class="panelh" data-ru="ВВОД И HUD" data-en="INPUT &amp; HUD">ВВОД И HUD</div>
+      <div class="srow"><span class="sk" data-ru="Показывать FPS" data-en="Show FPS">Показывать FPS</span><span class="pfield"><span class="pbtn">◄</span><span class="pval" data-ru="ВЫКЛ" data-en="OFF">ВЫКЛ</span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Мёртвая зона" data-en="Deadzone">Мёртвая зона</span><span class="pfield"><span class="pbtn">◄</span><span class="pval">15 %</span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Задержка автоповтора" data-en="Repeat delay">Задержка автоповтора</span><span class="pfield"><span class="pbtn">◄</span><span class="pval">400 <span data-ru="мс" data-en="ms">мс</span></span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Шаг автоповтора" data-en="Repeat rate">Шаг автоповтора</span><span class="pfield"><span class="pbtn">◄</span><span class="pval">90 <span data-ru="мс" data-en="ms">мс</span></span><span class="pbtn">►</span></span></div>
+      <div class="srow"><span class="sk" data-ru="Инверсия стика Y" data-en="Invert stick Y">Инверсия стика Y</span><span class="pfield"><span class="pbtn">◄</span><span class="pval" data-ru="ВЫКЛ" data-en="OFF">ВЫКЛ</span><span class="pbtn">►</span></span></div>
+    </div>
+
+    <div class="abs sm dim" style="left:18px;right:18px;top:494px;border-top:1px solid var(--line2);padding-top:8px">
+      <span data-ru="Звука в MVP нет — вкладка «Звук» не показывается. Изменения применяются сразу, сохраняются на выходе (Esc)." data-en="MVP has no audio — the Audio tab is hidden. Changes apply immediately and are saved on exit (Esc).">Звука в MVP нет — вкладка «Звук» не показывается. Изменения применяются сразу, сохраняются на выходе (Esc).</span>
+    </div>
+
+    <div class="statusbar abs" style="left:16px;bottom:12px;width:1088px;height:30px">
+      <span><b>↑↓</b> <span data-ru="параметр" data-en="item">параметр</span></span>
+      <span><b>←→</b> <span data-ru="значение" data-en="value">значение</span></span>
+      <span><b>Q/E</b> <span data-ru="вкладка" data-en="tab">вкладка</span></span>
+      <span><b>Esc</b> <span data-ru="назад (сохранить)" data-en="back (save)">назад (сохранить)</span></span>
+    </div>
+  </div>
+</section>
+
+</div>
+</div>
+
+<div class="notes">
+  <h1 style="font-size:20px;color:#e8e5db">Концепция 5 — «Светлый контрастный (утилита 2000-х)»</h1>
+  <p>Окна и панели в духе Windows 2000 / офисных утилит эпохи: тёмный заголовок окна, двухтоновые
+     фаски-канты, «вдавленные» поля значений, голубая плашка фокуса, высокая контрастность и максимум
+     читаемости при ярком освещении. Единственная светлая концепция в наборе.</p>
+  <p><b>Палитра (15 цветов):</b> <code>#EAE7DD #F5F3EC #DCD9CD #15181C #5B6068 #2B2F35 #8B9096 #1D4F91 #C85A17 #2E6E3A #A8281E #B98516 #FFFFFF #0B0C0D #D8E3F0</code>.</p>
+  <p><b>Соответствие ограничениям стека.</b> Классические фаски — 9-slice 32×32 RGBA4444 (4 панели: window,
+     button, button_focus, well; inset 8), состоящие из плоских однотонных полос 1–2 px; заголовки окон,
+     вкладки, поля значений, радиокнопки 14×14 и кнопки — прямоугольные квады. Текст: IBM Plex Sans 16 px
+     и small 12 px, JetBrains Mono 8×16 для чисел/моно-строк; «жирный» — двойной эмит. В полёте HUD
+     намеренно использует плотные светлые плашки с тёмным текстом и 2px рамкой — контраст поверх яркой
+     сцены; OSD 30×16 — буфер FC с собственной палитрой (белый/серый + чёрная обводка из `.mcm`), на
+     макете показан на плоской подложке. Намеренно НЕ используется: blur, мягкие тени, градиенты,
+     скругления, анимации; фон FLIGHT/PAUSE — мок сцены. Оценка команд: MAIN ≈ 150, LEVELS ≈ 200,
+     FLIGHT ≈ 60 (без OSD), PAUSE ≈ 100, MODAL ≈ 70, SETTINGS ≈ 210 (≤ 2048). Геометрия целочисленная,
+     холст 1280×720, поля 64×36, масштаб 1.5 на 1920×1080.</p>
+  <p><b>RU/EN:</b> переключатель в шапке; «Выйти в меню» / «Exit to menu», «Задержка автоповтора» / «Repeat delay»;
+     колонки 528/544 px вмещают самые длинные строки RU (28 симв.) и EN.</p>
+</div>
+<script src="../shared/mock-core.js"></script>
+</body>
+</html>
+
+

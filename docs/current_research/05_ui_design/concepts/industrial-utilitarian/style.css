@@ -1,0 +1,90 @@
+/* Концепция 2 — Индустриальный утилитарный. 14 цветов палитры (лимит 16). */
+:root {
+  --bg: #17191A; --bg2: #0C0E10; --panel: #23272A; --panel2: #2E3336; --light: #3D4448;
+  --mid: #8E979B; --hi: #E6E8E9; --dim: #8D969A; --yellow: #F2B705; --orange: #E2641E;
+  --rust: #8C3B1E; --ok: #6FBF4A; --err: #D9432F; --white: #FFFFFF;
+}
+.stage { background: var(--bg); font-family: Consolas, "Lucida Console", "Courier New", monospace; color: var(--hi); }
+.screen { background: var(--bg); font-size: 16px; }
+.dim { color: var(--dim); } .sm { font-size: 12px; } .mono { font-family: Consolas, monospace; }
+.ok { color: var(--ok); } .yellow { color: var(--yellow); }
+.brand { font-size: 16px; font-weight: bold; }
+.h1 { font-size: 16px; font-weight: bold; }
+.bigline { font-size: 16px; font-weight: bold; color: var(--yellow); }
+
+/* 9-slice плита: 2px кант, inner 1px тёмная линия (двойной кант) */
+.plate { background: var(--panel); outline: 2px solid var(--light); outline-offset: 0; position: absolute; }
+.plate::after { content: ""; position: absolute; left: 4px; top: 4px; right: 4px; bottom: 4px;
+  border: 1px solid var(--bg2); pointer-events: none; }
+.ptitle2 { position: absolute; left: 0; top: 0; right: 0; height: 42px; background: var(--panel2);
+  border-bottom: 2px solid var(--light); display: flex; align-items: center; padding: 0 18px;
+  font-size: 12px; color: var(--hi); font-weight: bold; }
+.ptitle2.yellowbar { border-bottom-color: var(--yellow); }
+
+.bigbtn { height: 64px; margin-bottom: 12px; display: flex; align-items: center; padding: 0 18px;
+  background: var(--panel2); border: 2px solid var(--light); font-size: 16px; font-weight: bold; }
+.bigbtn.focus { background: var(--yellow); color: var(--bg); border-color: var(--white); }
+.bigbtn .bnum { width: 44px; font-size: 12px; color: var(--dim); }
+.bigbtn .barr { margin-left: auto; font-size: 12px; color: var(--dim); }
+.bigbtn.focus .bnum, .bigbtn.focus .barr { color: var(--bg); }
+.bigbtn2 { height: 58px; margin-bottom: 10px; display: flex; align-items: center; padding: 0 18px; background: var(--panel2); border: 2px solid var(--light); font-size: 16px; font-weight: bold; }
+.bigbtn2.focus { background: var(--yellow); color: var(--bg); border-color: var(--white); }
+.bigbtn2 .bnum { width: 44px; font-size: 12px; color: var(--dim); }
+.bigbtn .barr { margin-left: auto; font-size: 12px; color: var(--dim); }
+.bigbtn.focus .bnum, .bigbtn.focus .barr { color: var(--bg); }
+.bigbtn2 .barr { margin-left: auto; font-size: 12px; color: var(--dim); }
+.bigbtn2.focus .bnum, .bigbtn2.focus .barr { color: var(--bg); }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cell { background: var(--panel2); border: 2px solid var(--light); padding: 12px 14px; height: 76px; }
+.cell .cl { font-size: 12px; color: var(--dim); }
+.cell .cv { font-size: 16px; font-weight: bold; margin-top: 6px; }
+
+.hintbar { display: flex; align-items: center; justify-content: center; gap: 28px; font-size: 12px;
+  color: var(--dim); background: var(--bg2); border-top: 2px solid var(--light); border-bottom: 2px solid var(--light); }
+.hintbar b { color: var(--yellow); }
+
+/* LEVELS */
+.pitem { position: absolute; left: 18px; right: 18px; height: 138px; display: flex; background: var(--bg2); border: 2px solid var(--light); }
+.pitem.sel { border-color: var(--yellow); background: var(--panel2); }
+.pitem.sel .pname { color: var(--yellow); }
+.pnum { width: 64px; display: flex; align-items: center; justify-content: center; background: var(--panel2);
+  font-size: 16px; font-weight: bold; border-right: 2px solid var(--light); }
+.pitem.sel .pnum { background: var(--yellow); color: var(--bg); border-right-color: var(--yellow); }
+.pbody { padding: 14px 14px; flex: 1; }
+.pname { font-size: 16px; font-weight: bold; }
+.smline { font-size: 12px; margin-top: 8px; }
+.tag { display: inline-block; font-size: 12px; padding: 1px 8px; background: var(--bg); color: var(--yellow); border: 1px solid var(--yellow); margin-left: 6px; }
+.litem { position: absolute; left: 18px; right: 18px; height: 150px; display: flex; background: var(--bg2); border: 2px solid var(--light); }
+.litem.sel { border-color: var(--yellow); background: var(--panel2); }
+.litem.sel .pname { color: var(--yellow); }
+.lnum { width: 70px; display: flex; align-items: center; justify-content: center; background: var(--panel2);
+  font-size: 16px; font-weight: bold; border-right: 2px solid var(--light); }
+.litem.sel .lnum { background: var(--yellow); color: var(--bg); border-right-color: var(--yellow); }
+.lbody { padding: 14px 16px; flex: 1; }
+.tagbig { font-size: 12px; font-weight: bold; padding: 6px 10px; background: var(--yellow); color: var(--bg); }
+
+/* FLIGHT */
+.scene { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; }
+.hudplate { height: 30px; padding: 0 12px; display: flex; align-items: center; background: var(--bg2);
+  border: 2px solid var(--light); font-size: 12px; font-weight: bold;  gap: 6px; }
+.hudplate .sq { display: inline-block; width: 10px; height: 10px; background: var(--yellow); margin-right: 8px; }
+.osd { position: absolute; font-size: 16px; color: var(--white); background: var(--bg2); padding: 2px 6px; font-weight: bold; }
+.veil { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; background: rgba(12,14,16,.78); }
+
+/* SETTINGS */
+.tab { display: inline-block; padding: 4px 14px; font-size: 12px; font-weight: bold; border: 2px solid var(--light);
+  color: var(--dim); margin-right: 6px; background: var(--panel); }
+.tab.on { background: var(--yellow); color: var(--bg); border-color: var(--yellow); }
+.setcol { position: absolute; top: 58px; width: 520px; }
+.srow { display: flex; height: 50px; align-items: center; padding: 0 14px; background: var(--bg2);
+  border: 2px solid var(--light); margin-bottom: 8px; font-size: 16px; }
+.srow.focus { background: var(--yellow); color: var(--bg); border-color: var(--white); font-weight: bold; }
+.srow .sk { flex: 1; }
+.srow .sv { width: 180px; text-align: right; font-family: Consolas, monospace; }
+.srow .arr { color: var(--yellow); margin: 0 4px; }
+.srow.focus .arr, .srow.focus .sv { color: var(--bg); }
+
+
+.srow.focus .ok, .srow.focus .dim, .srow.focus .arr, .srow.focus .sv { color: var(--bg); }
+

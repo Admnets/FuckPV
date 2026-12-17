@@ -1,0 +1,30 @@
+/* 05_ui_design — общий каркас макетов T-068.
+ * Внимание: HTML/CSS здесь — ТОЛЬКО design-time документ. В рантайме UI рисуется
+ * императивным ui_layer (C17) через rr_draw_list_* в проход RR_PASS_UI.
+ * Виртуальный холст: 1280x720, масштаб min(w/1280, h/720), поля 64x36.
+ * В макетах используются только: сплошные заливки (≤ 16 цветов на концепцию),
+ * прямоугольники, 1px-рамки, срезы угла 1px, bitmap-текст и полигоны-квады. */
+:root { --stage-w: 1280px; --stage-h: 720px; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: #0a0a0a; color: #ddd; font: 12px/1.4 Consolas, "Lucida Console", monospace; }
+.topbar { height: 40px; padding: 0 12px; display: flex; align-items: center; gap: 8px;
+  background: #161616; border-bottom: 1px solid #2c2c2c; position: sticky; top: 0; z-index: 50; }
+.topbar a { color: #9fd; text-decoration: none; }
+.topbar a:hover { text-decoration: underline; }
+.topbar .sp { flex: 1; }
+.topbar button { background: #222; color: #ddd; border: 1px solid #444; padding: 4px 10px; cursor: pointer;
+  font: inherit; }
+.topbar button.on { background: #d8b24a; color: #111; border-color: #d8b24a; }
+.stage-wrap { display: flex; justify-content: center; padding: 18px 0; }
+.stage { width: var(--stage-w); height: var(--stage-h); position: relative; overflow: hidden;
+  transform-origin: top left; background: #000; flex: none; }
+.stage-wrap { overflow: hidden; flex: none; }
+.screen { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; display: none; overflow: hidden; }
+.screen.on { display: block; }
+.abs { position: absolute; }
+.notes { max-width: 1280px; margin: 0 auto 24px; padding: 0 12px; color: #aaa; }
+.notes pre { background: #141414; border: 1px solid #262626; padding: 10px; overflow: auto; color: #cfc; }
+.k { color: #8cf; }
+button.fake, .fake { font: inherit; }
+
