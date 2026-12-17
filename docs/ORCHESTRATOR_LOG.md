@@ -749,3 +749,57 @@
 - decisions: PR #55 (T-054) принят и слит squash `b9ea82b`; **AUDIT-006 A-001 → fixed-verified** (ручной GUI e2e выполнен, доказательства приложены; автопереподключение ручного TCP-порта Configurator не делает за 10 с — зафиксировано в отклонениях T-019; переподключение вручную подтверждено); временная ветка `audit/a001-e2e-bridge-artifact` (только upload-artifact для e2e, в `main` не слита) удаляется после прогона; T-019 закрыта; Stage 4 не начинается без указания PO; T-053 остаётся post-MVP; com0com пара COM20↔COM21 осталась установленной в системе (побочный эффект, не использовалась в e2e)
 - next: Ожидание указания PO на старт Stage 4; открытые INFO: AUDIT-006 A-007 (отложено post-MVP), A-008, A-009; AUDIT-004 A-010; T-053 post-MVP (ресерч)
 - refs: AUDIT-006 A-001; T-019; T-054; PR #55; merge b9ea82b; CI run 50023639586; CI run 50022886222; CI run 50022886401; L-077; docs/handoff/evidence/AUDIT-006-A-001/
+
+## L-079 — 2026-12-17 — Техдолг перед Stage 4: контрактные ADR-030/031 приняты, задачи T-055..T-065 заведены
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: Закрытие всего MVP-техдолга (решение PO 2026-12-17): контрактные пункты 9-11 (spawn-поза, CP_STATE_FLAG_*, pt_err_count, turbulence_seed, loop_rate_hz, fc_tune_params) оформлены ADR-030/ADR-031 и внесены append-only в include/mt_api (MT_API_VERSION 0x0110, CP_API_VERSION 0x0110, FC_SITL_ABI_VERSION 3); заведены задачи T-055..T-065 на доску
+- files: include/mt_api/core_physics.h; include/mt_api/mt_types.h; include/mt_api/mt_api.h; include/mt_api/fc_sitl.h; docs/adr/ADR-030-stage3-contract-spawn-flags-err.md; docs/adr/ADR-031-fc-sitl-abi-unit-tuning.md; docs/STATUS.md
+- checks: контрактные правки — без прогона сборки (реализация и гейты — в T-061/T-062); build/test PENDING
+- decisions: ADR-030; ADR-031; D-07/D-11 закрыты по решению; AUDIT-004 A-010/AUDIT-006 A-008 закрыты по решению (реализация T-061/T-062)
+- next: Запустить субагентов: T-061 (Dev-A: cp_world), T-062 (Dev-C: fc_cleanroom), T-057..T-060 (Dev-D рендер), T-063/T-064 (Dev-H инструменты/props); затем ревью+гейты+merge
+- refs: commit 770f627; ADR-030; ADR-031; T-055; T-056; T-057; T-058; T-059; T-060; T-061; T-062; T-063; T-064; T-065
+
+## L-080 — 2026-12-17 — T-061/T-062 приняты: ADR-030/ADR-031 реализованы (core_physics, fc_cleanroom)
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-061: spawn-поза/CP_STATE_FLAG_*/pt_err_count в cp_world.c; T-062: cfg.tune и единицы loop_rate_hz в fc_cleanroom.c
+- files: src/core/physics/cp_world.c; tests/unit/test_core_physics.c; src/fc_sitl/fc_cleanroom.c; src/fc_betaflight.c; src/stubs/fc_stub.c; src/app/mt_sim_fc.c; tests/unit/test_fc_sitl.c; docs/handoff/{core_physics,fc_sitl}.md
+- checks: cleanroom ctest 35/35, stub 34/34; golden hover_fc 0x84808355567409FC не изменился; check_deps/flags/symbols OK; CI PR #56/#57 7/7 PASS
+- decisions: ADR-030/ADR-031 реализованы; betaflight tune игнорирует (ADR-031)
+- next: T-057/T-058, T-060, T-063, T-064, T-059, T-066
+- refs: PR #57 merge 88ff510; PR #56 merge 30741fd; T-061; T-062; ADR-030; ADR-031; L-079
+
+## L-081 — 2026-12-17 — T-057/T-058 приняты: PVS/SURF→GRID без лимита 512 и raycast convex/trimesh
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-057: PVS heightfield с XZ-бакетами/DDA, бюджеты, AABB-привязка SURF, pvs_compress 1.1; T-058: точный convex-рейкаст (single-convex tail), trimesh консервативный OBB (канон COLL v1)
+- files: tools/mtlvl_build.py; tools/schemas/level_schema_1_1.json; levels/*/*.mtlvl; tests/fixtures/{rr_ref/level_render_hashes.json,stress/*}; tests/tooling/test_mtlvl_build.py; src/render/rr_level.c; src/render/rr_level_internal.h; tests/unit/test_render_retro_level.c
+- checks: test_mtlvl_build 1400/0; mtlvl_unit 1200/0; ctest 35/35; slow 2/2; render_golden 569/0; stress 145/0; check_* OK; CI PR #58/#59 7/7 PASS
+- decisions: AABB-привязка SURF изменяет content_hash уровней (перегенерированы согласованно); канон COLL v1 не хранит per-collider counts/меш trimesh — ограничение зафиксировано
+- next: T-059 (рантайм merge), T-063, T-064
+- refs: PR #58 merge d9a2cc4; PR #59 merge f56817b; T-057; T-058; L-079
+
+## L-082 — 2026-12-17 — T-063/T-064 приняты: валидатор V-05..V-08/V-32/JSON Schema 2020-12 и каталог assets/props
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-063: tools/json_schema_2020.py, tools/mtlvl_decode.py (V-32 round-trip), V-05..V-08 по .mtmesh из --asset-dir, mtool decode; T-064: assets/props (16 пропов, catalog.json, prop.json, .mtmesh/.mttex, сборщик)
+- files: tools/json_schema_2020.py; tools/mtlvl_decode.py; tools/mtlvl_schema.py; tools/mtlvl_build.py; tools/mtool.py; assets/props/**; tests/tooling/test_mtlvl_t063.py; tests/tooling/test_props_catalog.py; CMakeLists.txt
+- checks: test_mtlvl_t063 81/0; test_mtlvl_build 1361/0; test_props_catalog 992/0; ctest 37/37; check_deps/flags OK; CI PR #60/#61 7/7 PASS
+- decisions: V-32 round-trip семантический (v1 не lossless, unrecoverable документирован); уровни остаются inline props[]
+- next: T-059, T-066, T-065
+- refs: PR #61 merge b95010b; PR #60 merge ca9aeeb; T-063; T-064; ADR-029; L-079
+
+## L-083 — 2026-12-17 — T-059/T-065 приняты: state_changes 425→11; техдолг перед Stage 4 закрыт
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-059: runtime merge статики в rr_core.c (stress DC 210→7, state_changes 425→11; уровни 25–43; SSIM не ослаблен); T-065: актуализация handoff/STATUS (V-32/T-057..T-064, снят on-hold по уровням, «Следующий шаг»)
+- files: src/render/rr_core.c; tests/unit/test_rr_core.c; tests/fixtures/stress/stress_scene_golden.json; docs/handoff/render_retro.md; docs/perf/render_retro.md; docs/STATUS.md
+- checks: ctest 37/37; render_golden 569/0; stress 145/0 (strict 146/0); core_unit 1192/0; ref_unit 87/0; check_deps/flags/symbols OK; CI PR #63 7/7 PASS
+- decisions: Рантайм-merge статики (compile-time merge в бэклог); стресс-сцена: target_draw_calls_min снижен, triangle band/лимит ≤250 сохранены; техдолг T-055..T-064, T-066 закрыт
+- next: Stage 4: камера/OSD/UI/ввод (T-067+) по плану; открытых PR и MVP-техдолга нет
+- refs: PR #63 merge 6a13ea5; T-059; T-065; T-055; T-056; L-079; ADR-030; ADR-031
+
+## L-084 — 2026-12-17 — T-060/T-066 приняты: паритет rr_ref/GL (horizon/detail) и mt_api_version_string
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-060: sky.glsl использует INFO.horizon_color, detail-вариант world_lightmap по MATL.detail_tex, GL R8 в GL_LUMINANCE, golden перегенерированы; T-066: mt_api_version_string возвращает 1.1, контрактный тест, цель mt_api
+- files: shaders/src/sky.glsl; shaders/variants.json; src/render/rr_core.c; src/render/rr_shader.c; src/render/ref/rr_ref.c; src/app/mt_api_version.c; tests/unit/test_rr_core.c; tests/unit/test_rr_ref.c; tests/unit/test_api_version.c; CMakeLists.txt; docs/handoff/render_retro.md
+- checks: render_golden 569/0 (mean 0.999842/min 0.999701); stress 145/0; ref_unit 87/0; core_unit 1149/0; ctest 38/38 cleanroom / 37/37 stub; check_* OK; CI PR #62/#64 7/7 PASS
+- decisions: T-060 golden rr_ref_hash перегенерированы (изображение изменилось согласованно); T-066 закрыт остаток ADR-030 §6
+- next: T-059 merge и финальные гейты
+- refs: PR #62 merge d4d122f; PR #64 merge 3d6b6c8; T-060; T-066; ADR-030; L-079
