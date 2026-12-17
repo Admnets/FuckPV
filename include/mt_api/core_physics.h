@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define CP_API_VERSION 0x0100u
+#define CP_API_VERSION 0x0110u   /* v1.1, ADR-030: append-only spawn/флаги/pt_err_count */
 
 typedef struct cp_world cp_world;
 
@@ -36,6 +36,9 @@ typedef struct {
     cb_desc  body;
     pt_desc  powertrain;
     uint64_t master_seed;
+    /* --- append-only (v1.1, ADR-030) --- */
+    mt_vec3  spawn_pos;      /* world, м; нулевой вектор = (0,0,0)       */
+    mt_quat  spawn_rot;      /* FRD->world, единичный; нулевой = канон.   */
 } cp_desc;
 
 /* Read-only снапшот состояния (для fc_sitl, render, audio, ui).
@@ -70,12 +73,29 @@ typedef struct {
     uint32_t  reserved0;
     mt_vec3   last_contact_point;       /* world, м */
     mt_vec3   last_contact_normal;      /* world, единичный */
+    /* --- append-only (v1.1, ADR-030) --- */
+    uint32_t  pt_err_count;             /* pt_out.err_count (не входит в cp_state_hash) */
 } cp_state;
+
+/* cp_state.flags (v1.1, ADR-030). Биты 0..7 сохраняют значения CB_FLAG_* (core_body);
+ * биты 8..11 агрегируют состояние powertrain/контакта. В cp_state_hash не входят. */
+#define CP_STATE_FLAG_CRASHED     (1u << 0)  /* == CB_FLAG_CRASHED     */
+#define CP_STATE_FLAG_RESPAWNED   (1u << 1)  /* == CB_FLAG_RESPAWNED   */
+#define CP_STATE_FLAG_SAT_SPEED   (1u << 2)  /* == CB_FLAG_SAT_SPEED   */
+#define CP_STATE_FLAG_SAT_RATE    (1u << 3)  /* == CB_FLAG_SAT_RATE    */
+#define CP_STATE_FLAG_NAN_REPLACED (1u << 4) /* == CB_FLAG_NAN_REPLACED*/
+#define CP_STATE_FLAG_VRS_ON      (1u << 5)  /* == CB_FLAG_VRS_ON      */
+#define CP_STATE_FLAG_GROUND_EFF  (1u << 6)  /* == CB_FLAG_GROUND_EFF  */
+#define CP_STATE_FLAG_ON_GROUND   (1u << 7)  /* == CB_FLAG_ON_GROUND   */
+#define CP_STATE_FLAG_CONTACT     (1u << 8)  /* contact_flags != 0 на тике */
+#define CP_STATE_FLAG_ESC_FAULT   (1u << 9)  /* любой pt_out.esc_fault != 0 */
+#define CP_STATE_FLAG_BAT_CUTOFF  (1u << 10) /* PT_OUT_FLAG_BAT_CUTOFF  */
+#define CP_STATE_FLAG_SIGNAL_LOST (1u << 11) /* PT_OUT_FLAG_SIGNAL_LOST */
 
 typedef struct {
     float wind[3];            /* мировой ветер, м/с */
     float turbulence_sigma;   /* 0..1 */
-    uint32_t turbulence_seed;
+    uint32_t turbulence_seed; /* зарезервировано (ADR-030): игнорируется, seed = аргумент cp_reset */
     uint32_t reserved;
 } cp_env_state;
 

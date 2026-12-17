@@ -11,7 +11,7 @@ extern "C" {
 
 #define MT_API_CONTRACT_VERSION MT_API_VERSION
 
-const char* mt_api_version_string(void);   /* "1.0" */
+const char* mt_api_version_string(void);   /* "1.1" */
 
 #ifdef __cplusplus
 }

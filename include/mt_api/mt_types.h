@@ -1,4 +1,4 @@
-/* include/mt_api/mt_types.h — общие типы публичного C ABI (mt_api v1.0)
+/* include/mt_api/mt_types.h — общие типы публичного C ABI (mt_api v1.1, ADR-030)
  *
  * Единицы СИ: м, с, рад, кг, Н. Мир — правая тройка, Y-up, -Z forward.
  * Корпус — FRD (Forward, Right, Down), как в аэрокосмике и Betaflight.
@@ -16,7 +16,7 @@ extern "C" {
 
 #define MT_TICK_HZ       8000u
 #define MT_DT_S          (1.0f / 8000.0f)   /* 1.25e-4f; 4k/2k: 2*MT_DT_S, 4*MT_DT_S */
-#define MT_API_VERSION   0x0100u
+#define MT_API_VERSION   0x0110u
 
 typedef uint64_t mt_tick_t;
 typedef uint32_t mt_id_t;

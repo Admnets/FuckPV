@@ -30,7 +30,7 @@ extern "C" {
 /* Opaque instance. One per process; see the singleton note in report §8. */
 typedef struct fc_ctx fc_ctx;
 
-#define FC_SITL_ABI_VERSION      2u
+#define FC_SITL_ABI_VERSION      3u   /* v3 (ADR-031): append-only fc_config.tune */
 #define FC_SITL_API_MAJOR        1u
 #define FC_SITL_API_MINOR        46u   /* mirrors Betaflight MSP API 1.46 (4.5.1) */
 
@@ -249,6 +249,21 @@ typedef struct {
     uint8_t  api_minor;
 } fc_msp_params;
 
+/* Optional control-loop tuning for the clean-room FC backend (ADR-031).
+ * Zero field => default constant of the profile (current behaviour preserved).
+ * The betaflight backend ignores this block: it uses Betaflight's own
+ * pidProfile/filter configuration (ADR-026). Axes: 0 roll, 1 pitch, 2 yaw. */
+typedef struct {
+    float pid_kp[3];                    /* 0 => default (0.08/0.08/0.12)       */
+    float pid_ki[3];                    /* 0 => default (0.20/0.20/0.30)       */
+    float pid_kd[3];                    /* 0 => default (0.0008/0.0008/0.0005) */
+    float pid_kff[3];                   /* 0 => default (0.03/0.03/0.02)       */
+    float gyro_lpf_hz;                  /* 0 => default 200 Hz                 */
+    float gyro_lpf_q;                   /* 0 => default 0.70710678             */
+    float dterm_lpf_hz;                 /* 0 => default 100 Hz                 */
+    float reserved;                     /* 0                                   */
+} fc_tune_params;
+
 typedef struct {
     uint8_t  proto;                     /* fc_rx_proto                         */
     uint16_t rate_hz;                   /* 250 CRSF, 500 ELRS                  */
@@ -275,7 +290,7 @@ typedef struct {
     uint8_t  factory_reset;
     uint8_t  reserved0[3];
 
-    uint16_t loop_rate_hz;              /* fc_loop_rate                        */
+    uint16_t loop_rate_hz;              /* Гц: 2000 / 4000 / 8000 (fc_loop_rate) */
 
     fc_imu_params       imu;
     fc_vibration_params vib;
@@ -285,6 +300,8 @@ typedef struct {
     fc_bb_params        bb;
     fc_msp_params       msp;
     fc_rx_params        rx;
+    /* --- append-only (v3, ADR-031) --- */
+    fc_tune_params      tune;
 } fc_config;
 
 /* ------------------------------------------------------------------------- */
@@ -359,7 +376,7 @@ typedef struct {
     uint32_t bb_bytes_written;
     uint32_t tick_us;                   /* virtual time at end of step         */
     uint16_t bb_log_number;
-    uint8_t  loop_rate_hz;
+    uint8_t  loop_rate_hz;              /* кГц: 2 / 4 / 8 (ADR-031)            */
     uint8_t  flight_mode;               /* fc_flight_mode                      */
     float    vbat_v;
     float    ibat_a;
@@ -383,7 +400,7 @@ typedef struct {
     uint32_t msp_rx_bytes;
     uint32_t msp_tx_bytes;
     uint32_t msp_dropped;
-    uint16_t loop_rate_hz;
+    uint16_t loop_rate_hz;              /* Гц (ADR-031)                       */
     uint8_t  cpu_load_pct;
     uint8_t  reserved0;
 } fc_stats;
