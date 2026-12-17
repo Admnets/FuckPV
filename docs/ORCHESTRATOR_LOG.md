@@ -722,3 +722,12 @@
 - decisions: T-053 добавлена в доску как planned — post-MVP, требует ресерча (сначала отчёт-ресерч, затем ADR/решение PO); не запускать в рамках MVP/Stage 4; текущая поведенческая модель Bluejay (pt_esc.c) сохраняется
 - next: После MVP (Stage 6 / v0.1): при необходимости запустить Deep Researcher по T-053 (осуществимость реальной эмуляции Bluejay) и далее ADR; MVP-задачи не меняются
 - refs: T-053; research/03_powertrain_battery/bluejay_emulation.md; docs/handoff/fc_sitl.md; docs/handoff/core_powertrain.md; pt_esc.c
+
+## L-076 — 2026-12-17 — T-052 выполнена: уточнены режимы validate bando; противоречие AUDIT-007a/007b разрешено
+- actor: orchestrator (current model, T3) + PO confirmation
+- task: T-052 (подтверждено PO): уточнены формулировки в docs/STATUS.md (T-041, D-38) — validate без сгенерированных ассетов даёт 9 warnings (V-37, V-23, V-24, V-26, V-27, V-28, V-29, V-41, V-32), с --asset-dir на сгенерированные .mtmesh/.mttex — только V-37/V-32 (test_level_bando.py:476); зафиксировано решение PO по T-052 и принятие оговорки 60 FPS (RX 550 + NO_POST, экстраполяция; полный кадр — Stage 4); поручено довести Stage 3 до закрытия
+- files: docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs only; факты подтверждены прогоном: mtool validate --json и --asset-dir levels/bando/gen дают 9 warnings; test_level_bando.py:466-477 проверяет warn_codes ⊆ {V-37,V-32} с --asset-dir; тест PASS
+- decisions: T-052 принята и закрыта (противоречие разрешено в пользу AUDIT-007a; причина — смешение режимов validate во втором отчёте; архивные отчёты не редактируются); оговорка 60 FPS принята PO; следующий шаг — повторный независимый аудит AUDIT-008 для fixed-verified и закрытия Stage 3
+- next: Запустить AUDIT-008 (T3 read-only, новый номер отчёта) на текущем main; после PASS — формально закрыть Stage 3 в STATUS/журнале
+- refs: T-052; AUDIT-007a A-006; AUDIT-007b; L-075; fa957f1; test_level_bando.py:476
