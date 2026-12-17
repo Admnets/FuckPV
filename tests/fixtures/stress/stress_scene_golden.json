@@ -1,0 +1,90 @@
+{
+  "format_version": 1,
+  "description": "T-050 synthetic dense-prop stress scene (scene C analogue) for Stage 3 render budgets. The committed .mtlvl is generated deterministically by make_stress_scene.py and rendered with the numeric camera spec below (640x360 and 1280x720, RR_FLAG_NO_POST, warmup 3, glFinish). Expected stats are platform-independent renderer counters; the CPU rr_ref_hash is the deterministic golden for the 640x360 stress camera. GL frame hashes and FPS depend on the driver/GPU and are recorded under measured_rx550 for reference only (the GL test checks repeatability on the same machine, not equality with the RX 550 hash).",
+  "scene": {
+    "id": "stress_scene_t050",
+    "fixture": "tests/fixtures/stress/stress_scene.mtlvl",
+    "generator": "tests/fixtures/stress/make_stress_scene.py",
+    "fixture_size": 216312,
+    "fixture_sha256": "d881a0e42cb9549a5215a924415dbac5cf5e571b85c07cade7e4d5d4dbff5660",
+    "content_hash": "0x40d45830720bc72f",
+    "source_hash": "0xdc02227e3ff8e0ba",
+    "level_id": "0x02ff00c9",
+    "mesh_count": 4,
+    "texture_count": 6,
+    "lightmap_count": 1,
+    "tri_count": 1548,
+    "geometry_bytes": 41168,
+    "texture_bytes_payload": 12288,
+    "lightmap_bytes": 131072,
+    "visible_props": 207,
+    "culled_props": 12,
+    "camera": {
+      "name": "stress_yard",
+      "spec": "0,5,18,0,-6,110",
+      "description": "Stress camera at (0,5,18), yaw 0 (along -Z), pitch -6 deg, horizontal FOV 110 deg: sees all 207 props of the 23x9 yard grid, the 2 static surfaces and the sky; the 12 props behind the camera at z=+22.5 are frustum-culled."
+    }
+  },
+  "budgets": {
+    "limit_draw_calls": 250,
+    "target_draw_calls_min": 150,
+    "target_draw_calls_max": 230,
+    "limit_triangles": 150000,
+    "target_triangles_min": 50000,
+    "target_triangles_max": 140000,
+    "max_texture_bytes": 67108864,
+    "max_geometry_bytes": 25165824,
+    "max_buffer_bytes": 8388608,
+    "max_vram_total_bytes": 100663296,
+    "min_fps_hardware_1280x720": 60
+  },
+  "expected_stats": {
+    "draw_calls": 210,
+    "triangles": 131270,
+    "batches": 7,
+    "pvs_leafs": 6,
+    "visible_leafs": 6,
+    "objects_culled": 12,
+    "objects_drawn": 209,
+    "overflow_cmds": 0,
+    "texture_bytes": 143360,
+    "buffer_bytes": 41160,
+    "vram_estimate_kb": {
+      "640x360": 2250,
+      "1280x720": 9000
+    }
+  },
+  "cpu_reference": {
+    "tool": "mt_ref_render",
+    "width": 640,
+    "height": 360,
+    "rr_ref_hash": "0x2c72253a238d8da9",
+    "png_bytes": 691678
+  },
+  "measured_rx550": {
+    "date": "2026-12-17",
+    "gpu": "ATI Technologies Inc. / Radeon RX550/550 Series / GL 4.6.0 Compatibility Profile Context 25.8.1.250617",
+    "method": "mt_gl_smoke --bench 600, warmup 3, RR_FLAG_NO_POST, hidden window/FBO, glFinish in timer, 3 runs per resolution",
+    "state_changes": 425,
+    "png_bytes": {
+      "640x360": 691678,
+      "1280x720": 2765798
+    },
+    "gl_hash": {
+      "640x360": "0xf55215b981d0b319",
+      "1280x720": "0xfc0f94f442049c1a"
+    },
+    "fps_runs": {
+      "640x360": [4383.02, 4327.73, 4251.07],
+      "1280x720": [3027.87, 3103.71, 3013.56]
+    },
+    "ms_per_frame_runs": {
+      "640x360": [0.2282, 0.2311, 0.2352],
+      "1280x720": [0.3303, 0.3222, 0.3318]
+    },
+    "cpu_ref_ms_runs": [133.1, 116.2],
+    "ssim_cpu_vs_gl_640x360": 0.999485,
+    "outlier_pixels_cpu_vs_gl_640x360": 5,
+    "total_vram_estimate_bytes_1280x720": 9400520
+  }
+}

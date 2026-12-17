@@ -279,3 +279,32 @@ PASS; `level_race_ring_test` 291/0, `level_bando_fast` 52/0; full double-run —
 после ускорения `mtbake` и кэша не формируют хвост > бюджета. Изменённые файлы:
 `tools/mtbake/mtb_bake.c`, `tests/tooling/mtgen_cache.py` (новый), `tests/tooling/test_level_race_ring.py`,
 `tests/tooling/test_level_fast.py`, `docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`.
+
+## 9. T-050: ctest стресс-сцены `render_stress_scene_test`
+
+**Дата:** 2026-12-17. **Задача:** T-050 (AUDIT-007a A-004, MINOR). **Зона:** `tests/fixtures/`,
+`tests/tooling/`, `CMakeLists.txt` (регистрация теста/COST). Новых зависимостей и меток
+`slow`/`level` нет.
+
+- `CMakeLists.txt` (внутри `if(TARGET mt_gl_smoke)` и `if(TARGET mt_ref_render)`, host-only):
+  `add_test(NAME render_stress_scene_test ...)` → `tests/tooling/test_stress_scene.py`
+  (`--gl-tool mt_gl_smoke`, `--ref-tool mt_ref_render`, фикстура/генератор golden в
+  `tests/fixtures/stress/`, `tools/mtlvl_build.py`, `tools/mt_ssim.py`,
+  `--workdir ${CMAKE_CURRENT_BINARY_DIR}/render_stress_scene_test_work`);
+  `SKIP_RETURN_CODE 77`, `COST 6`. В WASM-сборке не регистрируется (нет `mt_ref_render`).
+- Тест: 146 проверок, ~2,8–3,1 с локально (ctest, Python 3.15); полный прогон включает
+  генерацию фикстуры (повтор для сверки байт-в-байт, ~0,3 с), `mtlvl_build.py info --json`,
+  2× `mt_ref_render` (640×360, ~0,3 с), 4× `mt_gl_smoke --bench 1` (640×360 ×2, 1280×720 ×2) и
+  `--bench 60` 1280×720 (на аппаратном GL ~0,2–0,3 с; на software рендерере N=3), `mt_ssim.py`.
+- Без GL 2.1 (CI `linux-x64`, `linux-arm64`, `wasm-node` не регистрирует, `windows-msvc` —
+  как у `mt_gl_smoke_test`/`render_golden_test`): после быстрых CPU-проверок возвращает 77
+  (SKIP). Strict-режим `--require-renderer`/`MT_GL_REQUIRE_RENDERER` поддерживается (как в
+  `test_mt_gl_smoke.py`); job `llvmpipe-smoke` запускает только `mt_gl_smoke_test` и
+  `render_golden_test` по regex — новый тест в него не входит.
+- Локально (`C:\Temp\fpv-build-t050`, cleanroom GCC 16.2.0): default
+  `ctest -LE slow -j 4` — **35/35 PASS, 50,4 с** (было 34 теста T-049; `render_golden_test`
+  50,34 с, `mt_gl_smoke_test` 13,63 с, `render_stress_scene_test` 3,09 с); `check_deps` OK
+  (14), `check_flags` OK (25, gcc), `check_symbols` OK (7 библиотек / 47 876 инструкций).
+  `render_stress_scene_test` добавляет ~3 с к default-набору и укладывается в бюджет
+  ≤60–90 с; slow-набор (`level_race_ring_test_slow`, `level_bando_test`) не менялся. Подробно
+  о сцене/бюджетах — `docs/perf/render_retro.md` §19, `docs/handoff/render_retro.md`.

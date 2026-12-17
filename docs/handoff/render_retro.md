@@ -1742,6 +1742,56 @@ llvmpipe FPS не заменяет замер целевого GPU/полног�
 golden и `checks=... fails=0`, а рендерер проверяется probe-шагом тем же бинарником и
 strict-режимом `mt_gl_smoke_test`).
 
+## T-050: синтетическая стресс-сцена C (Stage 3 бюджеты вблизи лимитов)
+
+**Задача:** закрыть AUDIT-007a A-004 (MINOR: стресс-ракурс `bando/yard_overview` давал только
+110 DC / 13 186 tris ≈ 9 % лимита 150k). Ветка `task/T-050-stress-scene`. Код рендерера
+(`src/render/`), шейдеры, `include/mt_api/`, `research/` и продуктовые уровни не менялись;
+существующие golden/SSIM не затронуты.
+
+**Новые файлы:**
+- `tests/fixtures/stress/make_stress_scene.py` — детерминированный генератор фикстуры
+  (Python stdlib; ассеты в temp → `tools/mtlvl_build.py` `compile_level(asset_dir,
+  synthetic_lightmaps=True)`). Опции: `--out PATH`.
+- `tests/fixtures/stress/stress_scene.mtlvl` — фикстура 216 312 Б
+  (`content_hash=0x40d45830720bc72f`, `source_hash=0xdc02227e3ff8e0ba`,
+  SHA-256 `d881a0e42cb9549a5215a924415dbac5cf5e571b85c07cade7e4d5d4dbff5660`):
+  grid-мир `[-40,-1,-95]..[40,16,25]` (6 PVS-ячеек), 207 видимых пропов 23×9
+  (155× `crate_a` 588 tris + 52× `crate_b` 768 tris, 4 материала/текстуры DXT1 64²),
+  12 пропов за камерой (frustum-cull), 2 статических SURF (земля 128 tris с 1 synthetic-LM
+  256² + стена 64 tris) + sky. Кадр: **210 draw calls**, **131 270 треугольников**,
+  7 батчей, `objects_drawn=209`, `objects_culled=12`, `overflow_cmds=0`.
+- `tests/fixtures/stress/stress_scene_golden.json` — golden: метаданные/хеши фикстуры,
+  камера `0,5,18,0,-6,110` (`stress_yard`), бюджеты и целевые полосы, ожидаемые stats,
+  CPU `rr_ref_hash=0x2c72253a238d8da9` (640×360), замеры RX 550 (справочно).
+- `tests/tooling/test_stress_scene.py` — ctest **`render_stress_scene_test`** (в
+  `CMakeLists.txt` внутри `if(TARGET mt_gl_smoke)`, `SKIP_RETURN_CODE 77`, `COST 6`,
+  host-only): 146 проверок — фикстура/info, побайтовое воспроизведение генератором,
+  CPU golden ×2, GL `mt_gl_smoke --bench 1` ×2 (640×360 и 1280×720): stats/бюджеты/полосы
+  DC 150–230 и tris 50k–140k, лимиты ≤250/≤150k, VRAM ≤64/24/8/96 МиБ, детерминизм
+  stats/hash/PNG, `--bench 60` 1280×720 (FPS ≥60 на аппаратном GL; на software FPS-гейт
+  пропускается), SSIM GL vs CPU ≥0,98 / outlier ≤0,5 %, нет `.tmp`. Без GL — SKIP 77;
+  strict через `--require-renderer`/`MT_GL_REQUIRE_RENDERER`. ~2,8–3,1 с в ctest.
+
+**Фактические замеры (RX 550, NO_POST, warmup 3/glFinish, `--bench 600`, 3 прогона):**
+640×360 — median 0,2311 мс/кадр (4 327,73 FPS), 1280×720 — median 0,3303 мс/кадр
+(3 027,87 FPS, min 3 013,56); stats одинаковы: `draw_calls=210`, `triangles=131 270`,
+`batches=7`, `state_changes=425`, `pvs_leafs=6`, `visible_leafs=6`, `objects_culled=12`,
+`objects_drawn=209`, `overflow_cmds=0`, `texture_bytes=143 360`, `buffer_bytes=41 160`,
+`vram_estimate_kb=2250/9000`; хеши `0xf55215b981d0b319` (640×360) /
+`0xfc0f94f442049c1a` (1280×720) стабильны между прогонами; суммарная оценка VRAM 720p
+9 400 520 Б ≈ 8,96 МиБ. CPU `mt_ref_render` 640×360: 133,1/116,2 мс, SSIM CPU vs GL
+0,999485 (5 px outlier). Подробно — `docs/perf/render_retro.md` §19.
+
+**Бюджеты/гейты:** DC 210 ≤250 (запас 40/16 %), tris 131 270 ≤150 000 (запас 18 730/12,5 %),
+FPS 3 027,87 ≥60 (RX 550, NO_POST), текстуры 143 360 Б ≤64 МБ, геометрия 41 168 Б ≤24 МБ,
+буферы 41 160 Б ≤8 МБ, VRAM оценка 8,96 МиБ ≤96 МиБ — все PASS. `state_changes=425` выше
+цели research ≤120 (не гейт Stage 3, D-39). Локально: default ctest 35/35 PASS (50,4 с;
+`render_golden_test` 569/0 PASS), `check_deps`/`check_flags`/`check_symbols` PASS.
+Ограничения: FPS снят на RX 550 (выше класса C3) с NO_POST; стресс-сцена нагружает
+draw-call/triangle путь кадра, а не объём уникальных ассетов (VRAM-бюджеты с большим
+запасом); WebGL1/llvmpipe FPS-гейт не применяется (SKIP 77 без GL / software-режим).
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/

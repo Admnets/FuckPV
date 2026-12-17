@@ -790,6 +790,20 @@ if(MT_BUILD_TESTS)
                 --repo-root "${CMAKE_SOURCE_DIR}"
                 --workdir "${CMAKE_CURRENT_BINARY_DIR}/render_golden_test_work")
       set_tests_properties(render_golden_test PROPERTIES SKIP_RETURN_CODE 77)
+      # T-050: synthetic dense-prop stress scene (AUDIT-007a A-004) — budgets
+      # close to the Stage 3 limits (210 DC / 131 270 tris), determinism,
+      # CPU golden, GL/CPU SSIM and the 1280x720 --bench FPS gate.
+      add_test(NAME render_stress_scene_test
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_stress_scene.py"
+                --gl-tool "$<TARGET_FILE:mt_gl_smoke>"
+                --ref-tool "$<TARGET_FILE:mt_ref_render>"
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/stress/stress_scene.mtlvl"
+                --golden "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/stress/stress_scene_golden.json"
+                --generator "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/stress/make_stress_scene.py"
+                --mtlvl-tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
+                --ssim-tool "${CMAKE_SOURCE_DIR}/tools/mt_ssim.py"
+                --workdir "${CMAKE_CURRENT_BINARY_DIR}/render_stress_scene_test_work")
+      set_tests_properties(render_stress_scene_test PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   else()
     add_test(NAME mtool_preview_test
@@ -911,7 +925,8 @@ if(MT_BUILD_TESTS)
       "level_race_ring_test=60" "level_bando_fast=60"
       "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_gen_texture_test=20"
       "mtool_lightmap_test=20" "render_golden_test=35" "mt_gl_smoke_test=15"
-      "mtool_preview_test=12" "mtool_gen_mesh_test=10")
+      "mtool_preview_test=12" "mtool_gen_mesh_test=10"
+      "render_stress_scene_test=6")
     string(REPLACE "=" ";" _kv "${_cost}")
     list(GET _kv 0 _tn)
     list(GET _kv 1 _tc)
