@@ -3,7 +3,7 @@
 //
 // Variants: RR_NO_CLOUDS (skip the two noise fetches).
 // The quad is drawn last in the opaque phase at z = w (depthFunc LEQUAL, depth write off).
-// Uniform budget: VS 0 vec4, FS 8 vec4 + 1 sampler. Varyings: 1.
+// Uniform budget: VS 0 vec4, FS 9 vec4 + 1 sampler. Varyings: 1.
 
 attribute vec2 a_pos;
 
@@ -21,7 +21,8 @@ uniform mat4 u_inv_vp;    // inverse view-projection (4 vec4)
 uniform vec4 u_cam_pos;   // xyz: camera position, w: time_s
 uniform vec4 u_sun;       // xyz: direction to sun, w: intensity
 uniform vec4 u_sun_color; // rgb: sun colour, a: cloud cover 0..1
-uniform vec4 u_zenith;    // rgb: zenith colour, a: horizon haze
+uniform vec4 u_zenith;    // rgb: zenith colour (INFO.sky.zenith_color)
+uniform vec4 u_horizon;   // rgb: horizon colour (INFO.sky.horizon_color)
 #ifndef RR_NO_CLOUDS
 uniform sampler2D u_noise;
 #endif
@@ -33,7 +34,7 @@ void main() {
     vec3 dir = normalize(far.xyz / far.w - u_cam_pos.xyz);
 
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 horizon = mix(u_zenith.rgb, u_sun_color.rgb, 0.35 + 0.25 * u_zenith.a);
+    vec3 horizon = u_horizon.rgb;
     vec3 col = mix(horizon, u_zenith.rgb, pow(h, 0.55));
     if (dir.y < 0.0) {
         col = mix(horizon, horizon * 0.55, clamp(-dir.y * 2.5, 0.0, 1.0));

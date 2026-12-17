@@ -14,37 +14,37 @@
         {
           "name": "start_spawn",
           "spec": "10.331,1.2,54.105,59.420,0.000,120",
-          "rr_ref_hash": "0x89dda5b325d6fe72"
+          "rr_ref_hash": "0xaf7a30b3b2738153"
         },
         {
           "name": "start_gate",
           "spec": "0,4.0,62,0.000,-4.000,110",
-          "rr_ref_hash": "0x4a2692bce582951e"
+          "rr_ref_hash": "0xeb9aa0dfea13f3b7"
         },
         {
           "name": "arena_overview",
           "spec": "0,28,20,0.000,-55.000,110",
-          "rr_ref_hash": "0xbed418689352e4a6"
+          "rr_ref_hash": "0x231c70d130b86d6e"
         },
         {
           "name": "gate_01_west",
           "spec": "-22,4,30,-70.000,-4.400,110",
-          "rr_ref_hash": "0x4b31f9ac7fe02284"
+          "rr_ref_hash": "0x340a74fd54f5b7fc"
         },
         {
           "name": "warehouse_corner",
           "spec": "14,6,16,-41.200,-8.000,100",
-          "rr_ref_hash": "0x55f9a378aef959b1"
+          "rr_ref_hash": "0x7bce1ae48190562f"
         },
         {
           "name": "tower_gate_03",
           "spec": "20,10,-18,-47.000,-7.900,110",
-          "rr_ref_hash": "0x08b122d9512b4b4c"
+          "rr_ref_hash": "0xedbe8b7274efc233"
         },
         {
           "name": "east_ring",
           "spec": "60,30,0,-90.000,-35.000,110",
-          "rr_ref_hash": "0x10f5614c7137efc1"
+          "rr_ref_hash": "0xaec49ab5104bc9f0"
         }
       ]
     },
@@ -56,37 +56,37 @@
         {
           "name": "start_spawn",
           "spec": "14,1.6,34,0.000,0.000,120",
-          "rr_ref_hash": "0x3c3fc2d42821634a"
+          "rr_ref_hash": "0xd1c5d61181fd6555"
         },
         {
           "name": "site_overview",
           "spec": "20,20,30,30.000,-30.000,110",
-          "rr_ref_hash": "0xcec1704e91579b81"
+          "rr_ref_hash": "0x56262cd5b5eca58b"
         },
         {
           "name": "hangar_a",
           "spec": "0,8,-5,-64.600,-3.900,110",
-          "rr_ref_hash": "0xa055c06d05cda537"
+          "rr_ref_hash": "0x1fa750a308f04039"
         },
         {
           "name": "container_maze",
           "spec": "-10,5,26,-25.500,-4.900,110",
-          "rr_ref_hash": "0x399269bb649f766d"
+          "rr_ref_hash": "0xb4a4594138a47895"
         },
         {
           "name": "silo_pipe",
           "spec": "5,8,0,-14.000,5.000,110",
-          "rr_ref_hash": "0x5c72d2eea7d7a011"
+          "rr_ref_hash": "0x1c4cd81ed2b29abf"
         },
         {
           "name": "frame_crane",
           "spec": "20,12,30,68.200,-8.800,110",
-          "rr_ref_hash": "0xb9553494759ec119"
+          "rr_ref_hash": "0xbe89edfb5bae5f39"
         },
         {
           "name": "arch_view",
           "spec": "-25,4,18,77.000,-2.000,100",
-          "rr_ref_hash": "0x4b80f35af582905d"
+          "rr_ref_hash": "0x3e3c59698ac35805"
         }
       ]
     }

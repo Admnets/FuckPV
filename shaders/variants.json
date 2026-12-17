@@ -68,7 +68,7 @@
       "source": "src/sky.glsl",
       "used_by": "RR_MAT_SKY",
       "vs_uniform_vec4": 1,
-      "fs_uniform_vec4": 8,
+      "fs_uniform_vec4": 9,
       "fs_samplers": 1,
       "varyings": 2,
       "fs_alu": 48,

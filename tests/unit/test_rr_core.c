@@ -192,6 +192,7 @@ static int mock_live_fbo;
 static int mock_live_buf;
 static int mock_live_shaders;
 static int mock_live_programs;
+static int mock_saw_detail_shader;
 static int mock_cur_tex;
 static int mock_cur_fbo;
 static int mock_cur_buf;
@@ -286,6 +287,7 @@ static void reset_mock(void) {
     mock_live_buf = 0;
     mock_live_shaders = 0;
     mock_live_programs = 0;
+    mock_saw_detail_shader = 0;
     mock_cur_tex = 0;
     mock_cur_fbo = 0;
     mock_cur_buf = 0;
@@ -390,6 +392,16 @@ static rr_gl_uint mock_create_shader(rr_gl_enum type) {
     return id;
 }
 
+static int mock_src_has(const rr_gl_char* s, rr_gl_int len,
+                        const char* needle) {
+    size_t nlen = strlen(needle);
+    if (!s || len < (rr_gl_int)nlen) return 0;
+    for (rr_gl_int i = 0; i + (rr_gl_int)nlen <= len; i++) {
+        if (memcmp(s + i, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
 static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
                                const rr_gl_char* const* string,
                                const rr_gl_int* length) {
@@ -397,6 +409,13 @@ static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
     if (shader == 0u || shader > MOCK_MAX_SHADERS ||
         !mock_shaders[shader - 1u].alive || !string || !length) {
         mock_protocol_errors++;
+        return;
+    }
+    for (rr_gl_sizei i = 0u; i < count; i++) {
+        if (string[i] && length[i] > 0 &&
+            mock_src_has(string[i], length[i], "u_detail")) {
+            mock_saw_detail_shader = 1;
+        }
     }
 }
 
@@ -2889,11 +2908,11 @@ static void test_texture_upload_happy(void) {
     make_tex_desc(&d, 8, 8, RR_TEX_R8, r8, sizeof(r8),
                   RR_TEX_FILTER_NEAREST | RR_TEX_WRAP_CLAMP, 1u);
     CHECK(rr_upload_texture(&d, &id_r8) == (mt_status)RR_OK, "R8 upload ok");
-    t = find_tex_l0(8, 8, (int)RR_GL_ALPHA);
+    t = find_tex_l0(8, 8, (int)RR_GL_LUMINANCE);
     CHECK(t != NULL, "R8 mock texture found");
     if (t) {
-        CHECK(t->format == (int)RR_GL_ALPHA && t->type == (int)RR_GL_UNSIGNED_BYTE,
-              "R8 format/type (GL_ALPHA)");
+        CHECK(t->format == (int)RR_GL_LUMINANCE && t->type == (int)RR_GL_UNSIGNED_BYTE,
+              "R8 format/type (GL_LUMINANCE, replicated to RGB like rr_ref)");
         CHECK(t->min_filter == (int)RR_GL_NEAREST &&
                   t->mag_filter == (int)RR_GL_NEAREST,
               "R8 nearest filters");
@@ -4236,7 +4255,14 @@ static void test_frame_synthetic_render(void) {
     CHECK(mock_calls[EV_UNIFORM_MATRIX3FV] == 1,
           "render uploads 1 mat3 normal uniform");
     CHECK(mock_calls[EV_UNIFORM1I] == 4, "render sets 4 sampler uniforms");
-    CHECK(mock_calls[EV_UNIFORM4F] == 18, "render sets 18 vec4 uniforms");
+    CHECK(mock_calls[EV_UNIFORM4F] == 19,
+          "render sets 19 vec4 uniforms (incl. sky u_horizon)");
+    CHECK(!mock_saw_detail_shader,
+          "synthetic level without detail_tex uses world_lightmap base variant");
+    CHECK(test_near_f(mock_last_u4[0], 0.7f) &&
+              test_near_f(mock_last_u4[1], 0.75f) &&
+              test_near_f(mock_last_u4[2], 0.8f) && mock_last_u4[3] == 0.0f,
+          "render sky passes INFO horizon_color as u_horizon");
     CHECK(mock_calls[EV_ACTIVE_TEXTURE] >= 4, "render switches texture units");
     CHECK(mock_calls[EV_BIND_TEXTURE] >= 6, "render binds material/lightmap");
     CHECK(mock_live_programs == 3 && mock_live_shaders == 0,
@@ -4851,6 +4877,58 @@ static void test_frame_alpha_transparent_passes(void) {
         CHECK(rr__core_unbind_gl() == RR_OK, "pass mode unbind");
     }
 }
+
+static void test_frame_detail_variant(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_stats st;
+    rr_level_gpu* lvl = NULL;
+    unsigned char* data = NULL;
+    size_t size = 0;
+    size_t matl_off = 0;
+    uint32_t matl_cnt = 0;
+    uint32_t id;
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "detail bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "detail init");
+
+    CHECK(fixture_load("tests/fixtures/rr_ref/synthetic_assets.mtlvl", &data,
+                       &size),
+          "detail fixture bytes");
+    CHECK(test_find_sec(data, "MATL", &matl_off, &matl_cnt) && matl_cnt >= 1u,
+          "detail MATL found");
+    if (data && matl_off != 0u && matl_cnt >= 1u) {
+        /* MATL 0 = world_lightmap class 0: point detail_tex at TEXI 0 while
+         * SURF.flags stays 0 (mirrors the real levels race_ring/bando). */
+        test_wr_u32(data + matl_off + 12u, 0u);
+        test_fix_level_hashes(data, size);
+        CHECK((rr_status)rr_level_load(data, size, &lvl) == RR_OK,
+              "detail patched level loads");
+    }
+    if (lvl) {
+        CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "detail upload level");
+        id = rr_level_id();
+        reset_event_log();
+        mock_saw_detail_shader = 0;
+        test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "detail frame ok");
+        fetch_frame_stats(&st);
+        CHECK(st.draw_calls == 3u && st.triangles == 26u,
+              "detail frame draws world/prop/sky");
+        CHECK(mock_saw_detail_shader == 1,
+              "material detail_tex selects world_lightmap detail variant");
+        CHECK(mock_protocol_errors == 0, "detail protocol errors");
+        rr_shutdown();
+        rr_level_free(lvl);
+    }
+    CHECK(rr__core_unbind_gl() == RR_OK, "detail unbind");
+    free(data);
+}
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -4878,9 +4956,14 @@ int main(void) {
     test_frame_cull_lod_pvs();
     test_capture();
     test_frame_alpha_transparent_passes();
+    test_frame_detail_variant();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif
+    /* The detail-variant assertion runs only on native targets (fixture-backed
+     * frame test), but the mock flag is set on every build; keep it read here
+     * so Emscripten -Wunused-but-set-global stays clean. */
+    (void)mock_saw_detail_shader;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }

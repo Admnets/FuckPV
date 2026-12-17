@@ -11,47 +11,47 @@
     {
       "name": "front_spawn",
       "spec": "0,1.5,7,0.000,-0.818,120",
-      "rr_ref_hash": "0x8d9c3988a7ef01a3"
+      "rr_ref_hash": "0xa832ebec7f1b5922"
     },
     {
       "name": "front_high",
       "spec": "0,5,6,0.000,-32.347,100",
-      "rr_ref_hash": "0x43dcabc8fcb60b34"
+      "rr_ref_hash": "0x005f1d87717d6dcb"
     },
     {
       "name": "right_side",
       "spec": "6,2,0.5,-85.236,-6.632,90",
-      "rr_ref_hash": "0xb5fc4989a730ebaa"
+      "rr_ref_hash": "0x8889ba4d9f9642c6"
     },
     {
       "name": "left_side",
       "spec": "-6,2.5,0.5,85.236,-11.272,90",
-      "rr_ref_hash": "0x7266cb8b66e8e945"
+      "rr_ref_hash": "0x9279bec3dcfe8ae4"
     },
     {
       "name": "back",
       "spec": "0,2,-7,180.000,-6.520,110",
-      "rr_ref_hash": "0x92fb8d8923093388"
+      "rr_ref_hash": "0xecfcfa6f829b2871"
     },
     {
       "name": "corner_left_low",
       "spec": "-4.5,1.2,4.5,45.000,0.900,100",
-      "rr_ref_hash": "0xb1aa6e72df140bda"
+      "rr_ref_hash": "0xd783cc07d45b418a"
     },
     {
       "name": "corner_right_high",
       "spec": "4.5,4.5,-4.5,-135.000,-27.409,100",
-      "rr_ref_hash": "0x175ee02685713bd5"
+      "rr_ref_hash": "0x03ecbf788701f476"
     },
     {
       "name": "top_down",
       "spec": "0,9,2,0.000,-75.964,110",
-      "rr_ref_hash": "0x3951f2d429dd1738"
+      "rr_ref_hash": "0x07ea9ac0346c85e2"
     },
     {
       "name": "prop_close",
       "spec": "2.5,3.4,2.5,-45.000,-15.793,80",
-      "rr_ref_hash": "0x6aa4570bcdca7e61"
+      "rr_ref_hash": "0xd0b65d0deacbe612"
     }
   ]
 }

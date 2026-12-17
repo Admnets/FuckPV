@@ -65,6 +65,13 @@ typedef struct {
 } rr_screen_vtx;
 
 typedef struct {
+    int has_tex;
+    uint32_t fmt, w, h, flags, mip_count;
+    const uint8_t* data;
+    uint32_t size;
+} rr_tex_view;
+
+typedef struct {
     float tint[3];
     float uv_scale[2];
     float uv_off[2];
@@ -74,10 +81,9 @@ typedef struct {
     uint32_t mat_flags;
     int unlit;
     int alpha_test;
-    int has_tex;
-    uint32_t tex_fmt, tex_w, tex_h, tex_flags, tex_mip_count;
-    const uint8_t* tex_data;
-    uint32_t tex_size;
+    rr_tex_view tex;
+    rr_tex_view detail;
+    int detail_on;
     int has_lm;
     int lm_attr_ok;
     uint32_t lm_fmt, lm_w, lm_h;
@@ -333,35 +339,35 @@ static uint64_t rr_mip_bytes_fmt(uint32_t fmt, uint32_t w, uint32_t h, uint32_t 
     }
 }
 
-static int rr_mip_view(const rr_mat_desc* m, uint32_t mip, uint32_t* ww,
+static int rr_mip_view(const rr_tex_view* t, uint32_t mip, uint32_t* ww,
                        uint32_t* hh, const uint8_t** data, uint32_t* size) {
     uint64_t off = 0u;
     uint64_t sz;
-    if (!m->tex_data || mip >= m->tex_mip_count) return 0;
+    if (!t->data || mip >= t->mip_count) return 0;
     for (uint32_t i = 0u; i < mip; i++) {
-        uint64_t b = rr_mip_bytes_fmt(m->tex_fmt, m->tex_w, m->tex_h, i);
-        if (b == 0u || off > (uint64_t)m->tex_size || b > (uint64_t)m->tex_size - off) return 0;
+        uint64_t b = rr_mip_bytes_fmt(t->fmt, t->w, t->h, i);
+        if (b == 0u || off > (uint64_t)t->size || b > (uint64_t)t->size - off) return 0;
         off += b;
     }
-    sz = rr_mip_bytes_fmt(m->tex_fmt, m->tex_w, m->tex_h, mip);
-    if (sz == 0u || off > (uint64_t)m->tex_size || sz > (uint64_t)m->tex_size - off) return 0;
-    *ww = rr_mip_dim(m->tex_w, mip);
-    *hh = rr_mip_dim(m->tex_h, mip);
-    *data = m->tex_data + (size_t)off;
+    sz = rr_mip_bytes_fmt(t->fmt, t->w, t->h, mip);
+    if (sz == 0u || off > (uint64_t)t->size || sz > (uint64_t)t->size - off) return 0;
+    *ww = rr_mip_dim(t->w, mip);
+    *hh = rr_mip_dim(t->h, mip);
+    *data = t->data + (size_t)off;
     *size = (uint32_t)sz;
     return 1;
 }
 
-static void rr_texture_texel_mip(const rr_mat_desc* m, uint32_t mip, int ix, int iy,
+static void rr_texture_texel_mip(const rr_tex_view* t, uint32_t mip, int ix, int iy,
                                  uint8_t rgba[4]) {
     rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
     uint32_t ww, hh, sz;
     const uint8_t* d;
-    if (!rr_mip_view(m, mip, &ww, &hh, &d, &sz)) return;
-    int wx = rr_wrap_coord(ix, (int)ww, m->tex_flags);
-    int wy = rr_wrap_coord(iy, (int)hh, m->tex_flags);
+    if (!rr_mip_view(t, mip, &ww, &hh, &d, &sz)) return;
+    int wx = rr_wrap_coord(ix, (int)ww, t->flags);
+    int wy = rr_wrap_coord(iy, (int)hh, t->flags);
     uint32_t px = (uint32_t)wx, py = (uint32_t)wy;
-    switch (m->tex_fmt) {
+    switch (t->fmt) {
         case 0u: {
             uint32_t off = (py * ww + px) * 4u;
             if (off <= sz && sz - off >= 4u) {
@@ -393,11 +399,11 @@ static void rr_texture_texel_mip(const rr_mat_desc* m, uint32_t mip, int ix, int
     }
 }
 
-static void rr_sample_mip_bilinear(const rr_mat_desc* m, uint32_t mip, float u,
+static void rr_sample_mip_bilinear(const rr_tex_view* t, uint32_t mip, float u,
                                    float v, uint8_t rgba[4]) {
     rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
-    uint32_t ww = rr_mip_dim(m->tex_w, mip);
-    uint32_t hh = rr_mip_dim(m->tex_h, mip);
+    uint32_t ww = rr_mip_dim(t->w, mip);
+    uint32_t hh = rr_mip_dim(t->h, mip);
     float fu = u * (float)ww - 0.5f;
     float fv = v * (float)hh - 0.5f;
     int ix0 = rr_tex_coord_floor(fu);
@@ -405,10 +411,10 @@ static void rr_sample_mip_bilinear(const rr_mat_desc* m, uint32_t mip, float u,
     float tx = fu - (float)ix0;
     float ty = fv - (float)iy0;
     uint8_t c00[4], c10[4], c01[4], c11[4];
-    rr_texture_texel_mip(m, mip, ix0, iy0, c00);
-    rr_texture_texel_mip(m, mip, ix0 + 1, iy0, c10);
-    rr_texture_texel_mip(m, mip, ix0, iy0 + 1, c01);
-    rr_texture_texel_mip(m, mip, ix0 + 1, iy0 + 1, c11);
+    rr_texture_texel_mip(t, mip, ix0, iy0, c00);
+    rr_texture_texel_mip(t, mip, ix0 + 1, iy0, c10);
+    rr_texture_texel_mip(t, mip, ix0, iy0 + 1, c01);
+    rr_texture_texel_mip(t, mip, ix0 + 1, iy0 + 1, c11);
     for (int k = 0; k < 4; k++) {
         float top = (float)c00[k] + ((float)c10[k] - (float)c00[k]) * tx;
         float bot = (float)c01[k] + ((float)c11[k] - (float)c01[k]) * tx;
@@ -420,18 +426,18 @@ static void rr_sample_mip_bilinear(const rr_mat_desc* m, uint32_t mip, float u,
 /* Texture filtering matches the GL sampler configured from TEXI.flags:
  * nearest or bilinear, plus GL LINEAR_MIPMAP_LINEAR trilinear selection when
  * the texture carries a mip chain (mip_count > 1). */
-static void rr_sample_texture(const rr_mat_desc* m, float u, float v, float lod,
+static void rr_sample_texture(const rr_tex_view* t, float u, float v, float lod,
                               uint8_t rgba[4]) {
-    uint32_t mips = (m->tex_mip_count > 1u) ? m->tex_mip_count : 1u;
-    int nearest = (m->tex_flags & RR_TEX_FILTER_NEAREST) != 0u;
+    uint32_t mips = (t->mip_count > 1u) ? t->mip_count : 1u;
+    int nearest = (t->flags & RR_TEX_FILTER_NEAREST) != 0u;
     rgba[0] = 255; rgba[1] = 255; rgba[2] = 255; rgba[3] = 255;
-    if (!m->has_tex || !m->tex_data || m->tex_w == 0u || m->tex_h == 0u) return;
+    if (!t->has_tex || !t->data || t->w == 0u || t->h == 0u) return;
     if (mips <= 1u) {
         if (nearest) {
-            rr_texture_texel_mip(m, 0u, rr_tex_coord_floor(u * (float)m->tex_w),
-                                 rr_tex_coord_floor(v * (float)m->tex_h), rgba);
+            rr_texture_texel_mip(t, 0u, rr_tex_coord_floor(u * (float)t->w),
+                                 rr_tex_coord_floor(v * (float)t->h), rgba);
         } else {
-            rr_sample_mip_bilinear(m, 0u, u, v, rgba);
+            rr_sample_mip_bilinear(t, 0u, u, v, rgba);
         }
         return;
     }
@@ -444,9 +450,9 @@ static void rr_sample_texture(const rr_mat_desc* m, float u, float v, float lod,
             uint32_t mi = (uint32_t)(lam + 0.5f);
             uint32_t ww, hh;
             if (mi >= mips) mi = mips - 1u;
-            ww = rr_mip_dim(m->tex_w, mi);
-            hh = rr_mip_dim(m->tex_h, mi);
-            rr_texture_texel_mip(m, mi, rr_tex_coord_floor(u * (float)ww),
+            ww = rr_mip_dim(t->w, mi);
+            hh = rr_mip_dim(t->h, mi);
+            rr_texture_texel_mip(t, mi, rr_tex_coord_floor(u * (float)ww),
                                  rr_tex_coord_floor(v * (float)hh), rgba);
         } else {
             uint32_t m0 = (uint32_t)lam;
@@ -456,10 +462,10 @@ static void rr_sample_texture(const rr_mat_desc* m, float u, float v, float lod,
                 m0 = mips - 1u;
                 frac = 0.0f;
             }
-            rr_sample_mip_bilinear(m, m0, u, v, c0);
+            rr_sample_mip_bilinear(t, m0, u, v, c0);
             if (frac > 0.0f) {
                 uint8_t c1[4];
-                rr_sample_mip_bilinear(m, m0 + 1u, u, v, c1);
+                rr_sample_mip_bilinear(t, m0 + 1u, u, v, c1);
                 for (int k = 0; k < 4; k++) {
                     float val = (float)c0[k] + ((float)c1[k] - (float)c0[k]) * frac;
                     rgba[k] = (uint8_t)rr_clampf(val + 0.5f, 0.0f, 255.0f);
@@ -532,6 +538,23 @@ static void rr_read_vec3(const uint8_t* p, float out[3]) {
     out[2] = rr__rd_f32(p + 8);
 }
 
+static void rr_load_tex_view(const rr_level_gpu* lvl, uint32_t tex_id,
+                             rr_tex_view* out) {
+    rr__texture_view tv;
+    memset(out, 0, sizeof(*out));
+    if (tex_id == 0xFFFFFFFFu) return;
+    if (rr__level_texture_get(lvl, tex_id, &tv) == 1 && tv.data && tv.data_size > 0u) {
+        out->has_tex = 1;
+        out->fmt = tv.format;
+        out->w = tv.width;
+        out->h = tv.height;
+        out->flags = tv.flags;
+        out->mip_count = (tv.mip_count > 1u) ? tv.mip_count : 1u;
+        out->data = tv.data;
+        out->size = tv.data_size;
+    }
+}
+
 static void rr_prepare_material(const rr_ref* rr, const rr_sec* matl, uint32_t mat_id,
                                 uint32_t lm_page, const float lm_rect[4], int lm_attr_ok,
                                 uint32_t surf_flags, rr_mat_desc* out) {
@@ -544,10 +567,12 @@ static void rr_prepare_material(const rr_ref* rr, const rr_sec* matl, uint32_t m
     out->lm_attr_ok = lm_attr_ok;
     uint32_t flags = 0u;
     uint32_t diffuse_tex = 0xFFFFFFFFu;
+    uint32_t detail_tex = 0xFFFFFFFFu;
     if (matl && mat_id < matl->count) {
         const uint8_t* p = rr->lvl->image + (size_t)(matl->offset + 64ull * (uint64_t)mat_id);
         flags = rr__rd_u32(p + 16);
         diffuse_tex = rr__rd_u32(p + 8);
+        detail_tex = rr__rd_u32(p + 12);
         out->alpha_ref = rr__rd_f32(p + 20);
         out->tint[0] = rr__rd_f32(p + 24);
         out->tint[1] = rr__rd_f32(p + 28);
@@ -565,19 +590,11 @@ static void rr_prepare_material(const rr_ref* rr, const rr_sec* matl, uint32_t m
     }
     out->unlit = ((flags & 2u) != 0u) || ((surf_flags & 4u) != 0u);
     out->alpha_test = (flags & 8u) != 0u;
-    if (diffuse_tex != 0xFFFFFFFFu) {
-        rr__texture_view tv;
-        if (rr__level_texture_get(rr->lvl, diffuse_tex, &tv) == 1 && tv.data && tv.data_size > 0u) {
-            out->has_tex = 1;
-            out->tex_fmt = tv.format;
-            out->tex_w = tv.width;
-            out->tex_h = tv.height;
-            out->tex_flags = tv.flags;
-            out->tex_mip_count = (tv.mip_count > 1u) ? tv.mip_count : 1u;
-            out->tex_data = tv.data;
-            out->tex_size = tv.data_size;
-        }
-    }
+    rr_load_tex_view(rr->lvl, diffuse_tex, &out->tex);
+    rr_load_tex_view(rr->lvl, detail_tex, &out->detail);
+    /* T-060: mirrors rr_core.c — detail variant for world materials with a
+     * valid detail texture (SURF.flags bit 0 or MATERIAL.detail_tex). */
+    out->detail_on = (out->mat_class == 0u && out->detail.has_tex) ? 1 : 0;
     if (lm_page != 0xFFFFu && lm_rect) {
         rr__lightmap_view lv;
         if (rr__level_lightmap_get(rr->lvl, lm_page, &lv) == 1 && lv.data && lv.data_size > 0u) {
@@ -737,11 +754,11 @@ typedef struct {
 static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
                           float u1, float v1, float ca, float cr, float cg,
                           float cb, float nx, float ny, float nz, float lod,
-                          float fog, uint8_t out[3]) {
+                          float lod_det, float fog, uint8_t out[3]) {
     const rr_ref* rr = ctx->rr;
     const rr_mat_desc* m = ctx->m;
     uint8_t tex[4];
-    rr_sample_texture(m, u0, v0, lod, tex);
+    rr_sample_texture(&m->tex, u0, v0, lod, tex);
     if (m->alpha_test) {
         float a = (float)tex[3] / 255.0f;
         if (a < m->alpha_ref) return 0;
@@ -749,6 +766,16 @@ static int rr_shade_pixel(const rr_draw_ctx* ctx, float u0, float v0,
     float alb_r = ((float)tex[0] / 255.0f) * m->tint[0];
     float alb_g = ((float)tex[1] / 255.0f) * m->tint[1];
     float alb_b = ((float)tex[2] / 255.0f) * m->tint[2];
+    if (m->detail_on) {
+        uint8_t dtex[4];
+        rr_sample_texture(&m->detail, u0, v0, lod_det, dtex);
+        float dr = ((float)dtex[0] / 255.0f) * 2.0f;
+        float dg = ((float)dtex[1] / 255.0f) * 2.0f;
+        float db = ((float)dtex[2] / 255.0f) * 2.0f;
+        alb_r *= dr;
+        alb_g *= dg;
+        alb_b *= db;
+    }
     float nlen2 = nx * nx + ny * ny + nz * nz;
     if (nlen2 > 1.0e-20f) {
         float inv = 1.0f / sqrtf(nlen2);
@@ -898,10 +925,14 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
     float dw1_dy = (ax - cx) * inv_sarea;
     float dw2_dx = (ay - by) * inv_sarea;
     float dw2_dy = (bx - ax) * inv_sarea;
-    int use_lod = (ctx->m->has_tex && ctx->m->tex_mip_count > 1u &&
-                   ctx->m->tex_w > 0u && ctx->m->tex_h > 0u) ? 1 : 0;
+    int use_lod = (ctx->m->tex.has_tex && ctx->m->tex.mip_count > 1u &&
+                   ctx->m->tex.w > 0u && ctx->m->tex.h > 0u) ? 1 : 0;
+    int use_dlod = (ctx->m->detail_on && ctx->m->detail.has_tex &&
+                    ctx->m->detail.mip_count > 1u &&
+                    ctx->m->detail.w > 0u && ctx->m->detail.h > 0u) ? 1 : 0;
     float qa = a.inv_w, qb = b.inv_w, qc = c.inv_w;
-    float tw = (float)ctx->m->tex_w, th = (float)ctx->m->tex_h;
+    float tw = (float)ctx->m->tex.w, th = (float)ctx->m->tex.h;
+    float dtw = (float)ctx->m->detail.w, dth = (float)ctx->m->detail.h;
     for (int y = y0; y <= y1; y++) {
         int32_t py = (int32_t)((int64_t)y * RR_REF_FP_ONE) + 128;
         for (int x = x0; x <= x1; x++) {
@@ -934,7 +965,8 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
             float v1 = (w0 * a.v1 * a.inv_w + w1 * b.v1 * b.inv_w +
                         w2 * c.v1 * c.inv_w) * invw_den;
             float lod = 0.0f;
-            if (use_lod) {
+            float lod_det = 0.0f;
+            if (use_lod || use_dlod) {
                 float aux_dx = dw0_dx * a.u0 * qa + dw1_dx * b.u0 * qb + dw2_dx * c.u0 * qc;
                 float aux_dy = dw0_dy * a.u0 * qa + dw1_dy * b.u0 * qb + dw2_dy * c.u0 * qc;
                 float avx_dx = dw0_dx * a.v0 * qa + dw1_dx * b.v0 * qb + dw2_dx * c.v0 * qc;
@@ -947,14 +979,26 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
                 float du_dy = (aux_dy - uu * ddy) * invw_den;
                 float dv_dx = (avx_dx - vv * ddx) * invw_den;
                 float dv_dy = (avx_dy - vv * ddy) * invw_den;
-                float rx = du_dx * tw;
-                float ry = dv_dx * th;
-                float sx = du_dy * tw;
-                float sy = dv_dy * th;
-                float r2x = rx * rx + ry * ry;
-                float r2y = sx * sx + sy * sy;
-                float rho = sqrtf(r2x > r2y ? r2x : r2y);
-                lod = (rho > 0.0f) ? rr_log2f(rho) : 0.0f;
+                if (use_lod) {
+                    float rx = du_dx * tw;
+                    float ry = dv_dx * th;
+                    float sx = du_dy * tw;
+                    float sy = dv_dy * th;
+                    float r2x = rx * rx + ry * ry;
+                    float r2y = sx * sx + sy * sy;
+                    float rho = sqrtf(r2x > r2y ? r2x : r2y);
+                    lod = (rho > 0.0f) ? rr_log2f(rho) : 0.0f;
+                }
+                if (use_dlod) {
+                    float rx = du_dx * dtw;
+                    float ry = dv_dx * dth;
+                    float sx = du_dy * dtw;
+                    float sy = dv_dy * dth;
+                    float r2x = rx * rx + ry * ry;
+                    float r2y = sx * sx + sy * sy;
+                    float rho = sqrtf(r2x > r2y ? r2x : r2y);
+                    lod_det = (rho > 0.0f) ? rr_log2f(rho) : 0.0f;
+                }
             }
             float ca = (w0 * a.ca * a.inv_w + w1 * b.ca * b.inv_w +
                         w2 * c.ca * c.inv_w) * invw_den;
@@ -979,7 +1023,7 @@ static void rr_raster_tri(rr_ref* rr, rr_image* out, const rr_draw_ctx* ctx,
             }
             uint8_t rgb[3];
             if (!rr_shade_pixel(ctx, u0, v0, u1, v1, ca, cr, cg, cb,
-                                nx, ny, nz, lod, fg, rgb)) {
+                                nx, ny, nz, lod, lod_det, fg, rgb)) {
                 continue;
             }
             rr->zbuf[zi] = dz;
@@ -1120,13 +1164,8 @@ static void rr_sky_color(const rr_ref* r, int has_sky, const float cam_pos[3],
                 dx = 0.0f; dy = 1.0f; dz = 0.0f;
             }
         }
-        /* rr_core passes u_zenith.a = 0.45. */
-        float horizon_k = 0.35f + 0.25f * 0.45f;
-        float horizon[3];
-        for (int k = 0; k < 3; k++) {
-            horizon[k] = r->sky_zenith[k] * (1.0f - horizon_k) +
-                         r->sun_color[k] * horizon_k;
-        }
+        /* T-060: horizon is INFO.horizon_color (shaders/src/sky.glsl u_horizon). */
+        const float* horizon = r->sky_horizon;
         float h = rr_clampf(dy * 0.5f + 0.5f, 0.0f, 1.0f);
         float w = rr_pow_unit(h, 0.55f);
         for (int k = 0; k < 3; k++) {

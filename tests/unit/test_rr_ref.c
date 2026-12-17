@@ -3,6 +3,7 @@
  * Usage: test_rr_ref <example_level.mtlvl> <synthetic_assets.mtlvl>
  */
 #include "mt_api/render_retro.h"
+#include "rr_hash.h"
 #include "rr_internal.h"
 
 #include <stdint.h>
@@ -132,6 +133,46 @@ static int near_u8(uint8_t v, int want, int tol) {
     return d <= tol;
 }
 
+static uint32_t ref_rd_u32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static void ref_wr_u64(uint8_t* p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> (i * 8)) & 0xFFu);
+}
+
+static void ref_wr_u32(uint8_t* p, uint32_t v) {
+    for (int i = 0; i < 4; i++) p[i] = (uint8_t)((v >> (i * 8)) & 0xFFu);
+}
+
+static int ref_find_sec(const uint8_t* b, const char* tag,
+                        size_t* out_off, uint32_t* out_cnt) {
+    uint32_t nsec = ref_rd_u32(b + 20);
+    for (uint32_t i = 0; i < nsec; i++) {
+        size_t e = 128u + 32u * (size_t)i;
+        if (memcmp(b + e, tag, 4u) == 0) {
+            *out_off = (size_t)((uint64_t)ref_rd_u32(b + e + 8) |
+                                ((uint64_t)ref_rd_u32(b + e + 12) << 32));
+            *out_cnt = ref_rd_u32(b + e + 24);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void ref_fix_hashes(uint8_t* b, size_t size) {
+    uint32_t nsec = ref_rd_u32(b + 20);
+    size_t ds = (size_t)(128u + 32u * nsec);
+    ds = (ds + 15u) & ~(size_t)15u;
+    uint64_t content = rr__xxh64(b + ds, size - 8u - ds, 0ull);
+    ref_wr_u64(b + 32, content);
+    uint64_t header = rr__xxh64(b, 120u, 0ull);
+    ref_wr_u64(b + 120, header);
+    uint64_t file = rr__xxh64(b, size - 8u, 0ull);
+    ref_wr_u64(b + size - 8u, file);
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) {
         fprintf(stderr, "usage: %s <example.mtlvl> <synthetic_assets.mtlvl>\n", argv[0]);
@@ -256,6 +297,22 @@ int main(int argc, char** argv) {
                 CHECK(near_u8(c[0], 33, 4) && near_u8(c[1], 58, 4) &&
                           near_u8(c[2], 113, 4),
                       "sky.glsl zenith + sun glow at image centre (up view)");
+            }
+            /* T-060: horizon comes from INFO.horizon_color (0.62/0.58/0.50),
+             * not from a zenith/sun mix.  Looking straight down the centre
+             * pixel is horizon * 0.55 (below-horizon darkening), sun glow is 0:
+             * (87, 81, 70). */
+            rr_camera cam_down;
+            build_camera(&cam_down, 0.0f, 1.5f, 8.0f, 0.0f, -1.0f, 0.0f, 90.0f, W, H);
+            make_frame(&fd, &cam_down);
+            make_image(&img, buf_b, W, H, W * 4, 0u, (size_t)W * H * 4u);
+            CHECK((rr_status)rr_ref_render(ref, &fd, &img) == RR_OK,
+                  "empty render sky-down OK");
+            {
+                const uint8_t* c = buf_b + ((size_t)(H / 2) * W + W / 2) * 4u;
+                CHECK(near_u8(c[0], 87, 2) && near_u8(c[1], 81, 2) &&
+                          near_u8(c[2], 70, 2),
+                      "INFO.horizon_color drives the sky horizon (down view)");
             }
             rr_ref_destroy(ref);
         }
@@ -466,6 +523,62 @@ int main(int argc, char** argv) {
                 free(pb);
             }
             rr_ref_destroy(ref);
+        }
+    }
+
+    /* ---- T-060: material detail_tex enables the detail variant ------------ */
+    {
+        uint8_t* patched = (uint8_t*)malloc(syn_size);
+        CHECK(patched != NULL, "detail fixture copy allocated");
+        if (patched) {
+            memcpy(patched, syn_bytes, syn_size);
+            size_t matl_off = 0;
+            uint32_t matl_cnt = 0;
+            CHECK(ref_find_sec(patched, "MATL", &matl_off, &matl_cnt) &&
+                      matl_cnt >= 1u,
+                  "detail MATL section found");
+            rr_level_gpu* det_lvl = NULL;
+            if (matl_cnt >= 1u) {
+                ref_wr_u32(patched + matl_off + 12u, 0u); /* detail_tex = TEXI 0 */
+                ref_fix_hashes(patched, syn_size);
+                CHECK((rr_status)rr_level_load(patched, syn_size, &det_lvl) == RR_OK,
+                      "detail patched synthetic loads");
+            }
+            if (det_lvl) {
+                rr_ref* base_ref = NULL;
+                rr_ref* det_ref = NULL;
+                CHECK((rr_status)rr_ref_create(syn_lvl, &base_ref) == RR_OK,
+                      "detail base ref create");
+                CHECK((rr_status)rr_ref_create(det_lvl, &det_ref) == RR_OK,
+                      "detail ref create");
+                if (base_ref && det_ref) {
+                    rr_frame_desc fd;
+                    rr_image ia, ib;
+                    make_frame(&fd, &cam_front);
+                    make_image(&ia, buf_a, W, H, W * 4, 0u, (size_t)W * H * 4u);
+                    make_image(&ib, buf_b, W, H, W * 4, 0u, (size_t)W * H * 4u);
+                    CHECK((rr_status)rr_ref_render(base_ref, &fd, &ia) == RR_OK,
+                          "detail base render OK");
+                    CHECK((rr_status)rr_ref_render(det_ref, &fd, &ib) == RR_OK,
+                          "detail render OK");
+                    int diff = 0;
+                    for (int i = 0; i < W * H; i++) {
+                        if (buf_a[i * 4] != buf_b[i * 4] ||
+                            buf_a[i * 4 + 1] != buf_b[i * 4 + 1] ||
+                            buf_a[i * 4 + 2] != buf_b[i * 4 + 2]) {
+                            diff++;
+                        }
+                    }
+                    CHECK(diff > 100,
+                          "detail texture changes world pixels (rr_ref detail)");
+                    CHECK(rr_ref_hash(&ia) != rr_ref_hash(&ib),
+                          "detail changes rr_ref_hash");
+                }
+                rr_ref_destroy(base_ref);
+                rr_ref_destroy(det_ref);
+                rr_level_free(det_lvl);
+            }
+            free(patched);
         }
     }
 

@@ -372,9 +372,12 @@ static int get_fmt_spec(rr_fmt_kind kind, rr_fmt_spec* s) {
     memset(s, 0, sizeof(*s));
     switch (kind) {
         case RR_FMT_R8:
+            /* Luminance replicates the single channel into RGB on GL 2.1,
+             * matching rr_ref (R8 texels -> RGB = value, alpha 255) and the
+             * .r/.rgb reads of detail_noise, masks and the OSD atlas. */
             s->name = "R8";
-            s->internal_format = RR_GL_ALPHA;
-            s->format = RR_GL_ALPHA;
+            s->internal_format = RR_GL_LUMINANCE;
+            s->format = RR_GL_LUMINANCE;
             s->type = RR_GL_UNSIGNED_BYTE;
             s->bpp = 1u;
             return 1;
@@ -3199,7 +3202,12 @@ static void frame_build_items(rr_frame_build* fb) {
         it.first_index = first;
         it.index_count = count;
         it.mat_flags = mi.flags;
-        if ((sv.flags & 1u) != 0u) {
+        /* T-060: the detail variant is selected when the world material has a
+         * valid detail_tex (real levels carry it on world materials) and/or
+         * SURF.flags bit 0 (detail); the flag without a detail texture cannot
+         * run the shader (it would sample an unbound texture), so data-less
+         * levels keep the base variant unchanged. */
+        if (mi.mat_class == 0u && mi.detail_tex < g_level_texture_count) {
             it.mat_flags |= RR_SHADER_MATF_DETAIL;
         }
         it.seq = fb->seq++;
@@ -3295,6 +3303,10 @@ static void frame_build_items(rr_frame_build* fb) {
         it.first_index = 0u;
         it.index_count = count;
         it.mat_flags = mi.flags;
+        if (mi.mat_class == 0u && mi.detail_tex < g_level_texture_count &&
+            mi.detail_tex != 0xFFFFFFFFu) {
+            it.mat_flags |= RR_SHADER_MATF_DETAIL;
+        }
         it.seq = fb->seq++;
         it.dist2 = dist2;
         it.alpha_ref = mi.alpha_ref;
@@ -3778,7 +3790,9 @@ static rr_status frame_emit_sky(rr_frame_ctx* ctx, const rr_frame_desc* f,
     frame_u4f(prog, RR_UNIFORM_SUN_COLOR, env->sun_color[0], env->sun_color[1],
               env->sun_color[2], env->cloud_cover);
     frame_u4f(prog, RR_UNIFORM_ZENITH, env->zenith[0], env->zenith[1],
-              env->zenith[2], 0.45f);
+              env->zenith[2], 0.0f);
+    frame_u4f(prog, RR_UNIFORM_HORIZON, env->horizon[0], env->horizon[1],
+              env->horizon[2], 0.0f);
     frame_mat4(ctx, prog, RR_UNIFORM_INV_VP, inv_vp);
     g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
     ctx->draw_calls++;

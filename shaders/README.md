@@ -16,7 +16,7 @@
 | 1 | `world_lightmap` | WORLD | BSP/сетка, diffuse × (lightmap + ambient) × CAO | 6 | 4 | 3 | 26 | исходник (референс) |
 | 2 | `prop_vertexlit` | PROPS | статические/динамические пропы, vertex light + 1 направленный | 9 | 5 | 1 | 18 | исходник |
 | 3 | `alpha_test` | ALPHA_TEST | листва, баннеры, сетки: discard, две стороны, ветер | 8 | 5 | 1 | 24 | исходник (референс) |
-| 4 | `sky` | SKY | fullscreen-квад: градиент, солнце, процедурные облака | 1 | 8 | 2 | 48 | исходник |
+| 4 | `sky` | SKY | fullscreen-квад: градиент zenith→horizon (INFO), солнце, процедурные облака | 1 | 9 | 2 | 48 | исходник |
 | 5 | `sprite_gate` | TRANSPARENT | билборды: номера ворот, маркеры КП, диски пропеллеров | 6 | 4 | 1 | 14 | исходник |
 | 6 | `particle` | TRANSPARENT | конфетти, пыль, брызги (CPU-симуляция, 4 верт/частицу) | 4 | 3 | 1 | 10 | исходник |
 | 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот | 3 | 3 | 1 | 12 | исходник |
@@ -34,7 +34,8 @@
 паритетными правками для реальных уровней (см. `tests/tooling/test_shader_gen.py` и
 `docs/handoff/render_retro.md`): `u_tint`/`u_uv`/`u_lm_rect` (материал и rect лайтмапа),
 `u_normal` и недостающие объявления `u_sun`/`u_sun_color` во fragment-стадии `alpha_test`.
-`variants.json` — копия канона из research.
+`variants.json` — копия канона из research; в T-060 у `sky` поднят `fs_uniform_vec4` до 9
+(добавлен `u_horizon` из `INFO.horizon_color`).
 
 Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
 `MAX_VARYING_VECTORS = 8`, `MAX_VERTEX_ATTRIBS = 8`, `MAX_TEXTURE_IMAGE_UNITS = 8`.
@@ -42,7 +43,9 @@
 в исходниках: FS не выходит за 9 vec4 (максимум `post_grade` — 7 vec4 + 3 сэмплера);
 `decal` (VS: `u_mvp` + `u_decal` = 5 vec4) и `debug_line` (VS: `u_view_proj` = 4 vec4)
 превышают целевые 3/1 vec4 на 1–3 vec4 (далеко от лимита 128); `sky` — `mat4 u_inv_vp`
-+ 4 vec4 = 8 vec4. Это отмечено в handoff как отклонение среза.
++ 5 vec4 (`u_cam_pos`, `u_sun`, `u_sun_color`, `u_zenith`, `u_horizon`) = 9 vec4 (T-060:
+горизонт берётся из `INFO.horizon_color`, как и в `rr_ref`). Это отмечено в handoff как
+отклонение среза.
 
 ## 2. Атрибуты и раскладка вершин
 
@@ -114,7 +117,7 @@
 | Программа | Атрибуты | Униформы VS | Униформы FS | Варианты (defines) |
 |---|---|---|---|---|
 | `prop_vertexlit` | `a_pos`, `a_nrm`, `a_uv0`, `a_color` | `u_mvp`, `u_normal`, `u_fog` | `u_albedo`, `u_sun`, `u_sun_color`, `u_ambient`, `u_emissive` (`RR_EMISSIVE`), `u_fog_color` | `base`, `RR_EMISSIVE`, `RR_FOG_EXP2` |
-| `sky` | `a_pos` (vec2) | — | `u_inv_vp`, `u_cam_pos`, `u_sun`, `u_sun_color`, `u_zenith`, `u_noise` (кроме `RR_NO_CLOUDS`) | `base`, `RR_NO_CLOUDS` |
+| `sky` | `a_pos` (vec2) | — | `u_inv_vp`, `u_cam_pos`, `u_sun`, `u_sun_color`, `u_zenith`, `u_horizon`, `u_noise` (кроме `RR_NO_CLOUDS`) | `base`, `RR_NO_CLOUDS` |
 | `sprite_gate` | `a_pos`, `a_uv0` | `u_mvp`, `u_color`, `u_fade` | `u_atlas`, `u_tint`, `u_params` | `base`, `RR_ADDITIVE` |
 | `particle` | `a_pos`, `a_uv0`, `a_color` | `u_mvp` | `u_particle`, `u_tint`, `u_params` | `alpha`, `RR_ADDITIVE` |
 | `decal` | `a_pos`, `a_uv0` | `u_mvp`, `u_decal` | `u_mask`, `u_color`, `u_params` | `blob`, `RR_CUTOUT` |

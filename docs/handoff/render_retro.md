@@ -2141,6 +2141,61 @@ ground+префабы, `MATL.diffuse_tex` привязаны к `TEXI`, выво
 `[0.6,0,0]`, пивот в левом нижнем углу меша); текстуры 128×128 выбраны ради компактности
 и скорости детерминированной перегенерации.
 
+## T-060: паритет `rr_ref`/GL — `INFO.horizon_color` и detail-вариант `world_lightmap`
+
+**Файлы (зона Dev-D + фикстуры/доки):** `shaders/src/sky.glsl`, `shaders/variants.json`,
+`shaders/README.md`, `src/render/rr_core.c`, `src/render/rr_shader.h`, `src/render/rr_shader.c`,
+`src/render/ref/rr_ref.c`, `tests/unit/test_rr_core.c`, `tests/unit/test_rr_ref.c`,
+`tests/fixtures/rr_ref/golden_hashes.json`, `tests/fixtures/rr_ref/level_render_hashes.json`,
+`tests/fixtures/stress/stress_scene_golden.json`, `docs/handoff/render_retro.md`,
+`docs/perf/render_retro.md`. `include/mt_api/`, `research/`, `levels/`, `tools/` (кроме
+`shader_gen.py` — не понадобился), `tests/tooling/` не менялись; `.mtlvl` v1/`content_hash`
+уровней не тронуты.
+
+**1. Небо / `INFO.horizon_color`.** Канон `INFO` хранит `zenith_color` и `horizon_color`;
+ранее `sky.glsl` строил горизонт как `mix(zenith, sun_color, 0.35+0.25*haze)` и
+`horizon_color` не использовал (только GL clear color). Теперь шейдер берёт
+`uniform vec4 u_horizon` (rgb = `INFO.horizon_color`; FS 9 vec4 вместо 8), градиент
+`mix(horizon, zenith, pow(h,0.55))`, ниже горизонта `horizon*0.55`, солнце без изменений;
+`rr_core` передаёт `u_horizon` из `INFO` (`zenith.a` больше не haze), `rr_ref` считает ту же
+формулу по `sky_horizon`. В `rr_shader` добавлен append-only слот `RR_UNIFORM_HORIZON`
+(`u_horizon`). `shaders/variants.json` (sky `fs_uniform_vec4=9`) и `shaders/README.md`
+синхронизированы; `tools/shader_gen.py` не менялся, генератор детерминирован.
+Fallback `rr_ref` при обоих нулевых sky-цветах `(18,22,30)` сохранён.
+
+**2. Detail-вариант `world_lightmap`.** Канон: `RR_DETAIL` в `world_lightmap`; на реальных
+уровнях `SURF.flags=0`, но `MATL.detail_tex` заполнен компилятором T-039
+(`race_ring`: 1/21 материал, `bando`: 13/27; `shared/detail_noise` R8 256² с мипами).
+Вариант выбирается для world-материала (class 0) с валидным `detail_tex`
+(`< texture_count`): `rr_core` ставит `RR_SHADER_MATF_DETAIL` для SURF и PROP, `rr_ref`
+применяет `albedo *= detail(u0,v0)*2.0` с отдельным аналитическим LOD по мипам detail
+(тот же `u_lm.y=1.0`); уровни без detail-текстур остаются на base-варианте. Попутно R8 в
+GL переведён с `GL_ALPHA` на `GL_LUMINANCE` (RGB реплицируется, alpha=1) — иначе
+`texture2D(u_detail,...).rgb` не совпадал с `rr_ref` (R8 → RGB=значение).
+
+**3. Golden/SSIM (пороги 0,98/0,5 % не менялись).** Изображения изменились на всех кадрах
+(небо) и на статике с detail, поэтому `rr_ref_hash` перегенерированы: 9 synthetic,
+14 real-level, stress. `render_golden_test` — **569/0**: synthetic mean SSIM **0,999842**,
+min **0,999701**; `race_ring` mean **0,997257**, min **0,993514** (`east_ring`), max outlier
+**0,004418**; `bando` mean **0,993379**, min **0,985757** (`site_overview`), max outlier
+**0,003572**. `render_stress_scene_test` — 145/0, SSIM **0,999415**, CPU
+`rr_ref_hash=0xa124e2e8c51c961e`; `mt_gl_smoke_test` — 97/0. GL-хеши кадров изменились (не
+golden); `rr_ref` детерминизм ×2 и PNG байт-в-байт подтверждены.
+
+**4. Тесты/гейты.** `tests/unit/test_rr_ref.c`: + проверка горизонта вниз по
+`INFO.horizon_color` (example: `horizon*0.55` = 87/81/70) и detail-вариант на патченной
+синтетике (`MATL.detail_tex=0` при `SURF.flags=0` меняет пиксели/хеш) — **87 проверок**.
+`tests/unit/test_rr_core.c`: mock-перехват shader source (`u_detail`), uniform `u_horizon`
+(19 vec4), R8=`GL_LUMINANCE`, патченный synthetic → detail-вариант — **1149 проверок**.
+`render_retro_shader_unit`, `shader_gen_test` PASS; default `ctest -LE slow -j4` —
+**36/36 PASS** (50,1 с); `check_deps` OK (14), `check_flags` OK (25 gcc), `check_symbols` OK
+(7 библиотек / 48 940 инструкций, windows).
+
+**Отклонения/открытые вопросы:** `SURF.flags` bit 0 (`detail`) при отсутствии `detail_tex`
+не включает вариант (шейдер сэмплировал бы несвязанную текстуру); уровни с деталями уже
+покрыты через `MATL.detail_tex`, формат `.mtlvl` не менялся. Perf `--bench` не
+перезамерялся (stats/DC/tris не изменились); llvmpipe/CI-прогон после T-060 — в PR.
+
 ## Что отложено (следующие срезы)
 
 - Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
@@ -2151,8 +2206,8 @@ ground+префабы, `MATL.diffuse_tex` привязаны к `TEXI`, выво
 - Linux EGL/GLX + llvmpipe smoke **закрыт в T-047** (CI job `llvmpipe-smoke`, см. раздел выше);
   WebGL1-таблица/браузерный smoke (Stage 5); полный кадр Stage 4 (post/OSD/UI) и эталон
   8600 GT не измерялись; `state_changes ≤120` (merge статики) — кандидат на оптимизацию.
-- Паритет `rr_ref`/GL: `INFO.horizon_color` не используется шейдером; detail-вариант
-  `world_lightmap` не включается; мипы и вершинный туман выровнены в T-042.
+- Паритет `rr_ref`/GL: `INFO.horizon_color` в шейдере и detail-вариант `world_lightmap`
+  **закрыты в T-060**; мипы и вершинный туман выровнены в T-042.
 - `mtbake`: потоки/`--jobs` с фиксированным слиянием, полный hero-флаг поверхности/полный
   `hero_share` в отчёте, реальная производительность на большой сцене (интеграция
   `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` — T-039).
