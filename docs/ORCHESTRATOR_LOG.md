@@ -677,3 +677,12 @@
 - decisions: T-048 принята; PO 2026-12-17 подтвердил очередь 2 (T-049..T-051), очередь 3 (T-052) остаётся на подтверждении PO; T-047 запускается (P0, первая очередь)
 - next: T-047: постановка субагенту Dev-D/Dev-G — Linux EGL/GLX + Mesa llvmpipe smoke (P0 блокер Stage 3, A-001 обоих аудиторов); после — T-049..T-051 (подтверждено PO) и повторный аудит
 - refs: T-048; AUDIT-007a; AUDIT-007b; T-047; T-049; T-050; T-051; T-052; L-069
+
+## L-071 — 2026-12-17 — T-047 принята: llvmpipe smoke закрывает A-001 (PR #52)
+- actor: orchestrator (current model, T3) + subagent Dev-D/Dev-G (T-047, T2/high)
+- task: T-047 (P0, блокер Stage 3): Linux EGL/GLX + Mesa llvmpipe smoke — CI job llvmpipe-smoke (ubuntu-latest), strict renderer-проверка GL_RENDERER=llvmpipe, headless EGL surfaceless (исправлен резолв core eglGetPlatformDisplay + EXT), mt_gl_smoke_test и render_golden_test на llvmpipe, bench; docs/perf §18, handoff, ci_testing, DEV_SETUP
+- files: .github/workflows/ci.yml, src/platform/mt_platform.c, tests/tooling/test_mt_gl_smoke.py, docs/perf/render_retro.md, docs/handoff/render_retro.md, docs/handoff/ci_testing.md, docs/DEV_SETUP.md, docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: оркестратор: свежая сборка ветки PASS; ctest -LE slow -j4 34/34 PASS (79.91s); check_deps OK (14); check_flags OK (25); check_symbols OK (7/47876); CI PR #52 7/7 PASS (llvmpipe-smoke 51s, linux-x64 1m34s, arm64 2m18s, wasm 1m55s, msvc 2m25s, betaflight 48s/1m24s; slow skipped на PR); лог llvmpipe: Mesa 26.2.4, GL_RENDERER=llvmpipe (LLVM 22.1.2, 256 bits), mt_gl_smoke_test 98/0, render_golden_test 569/0 (SSIM race_ring min 0.996357, bando min 0.984758, outlier<=0.004019), bench 1280x720 synthetic 328.82 FPS / bando/yard_overview 83.57 FPS
+- decisions: PR #52 (T-047) принят и слит squash 93251cd; A-001 AUDIT-007a/007b закрыт по существу (llvmpipe smoke выполнен); статус fixed — требуется повторный аудит новым номером отчёта для fixed-verified (AUDITOR.md §5); T-048 (docs) уже выполнена (bd86f8, L-070); PO подтвердил очередь 2 (T-049..T-051), очередь 3 (T-052) ждёт PO
+- next: Запустить T-049 (бюджет default ctest), T-050 (сцена C/стресс), T-051 (L-068 хеш, устаревший приоритет, FPS-разброс, .gitignore, CI-логи); затем повторный аудит Stage 3 новым номером отчёта
+- refs: PR #52; merge 93251cd; T-047; AUDIT-007a A-001; AUDIT-007b A-001; T-048; L-069; L-070
