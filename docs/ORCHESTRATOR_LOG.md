@@ -641,3 +641,12 @@
 - decisions: PR #50 (T-046) принят и слит squash 22a5e38; D-37 (метки level/slow, default ctest -LE slow -jN, голый ctest исполняет slow; linux-x64-slow только main/schedule/dispatch; ARM64 -LE slow|level; mtbake остаётся узким местом — отдельная задача Dev-H; workflow-патч применён, patch-файл удалён; YAML-фикс)
 - next: T-041: влить актуальный main в ветку task/T-041-level-bando (PR #48), перезапустить CI, принять и слить; затем T-042; AUDIT-007 после
 - refs: PR #50; merge 22a5e38; T-046; T-041; T-042; L-065; D-37; CI-001
+
+## L-067 — 2026-12-17 — T-041 принята: контент уровня bando (PR #48)
+- actor: orchestrator (current model, T3) + subagent Dev-H (T-041, T2/high)
+- task: T-041: контент уровня bando — level.json 1.1 (промзона 160×120×46, только props[], out_of_bounds), 17 процедурных текстур, 59 mesh-спек (world-space placement в meshspec.py), 204 коллайдера, bando.mtlvl 3 365 768 Б; main влит в ветку (конфликт CMakeLists.txt разрешён с сохранением level_bando_test + level_bando_fast/меток T-046), CI перезапущен, приёмка и squash-merge
+- files: levels/bando/* (83 файла), tests/tooling/test_level_bando.py, tools/mtgen/meshspec.py, CMakeLists.txt, docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: оркестратор: mtool validate --asset-dir/--props-dir 0 errors (9 warnings); mtool info bando.mtlvl matches; ctest -LE slow -j4 34/34 PASS (82.78s, из них level_race_ring_test 82.77 + level_bando_fast параллельно); ctest -L slow -j2 2/2 PASS (level_bando_test 77.22s, level_race_ring_test_slow 114.85s); check_deps OK (14); check_flags OK (25 gcc); check_symbols OK (7/46754); CI PR #48 6/6 PASS (linux-x64 1m48s, arm64 2m49s, wasm 1m46s, msvc 2m21s, betaflight 1m20s/1m22s; linux-x64-slow skipping на PR)
+- decisions: PR #48 (T-041) принят и слит squash 2d14742; D-38: meshspec.py placement (следствие D-35 world-space); 59 мешей/17 текстур/111 видимых/204 коллайдера; validate 9 warning-пропусков (V-37, V-23/24/26/27/28/29/41, V-32); метка slow;level через T-046; конфликт CMakeLists.txt разрешён сохранением обеих регистраций; .mtmesh/.mttex/lightmaps пересобираются из gen/*.json
+- next: T-042: постановка Dev-D/Dev-G — приёмка рендера уровней (rr_ref/GL-кадры race_ring и bando, golden/SSIM, mt_gl_smoke --bench NO_POST на сценах A/B/C, бюджеты ≤250 DC/≤150k tris/60 FPS/VRAM ≤64 МБ, check_*, handoff/perf); затем остановиться перед AUDIT-007
+- refs: PR #48; merge 2d14742; 21d5ef3; f2325e7; T-041; T-042; ADR-029; L-066; D-38; CI-001
