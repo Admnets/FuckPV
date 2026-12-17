@@ -440,6 +440,47 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-045 | CI: исключить тяжёлые level-тесты (`level_race_ring_test`, `level_bando_test`) из эмулируемого QEMU ARM64 job `linux-arm64` (немедленное смягчение CI-001) | Dev-G (`.github/workflows/ci.yml`) | done | PR #49 (merged `cb9b6d2`); ветка `task/T-045-ci-arm64-heavy-tests`; в шаге `Test (QEMU user-mode)` добавлено `ctest -E "level_(race_ring|bando)_test"` + комментарий; CI PR #49 6/6 PASS; таймаут job и нативные job не изменялись |
 | T-046 | **P0:** ускорение тяжёлых level-тестов и CI (PO: «ТЕСТЫ СЛИШКОМ ДОЛГО ИДУТ»): профилирование gen/bake/compile, разделение fast/slow CTest (метки/цели), быстрый default `ctest` и отдельный полный double-run determinism job, `linux-arm64` QEMU без тяжёлых тестов, целевые бюджеты времени | Dev-G/Dev-H (`tests/tooling/`, `CMakeLists.txt`, `.github/workflows/ci.yml`, `tools/mtgen`, handoff) | done | PR #50 (merged `22a5e38`); ветка `task/T-046-ci-test-speedup`; `test_level_race_ring.py --mode fast|full`, `test_level_fast.py`, метки `level`/`slow`, `COST`, `linux-x64-slow` job; `mtgen/texcore.py` оптимизирован (golden 16/16); default ctest 33/33 (72,3 с), slow 1/1 (94,3 с); CI 6/6 PASS (linux-x64 1m40s); D-37 |
 | T-042 | Stage 3: приёмка рендера уровней (`rr_ref`/GL-кадры, golden/SSIM, `mt_gl_smoke --bench` с `NO_POST` на сценах A/B/C, бюджеты ≤250 DC/≤150k tris/60 FPS/VRAM ≤64 МБ, `check_*`, handoff/perf) | Dev-D/Dev-G | done | PR #51 (squash-merged `fa957f1`); ветка `task/T-042-level-render-acceptance`; паритет GL/CPU: `u_tint`/`u_normal`/`u_uv`/`u_lm_rect`/`u_static` в шейдерах, `rr_ref` emissive/alpha-test/туман/mip-LOD, консервативный PVS для world-space SURF; real golden 7+7 ракурсов: `render_golden_test` 569 checks/0 fails (race_ring mean 0.997312 min 0.994539; bando mean 0.992621 min 0.984230; max outlier 0.004023 ≤0.005); bench NO_POST RX 550: max DC 110, max tris 13 186, min median 4 236,87 FPS (1280×720), VRAM ≤12,43 МиБ; ctest 34/34 PASS, check_* PASS, CI 6/6 PASS; D-39 |
+| T-047 | **P0 — блокер Stage 3 (AUDIT-007a/b A-001, MAJOR):** Linux EGL/GLX + Mesa llvmpipe smoke — headless-прогон `mt_gl_smoke`/`mt_gl_smoke_test` с `GL_RENDERER=llvmpipe`, лог/версии/при наличии SSIM+bench; починка Linux-пути при выявлении дефектов; фиксация в perf/handoff | Dev-D/Dev-G (`src/platform/`, `.github/workflows/`, `docs/perf/`) | planned — первая очередь (без PO) | — |
+| T-048 | **Первая очередь (согласованные находки, без PO):** актуализация документации — шапка STATUS (дата, диапазон L-…), неточные числовые факты (mtgen 12 модулей/5057 строк на T-044, mtbs_build 1228, актуальные счётчики тестов или пометка «на момент задачи»), оговорка по «60 FPS на целевом GPU» (RX 550/NO_POST, waiver/формулировка), зафиксировать отложенное наполнение `assets/props` и известные ограничения PVS/state_changes | Оркестратор (docs) | planned — первая очередь (без PO) | — |
+| T-049 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-002):** превышение бюджета default `ctest` ≤60–90 с (факт 105,7–119,6 с, узкое место — fast `level_race_ring_test` ~83–95 с): профилирование/ускорение (кэш/предсборка `.mtbs`/ассетов, `mtbake`) или пересмотр бюджета | Dev-G/Dev-H | planned — ожидает PO | — |
+| T-050 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-004):** сцена C / стресс-сцена ближе к бюджетным лимитам (сейчас стресс-ракурс 110 DC / 13 186 tris ≈ 9 % лимита 150k) | Dev-D/Dev-G | planned — ожидает PO | — |
+| T-051 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-005/A-010, AUDIT-007b A-005/A-008, часть A-006):** исправление опечатки L-068 (`a957f1` → `fa957f1`) новой записью журнала (append-only); устаревший «Следующий приоритет»; пометка о разбросе FPS; `.gitignore` для `output/`/`example-level-*.png`; приложить CI-логи при закрытии гейта | Оркестратор/Dev-G | planned — ожидает PO | — |
+| T-052 | **Третья очередь (ожидает подтверждения PO; противоречие AUDIT-007a A-006 ↔ AUDIT-007b):** уточнить формулировки режимов `mtool validate` для `bando` (без сгенерированных ассетов — 9 warnings V-37/V-23/V-24/V-26/V-27/V-28/V-29/V-41/V-32; с `--asset-dir` и сгенерированными .mtmesh/.mttex — только V-37/V-32, `test_level_bando.py:476`); устранить противоречие в документации/журнале | Оркестратор (docs) | planned — ожидает PO | — |
+
+## Независимый аудит Stage 3 (2026-12-17) — AUDIT-007a и AUDIT-007b
+
+**Вердикты:** оба независимых аудитора (T3, read-only, разные сессии без общего контекста) вернули
+**FAIL** — блокирует `A-001` (MAJOR): exit-критерий Stage 3 «llvmpipe smoke»
+(`docs/ORCHESTRATOR.md:95`) не выполнен, формального waiver нет. Отчёты:
+`docs/audit/AUDIT-007a-stage3-final.md`, `docs/audit/AUDIT-007b-stage3-final.md` (коммит `ba6669a`).
+Остальные заявления воспроизведены: сборка, `ctest` 34/34 (+ slow 2/2), `check_deps/flags/symbols`
+PASS (14/25/7 библиотек, 47 876 инструкций), `render_golden_test` 569/0 (SSIM/outlier совпали),
+уровни/хеши/validate/bench совпали.
+
+**Классификация находок:**
+- **[1] Оба нашли и согласны → первая очередь (без подтверждения PO):** llvmpipe smoke (A-001
+  обоих, MAJOR — блокер Stage 3 → T-047); «60 FPS на целевом GPU» подтверждено только на RX 550
+  + NO_POST (007a A-003 / 007b A-002); устаревшая шапка/дата/диапазон журнала STATUS (007a A-006 /
+  007b A-004); неточные/устаревшие числовые факты в доках (007a A-011 / 007b A-003);
+  `assets/props` не наполнен (007a A-007 / 007b A-006, INFO — отложено); известные ограничения
+  PVS/state_changes/detail/horizon (007a A-008/A-009 / 007b A-007, INFO — бэклог) → T-048.
+- **[2] Нашёл только один → вторая очередь (ожидает подтверждения PO):** 007a A-002 (бюджет
+  default `ctest` превышен), 007a A-004 (сцена C / стресс-сцена), 007a A-005 (опечатка merge-хеша
+  в L-068), 007a A-010 (разброс FPS), 007b A-005 (`output/` и `example-level-*.png` вне
+  `.gitignore`), 007b A-008 (CI не перепроверен локально), часть 007a A-006 (устаревший
+  «Следующий приоритет») → T-049…T-051.
+- **[3] Противоречие → третья очередь (ожидает подтверждения PO):** warnings `validate` `bando`.
+  007a A-006: 9 warnings — это режим без сгенерированных ассетов, с реальными ассетами тест
+  допускает только V-37/V-32 (`tests/tooling/test_level_bando.py:476`); 007b (в проверенных
+  утверждениях): «с реальными ассетами … 9 warning-пропусков (bando)». Проверка: тест с
+  `--asset-dir` требует `warn_codes ⊆ {V-37, V-32}` — прав 007a; 9 warnings получены при
+  `validate` без сгенерированных `.mtmesh`/`.mttex` (V-37, V-23, V-24, V-26, V-27, V-28, V-29,
+  V-41, V-32). Причина расхождения — разные режимы `validate` (JSON-only/без ассетов vs с
+  ассетами); 007b смешал режимы → T-052.
+
+**План:** T-047 (P0, первая очередь), T-048 (первая очередь), T-049…T-051 (вторая очередь —
+подтверждение PO), T-052 (третья очередь — подтверждение PO). После закрытия A-001 — повторный
+аудит новым номером отчёта.
 
 ## Stage 3, срез 3 (выполнен: PR #23) — T-021 «mtool preview»
 
