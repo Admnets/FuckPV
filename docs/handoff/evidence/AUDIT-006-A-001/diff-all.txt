@@ -1,0 +1,81 @@
+# 
+# diff all
+
+# version
+# Betaflight / SITL (SITL) 4.5.1 Dec 16 2026 / 00:00:00 (4.5.1) MSP API: 1.46
+# config rev: none
+
+# start the command batch
+batch start
+
+# reset configuration to default settings
+defaults nosave
+
+board_name SITL
+mcu_id 000000000000000100000002
+signature 
+
+# feature
+feature -GPS
+feature -TELEMETRY
+feature OSD
+
+# serial
+serial 1 64 115200 57600 0 115200
+
+# aux
+aux 0 0 0 1700 2100 0 0
+
+# master
+set gyro_calib_duration = 50
+set blackbox_device = SPIFLASH
+set blackbox_high_resolution = ON
+set dshot_bidir = ON
+set dshot_edt = ON
+set use_unsynced_pwm = ON
+set motor_pwm_protocol = PWM
+set current_meter = ADC
+set battery_meter = ADC
+set osd_vbat_pos = 2113
+set osd_rssi_pos = 2177
+set osd_tim_1_pos = 2145
+set osd_flymode_pos = 2081
+set osd_displayport_device = MAX7456
+set pwr_on_arm_grace = 0
+set vcd_video_system = PAL
+set max7456_spi_bus = 2
+set displayport_max7456_wht = 0
+set flash_spi_bus = 3
+set gyro_1_bustype = SPI
+set gyro_1_spibus = 1
+set gyro_1_sensor_align = CW0
+
+profile 0
+
+# profile 0
+set p_yaw = 20
+set i_yaw = 20
+
+profile 1
+
+profile 2
+
+profile 3
+
+# restore original profile selection
+profile 0
+
+rateprofile 0
+
+rateprofile 1
+
+rateprofile 2
+
+rateprofile 3
+
+# restore original rateprofile selection
+rateprofile 0
+
+# save configuration
+save
+# 

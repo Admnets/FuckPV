@@ -1107,10 +1107,10 @@ golden/хешей. Cleanroom/stub-сборки и golden (`hover_fc` `0x84808355
   Menu/AppData/Downloads/реестру ярлыков). Реальный GUI-e2e не выполнялся: desktop-сборка
   `MT_FC_BACKEND=betaflight` на Windows не собирается (только Linux x86_64, ADR-025/задача
   T-017), а в продукте нет TCP/serial MSP-моста от виртуального VCP к Configurator'у.
-  **Остаток A-001 (open до ручного e2e):** на машине с Linux-сборкой betaflight/мостом
-  подключить реальный Configurator, прочитать `diff all`, сохранить `.bbl` из Blackbox и
-  открыть его в Blackbox Explorer; приложить лог/скриншоты. Протокольная часть (MSP/CLI/
-  `diff all`/`save`/reconnect и байтовый транскрипт) подтверждена тестом в CI.
+  **Остаток A-001 (закрыт 2026-12-17 — см. T-019, «Ручной e2e»):** на машине с betaflight-мостом
+  подключить реальный Configurator, прочитать `diff all`, сохранить `.bbl` из Blackbox и открыть
+  его в Blackbox Explorer; приложить лог/скриншоты. Протокольная часть (MSP/CLI/`diff all`/`save`/
+  reconnect и байтовый транскрипт) подтверждена тестом в CI.
 
 ### A-004 — оставшаяся устаревшая документация
 - `docs/handoff/mt_sim.md`: знаки сенсоров приведены к факту (T-011/T-012:
@@ -1376,22 +1376,59 @@ Cleanroom/stub-сборки, `mt_sim`, golden-хеши и `include/mt_api/*` н�
   check_flags 131, check_symbols 7/89184; `betaflight-windows` — ctest **26/26**,
   check_flags 131, check_symbols 7/108859; `ci` run 49710776421 — 4 платформы PASS.
 
-### Ручной e2e (остаток A-001, open)
-На машине с betaflight-сборкой и установленными приложениями:
-- Linux: `./build/linux-bf/fc_e2e_bridge --port 5761` +
-  `socat -d -d pty,raw,echo=0,link=/tmp/ttyFC TCP:127.0.0.1:5761` (или PTY-пара socat и
-  `--serial /tmp/ttyBridge`).
-- Windows: com0com пара `COM10 <-> COM11`, `fc_e2e_bridge.exe --serial COM10 --baud 115200`,
-  в Configurator порт `COM11`, 115200.
-- Configurator: Connect -> Betaflight 4.5.1 / SITL; CLI `diff all` (`board_name SITL`,
-  `feature`, `serial`, `aux`, `profile 0`, `rateprofile 0`) и `save` с переподключением.
-- Blackbox: `fc_e2e_bridge --arm --dump-bbl capture.bbl --duration 10` (или Ctrl+C с
-  `--dump-bbl`), открыть `capture.bbl` в Blackbox Explorer; приложить лог/скриншоты.
-Чек-лист закрытия A-001: подключение без таймаутов, `diff all` корректен, `save` перезагружает
-и переподключает, `.bbl` открывается в Blackbox Explorer без ошибок парсинга (заголовок/gyro).
+### Ручной e2e (выполнен 2026-12-17, A-001 закрыт)
+
+**Среда и способ (Windows, 2026-12-17):**
+- Betaflight Configurator **10.10.0 (c97deaf)** portable (`betaflight-configurator_10.10.0_win64-portable.zip`
+  из `betaflight/betaflight-app` release 10.10.0).
+- `fc_e2e_bridge.exe` — CI-артефакт `betaflight-windows` workflow `betaflight-desktop`
+  (run [50023639586](https://github.com/kotik-1337/FuckPV/actions/runs/50023639586), job
+  `154203188370`), собранный с `main` `b9ea82b` (фикс T-054/PR #55). Запуск:
+  `fc_e2e_bridge.exe --host 127.0.0.1 --port 5761` (задача планировщика/фоновый процесс).
+- Configurator: ручной порт **`tcp://127.0.0.1:5761`** («Выбрать вручную»; Configurator 10.10
+  поддерживает `tcp://host[:port]`, см. `js/main.js` serial connect). Пара com0com `COM20↔COM21`
+  установлена, но `chrome.serial` Configurator не открыл `COM21` (`Chrome API Error: Failed to
+  connect to the port`), поэтому e2e выполнен по TCP.
+- Blackbox: `fc_e2e_bridge.exe --host 127.0.0.1 --port 5762 --arm --dump-bbl capture.bbl --duration 10`
+  → `capture.bbl` **583 539 Б**; Blackbox Explorer — online PWA `https://blackbox.betaflight.com`
+  (v2025.12.1), файл загружен в него.
+
+**Результаты (чек-лист A-001):**
+- **Подключение:** порт открыт (ID порта 10), MSP API **1.46.0**, **BTFL 4.5.1**, плата **SITL**,
+  `25.17V (6S)`; вкладки телеметрии/«Система» заполнены; в логе моста `client connected`.
+- **CLI / `diff all`:** вход в CLI (`Обнаружен переход в режим командной строки`),
+  `# Building AutoComplete Cache ... Done!`; `diff all` вернул реальные секции: `board_name SITL`,
+  `feature -GPS/-TELEMETRY/OSD`, `serial 1 64 115200 57600 0 115200`, `aux 0 0 0 1700 2100 0 0`,
+  `profile 0` (`set p_yaw = 20`, `set i_yaw = 20`), `rateprofile 0`, `save` — полный вывод в
+  `docs/handoff/evidence/AUDIT-006-A-001/diff-all.txt`.
+- **Найденный дефект моста (исправлен T-054):** CLI-команда `get` без аргументов роняла
+  `fc_e2e_bridge.exe` (`0xc0000005`): host-сборка не линкует часть опциональных PG (например,
+  `beeper_dshot_beacon_tone`/`PG_BEEPER_CONFIG`), а `cliGet` перебирал весь `valueTable` и
+  разыменовывал `NULL`. Патч `src/fc_sitl/patches/0022-host-hal-cli-optional-pg.patch` пропускает
+  незалинкованные PG в `cliGet`/`cliSet`/`cliPrintVar`/`cliSetVar`; регрессионный TCP-тест
+  `tests/unit/test_fc_sitl_bf_bridge.c` (CLI `get`, `diff all`, `save`). PR #55, merge `b9ea82b`;
+  CI `betaflight-desktop` run 50022886222 / `betaflight-windows` — ctest 40/40 PASS.
+- **`save`:** мост зафиксировал `FC reboot requested (CLI save/MSP), resetting sim`; Configurator —
+  `Device - Перезагружается`. Автопереподключение ручного TCP-порта за 10 с не произошло
+  (`Не удалось открыть последовательный порт` — TCP-порт не появляется в перечислении Chrome
+  serial); после «Отключить» → «Подключиться» порт открыт (ID порта 11), Configurator заново
+  определил MSP API 1.46.0/BTFL 4.5.1/SITL; в логе моста `client disconnected` → `client connected`.
+- **`.bbl` → Blackbox Explorer:** файл открыт без ошибок парсинга (console errors — 0);
+  заголовок `H Product:Blackbox flight data recorder by Nicholas Sherlock`, `H Data version:2`;
+  в Explorer: `capture.bbl`, `Betaflight 4.5.1 (4.5.1) SITL`, `6S (25.19V)`,
+  `125μS (8kHz/8kHz/0.48kHz)`, `Sample Rate: 1/4`, диапазон 00:00–00:09, моторы
+  20.32/20.32/20.32/20.22 %, панель Gyros (roll/pitch/yaw).
+- **Доказательства:** `docs/handoff/evidence/AUDIT-006-A-001/`: `bridge.log`,
+  `configurator-log-excerpt.txt`, `diff-all.txt`, `capture.bbl`, `configurator-system-connected.jpg`,
+  `configurator-cli-diff-all.jpg`, `configurator-reconnected.jpg`, `blackbox-explorer-capture.png`.
 
 ### Отклонения / открытые вопросы (T-019)
-- `--serial` (termios/Win32 COM) компилируется на обеих платформах, автотестом покрыт TCP-путь;
-  serial проверяется вручную по инструкции выше.
-- GUI e2e Configurator/Blackbox Explorer не выполнен (нет среды/приложений) — A-001 остаётся
-  open; `--arm` при входе в CLI в armed-режиме проверить вручную (для CLI — disarmed).
+- `--serial` (termios/Win32 COM) компилируется на обеих платформах, автотестом покрыт TCP-путь; на
+  этой машине serial-путь через com0com не подключился в Configurator (`Chrome API Error: Failed
+  to connect to the port` при открытии COM21), ручной e2e выполнен по TCP
+  (`tcp://127.0.0.1:5761`).
+- Автопереподключение после `save` для ручного TCP-порта Configurator не выполняет за 10 с (порт
+  не появляется в перечислении Chrome serial); переподключение выполнено вручную
+  «Отключить» → «Подключиться» — см. `configurator-log-excerpt.txt`. Для реального VCP/USB
+  поведение зависит от появления порта в ОС.
+- `--arm` при входе в CLI в armed-режиме вручную не проверялся (CLI-прогон был disarmed).

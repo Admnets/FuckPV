@@ -1,0 +1,5 @@
+fc_e2e_bridge: listening on 127.0.0.1:5761 (TCP, Betaflight 4.5.1, MSP API 1.46, 8 kHz, disarmed)
+fc_e2e_bridge: client connected (tick=1384677)
+fc_e2e_bridge: FC reboot requested (CLI save/MSP), resetting sim
+fc_e2e_bridge: client disconnected (tick=906596)
+fc_e2e_bridge: client connected (tick=1088593)

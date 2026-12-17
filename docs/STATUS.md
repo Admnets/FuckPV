@@ -41,11 +41,12 @@ BLOCKER/MAJOR нет — **Stage 2 закрыт**; carry-over `ADR-026` закр
 bench-harness, протокольный e2e Configurator, доки), **T-018** (PR #19, `efc12b7`: MSP DisplayPort,
 оригинальный OSD-шрифт MIT, W25Q capacity, детерминизм `H Firmware date`), **T-017** (PR #20,
 `84f5861`: Windows clang-cl + lld-link, `scripts/betaflight_patchset.py`/`coff_rename_sections.py`,
-патч 0021, job `betaflight-windows`, ADR-027, D-17). Остаток A-001 — ручной GUI e2e
-Configurator/Blackbox Explorer до Stage 4/6. Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
+патч 0021, job `betaflight-windows`, ADR-027, D-17). Ручной GUI e2e Configurator/Blackbox Explorer
+выполнен 2026-12-17 (T-054/PR #55; `AUDIT-006` A-001 fixed-verified; доказательства —
+`docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-077`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-078`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -425,7 +426,7 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 | T-016 | Carry-over AUDIT-006: ручной e2e GUI Betaflight Configurator (`diff all` через MSP/TCP bridge) и Blackbox Explorer (`.bbl`), сохранение betaflight perf-harness/лога, чистка оставшихся устаревших доков/комментариев (A-001/A-004/A-005) | Dev-C/Dev-G | done (A-001: протокольный e2e/транскрипт; ручной GUI e2e — остаток до Stage 4/6) | PR #18 (merged `5a9abf6`); ветка `task/T-016-audit006-carryover` |
 | T-017 | Windows clang-cl host-HAL (`MT_FC_BACKEND=betaflight` на Windows) (A-002) | Dev-C | done | PR #20 (merged `84f5861`); ветка `task/T-017-windows-clang-cl-betaflight`; ADR-027, D-17, job `betaflight-windows` |
 | T-018 | MSP DisplayPort (`FC_OSD_MODE_MSP_DP`), лицензионно чистый шрифт MAX7456 `.mcm` (R-12), W25Q128 capacity по `flash_kb`, детерминизм `H Firmware date` в `.bbl` (A-003) | Dev-C | done | PR #19 (merged `efc12b7`); ветка `task/T-018-msp-dp-osd-font-flash`; патч 0020, `src/fc_sitl/fonts/fc_osd_font_data.*`, `tools/gen_osd_font.py`, D-16 |
-| T-019 | Carry-over перед Stage 4 (AUDIT-006 A-001): TCP/serial MSP-мост от виртуального VCP betaflight-бэкенда к Betaflight Configurator (`fc_msp_rx`/`fc_msp_poll` ↔ TCP 127.0.0.1:5761 / виртуальный COM/PTY), CLI/цель запуска, ручной GUI e2e (`diff all`, `.bbl` → Blackbox Explorer) и фиксация лога/скриншотов | Dev-C/Dev-I (`src/fc_sitl/`, `src/app/`, `tools/`), консультация Dev-G (`tests/e2e/`, CI) | done (мост/автотест — PR #21; ручной GUI e2e — открытый остаток A-001) | PR #21 (merged `2756197`); ветка `task/T-019-msp-bridge-configurator-e2e`; `fc_e2e_bridge`, тест `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl) |
+| T-019 | Carry-over перед Stage 4 (AUDIT-006 A-001): TCP/serial MSP-мост от виртуального VCP betaflight-бэкенда к Betaflight Configurator (`fc_msp_rx`/`fc_msp_poll` ↔ TCP 127.0.0.1:5761 / виртуальный COM/PTY), CLI/цель запуска, ручной GUI e2e (`diff all`, `.bbl` → Blackbox Explorer) и фиксация лога/скриншотов | Dev-C/Dev-I (`src/fc_sitl/`, `src/app/`, `tools/`), консультация Dev-G (`tests/e2e/`, CI) | done (мост/автотест — PR #21; ручной GUI e2e выполнен 2026-12-17, A-001 fixed-verified) | PR #21 (merged `2756197`); ветка `task/T-019-msp-bridge-configurator-e2e`; `fc_e2e_bridge`, тест `fc_sitl_bf_bridge` (betaflight ctest 26/26 Linux/Windows clang-cl); ручной e2e: Configurator 10.10.0 → `tcp://127.0.0.1:5761`, `.bbl` 583 539 Б → Blackbox Explorer; доказательства — `docs/handoff/evidence/AUDIT-006-A-001/`, детали — `docs/handoff/fc_sitl.md` (T-019); попутно T-054 (PR #55, `b9ea82b`) |
 | T-020 | Stage 3, срез 2: шейдерный конвейер `render_retro` — `shaders/src/*.glsl` (12 программ, 25 вариантов: 4 готовых исходника из research + 8 по спецификации `shaders/README.md`/`variants.json`), `tools/shader_gen.py` (include-раскрытие, мини-препроцессор, GLSL 120 / ES 100, FNV-1a64, C-заголовки и `shader_manifest.json`, детерминизм), тесты генератора | Dev-D/Dev-H (`shaders/`, `tools/`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #22 (merged `855e4c5`); ветка `task/T-020-shader-pipeline`; `shader_gen_test` (ctest 20/20 cleanroom, 19/19 stub); D-19 |
 | T-021 | Stage 3, срез 3: `mtool preview` — детерминированное PNG-превью уровня без GPU (`--renderer map\|auto`, `--mode map\|top`, `--overlay`, `--width/--height`, `--report`, `--out`) для `level.json`/`.mtlvl`, stdlib Python (собственный PNG-writer, 5×7 шрифт), тесты и golden-детерминизм | Dev-H/Dev-D (`tools/mtool.py`, `tests/tooling/`, `CMakeLists.txt`) | done | PR #23 (merged `ac13419`); ветка `task/T-021-mtool-preview`; `mtool_preview_test` (129 проверок; ctest 21/21 cleanroom, 20/20 stub); D-20 |
 | T-022 | Stage 3, срез 4: расширение валидатора `.mtlvl` — G6, G8, G9, V-11, V-12, V-20, V-21, V-39, V-37 (по доступным данным JSON/коллайдеров/nav), негативные тесты, без ломки фикстуры/хешей | Dev-D/Dev-H (`tools/mtlvl_schema.py`, `tests/tooling/test_mtlvl_build.py`) | done | PR #24 (merged `8b1133d`); ветка `task/T-022-level-validator`; `mtool_mtlvl` 90 проверок; D-21 (V-20 warning на фикстуре) |
@@ -461,6 +462,7 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 | T-051 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-005/A-010, AUDIT-007b A-005/A-008, часть A-006):** исправление опечатки L-068 (`a957f1` → `fa957f1`) новой записью журнала (append-only); устаревший «Следующий приоритет»; пометка о разбросе FPS; `.gitignore` для `output/`/`example-level-*.png`; приложить CI-логи при закрытии гейта | Оркестратор/Dev-G | done | исправление L-068 новой записью L-072 (верный merge-хеш `fa957f1`, append-only, L-068 не редактировалась); устаревший блок «Следующий приоритет» актуализирован; в `docs/perf/render_retro.md` добавлена оговорка о разбросе FPS (AUDIT-007a A-010); `.gitignore` дополнен `output/` и `example-level-*.png` (AUDIT-007b A-005); в STATUS добавлены ссылки на CI-раны PR #50/#51/#52 (AUDIT-007b A-008) |
 | T-052 | **Третья очередь (ожидает подтверждения PO; противоречие AUDIT-007a A-006 ↔ AUDIT-007b):** уточнить формулировки режимов `mtool validate` для `bando` (без сгенерированных ассетов — 9 warnings V-37/V-23/V-24/V-26/V-27/V-28/V-29/V-41/V-32; с `--asset-dir` и сгенерированными .mtmesh/.mttex — только V-37/V-32, `test_level_bando.py:476`); устранить противоречие в документации/журнале | Оркестратор (docs) | done | уточнены формулировки в STATUS (T-041, D-38): без сгенерированных ассетов — 9 warnings, с `--asset-dir` на сгенерированные `.mtmesh/.mttex` — только V-37/V-32 (`test_level_bando.py:476`); противоречие AUDIT-007a A-006 ↔ AUDIT-007b разрешено в пользу 007a; зафиксировано в журнале L-076 |
 | T-053 | **Post-MVP (требует ресерча):** реальная эмуляция прошивки Bluejay (BLHeli_S rev 16.7): проверить осуществимость запуска реальной прошивки (эмулятор CIP-51/EFM8BB1/BB2 + периферия АЦП/компаратор BEMF/PCA/таймеры/flash/EEPROM) в контуре симулятора с детерминизмом R1–R15/M8 и бюджетами; учесть GPL-3.0; при положительном решении — реализовать исполнение реальной прошивки Bluejay, регулирующей виртуальные моторы, с возможностью подключения ESC Configurator (BLHeli/Bluejay configurator: настройка/прошивка через виртуальный интерфейс); при отрицательном — обоснованный отказ/ограничение | Dev-B/Dev-C/Dev-H (`src/core/powertrain/`, `src/fc_sitl/`, `tools/`, `docs/current_research/`) + Deep Researcher (ресерч) | planned — post-MVP, требует ресерча (сначала отчёт-ресерч, затем ADR/решение PO) | — |
+| T-054 | Фикс дефекта, найденного в ручном e2e A-001: падение `fc_e2e_bridge.exe` на CLI `get` без аргумента (APPCRASH `0xc0000005`: host-сборка не линкует опциональные PG, `cliGet` перебирал весь `valueTable` и разыменовывал `NULL`) | Dev-C/Dev-I (`src/fc_sitl/patches/`, `tests/unit/test_fc_sitl_bf_bridge.c`) | done | PR #55 (squash-merged `b9ea82b`); ветка `task/T-054-e2e-bridge-cli-get-crash`; `src/fc_sitl/patches/0022-host-hal-cli-optional-pg.patch`, регрессионный TCP-тест (CLI `get`/`diff all`/`save`); CI `betaflight` run 50022886222 (`betaflight-desktop` 40/40, `betaflight-windows` 40/40 PASS), `ci` run 50022886401 (5/5 PASS) |
 
 ## Независимый аудит Stage 3 (2026-12-17) — AUDIT-007a и AUDIT-007b
 
@@ -1161,13 +1163,19 @@ handoff). Объём:
 в целевой бюджет; полный набор (включая оба level-теста в `slow`/`full`) PASS; CI 6/6 PASS;
 обновлены handoff, `docs/STATUS.md`, журнал; PO подтверждает приемлемость времени.
 
-## Carry-over перед Stage 4 — T-019 (выполнена: PR #21; ручной GUI e2e — остаток A-001)
+## Carry-over перед Stage 4 — T-019 (выполнена: PR #21; ручной GUI e2e выполнен 2026-12-17)
 
-**Статус:** код и автотест выполнены и слиты (PR #21, `2756197`): `fc_e2e_bridge` (TCP/serial),
-`fc_sitl_bf_bridge` (betaflight ctest 26/26 на Linux и Windows clang-cl). Ручной GUI e2e реальным
-Betaflight Configurator 10.x и Blackbox Explorer остаётся открытым остатком A-001 — нужна среда с
-betaflight-сборкой и установленными приложениями; пошаговая инструкция — в `docs/handoff/fc_sitl.md`
-(раздел T-019).
+**Статус:** выполнена и закрыта. Код и автотест — PR #21 (`2756197`): `fc_e2e_bridge` (TCP/serial),
+`fc_sitl_bf_bridge` (betaflight ctest 26/26 на Linux и Windows clang-cl). Ручной GUI e2e выполнен
+2026-12-17: Betaflight Configurator 10.10.0 portable по `tcp://127.0.0.1:5761` + `fc_e2e_bridge.exe`
+из CI-артефакта (`betaflight-windows`, run 50023639586, `main` `b9ea82b`); MSP API 1.46.0/BTFL
+4.5.1/SITL, CLI `diff all` корректен, `save` перезагрузил FC (`FC reboot requested ... resetting
+sim`) с последующим переподключением (вручную: «Отключить» → «Подключиться», порт ID 11), `.bbl`
+583 539 Б открыт в Blackbox Explorer без ошибок (заголовок/gyro/моторы). По ходу e2e найден и
+исправлен дефект CLI `get` без аргумента — T-054 (PR #55, `b9ea82b`, патч 0022 + регрессионный
+тест). Доказательства — `docs/handoff/evidence/AUDIT-006-A-001/`, результаты — `docs/handoff/fc_sitl.md`
+(T-019, «Ручной e2e»). AUDIT-006 A-001 — fixed-verified (ручной e2e выполнен; автопереподключение
+ручного TCP-порта после `save` не сработало за 10 с — зафиксировано в отклонениях T-019).
 
 **Источник:** `docs/audit/AUDIT-006-stage2-final.md` A-001 (MINOR, open); carry-over `T-016`
 (протокольный e2e сделан, ручной GUI e2e остался); `ADR-026`; `docs/handoff/fc_sitl.md`
@@ -1195,8 +1203,10 @@ betaflight-сборкой и установленными приложениям
 
 **Приёмка (факт):** unit/integration-тест моста + `ctest` cleanroom 19/19, stub 18/18, betaflight
 **26/26** (Linux и Windows clang-cl); `check_deps`/`check_flags`/`check_symbols` PASS; golden-хеши
-не изменились; ветка `task/T-019-msp-bridge-configurator-e2e`, PR #21. Ручной e2e-лог/скриншоты —
-остаток A-001 (см. статус выше).
+не изменились; ветка `task/T-019-msp-bridge-configurator-e2e`, PR #21. Дополнение 2026-12-17:
+ручной GUI e2e выполнен (Configurator 10.10.0 + Blackbox Explorer по TCP; доказательства —
+`docs/handoff/evidence/AUDIT-006-A-001/`), дефект CLI `get` исправлен T-054 (PR #55, CI betaflight
+40/40 Linux/Windows).
 
 **Зависимости/риски:** не блокирует Stage 3; выполнить как carry-over до старта Stage 4
 (допускается в начале Stage 4, но до desktop-UI/релиза Stage 6). Для Windows-сборки betaflight
@@ -1211,7 +1221,7 @@ betaflight-сборкой и установленными приложениям
 
 | Находка | Severity | Статус | Комментарий / задача |
 |---|---|---|---|
-| AUDIT-006 A-001 | MINOR | open (мост готов) | TCP/serial MSP-мост и автотест `fc_sitl_bf_bridge` — T-019 (PR #21); протокольный e2e — T-016; остаётся ручной GUI e2e реальным Betaflight Configurator/Blackbox Explorer (нет среды/приложений) |
+| AUDIT-006 A-001 | MINOR | fixed-verified (2026-12-17) | Ручной GUI e2e выполнен: Betaflight Configurator 10.10.0 → `tcp://127.0.0.1:5761` (мост из CI-артефакта, `main` `b9ea82b`), MSP API 1.46/BTFL 4.5.1/SITL, `diff all`, `save` (reboot + переподключение вручную), `.bbl` 583 539 Б открыт в Blackbox Explorer без ошибок; попутно T-054 (PR #55) — фикс падения CLI `get`; доказательства `docs/handoff/evidence/AUDIT-006-A-001/` |
 | AUDIT-006 A-007 | INFO | open (намеренно отложено) | Упрощения D-13…D-15: FFT/Allan-стенды, физический DShot bit-bang/DMA, CRSF-телеметрия, `MSP_DATAFLASH_READ`, baro/mag/GPS, angle/horizon, FIFO BMI270 и др. — пост-MVP/Stage 4+; часть D-14 закрыта T-018 |
 | AUDIT-006 A-008 | INFO | open | `fc_outputs.loop_rate_hz` — единицы/комментарий в `include/mt_api/` только через отдельный ADR (append-only) |
 | AUDIT-006 A-009 | INFO | open | Ограничения web в описании продукта (B5, Stage 4); юр. review GPL до релиза; `research/` содержит устаревший `spin_dir` (архив не редактируется); независимая перепроверка позы hover/step после T-006 не выполнялась |
