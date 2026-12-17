@@ -866,7 +866,7 @@ Stats одинаковы во всех 3 прогонах и на обоих р�
 
 - Новый ctest **`render_stress_scene_test`** (`tests/tooling/test_stress_scene.py`,
   host-only, регистрируется в `CMakeLists.txt` только при наличии `mt_ref_render` и
-  `mt_gl_smoke`; `SKIP_RETURN_CODE 77`, `COST 6`): **146 проверок, 0 FAIL**, ~2,8–3,1 с в
+  `mt_gl_smoke`; `SKIP_RETURN_CODE 77`, `COST 6`): **145 проверок в обычном прогоне (+1 strict при `--require-renderer`/`MT_GL_REQUIRE_RENDERER`), 0 FAIL**, ~2,8–3,1 с в
   ctest локально. Проверяет: целостность фикстуры (размер/SHA-256 и `mtlvl_build.py info
   --json`: hashes/счётчики/`tri_count`/`geometry_bytes`), побайтовое воспроизведение
   генератором, CPU golden ×2 (`mt_ref_render`: хеш, PNG байт-в-байт, непустой кадр),

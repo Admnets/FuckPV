@@ -292,7 +292,7 @@ PASS; `level_race_ring_test` 291/0, `level_bando_fast` 52/0; full double-run —
   `tests/fixtures/stress/`, `tools/mtlvl_build.py`, `tools/mt_ssim.py`,
   `--workdir ${CMAKE_CURRENT_BINARY_DIR}/render_stress_scene_test_work`);
   `SKIP_RETURN_CODE 77`, `COST 6`. В WASM-сборке не регистрируется (нет `mt_ref_render`).
-- Тест: 146 проверок, ~2,8–3,1 с локально (ctest, Python 3.15); полный прогон включает
+- Тест: 145 проверок в обычном прогоне (+1 strict-проверка рендерера при `--require-renderer`/`MT_GL_REQUIRE_RENDERER`), ~2,8–3,1 с локально (ctest, Python 3.15); полный прогон включает
   генерацию фикстуры (повтор для сверки байт-в-байт, ~0,3 с), `mtlvl_build.py info --json`,
   2× `mt_ref_render` (640×360, ~0,3 с), 4× `mt_gl_smoke --bench 1` (640×360 ×2, 1280×720 ×2) и
   `--bench 60` 1280×720 (на аппаратном GL ~0,2–0,3 с; на software рендерере N=3), `mt_ssim.py`.

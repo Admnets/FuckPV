@@ -1,6 +1,9 @@
 ﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-17. **Этап:** **Stage 2 «FC SITL» — ЗАКРЫТ** (2026-12-16; `AUDIT-006` PR #17,
+**Дата:** 2026-12-17. **Этап:** **Stage 3 «Рендер и уровни» — ЗАКРЫТ** (2026-12-17; повторный аудит
+`AUDIT-008-stage3-reaudit.md` — PASS WITH FINDINGS, BLOCKER/MAJOR нет; `AUDIT-007a`/`AUDIT-007b`
+закрыты: A-001 fixed-verified после T-047; задачи T-038…T-052 выполнены; 60 FPS — RX 550 + NO_POST,
+waiver PO, полный кадр — Stage 4). **Stage 2 «FC SITL» — ЗАКРЫТ** (2026-12-16; `AUDIT-006` PR #17,
 `4211e76`: PASS WITH FINDINGS, BLOCKER/MAJOR нет, заключение — Stage 2 может быть закрыт;
 `ADR-026`; carry-over T-016…T-018 закрыт — PR #18–#20, ADR-027). Web-часть закрыта (T-003/T-004/T-006),
 CI активирована (T-007, 4 платформы + desktop workflow). **T-008 слит**: реальный цикл Betaflight
@@ -42,10 +45,10 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 Configurator/Blackbox Explorer до Stage 4/6. Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-069`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-077`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
-`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-006-stage2-final.md`,
-PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновлён).
+`docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
+PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
 
 ## Гейты Stage 1 (ядро симуляции)
 
@@ -365,6 +368,17 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | Независимый аудит `AUDIT-006` и формальное закрытие Stage 2 | PASS WITH FINDINGS — **этап закрыт** | `docs/audit/AUDIT-006-stage2-final.md` (PR #17 `4211e76`): BLOCKER/MAJOR нет; MINOR A-001…A-006 → T-016…T-018/ADR-026; exit-критерии §5 выполнены |
 | Независимый аудит `AUDIT-005` | PASS WITH FINDINGS (промежуточный; MINOR закрыты T-010) | `AUDIT-005-stage2-interim.md`: BLOCKER/MAJOR нет; A-001…A-007/A-012 исправлены в T-010, A-008 — L-026; повторный аудит после закрытия desktop-среза |
 
+## Гейты Stage 3 — ЗАКРЫТ (AUDIT-008, 2026-12-17)
+
+| Гейт | Статус | Детали |
+|---|---|---|
+| ≤250 draw calls, ≤150k tris | PASS | реальные уровни: race_ring ≤66 DC / 6 948 tris, bando ≤110 DC / 13 186 tris; стресс-сцена `stress_scene` 210 DC (84 %) / 131 270 tris (87,5 %), 12 culled, 7 batches; `render_golden_test`, `render_stress_scene_test` |
+| `rr_ref` SSIM ≥0,98 | PASS | synthetic 9 кадров mean 0,999834 min 0,999696; race_ring mean 0,997312 min 0,994539; bando mean 0,992621 min 0,984230; стресс 0,999485; llvmpipe min 0,984758; outlier ≤0,004023 ≤0,005; 569 checks/0 fails |
+| llvmpipe smoke | PASS | CI job `llvmpipe-smoke` (ubuntu-latest, Mesa 26.2.4, `GL_RENDERER=llvmpipe (LLVM 22.1.2, 256 bits)`): `mt_gl_smoke_test` 98/0, `render_golden_test` 569/0; CI run `50006879029` (push main) success; T-047 (PR #52, `93251cd`) |
+| 60 FPS на целевом GPU | PASS с waiver PO | RX 550 + NO_POST: min median 3 027,87 FPS (1280×720, стресс-сцена); целевой класс GT 8600 и полный кадр не измерялись — экстраполяция/оговорка принята PO 2026-12-17; полный кадр — Stage 4 |
+| Тесты / гейты / CI | PASS | default `ctest -LE slow -j4`: 35/35 за 62,17 с (аудитор); slow 2/2 за 57,14 с; `check_deps` OK (14), `check_flags` OK (25), `check_symbols` OK (7/47 876); CI 7/7 (PR #52–#54) |
+| Независимый аудит Stage 3 | PASS WITH FINDINGS | `AUDIT-007a`/`AUDIT-007b` (2026-12-17): FAIL по A-001 (llvmpipe smoke, MAJOR); исправления T-047…T-052; `AUDIT-008` (повторный): PASS WITH FINDINGS, BLOCKER/MAJOR нет, A-001 fixed-verified; MINOR A-006 и INFO A-014/A-015 исправлены docs-коммитом закрытия; `docs/audit/README.md` обновлён |
+
 ## Спайки
 
 | Спайк | Статус | Итог |
@@ -443,7 +457,7 @@ PASS WITH FINDINGS — Stage 2 закрыт; `docs/audit/README.md` обновл
 | T-047 | **P0 — блокер Stage 3 (AUDIT-007a/b A-001, MAJOR):** Linux EGL/GLX + Mesa llvmpipe smoke — headless-прогон `mt_gl_smoke`/`mt_gl_smoke_test` с `GL_RENDERER=llvmpipe`, лог/версии/при наличии SSIM+bench; починка Linux-пути при выявлении дефектов; фиксация в perf/handoff | Dev-D/Dev-G (`src/platform/`, `.github/workflows/`, `docs/perf/`) | done | PR #52 (squash-merged `93251cd`); ветка `task/T-047-llvmpipe-smoke`; CI job `llvmpipe-smoke` (ubuntu-latest, Mesa 26.2.4, `GL_RENDERER=llvmpipe (LLVM 22.1.2, 256 bits)`): `mt_gl_smoke_test` 98/0, `render_golden_test` 569/0 (SSIM race_ring min 0.996357, bando min 0.984758, outlier ≤0.004019); probe hash `0x619775204626036f`, bench llvmpipe 1280×720 synthetic 328,82 FPS / стресс `bando/yard_overview` 83,57 FPS; исправлен Linux EGL surfaceless (`eglGetPlatformDisplay` core + EXT); CI 7/7 PASS; локально ctest 34/34 (79,9 с), check_* PASS |
 | T-048 | **Первая очередь (согласованные находки, без PO):** актуализация документации — шапка STATUS (дата, диапазон L-…), неточные числовые факты (mtgen 12 модулей/5057 строк на T-044, mtbs_build 1228, актуальные счётчики тестов или пометка «на момент задачи»), оговорка по «60 FPS на целевом GPU» (RX 550/NO_POST, waiver/формулировка), зафиксировать отложенное наполнение `assets/props` и известные ограничения PVS/state_changes | Оркестратор (docs) | done (T-048, docs-актуализация) | — |
 | T-049 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-002):** превышение бюджета default `ctest` ≤60–90 с (факт 105,7–119,6 с, узкое место — fast `level_race_ring_test` ~83–95 с): профилирование/ускорение (кэш/предсборка `.mtbs`/ассетов, `mtbake`) или пересмотр бюджета | Dev-G/Dev-H | done | PR #53 (squash-merged `759c10a`); ветка `task/T-049-ctest-budget`; `tools/mtbake/mtb_bake.c` (грид патчей, безопасный префильтр до `sqrtf`, all-zero shortcut `transfer_3nn`; `pages_hash` совпали `0x060b953199f1b286`/`0xe26be25163da7b23`), `tests/tooling/mtgen_cache.py` (content-addressed кэш `gen-texture` для fast; slow cache-free), `test_level_race_ring.py`/`test_level_fast.py`/`DEV_SETUP`/`ci_testing`; `mtbake` race_ring 39,0→4,06 с, bando 17,3→3,60 с; default `ctest -LE slow -j4`: 73,1 с холодный / 49,55–52,47 с тёплый (оркестратор: 68,07 с); `ctest -L slow` 2/2 (59,8 с); CI 7/7 PASS; check_* PASS |
-| T-050 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-004):** сцена C / стресс-сцена ближе к бюджетным лимитам (сейчас стресс-ракурс 110 DC / 13 186 tris ≈ 9 % лимита 150k) | Dev-D/Dev-G | done | PR #54 (squash-merged `1a996d0`); ветка `task/T-050-stress-scene`; `tests/fixtures/stress/` (генератор `make_stress_scene.py`, `stress_scene.mtlvl` 216 312 Б, golden) + ctest `render_stress_scene_test` (146/0): 207 пропов + 2 SURF + sky = **210 DC** (84 % лимита ≤250), **131 270 tris** (87,5 % лимита ≤150k), 7 batches, 12 culled, `state_changes=425`; RX 550 NO_POST 1280×720 median 3 027,87 FPS (запас >50×), VRAM 8,96 МиБ; SSIM CPU vs GL 0,999485; default ctest 35/35 (62,45 с); CI 7/7 PASS; check_* PASS |
+| T-050 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-004):** сцена C / стресс-сцена ближе к бюджетным лимитам (сейчас стресс-ракурс 110 DC / 13 186 tris ≈ 9 % лимита 150k) | Dev-D/Dev-G | done | PR #54 (squash-merged `1a996d0`); ветка `task/T-050-stress-scene`; `tests/fixtures/stress/` (генератор `make_stress_scene.py`, `stress_scene.mtlvl` 216 312 Б, golden) + ctest `render_stress_scene_test` (145/0 в обычном режиме; +1 strict при `--require-renderer`/`MT_GL_REQUIRE_RENDERER`): 207 пропов + 2 SURF + sky = **210 DC** (84 % лимита ≤250), **131 270 tris** (87,5 % лимита ≤150k), 7 batches, 12 culled, `state_changes=425`; RX 550 NO_POST 1280×720 median 3 027,87 FPS (запас >50×), VRAM 8,96 МиБ; SSIM CPU vs GL 0,999485; default ctest 35/35 (62,45 с); CI 7/7 PASS; check_* PASS |
 | T-051 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-005/A-010, AUDIT-007b A-005/A-008, часть A-006):** исправление опечатки L-068 (`a957f1` → `fa957f1`) новой записью журнала (append-only); устаревший «Следующий приоритет»; пометка о разбросе FPS; `.gitignore` для `output/`/`example-level-*.png`; приложить CI-логи при закрытии гейта | Оркестратор/Dev-G | done | исправление L-068 новой записью L-072 (верный merge-хеш `fa957f1`, append-only, L-068 не редактировалась); устаревший блок «Следующий приоритет» актуализирован; в `docs/perf/render_retro.md` добавлена оговорка о разбросе FPS (AUDIT-007a A-010); `.gitignore` дополнен `output/` и `example-level-*.png` (AUDIT-007b A-005); в STATUS добавлены ссылки на CI-раны PR #50/#51/#52 (AUDIT-007b A-008) |
 | T-052 | **Третья очередь (ожидает подтверждения PO; противоречие AUDIT-007a A-006 ↔ AUDIT-007b):** уточнить формулировки режимов `mtool validate` для `bando` (без сгенерированных ассетов — 9 warnings V-37/V-23/V-24/V-26/V-27/V-28/V-29/V-41/V-32; с `--asset-dir` и сгенерированными .mtmesh/.mttex — только V-37/V-32, `test_level_bando.py:476`); устранить противоречие в документации/журнале | Оркестратор (docs) | done | уточнены формулировки в STATUS (T-041, D-38): без сгенерированных ассетов — 9 warnings, с `--asset-dir` на сгенерированные `.mtmesh/.mttex` — только V-37/V-32 (`test_level_bando.py:476`); противоречие AUDIT-007a A-006 ↔ AUDIT-007b разрешено в пользу 007a; зафиксировано в журнале L-076 |
 | T-053 | **Post-MVP (требует ресерча):** реальная эмуляция прошивки Bluejay (BLHeli_S rev 16.7): проверить осуществимость запуска реальной прошивки (эмулятор CIP-51/EFM8BB1/BB2 + периферия АЦП/компаратор BEMF/PCA/таймеры/flash/EEPROM) в контуре симулятора с детерминизмом R1–R15/M8 и бюджетами; учесть GPL-3.0; при положительном решении — реализовать исполнение реальной прошивки Bluejay, регулирующей виртуальные моторы, с возможностью подключения ESC Configurator (BLHeli/Bluejay configurator: настройка/прошивка через виртуальный интерфейс); при отрицательном — обоснованный отказ/ограничение | Dev-B/Dev-C/Dev-H (`src/core/powertrain/`, `src/fc_sitl/`, `tools/`, `docs/current_research/`) + Deep Researcher (ресерч) | planned — post-MVP, требует ресерча (сначала отчёт-ресерч, затем ADR/решение PO) | — |
@@ -513,7 +527,8 @@ slow cache-free; AUDIT-007a A-002 закрыт); T-050 (PR #54, `1a996d0`) — �
 210 DC / 131 270 tris / 3 027,87 FPS (1280×720, RX 550, NO_POST) — AUDIT-007a A-004 закрыт;
 T-051 (`88c613b`) — L-068 исправлен записью L-072, устаревший блок приоритетов и `.gitignore`,
 FPS-оговорка, ссылки на CI-раны (AUDIT-007a A-005/A-010, AUDIT-007b A-005/A-008, часть A-006).
-Очередь 3 (T-052) остаётся на подтверждении PO.
+Очередь 3 (T-052) подтверждена PO и выполнена (`66c6bcf`, L-076); повторный аудит `AUDIT-008` —
+PASS WITH FINDINGS (BLOCKER/MAJOR нет); Stage 3 закрыт (см. раздел «Гейты Stage 3»).
 
 **T-048 (выполнено, согласованные находки):** шапка STATUS актуализирована (дата 2026-12-17,
 диапазон журнала `L-016..L-069`); уточнены числовые факты: `tools/mtgen/` — 12 модулей, 5057
@@ -1201,6 +1216,7 @@ betaflight-сборкой и установленными приложениям
 | AUDIT-006 A-008 | INFO | open | `fc_outputs.loop_rate_hz` — единицы/комментарий в `include/mt_api/` только через отдельный ADR (append-only) |
 | AUDIT-006 A-009 | INFO | open | Ограничения web в описании продукта (B5, Stage 4); юр. review GPL до релиза; `research/` содержит устаревший `spin_dir` (архив не редактируется); независимая перепроверка позы hover/step после T-006 не выполнялась |
 | AUDIT-004 A-010 | INFO | open | Открытые API-вопросы ADR-020 (spawn-поза в `cp_desc`, `CP_STATE_FLAG_*`, `turbulence_seed`, `pt_out.err_count`) — отдельный ADR |
+| AUDIT-007a / AUDIT-007b / AUDIT-008 (Stage 3) | MAJOR/MINOR/INFO | closed / fixed-verified | `AUDIT-007a`/`AUDIT-007b` (2026-12-17): FAIL по A-001 (llvmpipe smoke, MAJOR); исправления T-047…T-052; `AUDIT-008` (повторный, 2026-12-17): PASS WITH FINDINGS, BLOCKER/MAJOR нет, A-001 fixed-verified; MINOR A-006 и INFO A-014/A-015 исправлены docs-коммитом закрытия (`66c6bcf` → этот коммит) |
 | AUDIT-001 A-003 | MINOR | закрыта по существу | golden `free_fall.hashes` снят на `windows-gcc-local`, но совпадение подтверждено на всех платформах CI (T-007); перегенерация заголовка не выполнялась |
 | AUDIT-006 A-002/A-003/A-004/A-005/A-006; AUDIT-005 A-001…A-008/A-012; AUDIT-004 A-001…A-003; AUDIT-001/002/003 MAJOR A-001/A-002 | — | closed | Закрыты T-007, T-001, L-016, T-010, L-026, T-016, T-017, T-018, ADR-026/ADR-027; открытых BLOCKER/MAJOR нет |
 
@@ -1283,16 +1299,17 @@ betaflight-сборкой и установленными приложениям
 - **T-037 (done, PR #39 `c57929e`):** Stage 3 срез 19 — паритет `rr_ref`/GL: D-22 алиасы,
   каноническое небо, билинейная фильтрация, culling/fog; SSIM 0.716657–0.900155 →
   0.999696–0.999943; D-32.
-- **Текущий статус (2026-12-17):** задачи Stage 3 T-038…T-042 выполнены и слиты (T-040/T-041/T-042
-  done; RESEARCH-01 закрыт, ADR-029). Независимый аудит Stage 3 (`AUDIT-007a`/`AUDIT-007b`):
-  FAIL только по `A-001` (llvmpipe smoke), закрыт в **T-047** (PR #52, `93251cd`, CI job
-  `llvmpipe-smoke`); **T-048** выполнена (`abd86f8`). Открытые/в работе: **T-049** (бюджет
-  default `ctest`), **T-050** (сцена C/стресс), **T-051** (docs/housekeeping — подтверждено PO),
-  **T-052** (уточнение противоречия warnings `validate` — ожидает PO). После очереди 2 —
-  повторный аудит новым номером отчёта. Остатки Stage 4/5/пост-MVP: WebGL1 (Stage 5), проверки
+- **Текущий статус (2026-12-17):** **Stage 3 «Рендер и уровни» закрыт** (повторный аудит
+  `AUDIT-008` — PASS WITH FINDINGS, BLOCKER/MAJOR нет; exit-критерии подтверждены: ≤250 DC /
+  ≤150k tris, `rr_ref` SSIM ≥0,98, llvmpipe smoke, 60 FPS с waiver PO). Задачи Stage 3
+  T-038…T-042, T-045/T-046, T-047…T-052 выполнены и слиты; RESEARCH-01 закрыт, ADR-029.
+  AUDIT-008: A-001 fixed-verified; открытые MINOR A-006 и INFO A-014/A-015 исправлены
+  docs-коммитом закрытия (145+1 strict; L-077). Post-MVP задача T-053 (реальная эмуляция Bluejay)
+  — planned, требует ресерча. Остатки Stage 4/5/пост-MVP и carry-over: WebGL1 (Stage 5), проверки
   валидатора с ассетами (V-05/08, V-23/V-24/V-27/V-28/V-29, V-32), `SURF→GRID` для >512 ячеек и
   исправление привязки SURF→GRID (консервативный PVS), полный движок JSON Schema 2020-12,
-  `rr_level_raycast` для convex/trimesh, `state_changes`/merge статики, наполнение `assets/props`.
+  `rr_level_raycast` для convex/trimesh, `state_changes`/merge статики, наполнение `assets/props`,
+  ручной GUI e2e Betaflight Configurator/Blackbox Explorer (AUDIT-006 A-001) — carry-over до Stage 4.
 
 ## Локальное окружение (для воспроизведения)
 Полная инструкция по развёртыванию на второй машине — `docs/DEV_SETUP.md`.

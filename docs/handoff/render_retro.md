@@ -1766,7 +1766,7 @@ strict-режимом `mt_gl_smoke_test`).
   CPU `rr_ref_hash=0x2c72253a238d8da9` (640×360), замеры RX 550 (справочно).
 - `tests/tooling/test_stress_scene.py` — ctest **`render_stress_scene_test`** (в
   `CMakeLists.txt` внутри `if(TARGET mt_gl_smoke)`, `SKIP_RETURN_CODE 77`, `COST 6`,
-  host-only): 146 проверок — фикстура/info, побайтовое воспроизведение генератором,
+  host-only): 145 проверок в обычном прогоне (+1 strict при `--require-renderer`/`MT_GL_REQUIRE_RENDERER`) — фикстура/info, побайтовое воспроизведение генератором,
   CPU golden ×2, GL `mt_gl_smoke --bench 1` ×2 (640×360 и 1280×720): stats/бюджеты/полосы
   DC 150–230 и tris 50k–140k, лимиты ≤250/≤150k, VRAM ≤64/24/8/96 МиБ, детерминизм
   stats/hash/PNG, `--bench 60` 1280×720 (FPS ≥60 на аппаратном GL; на software FPS-гейт
