@@ -3684,15 +3684,16 @@ static void test_level_upload_synthetic(void) {
     id1 = rr_level_id();
     CHECK(id1 != 0u, "level_id nonzero after upload");
     CHECK(mock_live_tex == 6, "level creates 2 textures + 1 lightmap");
-    CHECK(mock_live_buf == 4, "level creates 4 mesh buffers");
+    CHECK(mock_live_buf == 6,
+          "level creates 4 mesh buffers + 1 merged static chunk pair");
     CHECK(mock_calls[EV_TEX_IMAGE2D] - ti_before == 2,
           "level uploads RGBA8 + RGB565 lightmap via tex_image2d");
     CHECK(mock_calls[EV_COMPRESSED_TEX_IMAGE2D] - ct_before == 1,
           "level uploads DXT1 via compressed_tex_image2d");
-    CHECK(mock_calls[EV_GEN_BUFFERS] - gb_before == 2,
-          "level creates two mesh buffer pairs");
-    CHECK(mock_calls[EV_BUFFER_DATA] - bd_before == 4,
-          "level uploads four buffers");
+    CHECK(mock_calls[EV_GEN_BUFFERS] - gb_before == 3,
+          "level creates two mesh buffer pairs + one merge chunk pair");
+    CHECK(mock_calls[EV_BUFFER_DATA] - bd_before == 6,
+          "level uploads four mesh buffers + merge vbo/ibo");
     CHECK(mock_protocol_errors == 0, "level upload protocol errors");
 
     t = find_tex_l0(64, 64, (int)RR_GL_RGBA8);
@@ -3713,8 +3714,8 @@ static void test_level_upload_synthetic(void) {
     fetch_stats(&st);
     CHECK(st.texture_bytes == (uint32_t)(16384 + 2048 + 131072),
           "level stats texture bytes");
-    CHECK(st.buffer_bytes == (uint32_t)(2 * (768 + 72)),
-          "level stats buffer bytes");
+    CHECK(st.buffer_bytes == (uint32_t)(2 * (768 + 72) + (768 + 72)),
+          "level stats buffer bytes (meshes + merged static chunk)");
     CHECK(rr__core_resource_stats_get(&rs) == RR_OK, "level resource stats");
     CHECK(rs.level_loaded == 1u && rs.level_textures == 2u &&
               rs.level_meshes == 2u && rs.level_lightmaps == 1u &&
@@ -3727,7 +3728,7 @@ static void test_level_upload_synthetic(void) {
     CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "level repeat upload ok");
     CHECK(rr_level_id() == id1, "level_id stable on repeat");
     CHECK(mock_event_count == ev, "repeat upload re-binds without GL calls");
-    CHECK(mock_live_tex == 6 && mock_live_buf == 4, "repeat upload live counts");
+    CHECK(mock_live_tex == 6 && mock_live_buf == 6, "repeat upload live counts");
     CHECK(rr__core_resource_stats_get(&rs) == RR_OK &&
               rs.level_uploads == 1u && rs.level_unloads == 0u,
           "repeat upload does not increment upload counter");
@@ -3754,7 +3755,7 @@ static void test_level_upload_synthetic(void) {
     /* Re-upload same handle after unload: same stable id. */
     CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "level re-upload ok");
     CHECK(rr_level_id() == id1, "level_id stable for handle after unload");
-    CHECK(mock_live_tex == 6 && mock_live_buf == 4, "re-upload recreates objects");
+    CHECK(mock_live_tex == 6 && mock_live_buf == 6, "re-upload recreates objects");
 
     /* Upload a different level: old level resources are freed. */
     CHECK(fixture_load("tests/fixtures/mtlvl/example_level.mtlvl", &data2,
@@ -3780,7 +3781,7 @@ static void test_level_upload_synthetic(void) {
         CHECK(rr_upload_level(lvl) == (mt_status)RR_OK,
               "switch back to synthetic ok");
         CHECK(rr_level_id() == id1, "switch back restores stable id");
-        CHECK(mock_live_tex == 6 && mock_live_buf == 4,
+        CHECK(mock_live_tex == 6 && mock_live_buf == 6,
               "switch back recreates synthetic GPU objects");
         rr_level_free(lvl2);
         lvl2 = NULL;
@@ -3882,7 +3883,7 @@ static void test_level_errors(void) {
     mock_error_code = 0u;
     CHECK(rr_upload_level(lvl) == (mt_status)RR_OK,
           "level upload succeeds after GL failure");
-    CHECK(rr_level_id() != 0u && mock_live_tex == 6 && mock_live_buf == 4,
+    CHECK(rr_level_id() != 0u && mock_live_tex == 6 && mock_live_buf == 6,
           "level recovery creates all objects");
     rr_level_unload();
 
@@ -4197,7 +4198,7 @@ static void test_frame_synthetic_render(void) {
     CHECK(st.state_changes == 7u, "render stats state_changes 7");
     CHECK(st.texture_bytes == (uint32_t)(16384 + 2048 + 131072),
           "render preserves texture_bytes");
-    CHECK(st.buffer_bytes == (uint32_t)(2 * (768 + 72)),
+    CHECK(st.buffer_bytes == (uint32_t)(2 * (768 + 72) + (768 + 72)),
           "render preserves buffer_bytes");
     CHECK(st.vram_estimate_kb == 750u, "render preserves vram estimate");
 
@@ -4228,9 +4229,9 @@ static void test_frame_synthetic_render(void) {
                   mock_draws[0].offset == 0,
               "render world draw uses static box mesh buffers");
         CHECK(mock_draws[1].kind == 0 && mock_draws[1].count == 36 &&
-                  mock_draws[1].vbo == 1 && mock_draws[1].ibo == 2 &&
+                  mock_draws[1].vbo == 5 && mock_draws[1].ibo == 6 &&
                   mock_draws[1].offset == 0,
-              "render prop draw uses prop mesh buffers");
+              "render prop draw uses merged static chunk buffers");
         CHECK(mock_draws[2].kind == 1 && mock_draws[2].count == 6 &&
                   mock_draws[2].ibo == 0,
               "render sky draw is 6-vertex array quad");
@@ -4534,10 +4535,14 @@ static void test_frame_cull_lod_pvs(void) {
     reset_event_log();
     test_make_frame(&fd, id, 0.0f, 1.5f, 60.0f, 0, 0u);
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "lod far frame ok");
-    CHECK(mock_draw_count == 3 && mock_draws[0].kind == 0 &&
-              mock_draws[0].vbo == 1 && mock_draws[0].ibo == 2 &&
-              mock_draws[0].count == 36,
-          "far camera selects lod_next mesh buffers");
+    /* The static prop has no LOD chain in this fixture, so T-059 merges it
+     * into a world-space chunk; LOD selection for chained meshes is covered
+     * by test_frame_merged_static_props below. */
+    CHECK(mock_draw_count == 3 && mock_draws[0].vbo == 1 &&
+              mock_draws[0].ibo == 2 && mock_draws[0].count == 36 &&
+              mock_draws[1].vbo == 5 && mock_draws[1].ibo == 6 &&
+              mock_draws[1].count == 36,
+          "far camera keeps LOD world + merged prop chunk draws");
     fetch_frame_stats(&st);
     CHECK(st.objects_drawn == 2u && st.draw_calls == 3u &&
               st.triangles == 26u,
@@ -4558,6 +4563,210 @@ static void expect_capture_error(rr_image* img, rr_status want,
     CHECK(got == want, msg);
     snprintf(msg, sizeof(msg), "%s: no GL calls", label);
     CHECK(mock_event_count == ev, msg);
+}
+
+/* T-059: deterministic runtime merge of static props into material batches.
+ * Builds a synthetic level with 3 static props (two share batch_group 1,
+ * one uses batch_group 2) and verifies draw/state-change batching, the
+ * per-frame index upload cache and the cull -> partial re-upload path. */
+static unsigned char* test_build_three_prop_level(const unsigned char* src,
+                                                  size_t src_size,
+                                                  size_t* out_size) {
+    uint32_t nsec = test_rd_u32(src + 20);
+    uint32_t i;
+    size_t table_end = 128u + 32u * (size_t)nsec;
+    size_t data_start = (table_end + 15u) & ~(size_t)15u;
+    size_t total = data_start;
+    size_t prop_off = 0u;
+    uint32_t prop_cnt = 0u;
+    unsigned char* out;
+    size_t pos;
+    if (src_size < 136u || !test_find_sec(src, "PROP", &prop_off, &prop_cnt)) {
+        return NULL;
+    }
+    for (i = 0u; i < nsec; i++) {
+        size_t e = 128u + 32u * (size_t)i;
+        if (memcmp(src + e, "PROP", 4) == 0 && test_rd_u32(src + e + 24) != 1u) {
+            return NULL;
+        }
+    }
+    for (i = 0u; i < nsec; i++) {
+        size_t e = 128u + 32u * (size_t)i;
+        uint64_t sz = test_rd_u64(src + e + 16);
+        if (memcmp(src + e, "PROP", 4) == 0) sz = 240ull;
+        total += ((size_t)sz + 15u) & ~(size_t)15u;
+    }
+    total += 8u;
+    out = (unsigned char*)calloc(1, total);
+    if (!out) return NULL;
+    memcpy(out, src, 128u);
+    test_wr_u64(out + 24, (uint64_t)total);
+    pos = data_start;
+    for (i = 0u; i < nsec; i++) {
+        size_t e_src = 128u + 32u * (size_t)i;
+        uint64_t soff = test_rd_u64(src + e_src + 8);
+        uint64_t ssz = test_rd_u64(src + e_src + 16);
+        size_t aligned;
+        memcpy(out + e_src, src + e_src, 32u);
+        if (memcmp(src + e_src, "PROP", 4) == 0) {
+            uint32_t k;
+            for (k = 0u; k < 3u; k++) {
+                unsigned char* p = out + pos + 80u * k;
+                float fx = ((float)(int)k - 1.0f) * 1.5f;
+                float fy = 2.8f;
+                float fz = 0.0f;
+                memcpy(p, src + (size_t)prop_off, 80u);
+                test_wr_u32(p + 0, k);
+                memcpy(p + 12, &fx, sizeof(fx));
+                memcpy(p + 16, &fy, sizeof(fy));
+                memcpy(p + 20, &fz, sizeof(fz));
+                test_wr_u32(p + 76, (k < 2u) ? 1u : 2u);
+            }
+            test_wr_u64(out + e_src + 8, (uint64_t)pos);
+            test_wr_u64(out + e_src + 16, 240ull);
+            test_wr_u32(out + e_src + 24, 3u);
+            aligned = (240u + 15u) & ~(size_t)15u;
+        } else {
+            memcpy(out + pos, src + (size_t)soff, (size_t)ssz);
+            if (memcmp(src + e_src, "OCTR", 4) == 0 && ssz >= 24u) {
+                test_wr_u32(out + pos + 16, 0u);
+                out[pos + 20] = 3u;
+                out[pos + 21] = 0u;
+            }
+            test_wr_u64(out + e_src + 8, (uint64_t)pos);
+            aligned = ((size_t)ssz + 15u) & ~(size_t)15u;
+        }
+        pos += aligned;
+    }
+    test_fix_level_hashes(out, total);
+    if (out_size) *out_size = total;
+    return out;
+}
+
+static void test_frame_merged_static_props(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl = NULL;
+    uint32_t id;
+    rr_stats st;
+    rr_stats st2;
+    unsigned char* src = NULL;
+    unsigned char* data = NULL;
+    size_t src_size = 0;
+    size_t size = 0;
+    int bd_before;
+    int bd_frame1;
+    int bd_frame2;
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "merge bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "merge init");
+
+    CHECK(fixture_load("tests/fixtures/rr_ref/synthetic_assets.mtlvl", &src,
+                       &src_size),
+          "merge fixture bytes");
+    if (!src) return;
+    data = test_build_three_prop_level(src, src_size, &size);
+    free(src);
+    CHECK(data != NULL && size > src_size, "three-prop fixture built");
+    if (!data) return;
+    CHECK((rr_status)rr_level_load(data, size, &lvl) == RR_OK,
+          "three-prop fixture parses");
+    free(data);
+    CHECK(lvl != NULL, "three-prop level handle");
+    if (!lvl) return;
+    bd_before = mock_calls[EV_BUFFER_DATA];
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "merge upload");
+    id = rr_level_id();
+    CHECK(id != 0u, "merge level id");
+    /* 2 mesh pairs (4 buffers) + 2 merged chunks (4 buffers). */
+    CHECK(mock_live_buf == 8, "merge creates 8 GPU buffers");
+    CHECK(mock_calls[EV_GEN_BUFFERS] == 4, "merge gen_buffers calls");
+    CHECK(mock_calls[EV_BUFFER_DATA] - bd_before == 8,
+          "merge uploads mesh + chunk buffers");
+    fetch_stats(&st);
+    CHECK(st.buffer_bytes == (uint32_t)(2 * (768 + 72) + (48 * 32 + 72 * 2) +
+                                        (24 * 32 + 36 * 2)),
+          "merge buffer_bytes includes merged chunks");
+
+    /* All three props visible: 2 merged draws + world SURF + sky. */
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "merge frame ok");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u, "merge frame draw_calls 4");
+    CHECK(st.batches == 4u, "merge frame batches 4");
+    CHECK(st.triangles == 50u, "merge frame triangles 50");
+    CHECK(st.objects_drawn == 4u && st.objects_culled == 0u,
+          "merge frame objects 4/0");
+    CHECK(st.state_changes == 7u,
+          "merge frame state_changes stays 7 for 3 props");
+    bd_frame1 = mock_calls[EV_BUFFER_DATA];
+    CHECK(bd_frame1 == 2, "merge first frame uploads 2 chunk index buffers");
+    CHECK(mock_calls[EV_DRAW_ELEMENTS] == 3u,
+          "merge frame indexed draws world + 2 chunks");
+    CHECK(mock_protocol_errors == 0, "merge frame protocol errors");
+
+    /* Identical frame: order cache skips index rebuild/upload. */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "merge repeat ok");
+    fetch_stats(&st2);
+    bd_frame2 = mock_calls[EV_BUFFER_DATA];
+    CHECK(bd_frame2 == 0, "merge repeat frame skips index upload");
+    CHECK(st2.draw_calls == 4u && st2.batches == 4u &&
+              st2.triangles == 50u && st2.state_changes == 7u,
+          "merge repeat stats identical");
+    CHECK(mock_calls[EV_DRAW_ELEMENTS] == 3u,
+          "merge repeat draws unchanged");
+    CHECK(mock_protocol_errors == 0, "merge repeat protocol errors");
+
+    /* Camera shift culls the whole chunk 1 (prop 2) at the frustum edge and
+     * reverses the distance order inside chunk 0. */
+    reset_event_log();
+    test_make_frame(&fd, id, -22.5f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "merge shifted ok");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.batches == 3u,
+          "merge shifted draw_calls/batches 3");
+    CHECK(st.triangles == 38u, "merge shifted triangles 38");
+    CHECK(st.objects_drawn == 3u && st.objects_culled == 1u,
+          "merge shifted objects 3/1");
+    CHECK(st.state_changes == 7u, "merge shifted state_changes 7");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 1,
+          "merge shifted re-uploads only the changed chunk indices");
+    CHECK(mock_protocol_errors == 0, "merge shifted protocol errors");
+
+    /* Same shifted frame again: cached again. */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "merge shifted repeat ok");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 0,
+          "merge shifted repeat skips index upload");
+    fetch_stats(&st2);
+    CHECK(st2.draw_calls == 3u && st2.triangles == 38u &&
+              st2.state_changes == 7u,
+          "merge shifted repeat stats identical");
+    CHECK(mock_protocol_errors == 0, "merge shifted repeat protocol errors");
+
+    /* Return to the original camera: cached order is reused without upload. */
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, 0u);
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "merge restore ok");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 1,
+          "merge restore re-uploads changed chunk0 order");
+    fetch_stats(&st2);
+    CHECK(st2.draw_calls == 4u && st2.triangles == 50u &&
+              st2.state_changes == 7u,
+          "merge restore stats identical");
+    CHECK(mock_protocol_errors == 0, "merge restore protocol errors");
+
+    rr_shutdown();
+    CHECK(mock_live_buf == 0, "merge shutdown frees buffers");
+    rr_level_free(lvl);
+    CHECK(rr__core_unbind_gl() == RR_OK, "merge unbind");
 }
 
 static void test_capture(void) {
@@ -4954,6 +5163,7 @@ int main(void) {
     test_frame_validation_errors();
     test_frame_synthetic_render();
     test_frame_cull_lod_pvs();
+    test_frame_merged_static_props();
     test_capture();
     test_frame_alpha_transparent_passes();
     test_frame_detail_variant();

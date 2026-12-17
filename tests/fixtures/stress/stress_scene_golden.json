@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "description": "T-050 synthetic dense-prop stress scene (scene C analogue) for Stage 3 render budgets. The committed .mtlvl is generated deterministically by make_stress_scene.py and rendered with the numeric camera spec below (640x360 and 1280x720, RR_FLAG_NO_POST, warmup 3, glFinish). Expected stats are platform-independent renderer counters; the CPU rr_ref_hash is the deterministic golden for the 640x360 stress camera. GL frame hashes and FPS depend on the driver/GPU and are recorded under measured_rx550 for reference only (the GL test checks repeatability on the same machine, not equality with the RX 550 hash).",
+  "description": "T-050 synthetic dense-prop stress scene (scene C analogue) for Stage 3 render budgets. The committed .mtlvl is generated deterministically by make_stress_scene.py and rendered with the numeric camera spec below (640x360 and 1280x720, RR_FLAG_NO_POST, warmup 3, glFinish). Expected stats are platform-independent renderer counters; the CPU rr_ref_hash is the deterministic golden for the 640x360 stress camera. T-059: static props are merged at runtime into world-space material batches (one draw per batch key), so draw_calls drops from 210 (per-item) to 7 (= batches); the hard <=250 draw-call limit and the 50k..140k triangle target band are unchanged, and buffer_bytes now includes the merged static vertex/index buffers. GL frame hashes and FPS depend on the driver/GPU: measured_rx550 records the historical pre-T-059 reference; measured_t059_gtx1050ti records the post-merge run (the GL test checks repeatability on the same machine, not equality with the recorded hash).",
   "scene": {
     "id": "stress_scene_t050",
     "fixture": "tests/fixtures/stress/stress_scene.mtlvl",
@@ -27,7 +27,7 @@
   },
   "budgets": {
     "limit_draw_calls": 250,
-    "target_draw_calls_min": 150,
+    "target_draw_calls_min": 1,
     "target_draw_calls_max": 230,
     "limit_triangles": 150000,
     "target_triangles_min": 50000,
@@ -39,7 +39,7 @@
     "min_fps_hardware_1280x720": 60
   },
   "expected_stats": {
-    "draw_calls": 210,
+    "draw_calls": 7,
     "triangles": 131270,
     "batches": 7,
     "pvs_leafs": 6,
@@ -48,7 +48,7 @@
     "objects_drawn": 209,
     "overflow_cmds": 0,
     "texture_bytes": 143360,
-    "buffer_bytes": 41160,
+    "buffer_bytes": 3730752,
     "vram_estimate_kb": {
       "640x360": 2250,
       "1280x720": 9000
@@ -104,6 +104,53 @@
     ],
     "ssim_cpu_vs_gl_640x360": 0.999485,
     "outlier_pixels_cpu_vs_gl_640x360": 5,
-    "total_vram_estimate_bytes_1280x720": 9400520
+    "total_vram_estimate_bytes_1280x720": 9400520,
+    "note": "Historical pre-T-059 reference (per-item draws, state_changes=425); superseded by measured_t059_gtx1050ti."
+  },
+  "measured_t059_gtx1050ti": {
+    "date": "2026-12-17",
+    "gpu": "NVIDIA Corporation / NVIDIA GeForce GTX 1050 Ti/PCIe/SSE2 / GL 4.6.0 NVIDIA 581.57",
+    "method": "mt_gl_smoke --bench 600, warmup 3, RR_FLAG_NO_POST, hidden window/FBO, glFinish in timer, 3 runs per resolution; re-measured after merging T-060 (horizon/detail parity)",
+    "draw_calls": 7,
+    "triangles": 131270,
+    "batches": 7,
+    "state_changes": 11,
+    "texture_bytes": 143360,
+    "buffer_bytes": 3730752,
+    "png_bytes": {
+      "640x360": 691678,
+      "1280x720": 2765798
+    },
+    "gl_hash": {
+      "640x360": "0x18be2808452119e1",
+      "1280x720": "0x5d54bd84871ac112"
+    },
+    "fps_runs": {
+      "640x360": [
+        5742.00,
+        6450.32,
+        6959.88
+      ],
+      "1280x720": [
+        5892.14,
+        5901.91,
+        5903.43
+      ]
+    },
+    "ms_per_frame_runs": {
+      "640x360": [
+        0.1742,
+        0.1550,
+        0.1437
+      ],
+      "1280x720": [
+        0.1697,
+        0.1694,
+        0.1694
+      ]
+    },
+    "ssim_cpu_vs_gl_640x360": 0.999414,
+    "outlier_pixels_cpu_vs_gl_640x360": 4,
+    "total_vram_estimate_bytes_1280x720": 13090112
   }
 }

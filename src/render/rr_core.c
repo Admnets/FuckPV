@@ -341,6 +341,108 @@ static uint64_t g_level_buf_bytes = 0u;
 static uint32_t g_level_uploads = 0u;
 static uint32_t g_level_unloads = 0u;
 
+/* ------------------------------------------- T-059 static prop merge state
+ *
+ * Static props are baked into world-space vertex buffers grouped by their
+ * complete batch key (pass, material class, material id, lightmap page,
+ * batch_group, material flags), so a whole group is drawn with one
+ * glDrawElements and one u_mvp/u_normal upload per shader program. The
+ * per-frame visible subset keeps the original per-prop frustum/distance cull
+ * and LOD selection: visible mesh indices (with the per-instance vertex base)
+ * are compacted into one u16 scratch array per chunk and uploaded only when
+ * the sequence changes. All storage is allocated at rr_upload_level; the frame
+ * path allocates nothing and stays float32/deterministic.
+ */
+#define RR_MERGE_MAX_CHUNK_VERTS 65535u
+#define RR_MERGE_PROG_CACHE 16u
+
+typedef struct {
+    uint32_t pass;
+    uint32_t material_class;
+    uint32_t material_id;
+    uint32_t lightmap_page;
+    uint32_t batch_group;
+    uint32_t mat_flags;
+} rr_merge_key;
+
+typedef struct {
+    rr_merge_key key;
+    rr_gl_uint vbo;
+    rr_gl_uint ibo;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint64_t last_hash;
+    uint32_t last_index_count;
+    uint32_t has_upload;
+    uint32_t emitted_stamp;
+    uint32_t* last_order;
+    uint32_t last_order_capacity;
+    uint32_t last_order_count;
+} rr_merge_chunk;
+
+typedef struct {
+    uint32_t chunk;
+    uint32_t vertex_base;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint32_t prop_index;
+    const uint8_t* vertices;
+    const uint8_t* indices;
+} rr_merge_inst;
+
+typedef struct {
+    rr_merge_chunk* chunks;
+    uint32_t chunk_count;
+    uint32_t chunk_capacity;
+    rr_merge_inst* insts;
+    uint32_t inst_count;
+    uint32_t inst_capacity;
+    uint32_t* prop_to_inst;
+    uint32_t prop_count;
+    uint16_t* scratch_indices;
+    uint32_t scratch_capacity;
+    uint32_t* scratch_order;
+    uint32_t scratch_order_capacity;
+    uint32_t stamp;
+} rr_merge_state;
+
+static rr_merge_state g_merge;
+
+static rr_status merge_build_level(const rr_level_gpu* lv, const char* fn,
+                                   uint64_t* out_bytes);
+static void merge_release_level(void);
+
+static void merge_release_level(void) {
+    uint32_t i;
+    if (g_gl_bound) {
+        for (i = 0u; i < g_merge.chunk_count && i < g_merge.chunk_capacity;
+             i++) {
+            rr_gl_uint del[2];
+            rr_gl_sizei n = 0;
+            if (g_merge.chunks[i].vbo != 0u) {
+                del[n++] = g_merge.chunks[i].vbo;
+                g_merge.chunks[i].vbo = 0u;
+            }
+            if (g_merge.chunks[i].ibo != 0u) {
+                del[n++] = g_merge.chunks[i].ibo;
+                g_merge.chunks[i].ibo = 0u;
+            }
+            if (n > 0) g_gl.delete_buffers(n, del);
+        }
+        for (i = 0u; i < g_merge.chunk_count && i < g_merge.chunk_capacity;
+             i++) {
+            free(g_merge.chunks[i].last_order);
+            g_merge.chunks[i].last_order = NULL;
+        }
+    }
+    free(g_merge.chunks);
+    free(g_merge.insts);
+    free(g_merge.prop_to_inst);
+    free(g_merge.scratch_indices);
+    free(g_merge.scratch_order);
+    memset(&g_merge, 0, sizeof(g_merge));
+}
+
 static void sync_resource_stats(void) {
     g_stats.texture_bytes = (g_tex_bytes_total > 0xFFFFFFFFull)
                                 ? 0xFFFFFFFFu
@@ -1537,6 +1639,7 @@ static void destroy_level_objects(uint32_t tex_count, uint32_t mesh_count,
 
 static void release_active_level(int count_unload) {
     if (!g_level_loaded) return;
+    merge_release_level();
     destroy_level_objects(g_level_texture_count, g_level_mesh_count,
                           g_level_lightmap_count);
     if (g_level_owned) {
@@ -1628,6 +1731,7 @@ mt_status rr_upload_level(const rr_level_gpu* lvl) {
     uint64_t base_tex;
     uint64_t base_buf;
     uint64_t new_tex;
+    uint64_t merged_bytes = 0ull;
     uint32_t i;
 
     rr__clear_error();
@@ -1774,12 +1878,15 @@ mt_status rr_upload_level(const rr_level_gpu* lvl) {
         g_lvl_lightmaps[i].bytes = lm.data_size;
     }
 
+    st = merge_build_level(copy, "rr_upload_level", &merged_bytes);
+    if (st != RR_OK) goto fail;
+
     g_level_owned = copy;
     g_level_src = lvl;
     g_level_loaded = 1;
     g_level_id_value = compute_level_id(copy->info.content_hash);
     g_level_tex_bytes = new_tex;
-    g_level_buf_bytes = pre.geom_bytes;
+    g_level_buf_bytes = pre.geom_bytes + merged_bytes;
     g_tex_bytes_total += g_level_tex_bytes;
     g_buf_bytes_total += g_level_buf_bytes;
     g_level_uploads++;
@@ -1788,6 +1895,7 @@ mt_status rr_upload_level(const rr_level_gpu* lvl) {
     return (mt_status)RR_OK;
 
 fail:
+    merge_release_level();
     destroy_level_objects(pre.tex_count, pre.mesh_count, pre.lm_count);
     g_level_texture_count = 0u;
     g_level_mesh_count = 0u;
@@ -2523,6 +2631,8 @@ typedef struct {
     float uv_offset[2];
     float model[16];
     float normal[9];
+    uint32_t merge_chunk;
+    uint32_t merge_instance;
 } rr_frame_item;
 
 typedef struct {
@@ -2544,6 +2654,16 @@ typedef struct {
 } rr_frame_build;
 
 typedef struct {
+    rr_shader_program* prog;
+    uint8_t m4_valid;
+    uint8_t m3_valid;
+    rr_shader_uniform m4_which;
+    rr_shader_uniform m3_which;
+    float m4[16];
+    float m3[9];
+} rr_frame_mat_cache;
+
+typedef struct {
     float vp[16];
     rr_shader_program* prog;
     int bound_tex[3];
@@ -2555,6 +2675,8 @@ typedef struct {
     uint32_t draw_calls;
     uint32_t triangles;
     uint32_t batches;
+    uint32_t emit_stamp;
+    rr_frame_mat_cache mat_cache[RR_MERGE_PROG_CACHE];
 } rr_frame_ctx;
 
 static rr_frame_item g_frame_items[RR_FRAME_MAX_ITEMS];
@@ -3094,6 +3216,367 @@ static int frame_pass_for_class(uint32_t cls) {
     }
 }
 
+/* ------------------------------------------------- T-059 static merge build */
+
+static int merge_key_equal(const rr_merge_key* a, const rr_merge_key* b) {
+    return a->pass == b->pass && a->material_class == b->material_class &&
+           a->material_id == b->material_id &&
+           a->lightmap_page == b->lightmap_page &&
+           a->batch_group == b->batch_group && a->mat_flags == b->mat_flags;
+}
+
+static uint16_t merge_read_u16(const uint8_t* p, uint32_t i) {
+    const uint8_t* q = p + (size_t)i * 2u;
+    return (uint16_t)((uint16_t)q[0] | ((uint16_t)q[1] << 8));
+}
+
+static float merge_norm_component(uint8_t b) {
+    int v = (int)(int8_t)b;
+    float f = (float)v * (1.0f / 127.0f);
+    if (f < -1.0f) f = -1.0f;
+    if (f > 1.0f) f = 1.0f;
+    return f;
+}
+
+/* Offline-only (level upload) normal length: libm is forbidden in
+ * render_retro by the module contract (check_deps), so use IEEE-754
+ * integer-exact bit extraction + one Newton step. The result is rounded to
+ * i8 anyway; no per-frame work depends on it. */
+static float merge_sqrtf(float x) {
+    uint32_t u;
+    float approx;
+    int i;
+    if (!(x > 0.0f)) return 0.0f;
+    memcpy(&u, &x, sizeof(u));
+    /* Seed: 2^(floor(exp/2)) via bit trick (max relative error ~6 %). */
+    u = (u >> 1) + 0x1FC00000u;
+    memcpy(&approx, &u, sizeof(approx));
+    for (i = 0; i < 3; i++) {
+        approx = 0.5f * (approx + x / approx);
+    }
+    return approx;
+}
+
+static uint8_t merge_quant_norm(float v) {
+    float s = v * 127.0f;
+    int q = (int)(s + (s >= 0.0f ? 0.5f : -0.5f));
+    if (q < -127) q = -127;
+    if (q > 127) q = 127;
+    return (uint8_t)(int8_t)q;
+}
+
+static int merge_prop_translation_only(const rr__prop_view* pv) {
+    if (pv->rotation[0] != 0.0f || pv->rotation[1] != 0.0f ||
+        pv->rotation[2] != 0.0f) {
+        return 0;
+    }
+    if (pv->rotation[3] != 1.0f && pv->rotation[3] != -1.0f) return 0;
+    if (pv->scale[0] != 1.0f || pv->scale[1] != 1.0f ||
+        pv->scale[2] != 1.0f) {
+        return 0;
+    }
+    return 1;
+}
+
+static void merge_transform_vertex(const float model[16], const float normal[9],
+                                   int translation_only, const uint8_t* src,
+                                   uint8_t* dst) {
+    float x = rr__rd_f32(src + 0);
+    float y = rr__rd_f32(src + 4);
+    float z = rr__rd_f32(src + 8);
+    float wx = model[0] * x + model[4] * y + model[8] * z + model[12];
+    float wy = model[1] * x + model[5] * y + model[9] * z + model[13];
+    float wz = model[2] * x + model[6] * y + model[10] * z + model[14];
+    memcpy(dst + 0, &wx, sizeof(float));
+    memcpy(dst + 4, &wy, sizeof(float));
+    memcpy(dst + 8, &wz, sizeof(float));
+    if (translation_only) {
+        dst[12] = src[12];
+        dst[13] = src[13];
+        dst[14] = src[14];
+    } else {
+        float nx = merge_norm_component(src[12]);
+        float ny = merge_norm_component(src[13]);
+        float nz = merge_norm_component(src[14]);
+        float rx = normal[0] * nx + normal[3] * ny + normal[6] * nz;
+        float ry = normal[1] * nx + normal[4] * ny + normal[7] * nz;
+        float rz = normal[2] * nx + normal[5] * ny + normal[8] * nz;
+        float len2 = rx * rx + ry * ry + rz * rz;
+        if (len2 > 1.0e-20f) {
+            float inv = 1.0f / merge_sqrtf(len2);
+            rx *= inv;
+            ry *= inv;
+            rz *= inv;
+        } else {
+            rx = 0.0f;
+            ry = 1.0f;
+            rz = 0.0f;
+        }
+        dst[12] = merge_quant_norm(rx);
+        dst[13] = merge_quant_norm(ry);
+        dst[14] = merge_quant_norm(rz);
+    }
+    dst[15] = 0u;
+    dst[16] = src[16];
+    dst[17] = src[17];
+    dst[18] = src[18];
+    dst[19] = src[19];
+    memcpy(dst + 20, src + 20, 8u);
+    dst[28] = 0u;
+    dst[29] = 0u;
+    dst[30] = 0u;
+    dst[31] = 0u;
+}
+
+static int merge_surf_key_collision(const rr_level_gpu* lv,
+                                    const rr_merge_key* k) {
+    uint32_t sc = rr__level_surf_count(lv);
+    uint32_t s;
+    for (s = 0u; s < sc; s++) {
+        rr__surf_view sv;
+        rr_mat_info mi;
+        rr_merge_key sk;
+        int p;
+        if (!rr__level_surf_get(lv, s, &sv)) continue;
+        if (!frame_read_mat(lv, sv.material_id, &mi)) continue;
+        p = frame_pass_for_class(mi.mat_class);
+        if (p < 0) continue;
+        sk.pass = (uint32_t)p;
+        sk.material_class = mi.mat_class;
+        sk.material_id = sv.material_id;
+        sk.lightmap_page = sv.lightmap_page;
+        sk.batch_group = sv.batch_group;
+        sk.mat_flags = mi.flags;
+        if (mi.mat_class == 0u && mi.detail_tex < g_level_texture_count) {
+            sk.mat_flags |= RR_SHADER_MATF_DETAIL;
+        }
+        if (merge_key_equal(k, &sk)) return 1;
+    }
+    return 0;
+}
+
+static int merge_eligible(const rr_level_gpu* lv, uint32_t prop_index,
+                          rr__prop_view* pv, rr__mesh_view* mv,
+                          rr_mat_info* mi, rr_merge_key* key) {
+    int p;
+    if (!rr__level_prop_get(lv, prop_index, pv)) return 0;
+    if ((pv->flags & 1u) == 0u || (pv->flags & 4u) != 0u) return 0;
+    if (pv->anim_kind != 0u) return 0;
+    if (pv->mesh_id >= g_level_mesh_count ||
+        pv->mesh_id >= rr__level_mesh_count(lv)) {
+        return 0;
+    }
+    if (!g_lvl_meshes[pv->mesh_id].valid ||
+        !g_lvl_meshes[pv->mesh_id].has_gl ||
+        g_lvl_meshes[pv->mesh_id].lod_next_index != 0xFFFFFFFFu) {
+        return 0;
+    }
+    if (!rr__level_mesh_get(lv, pv->mesh_id, mv)) return 0;
+    if (mv->vertex_format != (uint32_t)RR_VF_PROP) return 0;
+    if (mv->vertex_count == 0u || mv->index_count == 0u ||
+        mv->vertex_count > RR_MERGE_MAX_CHUNK_VERTS) {
+        return 0;
+    }
+    if (!mv->vertices || !mv->indices) return 0;
+    if (!frame_read_mat(lv, pv->material_id, mi)) return 0;
+    p = frame_pass_for_class(mi->mat_class);
+    if (p != (int)RR_PASS_PROPS && p != (int)RR_PASS_ALPHA_TEST) return 0;
+    key->pass = (uint32_t)p;
+    key->material_class = mi->mat_class;
+    key->material_id = pv->material_id;
+    key->lightmap_page = 0xFFFFu;
+    key->batch_group = pv->batch_group;
+    key->mat_flags = mi->flags;
+    if (merge_surf_key_collision(lv, key)) return 0;
+    return 1;
+}
+
+static rr_status merge_build_level(const rr_level_gpu* lv, const char* fn,
+                                   uint64_t* out_bytes) {
+    uint32_t prop_count = rr__level_prop_count(lv);
+    uint32_t i;
+    uint32_t ci;
+    uint64_t vbytes_total = 0ull;
+    uint64_t ibytes_total = 0ull;
+    uint64_t merged_bytes;
+    uint32_t max_index_count = 0u;
+
+    if (out_bytes) *out_bytes = 0ull;
+    merge_release_level();
+    if (prop_count == 0u || prop_count > 65535u) return RR_OK;
+
+    g_merge.chunks =
+        (rr_merge_chunk*)calloc((size_t)prop_count, sizeof(rr_merge_chunk));
+    g_merge.insts =
+        (rr_merge_inst*)calloc((size_t)prop_count, sizeof(rr_merge_inst));
+    g_merge.prop_to_inst =
+        (uint32_t*)malloc(sizeof(uint32_t) * (size_t)prop_count);
+    if (!g_merge.chunks || !g_merge.insts || !g_merge.prop_to_inst) {
+        merge_release_level();
+        rr__set_error("%s: out of memory building static merge", fn);
+        return RR_ERR_NOMEM;
+    }
+    g_merge.chunk_capacity = prop_count;
+    g_merge.inst_capacity = prop_count;
+    g_merge.prop_count = prop_count;
+    for (i = 0u; i < prop_count; i++) g_merge.prop_to_inst[i] = 0xFFFFFFFFu;
+
+    /* Pass 1: classify static props into batch chunks (deterministic PROP order). */
+    for (i = 0u; i < prop_count; i++) {
+        rr__prop_view pv;
+        rr__mesh_view mv;
+        rr_mat_info mi;
+        rr_merge_key key;
+        uint32_t chunk_idx = 0xFFFFFFFFu;
+        uint32_t c;
+        rr_merge_chunk* ch;
+        rr_merge_inst* in;
+        if (!merge_eligible(lv, i, &pv, &mv, &mi, &key)) continue;
+        for (c = 0u; c < g_merge.chunk_count; c++) {
+            if (merge_key_equal(&g_merge.chunks[c].key, &key) &&
+                g_merge.chunks[c].vertex_count + mv.vertex_count <=
+                    RR_MERGE_MAX_CHUNK_VERTS) {
+                chunk_idx = c;
+                break;
+            }
+        }
+        if (chunk_idx == 0xFFFFFFFFu) {
+            if (g_merge.chunk_count >= g_merge.chunk_capacity) continue;
+            chunk_idx = g_merge.chunk_count++;
+            ch = &g_merge.chunks[chunk_idx];
+            memset(ch, 0, sizeof(*ch));
+            ch->key = key;
+        }
+        ch = &g_merge.chunks[chunk_idx];
+        in = &g_merge.insts[g_merge.inst_count];
+        memset(in, 0, sizeof(*in));
+        in->chunk = chunk_idx;
+        in->vertex_base = ch->vertex_count;
+        in->vertex_count = mv.vertex_count;
+        in->index_count = mv.index_count;
+        in->prop_index = i;
+        in->vertices = mv.vertices;
+        in->indices = mv.indices;
+        ch->vertex_count += mv.vertex_count;
+        ch->index_count += mv.index_count;
+        g_merge.prop_to_inst[i] = g_merge.inst_count;
+        g_merge.inst_count++;
+    }
+    if (g_merge.chunk_count == 0u) {
+        merge_release_level();
+        return RR_OK;
+    }
+
+    for (ci = 0u; ci < g_merge.chunk_count; ci++) {
+        vbytes_total += (uint64_t)g_merge.chunks[ci].vertex_count * 32ull;
+        ibytes_total += (uint64_t)g_merge.chunks[ci].index_count * 2ull;
+        if (g_merge.chunks[ci].index_count > max_index_count) {
+            max_index_count = g_merge.chunks[ci].index_count;
+        }
+    }
+    merged_bytes = vbytes_total + ibytes_total;
+    if (merged_bytes > RR_CORE_MAX_GEOMETRY_BYTES ||
+        g_buf_bytes_total > RR_CORE_MAX_GEOMETRY_BYTES - merged_bytes) {
+        merge_release_level();
+        return RR_OK;
+    }
+    g_merge.scratch_indices =
+        (uint16_t*)malloc(sizeof(uint16_t) * (size_t)max_index_count);
+    g_merge.scratch_order =
+        (uint32_t*)malloc(sizeof(uint32_t) * (size_t)g_merge.inst_count);
+    if (!g_merge.scratch_indices || !g_merge.scratch_order) {
+        merge_release_level();
+        rr__set_error("%s: out of memory building static merge", fn);
+        return RR_ERR_NOMEM;
+    }
+    g_merge.scratch_capacity = max_index_count;
+    g_merge.scratch_order_capacity = g_merge.inst_count;
+
+    /* Pass 2: bake world-space vertices (RR_VF_PROP layout) and upload. */
+    for (ci = 0u; ci < g_merge.chunk_count; ci++) {
+        rr_merge_chunk* ch = &g_merge.chunks[ci];
+        uint64_t vbytes = (uint64_t)ch->vertex_count * 32ull;
+        uint8_t* staging = (uint8_t*)malloc((size_t)vbytes);
+        uint32_t cursor = 0u;
+        rr_gl_uint ids[2] = {0u, 0u};
+        rr_gl_enum err;
+        if (!staging) {
+            merge_release_level();
+            rr__set_error("%s: out of memory building static merge", fn);
+            return RR_ERR_NOMEM;
+        }
+        ch->last_order = (uint32_t*)malloc(sizeof(uint32_t) *
+                                           (size_t)g_merge.inst_count);
+        if (!ch->last_order) {
+            free(staging);
+            merge_release_level();
+            rr__set_error("%s: out of memory building static merge", fn);
+            return RR_ERR_NOMEM;
+        }
+        ch->last_order_capacity = g_merge.inst_count;
+        for (i = 0u; i < g_merge.inst_count; i++) {
+            rr_merge_inst* in = &g_merge.insts[i];
+            rr__prop_view pv;
+            float model[16];
+            float normal[9];
+            uint32_t k;
+            int translation_only;
+            if (in->chunk != ci) continue;
+            if (!rr__level_prop_get(lv, in->prop_index, &pv)) continue;
+            frame_prop_model(&pv, model, normal);
+            translation_only = merge_prop_translation_only(&pv);
+            for (k = 0u; k < in->vertex_count; k++) {
+                merge_transform_vertex(
+                    model, normal, translation_only,
+                    in->vertices + (size_t)k * 32u,
+                    staging + (size_t)(cursor + k) * 32u);
+            }
+            cursor += in->vertex_count;
+        }
+        if (cursor != ch->vertex_count) {
+            free(staging);
+            merge_release_level();
+            rr__set_error("%s: static merge vertex count mismatch", fn);
+            return RR_ERR_FORMAT;
+        }
+        g_gl.gen_buffers(2, ids);
+        if (ids[0] == 0u || ids[1] == 0u) {
+            free(staging);
+            if (ids[0] != 0u) {
+                rr_gl_uint t = ids[0];
+                g_gl.delete_buffers(1, &t);
+            }
+            if (ids[1] != 0u) {
+                rr_gl_uint t = ids[1];
+                g_gl.delete_buffers(1, &t);
+            }
+            merge_release_level();
+            rr__set_error("%s: gen_buffers returned zero id", fn);
+            return RR_ERR_GL;
+        }
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, ids[0]);
+        g_gl.buffer_data(RR_GL_ARRAY_BUFFER, (rr_gl_sizeiptr)vbytes, staging,
+                         RR_GL_STATIC_DRAW);
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, ids[1]);
+        g_gl.buffer_data(RR_GL_ELEMENT_ARRAY_BUFFER, 0, NULL,
+                         RR_GL_DYNAMIC_DRAW);
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+        free(staging);
+        ch->vbo = ids[0];
+        ch->ibo = ids[1];
+        err = g_gl.get_error();
+        if (err != 0u) {
+            merge_release_level();
+            rr__set_error("%s: GL error 0x%04x building static merge", fn,
+                          (unsigned)err);
+            return RR_ERR_GL;
+        }
+    }
+    if (out_bytes) *out_bytes = merged_bytes;
+    return RR_OK;
+}
+
 static int frame_add_item(rr_frame_build* fb, const rr_frame_item* item) {
     if (fb->item_count >= RR_FRAME_MAX_ITEMS) {
         fb->overflow++;
@@ -3292,35 +3775,51 @@ static void frame_build_items(rr_frame_build* fb) {
             }
             count = lodm->index_count;
         }
-        memset(&it, 0, sizeof(it));
-        it.pass = (uint8_t)pass;
-        it.kind = 1u;
-        it.material_class = (uint8_t)mi.mat_class;
-        it.material_id = pv.material_id;
-        it.lightmap_page = 0xFFFFu;
-        it.batch_group = pv.batch_group;
-        it.mesh_index = lod_idx;
-        it.first_index = 0u;
-        it.index_count = count;
-        it.mat_flags = mi.flags;
-        if (mi.mat_class == 0u && mi.detail_tex < g_level_texture_count &&
-            mi.detail_tex != 0xFFFFFFFFu) {
-            it.mat_flags |= RR_SHADER_MATF_DETAIL;
+        {
+            uint32_t merge_inst = 0xFFFFFFFFu;
+            if (i < g_merge.prop_count && g_merge.prop_to_inst != NULL) {
+                merge_inst = g_merge.prop_to_inst[i];
+            }
+            memset(&it, 0, sizeof(it));
+            it.pass = (uint8_t)pass;
+            it.material_class = (uint8_t)mi.mat_class;
+            it.material_id = pv.material_id;
+            it.lightmap_page = 0xFFFFu;
+            it.batch_group = pv.batch_group;
+            it.mesh_index = lod_idx;
+            it.first_index = 0u;
+            it.index_count = count;
+            it.mat_flags = mi.flags;
+            if (mi.mat_class == 0u &&
+                mi.detail_tex < g_level_texture_count &&
+                mi.detail_tex != 0xFFFFFFFFu) {
+                it.mat_flags |= RR_SHADER_MATF_DETAIL;
+            }
+            it.seq = fb->seq++;
+            it.dist2 = dist2;
+            it.alpha_ref = mi.alpha_ref;
+            it.tint[0] = mi.tint[0];
+            it.tint[1] = mi.tint[1];
+            it.tint[2] = mi.tint[2];
+            it.tint[3] = mi.tint[3];
+            it.emissive = mi.emissive;
+            it.uv_scale[0] = mi.uv_scale[0];
+            it.uv_scale[1] = mi.uv_scale[1];
+            it.uv_offset[0] = mi.uv_offset[0];
+            it.uv_offset[1] = mi.uv_offset[1];
+            if (merge_inst != 0xFFFFFFFFu &&
+                merge_inst < g_merge.inst_count) {
+                const rr_merge_inst* minst = &g_merge.insts[merge_inst];
+                it.kind = 2u;
+                it.merge_chunk = minst->chunk;
+                it.merge_instance = merge_inst;
+                it.index_count = minst->index_count;
+            } else {
+                it.kind = 1u;
+                memcpy(it.model, model, sizeof(float) * 16u);
+                memcpy(it.normal, normal, sizeof(float) * 9u);
+            }
         }
-        it.seq = fb->seq++;
-        it.dist2 = dist2;
-        it.alpha_ref = mi.alpha_ref;
-        it.tint[0] = mi.tint[0];
-        it.tint[1] = mi.tint[1];
-        it.tint[2] = mi.tint[2];
-        it.tint[3] = mi.tint[3];
-        it.emissive = mi.emissive;
-        it.uv_scale[0] = mi.uv_scale[0];
-        it.uv_scale[1] = mi.uv_scale[1];
-        it.uv_offset[0] = mi.uv_offset[0];
-        it.uv_offset[1] = mi.uv_offset[1];
-        memcpy(it.model, model, sizeof(float) * 16u);
-        memcpy(it.normal, normal, sizeof(float) * 9u);
         (void)frame_add_item(fb, &it);
     }
 }
@@ -3390,21 +3889,56 @@ static void frame_u4f(rr_shader_program* prog, rr_shader_uniform which,
     if (loc >= 0) g_gl.uniform4f((rr_gl_int)loc, x, y, z, w);
 }
 
+static rr_frame_mat_cache* frame_mat_cache_slot(rr_frame_ctx* ctx,
+                                                 rr_shader_program* prog) {
+    uint32_t slot;
+    for (slot = 0u; slot < RR_MERGE_PROG_CACHE; slot++) {
+        if (ctx->mat_cache[slot].prog == prog) return &ctx->mat_cache[slot];
+    }
+    for (slot = 0u; slot < RR_MERGE_PROG_CACHE; slot++) {
+        if (ctx->mat_cache[slot].prog == NULL) {
+            ctx->mat_cache[slot].prog = prog;
+            return &ctx->mat_cache[slot];
+        }
+    }
+    return NULL;
+}
+
 static void frame_mat4(rr_frame_ctx* ctx, rr_shader_program* prog,
                        rr_shader_uniform which, const float m[16]) {
     int loc = frame_uni_loc(prog, which);
-    if (loc >= 0) {
-        g_gl.uniform_matrix4fv((rr_gl_int)loc, 1, RR_GL_FALSE, m);
-        ctx->state_changes++;
+    rr_frame_mat_cache* c;
+    if (loc < 0) return;
+    c = frame_mat_cache_slot(ctx, prog);
+    if (c != NULL && c->m4_valid && c->m4_which == which &&
+        memcmp(c->m4, m, sizeof(float) * 16u) == 0) {
+        return;
+    }
+    g_gl.uniform_matrix4fv((rr_gl_int)loc, 1, RR_GL_FALSE, m);
+    ctx->state_changes++;
+    if (c != NULL) {
+        c->m4_valid = 1u;
+        c->m4_which = which;
+        memcpy(c->m4, m, sizeof(float) * 16u);
     }
 }
 
 static void frame_mat3(rr_frame_ctx* ctx, rr_shader_program* prog,
                        rr_shader_uniform which, const float m[9]) {
     int loc = frame_uni_loc(prog, which);
-    if (loc >= 0) {
-        g_gl.uniform_matrix3fv((rr_gl_int)loc, 1, RR_GL_FALSE, m);
-        ctx->state_changes++;
+    rr_frame_mat_cache* c;
+    if (loc < 0) return;
+    c = frame_mat_cache_slot(ctx, prog);
+    if (c != NULL && c->m3_valid && c->m3_which == which &&
+        memcmp(c->m3, m, sizeof(float) * 9u) == 0) {
+        return;
+    }
+    g_gl.uniform_matrix3fv((rr_gl_int)loc, 1, RR_GL_FALSE, m);
+    ctx->state_changes++;
+    if (c != NULL) {
+        c->m3_valid = 1u;
+        c->m3_which = which;
+        memcpy(c->m3, m, sizeof(float) * 9u);
     }
 }
 
@@ -3620,6 +4154,101 @@ static void frame_set_batch_uniforms(rr_shader_program* prog,
     }
 }
 
+static rr_status frame_emit_merged_chunk(rr_frame_ctx* ctx,
+                                         rr_shader_program* prog, uint32_t cls,
+                                         uint32_t chunk_idx, uint32_t bstart,
+                                         uint32_t bend) {
+    static const float k_identity3[9] = { 1.0f, 0.0f, 0.0f,
+                                          0.0f, 1.0f, 0.0f,
+                                          0.0f, 0.0f, 1.0f };
+    rr_merge_chunk* ch;
+    uint16_t* dst;
+    uint32_t n = 0u;
+    uint32_t j;
+    uint64_t h;
+    uint32_t order_count = 0u;
+    int same_order = 1;
+    if (chunk_idx >= g_merge.chunk_count || g_merge.scratch_indices == NULL ||
+        g_merge.scratch_order == NULL) {
+        return RR_OK;
+    }
+    ch = &g_merge.chunks[chunk_idx];
+    dst = g_merge.scratch_indices;
+    for (j = bstart; j < bend; j++) {
+        const rr_frame_item* nx = &g_frame_items[j];
+        if (nx->kind != 2u || nx->merge_chunk != chunk_idx) continue;
+        if (nx->merge_instance >= g_merge.inst_count) continue;
+        if (order_count < g_merge.scratch_order_capacity) {
+            g_merge.scratch_order[order_count++] = nx->merge_instance;
+        }
+    }
+    if (order_count == 0u) return RR_OK;
+    if (ch->last_order != NULL && ch->last_order_count == order_count) {
+        uint32_t q;
+        for (q = 0u; q < order_count; q++) {
+            if (ch->last_order[q] != g_merge.scratch_order[q]) {
+                same_order = 0;
+                break;
+            }
+        }
+    } else {
+        same_order = 0;
+    }
+    if (same_order && ch->has_upload && ch->last_order_count == order_count) {
+        n = ch->last_index_count;
+    } else {
+        uint32_t q;
+        for (q = 0u; q < order_count; q++) {
+            const rr_merge_inst* in =
+                &g_merge.insts[g_merge.scratch_order[q]];
+            uint32_t k;
+            for (k = 0u; k < in->index_count; k++) {
+                if (n >= g_merge.scratch_capacity) break;
+                dst[n++] = (uint16_t)((uint32_t)merge_read_u16(in->indices,
+                                                               k) +
+                                      in->vertex_base);
+            }
+        }
+        if (n == 0u) return RR_OK;
+        h = rr__xxh64(dst, (size_t)n * 2u, 0ull);
+        if (!ch->has_upload || ch->last_hash != h ||
+            ch->last_index_count != n) {
+            if (ctx->bound_ibo != ch->ibo) {
+                g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, ch->ibo);
+                ctx->bound_ibo = ch->ibo;
+            }
+            g_gl.buffer_data(RR_GL_ELEMENT_ARRAY_BUFFER,
+                             (rr_gl_sizeiptr)((uint64_t)n * 2ull), dst,
+                             RR_GL_DYNAMIC_DRAW);
+            ch->last_hash = h;
+            ch->last_index_count = n;
+            ch->has_upload = 1u;
+        }
+        for (q = 0u; q < order_count && q < ch->last_order_capacity; q++) {
+            ch->last_order[q] = g_merge.scratch_order[q];
+        }
+        ch->last_order_count = order_count;
+    }
+    if (ctx->bound_ibo != ch->ibo) {
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, ch->ibo);
+        ctx->bound_ibo = ch->ibo;
+    }
+    if (ctx->bound_vbo != ch->vbo) {
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, ch->vbo);
+        ctx->bound_vbo = ch->vbo;
+    }
+    frame_set_attribs_format(ctx, (uint32_t)RR_VF_PROP);
+    frame_mat4(ctx, prog, RR_UNIFORM_MVP, ctx->vp);
+    if (cls == 1u || cls == 3u || cls == 2u) {
+        frame_mat3(ctx, prog, RR_UNIFORM_NORMAL, k_identity3);
+    }
+    g_gl.draw_elements(RR_GL_TRIANGLES, (rr_gl_sizei)n, RR_GL_UNSIGNED_SHORT,
+                       (const void*)0);
+    ctx->draw_calls++;
+    ctx->triangles += n / 3u;
+    return RR_OK;
+}
+
 static rr_status frame_emit_batch(rr_frame_ctx* ctx, const rr_frame_build* fb,
                                   const rr_frame_desc* f,
                                   const rr_frame_env* env, uint32_t start,
@@ -3668,6 +4297,21 @@ static rr_status frame_emit_batch(rr_frame_ctx* ctx, const rr_frame_build* fb,
         uint32_t draw_count = it->index_count;
         uint32_t j = i + 1u;
         int merged = 0;
+
+        if (it->kind == 2u) {
+            uint32_t chunk_idx = it->merge_chunk;
+            if (chunk_idx < g_merge.chunk_count) {
+                rr_merge_chunk* ch = &g_merge.chunks[chunk_idx];
+                if (ch->emitted_stamp != ctx->emit_stamp) {
+                    ch->emitted_stamp = ctx->emit_stamp;
+                    st = frame_emit_merged_chunk(ctx, prog, cls, chunk_idx,
+                                                 start, end);
+                    if (st != RR_OK) return st;
+                }
+            }
+            i++;
+            continue;
+        }
 
         if (it->kind == 0u && draw_count > 0u) {
             while (j < end) {
@@ -3975,6 +4619,9 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
     ctx.bound_tex[1] = -1;
     ctx.bound_tex[2] = -1;
     ctx.active_unit = -1;
+    g_merge.stamp++;
+    if (g_merge.stamp == 0u) g_merge.stamp = 1u;
+    ctx.emit_stamp = g_merge.stamp;
 
     /* Fixed frame prologue: deterministic state, clear, and known GL defaults. */
     g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.scene);
