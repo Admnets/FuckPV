@@ -177,6 +177,15 @@ struct rr_level_gpu {
     uint32_t octr_count;
     const uint8_t* surf_data;
     uint32_t surf_count;
+    /* T-058: cached exact convex-hull layout. The frozen COLL section stores
+     * convex vertices/planes in the tail without per-collider counts (canon
+     * gap), so only a level with exactly one convex collider is unambiguously
+     * parseable; stored here once at load for allocation-free raycasts. */
+    int      convex_exact_valid;
+    uint32_t convex_exact_index;
+    uint32_t convex_vertex_count;
+    uint32_t convex_plane_count;
+    uint64_t convex_plane_offset;   /* absolute image offset of first f32[4] plane */
 };
 
 const rr_sec* rr__find_section(const rr_level_gpu* lv, const char* tag);

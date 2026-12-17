@@ -184,9 +184,11 @@ tri_count, vertex_count, draw_calls_est (=число SURF), lightmap_pages, gate
 count, texture/geometry/lightmap_bytes, bounds_min/max`.
 
 CPU-пробы: `rr_level_raycast` / `rr_level_overlap_sphere` работают по CPU-копии COLL:
-box — точный OBB (обратный кватернион, slab), convex — консервативный OBB по `half_extents`
-(полная выпуклая геометрия — T-010+), trimesh пропускается. Нет попадания → `RR_ERR_INVALID`
-с текстом в `rr_last_error()`.
+box — точный OBB (обратный кватернион, slab); convex — в T-058 переведён на точный тест по
+плоскостям/вершинам (см. раздел «Рейкаст уровня T-058», при одном convex-коллайдере; иначе
+консервативный OBB по `half_extents`); trimesh — в `.mtlvl` v1 COLL нет ссылки на меш/треугольники
+(пробел канона), поэтому используется консервативная оценка OBB по `half_extents` (не skip).
+Нет попадания → `RR_ERR_INVALID` с текстом в `rr_last_error()`.
 
 ### Тесты
 
@@ -1792,6 +1794,55 @@ FPS 3 027,87 ≥60 (RX 550, NO_POST), текстуры 143 360 Б ≤64 МБ, г
 draw-call/triangle путь кадра, а не объём уникальных ассетов (VRAM-бюджеты с большим
 запасом); WebGL1/llvmpipe FPS-гейт не применяется (SKIP 77 без GL / software-режим).
 
+## Рейкаст уровня T-058 (техдолг перед Stage 4, Dev-D)
+
+**Файлы:** `src/render/rr_level.c` (точный convex-рейкаст, консервативный trimesh, кэш хвоста),
+`src/render/rr_level_internal.h` (приватные поля кэша `convex_*` в `struct rr_level_gpu`),
+`tests/unit/test_render_retro_level.c` (42 новые проверки: 1150 → 1200). `include/mt_api/*`,
+`research/`, `tools/`, фикстура и чужие модули не менялись; ABI/заголовок не трогались.
+
+**Что сделано (`rr_level_raycast`):**
+- **box** (`type=0`): точный OBB (без изменений: обратный кватернион, slab, нормаль грани в
+  world). Нормаль/сортировка ближайшего hit подтверждены тестами.
+- **convex** (`type=1`): точный тест по полупространствам (плоскостям `f32[4]`, нормаль наружу,
+  «внутри» `n·p + d <= 0`) — вход/выход луча (`tin/tout`), нормаль — нормаль входной плоскости,
+  повёрнутая в world; origin внутри → `t = 0`, нормаль — локальная `+Z` (как у OBB), детерминизм
+  и только float32. Луч переводится в локальную систему коллайдера (позиция/обратный кватернион).
+- **trimesh** (`type=2`): `.mtlvl` v1 COLL **не хранит** ссылку на меш/треугольники и
+  per-collider `mesh`/count (пробел канона §4.19), поэтому «доступных треугольников» в `.mtlvl`
+  нет. Используется лучшая консервативная оценка — OBB по `half_extents` (не skip). В фикстуре
+  `col_rock_arch` без `half_extents` (нулевые), поэтому объём вырожден; при заданных
+  `half_extents` путь работает (проверено синтетической фикстурой).
+- `rr_level_overlap_sphere` по-прежнему консервативный OBB по `half_extents` для всех типов
+  (для box — точно; convex/trimesh — консервативно, теперь и trimesh не пропускается).
+
+**Отклонение / пробел канона (важно):** в `.mtlvl` v1 (binary_format_mtlvl.md §4.19) 64-байтный
+заголовок COLL не содержит `vertex_count`/`plane_count` для convex-хвоста, а хвост пишется
+последовательно по всем convex-коллайдерам. Точная сегментация хвоста поэтому возможна только
+при **одном** convex-коллайдере в уровне: тогда весь хвост — его вершины (`f32[3]*V`) и плоскости
+(`f32[4]*P`). Загрузчик детерминированно восстанавливает `(V,P)` (суффикс групп `f32[4]` с
+единичными нормалями + проверка «все вершины внутри всех плоскостей»), кэширует раскладку в
+`rr_level_gpu` (без аллокаций в рейкасте) и использует точный тест. При >1 convex-коллайдере
+(или неразбираемом хвосте) — консервативный OBB по `half_extents` (документировано, не skip).
+Изменение формата/компилятора потребовало бы смены `content_hash`/golden-фикстуры и выходит за
+зону T-058.
+
+**Тесты (`tests/unit/test_render_retro_level.c`, `mtlvl_unit` 1200 проверок, 0 fail):**
+- box hit (id 0, t≈7.4, поверхность metal, нормаль вверх) / miss / origin inside (`t=0`);
+- convex `col_ramp` (id 4, wood): hit против эталона (`t≈3.6154`, точка `(50.5589,1.3846,-42.424)`,
+  нормаль `(-0.419,0.908,0)`), ближе ground; miss; origin inside (`t=0`); round-tail вариант хвоста;
+- trimesh: синтетическая фикстура с `half_extents=2` — hit (id 5, t≈3.0, нормаль вверх, ближе
+  ground) и miss; на исходной фикстуре с нулевыми `half_extents` — задокументированное вырождение;
+- граничные случаи: `max_t` ниже/равно/0, нулевой `dir`, отрицательный `max_t`, NaN origin/dir,
+  Inf dir, NaN `max_t` — все `RR_ERR_INVALID`; сортировка ближайшего hit (convex/trimesh < ground).
+
+**Проверки локально (Windows GCC 16.2.0, strict-FP):** `cmake`/`ninja` Release, `ctest -LE slow
+-j4` — **35/35 PASS** (включая `mtlvl_unit` 1200/1200, `render_retro_ref_unit`,
+`render_retro_core_unit`, `render_retro_shader_unit`); `render_golden_test` PASS и
+`mt_gl_smoke_test` PASS (локальный GL доступен); `check_deps` OK (14 модулей, граф ацикличен),
+`check_flags` OK (25 файлов, gcc), `check_symbols` OK (7 библиотек, 48 283 инструкции, windows;
+`render_retro` 18 300).
+
 ## T-057: PVS/SURF→GRID (техдолг перед Stage 4, зона Dev-H/Dev-D, без правок `src/render/`)
 
 **Файлы:** `tools/mtlvl_build.py`, `tools/schemas/level_schema_1_1.json`,
@@ -1928,7 +1979,9 @@ draw-call/triangle путь кадра, а не объём уникальных 
   реальным ассетам закрыты в T-039; V-06/V-07/V-41 проверяют доступную часть, V-09/V-10/V-25/
   V-31 закрыты; V-13…V-19 зарезервированы каноном; полный движок JSON Schema 2020-12
   (сейчас — подмножество под `level_schema.json`).
-- `rr_level_raycast` для convex/trimesh-геометрии (сейчас OBB-приближение/skip).
+- `rr_level_raycast` для convex/trimesh-геометрии **закрыт в T-058** (convex — точный тест по
+  плоскостям/вершинам для единственного convex-коллайдера; trimesh — консервативный OBB по
+  `half_extents`, т.к. `.mtlvl` v1 COLL не хранит ссылку на меш; см. раздел «Рейкаст уровня T-058»).
 - Уровни MVP `race_ring`/`bando` (`levels/`), генераторы `mtool gen-*` — **on hold: отдельный
   ресерч** (не запускать до результатов; шаблоны research/09 не утверждены и содержат расхождения
   с MVP).
@@ -1940,5 +1993,7 @@ Stage 3 принят по рендеру реальных уровней (T-042)
 Stage 3.
 Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и
 perf-бюджет с постобработкой; оставшиеся проверки валидатора с ассетами (V-05/08 тримеш, V-32);
-`SURF→GRID` для >512 ячеек закрыт в T-057; полный движок JSON Schema 2020-12; `rr_level_raycast` для
-convex/trimesh.
+`SURF→GRID` для >512 ячеек закрыт в T-057; полный движок JSON Schema 2020-12.
+Рейкаст уровня `rr_level_raycast` для convex/trimesh закрыт в T-058 (см. раздел «Рейкаст уровня
+T-058»); остаются ограничения канона COLL (per-collider convex-хвост >1 коллайдера и ссылка на
+меш для trimesh отсутствуют в формате v1).

@@ -52,6 +52,12 @@ static void put_u64(uint8_t* p, size_t off, uint64_t v) {
     for (int i = 0; i < 8; i++) p[off + (size_t)i] = (uint8_t)((v >> (8 * i)) & 0xFFu);
 }
 
+static void put_f32(uint8_t* p, size_t off, float v) {
+    uint32_t u;
+    memcpy(&u, &v, sizeof(u));
+    put_u32(p, off, u);
+}
+
 static uint32_t get_u32(const uint8_t* p, size_t off) {
     return (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) |
            ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24);
@@ -799,6 +805,224 @@ int main(int argc, char** argv) {
             float c2[3] = { 0.0f, 50.0f, 0.0f };
             CHECK((rr_status)rr_level_overlap_sphere(lvl, c2, 0.1f, &cid) == RR_ERR_INVALID,
                   "overlap_sphere miss -> RR_ERR_INVALID");
+        }
+
+        /* ---- T-058: exact raycast for box / convex / trimesh + edges ------- */
+        {
+            rr_ray_hit h;
+            float o2[3], d2[3];
+
+            /* box (exact OBB) hit with normal + nearest-hit ordering:
+             * col_container_00 = sorted index 0, metal(1), top y = 2.6 */
+            o2[0] = -46.0f; o2[1] = 10.0f; o2[2] = 79.6743f;
+            d2[0] = 0.0f; d2[1] = -1.0f; d2[2] = 0.0f;
+            memset(&h, 0, sizeof(h));
+            h.struct_size = (uint32_t)sizeof(h);
+            st = (rr_status)rr_level_raycast(lvl, o2, d2, 100.0f, &h);
+            CHECK(st == RR_OK, "T-058 box hit OK");
+            CHECK(h.collider_id == 0u, "T-058 box nearest id == 0 (container, not ground)");
+            CHECK(h.surface == 1u, "T-058 box surface == metal (1)");
+            CHECK(h.t > 7.39f && h.t < 7.41f, "T-058 box t ~ 7.4 (top y=2.6)");
+            CHECK(h.point[1] > 2.59f && h.point[1] < 2.61f, "T-058 box hit point y ~ 2.6");
+            CHECK(h.normal[1] > 0.99f, "T-058 box normal up");
+
+            /* box miss in empty air */
+            o2[0] = -46.0f; o2[1] = 10.0f; o2[2] = 79.6743f;
+            d2[0] = 1.0f; d2[1] = 0.0f; d2[2] = 0.0f;
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, 0.5f, &h) == RR_ERR_INVALID,
+                  "T-058 box miss -> INVALID");
+
+            /* box origin inside -> t == 0 */
+            o2[0] = -46.0f; o2[1] = 1.3f; o2[2] = 79.6743f;
+            d2[0] = 0.0f; d2[1] = 1.0f; d2[2] = 0.0f;
+            memset(&h, 0, sizeof(h));
+            st = (rr_status)rr_level_raycast(lvl, o2, d2, 100.0f, &h);
+            CHECK(st == RR_OK && h.t == 0.0f && h.collider_id == 0u,
+                  "T-058 box origin inside -> t=0, id 0");
+
+            /* convex (col_ramp = index 4, wood(2)): exact half-space test.
+             * Reference (local half-spaces, world ray (50.5589,5,-42.424) down):
+             *   t = 3.61538, hit=(50.5589,1.38462,-42.424), normal=(-0.41906,0.90796,0). */
+            o2[0] = 50.5589f; o2[1] = 5.0f; o2[2] = -42.424f;
+            d2[0] = 0.0f; d2[1] = -1.0f; d2[2] = 0.0f;
+            memset(&h, 0, sizeof(h));
+            st = (rr_status)rr_level_raycast(lvl, o2, d2, 100.0f, &h);
+            CHECK(st == RR_OK, "T-058 convex hit OK");
+            CHECK(h.collider_id == 4u, "T-058 convex hit collider_id == 4 (col_ramp)");
+            CHECK(h.surface == 2u, "T-058 convex surface == wood (2)");
+            CHECK(h.t > 3.605f && h.t < 3.625f, "T-058 convex t ~ 3.6154");
+            CHECK(h.point[0] > 50.53f && h.point[0] < 50.59f, "T-058 convex point.x ~ 50.5589");
+            CHECK(h.point[1] > 1.37f && h.point[1] < 1.40f, "T-058 convex point.y ~ 1.3846");
+            CHECK(h.point[2] > -42.45f && h.point[2] < -42.39f, "T-058 convex point.z ~ -42.424");
+            CHECK(h.normal[0] > -0.43f && h.normal[0] < -0.41f, "T-058 convex normal.x ~ -0.419");
+            CHECK(h.normal[1] > 0.89f && h.normal[1] < 0.92f, "T-058 convex normal.y ~ 0.908");
+            CHECK(h.normal[2] > -0.02f && h.normal[2] < 0.02f, "T-058 convex normal.z ~ 0");
+            CHECK(h.t < 4.99f, "T-058 convex nearer than ground (ordering)");
+
+            /* convex miss: horizontal ray above the ramp */
+            o2[0] = 50.5589f; o2[1] = 5.0f; o2[2] = -42.424f;
+            d2[0] = 0.0f; d2[1] = 0.0f; d2[2] = 1.0f;
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, 0.5f, &h) == RR_ERR_INVALID,
+                  "T-058 convex miss -> INVALID");
+
+            /* convex origin inside -> t == 0, id 4 */
+            o2[0] = 50.5589f; o2[1] = 1.0f; o2[2] = -42.424f;
+            d2[0] = 0.0f; d2[1] = 1.0f; d2[2] = 0.0f;
+            memset(&h, 0, sizeof(h));
+            st = (rr_status)rr_level_raycast(lvl, o2, d2, 100.0f, &h);
+            CHECK(st == RR_OK && h.t == 0.0f && h.collider_id == 4u,
+                  "T-058 convex origin inside -> t=0, id 4");
+
+            /* max_t boundary on ground (top y=0, ray from y=5 down) */
+            o2[0] = 0.0f; o2[1] = 5.0f; o2[2] = 0.0f;
+            d2[0] = 0.0f; d2[1] = -1.0f; d2[2] = 0.0f;
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, 4.9f, &h) == RR_ERR_INVALID,
+                  "T-058 max_t below hit -> miss");
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, 5.0f, &h) == RR_OK,
+                  "T-058 max_t == hit -> OK");
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, 0.0f, &h) == RR_ERR_INVALID,
+                  "T-058 max_t == 0 -> miss");
+
+            /* invalid args: zero dir, negative max_t, NaN/Inf */
+            d2[0] = 0.0f; d2[1] = 0.0f; d2[2] = 0.0f;
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, 10.0f, &h) == RR_ERR_INVALID,
+                  "T-058 zero dir -> INVALID");
+            d2[1] = -1.0f;
+            CHECK((rr_status)rr_level_raycast(lvl, o2, d2, -1.0f, &h) == RR_ERR_INVALID,
+                  "T-058 negative max_t -> INVALID");
+            {
+                uint32_t nan_bits = 0x7FC00000u;
+                uint32_t inf_bits = 0x7F800000u;
+                float nan_v, inf_v;
+                memcpy(&nan_v, &nan_bits, sizeof(nan_v));
+                memcpy(&inf_v, &inf_bits, sizeof(inf_v));
+                float ob[3] = { 0.0f, 5.0f, 0.0f };
+                float db[3] = { 0.0f, -1.0f, 0.0f };
+                float onan[3] = { 0.0f, nan_v, 0.0f };
+                float dnan[3] = { nan_v, -1.0f, 0.0f };
+                float dinf[3] = { inf_v, -1.0f, 0.0f };
+                CHECK((rr_status)rr_level_raycast(lvl, onan, db, 10.0f, &h) == RR_ERR_INVALID,
+                      "T-058 NaN origin -> INVALID");
+                CHECK((rr_status)rr_level_raycast(lvl, ob, dnan, 10.0f, &h) == RR_ERR_INVALID,
+                      "T-058 NaN dir -> INVALID");
+                CHECK((rr_status)rr_level_raycast(lvl, ob, dinf, 10.0f, &h) == RR_ERR_INVALID,
+                      "T-058 Inf dir -> INVALID");
+                CHECK((rr_status)rr_level_raycast(lvl, ob, db, nan_v, &h) == RR_ERR_INVALID,
+                      "T-058 NaN max_t -> INVALID");
+            }
+
+            /* trimesh: .mtlvl v1 COLL has no mesh/triangle linkage (canon gap),
+             * so the raycast uses the collider half_extents OBB as the
+             * conservative estimate. The fixture trimesh (col_rock_arch, index 5)
+             * has zero half_extents; patch it to a 2 m box and exercise the path. */
+            {
+                size_t coff = 0, csz = 0;
+                uint32_t ccnt = 0;
+                CHECK(find_sec_table(fixture, "COLL", &coff, &csz, &ccnt) >= 0,
+                      "T-058 fixture has COLL");
+                int tri_idx = -1;
+                for (uint32_t ci = 0; ci < ccnt; ci++) {
+                    if (fixture[coff + 64u * (size_t)ci + 4u] == 2u) {
+                        tri_idx = (int)ci;
+                        break;
+                    }
+                }
+                CHECK(tri_idx == 5, "T-058 trimesh index 5 (col_rock_arch)");
+                uint8_t* tb = (uint8_t*)malloc(fsize);
+                CHECK(tb != NULL, "T-058 alloc trimesh buffer");
+                if (tb && tri_idx >= 0) {
+                    memcpy(tb, fixture, fsize);
+                    size_t hb = coff + 64u * (size_t)tri_idx;
+                    put_f32(tb, hb + 36u, 2.0f);
+                    put_f32(tb, hb + 40u, 2.0f);
+                    put_f32(tb, hb + 44u, 2.0f);
+                    fix_all_hashes(tb, fsize);
+                    rr_level_gpu* tl = NULL;
+                    CHECK((rr_status)rr_level_load(tb, fsize, &tl) == RR_OK,
+                          "T-058 trimesh synthetic load OK");
+                    if (tl) {
+                        rr_ray_hit th;
+                        float to[3] = { 2.5826f, 5.0f, 73.9549f };
+                        float td[3] = { 0.0f, -1.0f, 0.0f };
+                        memset(&th, 0, sizeof(th));
+                        th.struct_size = (uint32_t)sizeof(th);
+                        CHECK((rr_status)rr_level_raycast(tl, to, td, 100.0f, &th) == RR_OK,
+                              "T-058 trimesh hit OK");
+                        CHECK(th.collider_id == 5u, "T-058 trimesh id 5");
+                        CHECK(th.surface == 3u, "T-058 trimesh surface dirt (3)");
+                        CHECK(th.t > 2.99f && th.t < 3.01f, "T-058 trimesh t ~ 3.0");
+                        CHECK(th.point[1] > 1.99f && th.point[1] < 2.01f,
+                              "T-058 trimesh point y ~ 2.0");
+                        CHECK(th.normal[1] > 0.99f, "T-058 trimesh normal up");
+                        CHECK(th.t < 4.99f, "T-058 trimesh nearer than ground (ordering)");
+                        float mo[3] = { 12.5826f, 5.0f, 73.9549f };
+                        rr_status tst = (rr_status)rr_level_raycast(tl, mo, td, 1.0f, &th);
+                        CHECK(tst == RR_ERR_INVALID, "T-058 trimesh miss -> INVALID");
+                        rr_level_free(tl);
+                    }
+                    free(tb);
+                }
+            }
+
+            /* convex exact path with a round tail: the sloped plane written as
+             * f32 (same as the fixture) plus exact axis planes lets the tail
+             * parser stop at V=8,P=6 and run the exact half-space test. */
+            {
+                size_t coff = 0, csz = 0;
+                uint32_t ccnt = 0;
+                CHECK(find_sec_table(fixture, "COLL", &coff, &csz, &ccnt) >= 0,
+                      "T-058 fixture COLL for round tail");
+                uint64_t hdr_bytes = 64ull * (uint64_t)ccnt;
+                uint64_t tail_off = (uint64_t)coff + hdr_bytes;
+                uint8_t* rb = (uint8_t*)malloc(fsize);
+                CHECK(rb != NULL, "T-058 alloc round-tail buffer");
+                if (rb) {
+                    memcpy(rb, fixture, fsize);
+                    /* V=8 verts (96 B) at tail_off; P=6 planes after it. Use
+                     * f32-rounded unit normals for the 5 axis planes plus the
+                     * ramp's sloped plane (already an f32 unit normal), so the
+                     * tail parser reaches V=8,P=6 and the hull is exact: the ray
+                     * hits the sloped plane at y=1.3846 (t=3.6154, same as the
+                     * fixture's exact convex result). */
+                    uint64_t plane_off = tail_off + 12ull * 8ull;
+                    static const float planes[6][4] = {
+                        { -1.0f, 0.0f, 0.0f, -4.0f },
+                        { 0.0f, -1.0f, 0.0f, 0.0f },
+                        { 0.0f, 0.0f, 1.0f, -3.0f },
+                        { 0.0f, 0.9079593845004515f, -0.41905817746174684f, -1.2571745323852406f },
+                        { 0.0f, 1.0f, 0.0f, -2.4f },
+                        { 1.0f, 0.0f, 0.0f, -4.0f }
+                    };
+                    for (int j = 0; j < 6; j++) {
+                        for (int k = 0; k < 4; k++) {
+                            put_f32(rb, (size_t)(plane_off + 16ull * (uint64_t)j +
+                                                 4ull * (uint64_t)k), planes[j][k]);
+                        }
+                    }
+                    fix_all_hashes(rb, fsize);
+                    rr_level_gpu* rl = NULL;
+                    CHECK((rr_status)rr_level_load(rb, fsize, &rl) == RR_OK,
+                          "T-058 round-tail convex load OK");
+                    if (rl) {
+                        rr_ray_hit rh;
+                        float ro[3] = { 50.5589f, 5.0f, -42.424f };
+                        float rd[3] = { 0.0f, -1.0f, 0.0f };
+                        memset(&rh, 0, sizeof(rh));
+                        rh.struct_size = (uint32_t)sizeof(rh);
+                        CHECK((rr_status)rr_level_raycast(rl, ro, rd, 100.0f, &rh) == RR_OK,
+                              "T-058 round-tail convex hit OK");
+                        CHECK(rh.collider_id == 4u, "T-058 round-tail convex id 4");
+                        CHECK(rh.t > 3.605f && rh.t < 3.625f,
+                              "T-058 round-tail convex t ~ 3.6154 (sloped plane)");
+                        CHECK(rh.point[1] > 1.37f && rh.point[1] < 1.40f,
+                              "T-058 round-tail convex hit y ~ 1.3846");
+                        CHECK(rh.normal[1] > 0.89f && rh.normal[1] < 0.92f,
+                              "T-058 round-tail convex normal.a ~ 0.908");
+                        rr_level_free(rl);
+                    }
+                    free(rb);
+                }
+            }
         }
 
         /* GL upload/level_id stubs */
