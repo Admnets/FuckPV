@@ -704,3 +704,12 @@
 - decisions: PR #53 (T-049) принят и слит squash 759c10a; AUDIT-007a A-002 закрыт (бюджет default ctest 60–90 с выполнен); кэш fast-режима валидирует содержимое, slow остаётся cache-free; T-050 и T-052 впереди
 - next: T-050 (подтверждено PO): сцена C/стресс-сцена ближе к бюджетным лимитам; затем повторный аудит Stage 3 новым номером отчёта (T-052 остаётся на подтверждении PO)
 - refs: PR #53; merge 759c10a; T-049; AUDIT-007a A-002; L-071; L-072
+
+## L-074 — 2026-12-17 — T-050 принята: стресс-сцена у бюджетных лимитов (PR #54); очередь 2 закрыта
+- actor: orchestrator (current model, T3) + subagent Dev-D/Dev-G (T-050, T2/high)
+- task: T-050 (подтверждено PO, AUDIT-007a A-004): детерминированная стресс-сцена tests/fixtures/stress (генератор make_stress_scene.py, stress_scene.mtlvl 216312 Б, golden) + ctest render_stress_scene_test (146/0, ~3 с); измерены и подтверждены бюджеты Stage 3 на сцене, близкой к лимитам: 210 DC (84% ≤250), 131270 tris (87.5% ≤150k), 7 batches, 12 culled, bench RX550 NO_POST 1280x720 median 3027.87 FPS, VRAM 8.96 MiB, SSIM CPU vs GL 0.999485; docs/perf §19, handoff
+- files: tests/fixtures/stress/{make_stress_scene.py,stress_scene.mtlvl,stress_scene_golden.json}, tests/tooling/test_stress_scene.py, CMakeLists.txt, docs/perf/render_retro.md, docs/handoff/render_retro.md, docs/handoff/ci_testing.md, docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: оркестратор: свежая сборка PASS; ctest -LE slow -j4 35/35 PASS (62.45s — в бюджете ≤60–90 с); check_deps OK (14); check_flags OK (25); check_symbols OK (7/47876); CI PR #54 7/7 PASS (linux-x64 1m20s, arm64 3m6s, wasm 1m19s, msvc 1m13s, llvmpipe-smoke 33s, betaflight 1m21s/1m29s); субагент: render_stress_scene_test 146/0, stress scene 210 DC / 131270 tris, FPS 3027.87 median 1280x720, SSIM 0.999485
+- decisions: PR #54 (T-050) принят и слит squash 1a996d0; AUDIT-007a A-004 закрыт (стресс-сцена проверяет 84–87.5% бюджетных лимитов); очередь 2 (T-049..T-051) полностью выполнена; T-052 (противоречие warnings validate) остаётся awaiting PO; A-001 fixed — требуется повторный аудит новым номером отчёта для fixed-verified
+- next: Запросить у PO подтверждение T-052 и решение о запуске повторного аудита Stage 3 новым номером отчёта (AUDIT-008) для fixed-verified по A-001
+- refs: PR #54; merge 1a996d0; T-050; AUDIT-007a A-004; T-049; T-051; L-073
