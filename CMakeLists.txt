@@ -811,6 +811,9 @@ if(MT_BUILD_TESTS)
               --fixture-json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
               --fixture-mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_lightmap")
+    # T-046: fast single-run gate stays in the default CTest set; the full
+    # deterministic double-run rebuild carries the `slow` label and is run by
+    # `ctest -L slow` (dedicated job / nightly / local, never every PR job).
     add_test(NAME level_race_ring_test
       COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_level_race_ring.py"
               --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
@@ -818,7 +821,35 @@ if(MT_BUILD_TESTS)
               --level-dir "${CMAKE_SOURCE_DIR}/levels/race_ring"
               --layout-plan "${CMAKE_SOURCE_DIR}/docs/current_research/02_level_race_ring/layout_plan.json"
               --c-checker "$<TARGET_FILE:test_render_retro_level>"
-              --workdir "${CMAKE_CURRENT_BINARY_DIR}/level_race_ring")
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/level_race_ring"
+              --mode fast)
+    set_tests_properties(level_race_ring_test PROPERTIES LABELS "level")
+    add_test(NAME level_race_ring_test_slow
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_level_race_ring.py"
+              --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+              --mtbake "$<TARGET_FILE:mtbake>"
+              --level-dir "${CMAKE_SOURCE_DIR}/levels/race_ring"
+              --layout-plan "${CMAKE_SOURCE_DIR}/docs/current_research/02_level_race_ring/layout_plan.json"
+              --c-checker "$<TARGET_FILE:test_render_retro_level>"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/level_race_ring_test_slow"
+              --mode full)
+    set_tests_properties(level_race_ring_test_slow PROPERTIES LABELS "slow;level")
+    # T-046: level-agnostic fast gate for any additional level directory
+    # present in the tree (e.g. levels/bando once T-041 lands).  Per-level full
+    # double-run tests keep their own coverage under the `slow` label.
+    if(EXISTS "${CMAKE_SOURCE_DIR}/levels/bando/level.json")
+      add_test(NAME level_bando_fast
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_level_fast.py"
+                --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+                --mtbake "$<TARGET_FILE:mtbake>"
+                --c-checker "$<TARGET_FILE:test_render_retro_level>"
+                --level-dir "${CMAKE_SOURCE_DIR}/levels/bando"
+                --workdir "${CMAKE_CURRENT_BINARY_DIR}/level_bando_fast")
+      set_tests_properties(level_bando_fast PROPERTIES LABELS "level")
+    endif()
+    if(TEST level_bando_test)
+      set_tests_properties(level_bando_test PROPERTIES LABELS "slow;level")
+    endif()
   endif()
 
   add_test(NAME check_symbols_selftest
@@ -861,6 +892,23 @@ if(MT_BUILD_TESTS)
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/det_hover_bf"
               --scenario hover_bf)
   endif()
+
+  # T-046: cost hints for parallel `ctest -j` (CTest launches the highest COST
+  # tests first, so long level/tooling tests overlap instead of forming a tail;
+  # estimated seconds per test, measured on the dev machine).
+  foreach(_cost IN ITEMS
+      "level_race_ring_test_slow=120" "level_bando_test=120"
+      "level_race_ring_test=60" "level_bando_fast=60"
+      "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_gen_texture_test=20"
+      "mtool_lightmap_test=20" "render_golden_test=15" "mt_gl_smoke_test=15"
+      "mtool_preview_test=12" "mtool_gen_mesh_test=10")
+    string(REPLACE "=" ";" _kv "${_cost}")
+    list(GET _kv 0 _tn)
+    list(GET _kv 1 _tc)
+    if(TEST ${_tn})
+      set_tests_properties(${_tn} PROPERTIES COST ${_tc})
+    endif()
+  endforeach()
 endif()
 
 if(EMSCRIPTEN)

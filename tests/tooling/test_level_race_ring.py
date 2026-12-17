@@ -3,16 +3,24 @@
 """test_level_race_ring.py - T-040 acceptance test for level `race_ring`.
 
 Covers schema 1.1 / level.json content, 16 texture + 22 mesh gen specs,
-reproducible pipeline in two fresh temp directories (gen-texture/gen-mesh ->
-bake-lightmaps -> compile --lightmap-dir), byte equality with the committed
-race_ring.mtlvl and golden.json, budgets from `mtool info --json`, validator
-0 errors, check-source, C loader --check, preview --renderer map PNG smoke,
-track route/layout_plan consistency, gate frame colliders with a free opening
+pipeline output (gen-texture/gen-mesh -> bake-lightmaps -> compile
+--lightmap-dir), byte equality with the committed race_ring.mtlvl and
+golden.json, budgets from `mtool info --json`, validator 0 errors,
+check-source, C loader --check, preview --renderer map PNG smoke, track
+route/layout_plan consistency, gate frame colliders with a free opening
 (V-09 / passage sampling), gate mesh contracts and D-35 world-space statics.
+
+T-046 modes:
+* ``--mode fast`` (default CTest test `level_race_ring_test`): one pipeline
+  run in a fresh temp directory + all golden/budget/validate checks.
+* ``--mode full`` (label `slow`, CTest test `level_race_ring_test_slow`, run via
+  ``ctest -L slow``): two fresh pipeline runs + byte-for-byte determinism
+  checks between run1 and run2 (assets, bake, .mtbs, .mtlvl).
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -106,10 +114,25 @@ def build_once(root: Path, mtool: Path, mtbake: Path, level_path: Path,
     assets.mkdir(parents=True, exist_ok=True)
     props.mkdir(parents=True, exist_ok=True)
     reports.mkdir(parents=True, exist_ok=True)
-    r = run_tool(mtool, ["gen-texture"] + [str(p) for p in tex_specs] +
-                 ["--asset-dir", str(assets),
-                  "--report", str(reports / "textures.json"), "--force"])
-    check(r.returncode == 0, f"gen-texture exit 0 (root={root.name}): {r.stderr[:300]}")
+    # T-046: generate one texture per subprocess in parallel (the generators
+    # are pure-Python CPU-bound; the GIL makes threads within one process
+    # useless, subprocesses give a ~3-4x wall-clock win on 4 cores while the
+    # emitted .mttex bytes are identical because each spec is deterministic).
+    if tex_specs:
+        workers = min(len(tex_specs), max(1, os.cpu_count() or 1))
+
+        def _gen_one(spec):
+            r = run_tool(mtool, ["gen-texture", str(spec),
+                                 "--asset-dir", str(assets), "--force"])
+            return spec.name, r
+
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=workers) as ex:
+            tex_results = list(ex.map(_gen_one, tex_specs))
+        for name, r in tex_results:
+            check(r.returncode == 0,
+                  f"gen-texture exit 0 {name} (root={root.name}): "
+                  f"{r.stderr[:300]}")
     r = run_tool(mtool, ["gen-mesh"] + [str(p) for p in mesh_specs] +
                  ["--asset-dir", str(assets),
                   "--report", str(reports / "meshes.json"), "--force"])
@@ -141,7 +164,11 @@ def main() -> int:
     ap.add_argument("--golden", default=None)
     ap.add_argument("--c-checker", default=None)
     ap.add_argument("--workdir", default=None)
+    ap.add_argument("--mode", choices=("fast", "full"), default="full",
+                    help="fast: one pipeline run + golden/budget/validate "
+                         "checks; full: two fresh runs + determinism checks")
     args = ap.parse_args()
+    full = args.mode == "full"
 
     mtool = Path(args.mtool).resolve()
     level_dir = Path(args.level_dir).resolve()
@@ -547,27 +574,33 @@ def main() -> int:
                     break
             check(line_free, f"{pid} pass line free")
 
-        # --------------------------------------------------- pipeline x2
+        # --------------------------------------------------- pipeline
+        # T-046: `fast` runs the pipeline once (golden/budget/validate gate);
+        # `full` (label `slow`, ctest -L slow) rebuilds twice and verifies
+        # byte-for-byte determinism between two fresh runs.
         run1 = root / "run1"
-        run2 = root / "run2"
         assets1, props1, bake1, mtlvl1 = build_once(
             run1, mtool, mtbake, level_path, tex_specs, mesh_specs)
-        assets2, props2, bake2, mtlvl2 = build_once(
-            run2, mtool, mtbake, level_path, tex_specs, mesh_specs)
-        if not (mtlvl1.is_file() and mtlvl2.is_file()):
+        assets2 = bake2 = mtlvl2 = None
+        if full:
+            run2 = root / "run2"
+            assets2, props2, bake2, mtlvl2 = build_once(
+                run2, mtool, mtbake, level_path, tex_specs, mesh_specs)
+        if not (mtlvl1.is_file() and (not full or mtlvl2.is_file())):
             print(f"checks={checks} fails={fails}")
             return 1
 
-        # asset files byte-identical between two builds, and match golden
+        # asset files match golden; in full mode also byte-identical x2
         tex_files = sorted((assets1 / "shared").glob("*.mttex"))
         mesh_files = sorted(assets1.rglob("*.mtmesh"))
         check(len(tex_files) == 16, f"16 .mttex generated (got {len(tex_files)})")
         check(len(mesh_files) == 22, f"22 .mtmesh generated (got {len(mesh_files)})")
-        for p in tex_files + mesh_files:
-            rel = p.relative_to(assets1).as_posix()
-            p2 = assets2 / Path(*rel.split("/"))
-            check(p2.is_file() and p.read_bytes() == p2.read_bytes(),
-                  f"asset deterministic x2: {rel}")
+        if full:
+            for p in tex_files + mesh_files:
+                rel = p.relative_to(assets1).as_posix()
+                p2 = assets2 / Path(*rel.split("/"))
+                check(p2.is_file() and p.read_bytes() == p2.read_bytes(),
+                      f"asset deterministic x2: {rel}")
         golden_tex = {a["id"]: a for a in golden["assets"]["textures"]}
         golden_mesh = {a["id"]: a for a in golden["assets"]["meshes"]}
         check(len(golden_tex) == 16 and len(golden_mesh) == 22,
@@ -618,25 +651,31 @@ def main() -> int:
             check(len(page_ids) == gc_pages
                   and page_ids == list(range(gc_pages)),
                   f"lightmap pages count {gc_pages} (got {page_ids})")
-        for rel in ("lightmaps/lm_index.json", "lightmaps/page_000.bin",
-                    "bake_report.json"):
-            p1 = bake1 / Path(*rel.split("/"))
-            p2 = bake2 / Path(*rel.split("/"))
-            check(p1.is_file() and p2.is_file()
-                  and p1.read_bytes() == p2.read_bytes(),
-                  f"bake deterministic x2: {rel}")
+        if full:
+            for rel in ("lightmaps/lm_index.json", "lightmaps/page_000.bin",
+                        "bake_report.json"):
+                p1 = bake1 / Path(*rel.split("/"))
+                p2 = bake2 / Path(*rel.split("/"))
+                check(p1.is_file() and p2.is_file()
+                      and p1.read_bytes() == p2.read_bytes(),
+                      f"bake deterministic x2: {rel}")
         mtbs1 = sorted(bake1.glob("*.mtbs"))
-        mtbs2 = sorted(bake2.glob("*.mtbs"))
-        check(len(mtbs1) == 1 and len(mtbs2) == 1
-              and mtbs1[0].name == "race_ring.mtbs"
-              and mtbs1[0].read_bytes() == mtbs2[0].read_bytes(),
-              ".mtbs deterministic x2")
+        if full:
+            mtbs2 = sorted(bake2.glob("*.mtbs"))
+            check(len(mtbs1) == 1 and len(mtbs2) == 1
+                  and mtbs1[0].name == "race_ring.mtbs"
+                  and mtbs1[0].read_bytes() == mtbs2[0].read_bytes(),
+                  ".mtbs deterministic x2")
+        else:
+            check(len(mtbs1) == 1 and mtbs1[0].name == "race_ring.mtbs",
+                  ".mtbs race_ring.mtbs written")
 
         # .mtlvl determinism + committed + golden
         b1 = mtlvl1.read_bytes()
-        b2 = mtlvl2.read_bytes()
         b_committed = (level_dir / "race_ring.mtlvl").read_bytes()
-        check(b1 == b2, "bake->compile deterministic x2 (run1 == run2)")
+        if full:
+            b2 = mtlvl2.read_bytes()
+            check(b1 == b2, "bake->compile deterministic x2 (run1 == run2)")
         check(b1 == b_committed, "generated .mtlvl equals committed race_ring.mtlvl")
         check(sha256_bytes(b1) == golden["mtlvl_sha256"]
               and len(b1) == golden["mtlvl_size"],

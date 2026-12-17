@@ -62,8 +62,11 @@ jobs:
           echo "nproc=$(nproc)"
           grep -m 1 'model name' /proc/cpuinfo || true
 
-      - name: "Tests (ctest: unit + smoke + bench + determinism)"
-        run: ctest --test-dir build/linux-bf --output-on-failure
+      # T-046: level-тесты (метка `level`: быстрый single-run и slow double-run)
+      # не зависят от FC-бэкенда и уже покрыты в ci.yml (linux-x64 / windows-msvc
+      # + отдельный job `linux-x64-slow`); здесь исключаем дублирование.
+      - name: "Tests (ctest: unit + smoke + bench + determinism, no level)"
+        run: ctest --test-dir build/linux-bf --output-on-failure -LE "slow|level" -j "$(nproc)"
 
       - name: "Bench fc_sitl_bf_bench (informative: us/tick, no wall-clock gates)"
         run: ./build/linux-bf/test_fc_sitl_bf_bench
@@ -173,9 +176,11 @@ jobs:
         shell: bash
         run: cmake --build build/win-bf --parallel 4
 
-      - name: "Tests (ctest: betaflight unit + smoke + bench + determinism)"
+      # T-046: level-тесты не зависят от FC-бэкенда; они покрыты в ci.yml
+      # (linux-x64 / windows-msvc + job linux-x64-slow), здесь не дублируем.
+      - name: "Tests (ctest: betaflight unit + smoke + bench + determinism, no level)"
         shell: bash
-        run: ctest --test-dir build/win-bf --output-on-failure
+        run: ctest --test-dir build/win-bf --output-on-failure -LE "slow|level" -j 4
 
       - name: Gates (deps / flags / symbols)
         shell: bash

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from .texcore import (COLOR_GRAY, COLOR_RGB, COLOR_RGBA, Canvas, Rand,
                       TexImage, cell_hash, clamp8, fbm, fbm_aniso, hexrgb,
-                      mix, parse_color, scale, speckle)
+                      mix, parse_color, reset_noise_cache, scale, speckle)
 from .font5x7 import is_supported, text_width
 from .texcore import FORMAT_DXT1, FORMAT_RGBA8, FORMAT_R8, FORMAT_RGB565
 
@@ -1322,4 +1322,5 @@ def generate_texture(tex_type: str, w: int, h: int, seed: int, params: dict):
         if unknown:
             raise ValueError("unknown parameter(s) for %s: %s"
                              % (tex_type, ", ".join(unknown)))
+    reset_noise_cache()
     return td.fn(w, h, seed, params)

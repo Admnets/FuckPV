@@ -49,14 +49,25 @@ cd C:\dev\FuckPV
 ## 3. Сборка и тесты (Windows, GCC)
 
 ```powershell
-$env:Path = "C:\Temp\w64devkit\bin;" + $env:Path   # каталог с gcc / cmake / ninja (у тебя свой путь)
+$env:Path = "C:\Temp\w64devkit\bin;" + $env:Path   # каталог с gcc / cmake / ninja (у тебя путь свой)
 cmake -S . -B C:\dev\build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc
 cmake --build C:\dev\build-win
-ctest --test-dir C:\dev\build-win --output-on-failure
+# T-046: default (fast) набор — без метки `slow`, параллельно (независимые тесты)
+ctest --test-dir C:\dev\build-win --output-on-failure -LE slow -j 4
+# T-046: полный double-run детерминизма level-тестов — отдельно (метка `slow`)
+ctest --test-dir C:\dev\build-win -L slow -j 2
 ```
-Ожидается (после T-010, дефолтный бэкенд `cleanroom`): `19/19` PASS (включая `det_hover_fc`,
-`fc_sitl_unit`, `det_hover`/`det_step` после T-006, `check_symbols_selftest`). Сборка
-`-DMT_FC_BACKEND=stub` — `18/18` (без `det_hover_fc`).
+Ожидается (после T-046, дефолтный бэкенд `cleanroom`): default-набор **33/33** PASS
+(включая `level_race_ring_test` в fast-режиме — один прогон пайплайна; `det_hover_fc`,
+`fc_sitl_unit`, `check_symbols_selftest` и др.); метка `slow` — `level_race_ring_test_slow`
+(полный двойной прогон + детерминизм; при наличии `levels/bando` — ещё `level_bando_test` и
+`level_bando_fast`). Сборка `-DMT_FC_BACKEND=stub` — `32/32` fast (без `det_hover_fc`).
+Бюджеты времени (нативная машина, 4 CPU): default `ctest -LE slow -j 4` ≤ 90 с
+(замер T-046: 79,5 с, из них `level_race_ring_test` ~58–79 с под нагрузкой); полный
+`ctest -L slow -j 2` — отдельный ограниченный запуск (замер: race_ring full ~109 с,
+bando full ~70 с; см. `docs/handoff/ci_testing.md`). Тяжёлые level-тесты несут метку `level`
+(плюс `slow` для double-run) и исключаются в QEMU ARM64 (`-LE "slow|level"`) и betaflight-job'ах;
+в PR-джобах `linux-x64`/`windows-msvc` выполняется только быстрый default-набор.
 Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight` —
 Linux x86_64 GCC или Windows x86_64 clang-cl + lld-link, см. §3.1 и `betaflight.yml`),
 `MT_WERROR=ON`, `MT_BUILD_TESTS=ON`.
@@ -80,9 +91,10 @@ python scripts/check_flags.py --compile-commands C:\dev\build-win-bf\compile_com
 python scripts/check_symbols.py --build-dir C:\dev\build-win-bf --platform windows
 ```
 
-Ожидается (T-017, clang-cl 19.1.7 + lld-link 19.1.7): `ctest` **25/25** PASS (`det_hover_bf`,
-smoke/vspi/osd_bb/msp/imu_noise/bench), `check_flags: OK (131, clang-cl)`, `check_symbols: OK
-(7 библиотек, платформа windows)`, `check_deps: OK (14)`. Патч-сет применяется через
+Ожидается (T-017, clang-cl 19.1.7 + lld-link 19.1.7): `ctest -LE "slow|level"` — unit/smoke/bench
+(`det_hover_bf`, smoke/vspi/osd_bb/msp/imu_noise/bench; level-тесты в betaflight-сборке
+исключаются по метке `level`, они покрыты в `ci.yml`), `check_flags: OK (131, clang-cl)`,
+`check_symbols: OK (7 библиотек, платформа windows)`, `check_deps: OK (14)`. Патч-сет применяется через
 `scripts/betaflight_patchset.py` (GNU `patch` — основной, `git apply` — фолбэк; нормализация CRLF,
 `stdin=DEVNULL` и таймаут на вызов; для патчей в `build/` `git apply` не поднимается к `.git`
 родителя), COFF-секции `.data/.bss` переименовывает `scripts/coff_rename_sections.py`.
@@ -177,19 +189,27 @@ Golden: `tests/determinism/golden/*.hashes`.
 
 ## 10. CI (`.github/workflows/ci.yml`)
 
-Триггеры: `push` в `main`, `pull_request`, `workflow_dispatch`; права `contents: read`;
-concurrency по `github.ref` (новый push отменяет предыдущий прогон).
+Триггеры: `push` в `main`, `pull_request`, `workflow_dispatch`, ночной `schedule` (T-046, для
+полного `slow`-job'а); права `contents: read`; concurrency по `github.ref` (новый push отменяет
+предыдущий прогон).
 
 | Джоб | Окружение | Что проверяет |
 |---|---|---|
-| `linux-x64` | ubuntu-latest, GCC, Python 3.12 | configure (Release/Ninja, default `MT_FC_BACKEND=cleanroom`) → build → `ctest` (19/19) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform linux` |
-| `linux-arm64` | ubuntu-latest, `gcc-aarch64-linux-gnu` + `qemu-user` | cross через `cmake/toolchains/aarch64-linux.cmake` → build → `ctest` под QEMU (`QEMU_LD_PREFIX` и `MT_RUN_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu"`) → `check_deps`, `check_flags`, `check_symbols --platform linux --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump` |
-| `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk` v14, pin SHA), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest` под Node (19/19, включая `det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest`) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
-| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest` (19/19) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
+| `linux-x64` | ubuntu-latest, GCC, Python 3.12 | configure (Release/Ninja, default `MT_FC_BACKEND=cleanroom`) → build → `ctest -LE slow -j "$(nproc)"` (default/fast набор, ~33 теста, включая `level_race_ring_test` в fast-режиме; бюджет job ≤ 8 мин) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform linux` |
+| `linux-arm64` | ubuntu-latest, `gcc-aarch64-linux-gnu` + `qemu-user` | cross через `cmake/toolchains/aarch64-linux.cmake` → build → `ctest -LE "slow|level"` под QEMU (`QEMU_LD_PREFIX` и `MT_RUN_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu"`; level-тесты исключены по метке `level` — `mtbake` под QEMU ~6–7×) → `check_deps`, `check_flags`, `check_symbols --platform linux --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump` |
+| `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk` v14, pin SHA), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest -LE slow` под Node (в WASM-сборке нет `mtbake`/level-тестов: `det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest` и др.) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
+| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest -LE slow -j 4` (default/fast) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
+| `linux-x64-slow` (T-046) | ubuntu-latest, GCC, Python 3.12; `if:` push `main` / `schedule` / `workflow_dispatch` (НЕ на PR) | configure default cleanroom → build → `ctest -L slow -j 2` (полный double-run детерминизма: `level_race_ring_test_slow`, `level_bando_test` после T-041; timeout 30 мин) → артефакт hash-логов |
 
+Метки CTest (T-046): `level` — все level-тесты (fast и slow; исключаются в QEMU ARM64 и
+betaflight-job'ах), `slow` — только полный double-run (`ctest -L slow`). Default-набор —
+`ctest -LE slow -j <N>`. В `.github/workflows/betaflight.yml` оба job'а запускают
+`ctest -LE "slow|level"` (level-тесты не зависят от FC-бэкенда и покрыты в `ci.yml`, дублирование
+убрано).
 Каждый джоб выгружает hash-логи детерминизма (`build/<dir>/*.hashes`, `build/<dir>/det_*/*.hashes`)
 артефактом `hashes-<job>`. Локальный аналог — команды из §3–§6; для ARM64 дополнительно
-`qemu-aarch64` и `binutils-aarch64-linux-gnu`.
+`qemu-aarch64` и `binutils-aarch64-linux-gnu`. Замеры/профилирование T-046 и бюджеты —
+`docs/handoff/ci_testing.md`.
 
 Примечание (T-007/T-010): `scripts/check_symbols.py` исправлен — парсер `wasm-objdump -d`
 разбирает фактический формат строк (`<addr>: <bytes> | <mnemonic>`), с T-010 (A-001) считает

@@ -68,6 +68,43 @@ def cell_hash(seed: int, alias: int, i: int, j: int) -> int:
     return mix64(x)
 
 
+# Pure-performance memoisation for the low byte of cell_hash() (used by
+# value_noise/speckle).  Results are identical to calling cell_hash(...) & 0xFF;
+# the cache is reset once per generated texture to bound memory.
+_CELL8_CACHE = {}
+_FIELD_CACHE = {}
+
+
+def reset_noise_cache() -> None:
+    """Drop the per-texture noise caches (no effect on results)."""
+    _CELL8_CACHE.clear()
+    _FIELD_CACHE.clear()
+
+
+def _cell8_entry(seed: int, alias: int):
+    key = (seed, alias)
+    entry = _CELL8_CACHE.get(key)
+    if entry is None:
+        base = (seed & MASK64) ^ ((alias * 0x9E3779B97F4A7C15) & MASK64)
+        entry = (base, {})
+        _CELL8_CACHE[key] = entry
+    return entry
+
+
+def _cell8(base: int, cells: dict, i: int, j: int) -> int:
+    key = ((i & 0xFFFFFFFF) << 32) | (j & 0xFFFFFFFF)
+    v = cells.get(key)
+    if v is None:
+        x = base ^ (((i & 0xFFFFFFFF) * 0xBF58476D1CE4E5B9) & MASK64) \
+            ^ (((j & 0xFFFFFFFF) * 0x94D049BB133111EB) & MASK64)
+        z = (x + 0x9E3779B97F4A7C15) & MASK64
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK64
+        v = (z ^ (z >> 31)) & 0xFF
+        cells[key] = v
+    return v
+
+
 class Rand:
     """Own splitmix64 deterministic PRNG stream."""
 
@@ -90,7 +127,7 @@ class Rand:
 
 # ------------------------------------------------------- toroidal value noise
 
-def _fade(t: int) -> int:
+def _fade_raw(t: int) -> int:
     t2 = (t * t) >> 10
     t3 = (t2 * t) >> 10
     f = 3 * t2 - 2 * t3
@@ -99,6 +136,13 @@ def _fade(t: int) -> int:
     if f > 1024:
         return 1024
     return f
+
+
+def _fade(t: int) -> int:
+    return _FADE_TABLE[t]
+
+
+_FADE_TABLE = tuple(_fade_raw(t) for t in range(1024))
 
 
 def value_noise(x: int, y: int, w: int, h: int, px: int, py: int,
@@ -117,30 +161,48 @@ def value_noise(x: int, y: int, w: int, h: int, px: int, py: int,
     iy0 = iy % py
     ix1 = (ix0 + 1) % px
     iy1 = (iy0 + 1) % py
-    v00 = cell_hash(seed, alias, ix0, iy0) & 0xFF
-    v10 = cell_hash(seed, alias, ix1, iy0) & 0xFF
-    v01 = cell_hash(seed, alias, ix0, iy1) & 0xFF
-    v11 = cell_hash(seed, alias, ix1, iy1) & 0xFF
-    u = _fade(fx)
-    v = _fade(fy)
+    base, cells = _cell8_entry(seed, alias)
+    v00 = _cell8(base, cells, ix0, iy0)
+    v10 = _cell8(base, cells, ix1, iy0)
+    v01 = _cell8(base, cells, ix0, iy1)
+    v11 = _cell8(base, cells, ix1, iy1)
+    u = _FADE_TABLE[fx]
+    v = _FADE_TABLE[fy]
     top = v00 + ((v10 - v00) * u >> 10)
     bot = v01 + ((v11 - v01) * u >> 10)
     return top + ((bot - top) * v >> 10)
 
 
-def fbm(x: int, y: int, w: int, h: int, p: int, octaves: int,
-        seed: int, alias: int) -> int:
+def _fbm_scalar(x: int, y: int, w: int, h: int, p: int, octaves: int,
+                seed: int, alias: int, px0: int, py0: int) -> int:
     acc = 0
     amp = 1024
     tot = 0
-    px = p
-    py = p
+    px = px0
+    py = py0
+    base, cells = _cell8_entry(seed, alias)
     for _ in range(octaves):
         if px > w:
             px = w
         if py > h:
             py = h
-        n = value_noise(x, y, w, h, px, py, seed, alias)
+        pxx = px if px > 0 else 1
+        pyy = py if py > 0 else 1
+        X = (x * pxx * 1024) // w
+        Y = (y * pyy * 1024) // h
+        ix0 = (X >> 10) % pxx
+        iy0 = (Y >> 10) % pyy
+        ix1 = (ix0 + 1) % pxx
+        iy1 = (iy0 + 1) % pyy
+        v00 = _cell8(base, cells, ix0, iy0)
+        v10 = _cell8(base, cells, ix1, iy0)
+        v01 = _cell8(base, cells, ix0, iy1)
+        v11 = _cell8(base, cells, ix1, iy1)
+        u = _FADE_TABLE[X & 1023]
+        v = _FADE_TABLE[Y & 1023]
+        top = v00 + ((v10 - v00) * u >> 10)
+        bot = v01 + ((v11 - v01) * u >> 10)
+        n = top + ((bot - top) * v >> 10)
         acc += amp * n
         tot += amp
         amp >>= 1
@@ -151,31 +213,93 @@ def fbm(x: int, y: int, w: int, h: int, p: int, octaves: int,
     return acc // tot
 
 
-def fbm_aniso(x: int, y: int, w: int, h: int, px: int, py: int,
-              octaves: int, seed: int, alias: int) -> int:
-    acc = 0
+def _build_fbm_field(w: int, h: int, px0: int, py0: int, octaves: int,
+                     seed: int, alias: int):
+    if octaves <= 0 or w <= 0 or h <= 0:
+        return [0] * (max(0, w) * max(0, h))
+    acc = [0] * (w * h)
     amp = 1024
     tot = 0
-    cx = px
-    cy = py
+    px = px0
+    py = py0
+    base, cells = _cell8_entry(seed, alias)
+    fade = _FADE_TABLE
     for _ in range(octaves):
-        if cx > w:
-            cx = w
-        if cy > h:
-            cy = h
-        n = value_noise(x, y, w, h, cx, cy, seed, alias)
-        acc += amp * n
+        if px > w:
+            px = w
+        if py > h:
+            py = h
+        pxx = px if px > 0 else 1
+        pyy = py if py > 0 else 1
+        # cell grid for this octave: (pxx x pyy) low bytes of cell_hash
+        grid = bytearray(pxx * pyy)
+        idx = 0
+        for i in range(pxx):
+            for j in range(pyy):
+                grid[idx] = _cell8(base, cells, i, j)
+                idx += 1
+        rb0 = [0] * w
+        rb1 = [0] * w
+        ux = [0] * w
+        for x in range(w):
+            X = (x * pxx * 1024) // w
+            ix0 = (X >> 10) % pxx
+            rb0[x] = ix0 * pyy
+            rb1[x] = ((ix0 + 1) % pxx) * pyy
+            ux[x] = fade[X & 1023]
+        for y in range(h):
+            Y = (y * pyy * 1024) // h
+            iy0 = (Y >> 10) % pyy
+            iy1 = (iy0 + 1) % pyy
+            v = fade[Y & 1023]
+            o = y * w
+            for x in range(w):
+                b0 = rb0[x]
+                b1 = rb1[x]
+                u = ux[x]
+                v00 = grid[b0 + iy0]
+                v10 = grid[b1 + iy0]
+                top = v00 + ((v10 - v00) * u >> 10)
+                v01 = grid[b0 + iy1]
+                v11 = grid[b1 + iy1]
+                bot = v01 + ((v11 - v01) * u >> 10)
+                acc[o + x] += amp * (top + ((bot - top) * v >> 10))
         tot += amp
         amp >>= 1
-        cx <<= 1
-        cy <<= 1
+        px <<= 1
+        py <<= 1
     if tot <= 0:
-        return 0
-    return acc // tot
+        return [0] * (w * h)
+    return [a // tot for a in acc]
+
+
+def fbm(x: int, y: int, w: int, h: int, p: int, octaves: int,
+        seed: int, alias: int) -> int:
+    if 0 <= x < w and 0 <= y < h:
+        key = (0, w, h, p, octaves, seed, alias)
+        field = _FIELD_CACHE.get(key)
+        if field is None:
+            field = _build_fbm_field(w, h, p, p, octaves, seed, alias)
+            _FIELD_CACHE[key] = field
+        return field[y * w + x]
+    return _fbm_scalar(x, y, w, h, p, octaves, seed, alias, p, p)
+
+
+def fbm_aniso(x: int, y: int, w: int, h: int, px: int, py: int,
+              octaves: int, seed: int, alias: int) -> int:
+    if 0 <= x < w and 0 <= y < h:
+        key = (1, w, h, px, py, octaves, seed, alias)
+        field = _FIELD_CACHE.get(key)
+        if field is None:
+            field = _build_fbm_field(w, h, px, py, octaves, seed, alias)
+            _FIELD_CACHE[key] = field
+        return field[y * w + x]
+    return _fbm_scalar(x, y, w, h, px, octaves, seed, alias, px, py)
 
 
 def speckle(seed: int, alias: int, x: int, y: int) -> int:
-    return cell_hash(seed, alias, x, y) & 0xFF
+    base, cells = _cell8_entry(seed, alias)
+    return _cell8(base, cells, x, y)
 
 
 # ----------------------------------------------------------- colour utilities
@@ -525,11 +649,12 @@ def _rgb_at(px: bytearray, w: int, ch: int, x: int, y: int):
     return (v, v, v)
 
 
+_Q5 = tuple((v * 31 + 127) // 255 for v in range(256))
+_Q6 = tuple((v * 63 + 127) // 255 for v in range(256))
+
+
 def _pack565_rgb(c):
-    r5 = (c[0] * 31 + 127) // 255
-    g6 = (c[1] * 63 + 127) // 255
-    b5 = (c[2] * 31 + 127) // 255
-    return pack565(r5, g6, b5)
+    return (_Q5[c[0]] << 11) | (_Q6[c[1]] << 5) | _Q5[c[2]]
 
 
 def _palette4(c0: int, c1: int):
@@ -549,23 +674,62 @@ def _palette4(c0: int, c1: int):
 
 
 def _eval_endpoints(c0: int, c1: int, pixels):
-    pal = _palette4(c0, c1)
-    p0, p1, p2, p3 = pal
+    r5 = (c0 >> 11) & 31
+    g6 = (c0 >> 5) & 63
+    b5 = c0 & 31
+    r0 = (r5 << 3) | (r5 >> 2)
+    g0 = (g6 << 2) | (g6 >> 4)
+    b0 = (b5 << 3) | (b5 >> 2)
+    r5 = (c1 >> 11) & 31
+    g6 = (c1 >> 5) & 63
+    b5 = c1 & 31
+    r1 = (r5 << 3) | (r5 >> 2)
+    g1 = (g6 << 2) | (g6 >> 4)
+    b1 = (b5 << 3) | (b5 >> 2)
+    if c0 > c1:
+        r2 = (2 * r0 + r1 + 1) // 3
+        g2 = (2 * g0 + g1 + 1) // 3
+        b2 = (2 * b0 + b1 + 1) // 3
+        r3 = (r0 + 2 * r1 + 1) // 3
+        g3 = (g0 + 2 * g1 + 1) // 3
+        b3 = (b0 + 2 * b1 + 1) // 3
+    else:
+        r2 = (r0 + r1) // 2
+        g2 = (g0 + g1) // 2
+        b2 = (b0 + b1) // 2
+        r3 = g3 = b3 = 0
     sse = 0
     idx = 0
     shift = 0
-    for (r, g, b) in pixels:
-        best = 1 << 30
+    for r, g, b in pixels:
+        dr = r - r0
+        dg = g - g0
+        db = b - b0
+        best = dr * dr + dg * dg + db * db
         bi = 0
-        for k in range(4):
-            q = pal[k]
-            d = (r - q[0]) * (r - q[0]) + (g - q[1]) * (g - q[1]) + \
-                (b - q[2]) * (b - q[2])
-            if d < best:
-                best = d
-                bi = k
+        dr = r - r1
+        dg = g - g1
+        db = b - b1
+        d = dr * dr + dg * dg + db * db
+        if d < best:
+            best = d
+            bi = 1
+        dr = r - r2
+        dg = g - g2
+        db = b - b2
+        d = dr * dr + dg * dg + db * db
+        if d < best:
+            best = d
+            bi = 2
+        dr = r - r3
+        dg = g - g3
+        db = b - b3
+        d = dr * dr + dg * dg + db * db
+        if d < best:
+            best = d
+            bi = 3
         sse += best
-        idx |= (bi & 3) << shift
+        idx |= bi << shift
         shift += 2
     return sse, idx
 
@@ -575,58 +739,85 @@ def _refine_endpoints(c0: int, c1: int, pixels, iterations: int = 2):
     best_sse, best_idx = _eval_endpoints(c0, c1, pixels)
     cur0, cur1 = c0, c1
     for _ in range(iterations):
-        p0 = unpack565(cur0)
-        p1 = unpack565(cur1)
-        g0 = []
-        g1 = []
-        for p in pixels:
-            d0 = (p[0] - p0[0]) ** 2 + (p[1] - p0[1]) ** 2 + (p[2] - p0[2]) ** 2
-            d1 = (p[0] - p1[0]) ** 2 + (p[1] - p1[1]) ** 2 + (p[2] - p1[2]) ** 2
+        r0, g0, b0 = unpack565(cur0)
+        r1, g1, b1 = unpack565(cur1)
+        cnt0 = cnt1 = 0
+        sr0 = sg0 = sb0 = sr1 = sg1 = sb1 = 0
+        for r, g, b in pixels:
+            dr = r - r0
+            dg = g - g0
+            db = b - b0
+            d0 = dr * dr + dg * dg + db * db
+            dr = r - r1
+            dg = g - g1
+            db = b - b1
+            d1 = dr * dr + dg * dg + db * db
             if d0 <= d1:
-                g0.append(p)
+                cnt0 += 1
+                sr0 += r
+                sg0 += g
+                sb0 += b
             else:
-                g1.append(p)
-        if not g0 or not g1:
+                cnt1 += 1
+                sr1 += r
+                sg1 += g
+                sb1 += b
+        if not cnt0 or not cnt1:
             break
-        def mean_c(g):
-            n = len(g)
-            return ((sum(p[0] for p in g) + n // 2) // n,
-                    (sum(p[1] for p in g) + n // 2) // n,
-                    (sum(p[2] for p in g) + n // 2) // n)
-        n0 = _pack565_rgb(mean_c(g0))
-        n1 = _pack565_rgb(mean_c(g1))
-        if n0 == n1:
+        h0 = cnt0 // 2
+        h1 = cnt1 // 2
+        m0 = _pack565_rgb(((sr0 + h0) // cnt0, (sg0 + h0) // cnt0,
+                           (sb0 + h0) // cnt0))
+        m1 = _pack565_rgb(((sr1 + h1) // cnt1, (sg1 + h1) // cnt1,
+                           (sb1 + h1) // cnt1))
+        if m0 == m1:
             break
-        if n0 < n1:
-            n0, n1 = n1, n0
-        sse, idx = _eval_endpoints(n0, n1, pixels)
+        if m0 < m1:
+            m0, m1 = m1, m0
+        sse, idx = _eval_endpoints(m0, m1, pixels)
         if sse < best_sse:
             best_sse, best_idx = sse, idx
-            best_c0, best_c1 = n0, n1
-        if n0 == cur0 and n1 == cur1:
+            best_c0, best_c1 = m0, m1
+        if m0 == cur0 and m1 == cur1:
             break
-        cur0, cur1 = n0, n1
+        cur0, cur1 = m0, m1
     return best_sse, best_c0, best_c1, best_idx
 
 
 def encode_dxt1_block(pixels):
     """Encode 16 RGB tuples to 8 bytes (deterministic BC1, 4-colour mode)."""
-    packed = [_pack565_rgb(p) for p in pixels]
+    Q5 = _Q5
+    Q6 = _Q6
+    packed = [((Q5[p[0]] << 11) | (Q6[p[1]] << 5) | Q5[p[2]])
+              for p in pixels]
     v0 = packed[0]
-    if all(v == v0 for v in packed):
+    if packed.count(v0) == 16:
         if v0 > 0:
             c0, c1, idx = v0, v0 - 1, 0
         else:
             c0, c1, idx = 1, 0, 0x55555555
         return struct.pack("<HHI", c0, c1, idx)
-    rmin = min(p[0] for p in pixels)
-    rmax = max(p[0] for p in pixels)
-    gmin = min(p[1] for p in pixels)
-    gmax = max(p[1] for p in pixels)
-    bmin = min(p[2] for p in pixels)
-    bmax = max(p[2] for p in pixels)
-    ca = _pack565_rgb((rmax, gmax, bmax))
-    cb = _pack565_rgb((rmin, gmin, bmin))
+    rmin = rmax = pixels[0][0]
+    gmin = gmax = pixels[0][1]
+    bmin = bmax = pixels[0][2]
+    for p in pixels[1:]:
+        r = p[0]
+        g = p[1]
+        b = p[2]
+        if r < rmin:
+            rmin = r
+        if r > rmax:
+            rmax = r
+        if g < gmin:
+            gmin = g
+        if g > gmax:
+            gmax = g
+        if b < bmin:
+            bmin = b
+        if b > bmax:
+            bmax = b
+    ca = (Q5[rmax] << 11) | (Q6[gmax] << 5) | Q5[bmax]
+    cb = (Q5[rmin] << 11) | (Q6[gmin] << 5) | Q5[bmin]
     if ca == cb:
         # flat in 565 space
         if ca > 0:
@@ -636,26 +827,36 @@ def encode_dxt1_block(pixels):
         ca, cb = cb, ca
     best_sse, best_c0, best_c1, best_idx = _refine_endpoints(ca, cb, pixels, 2)
     # mean-split candidate (from A palette)
-    pal = _palette4(best_c0, best_c1)
-    g0 = []
-    g1 = []
-    for p in pixels:
-        d0 = (p[0] - pal[0][0]) ** 2 + (p[1] - pal[0][1]) ** 2 + \
-            (p[2] - pal[0][2]) ** 2
-        d1 = (p[0] - pal[1][0]) ** 2 + (p[1] - pal[1][1]) ** 2 + \
-            (p[2] - pal[1][2]) ** 2
+    r0, g0, b0 = unpack565(best_c0)
+    r1, g1, b1 = unpack565(best_c1)
+    cnt0 = cnt1 = 0
+    sr0 = sg0 = sb0 = sr1 = sg1 = sb1 = 0
+    for r, g, b in pixels:
+        dr = r - r0
+        dg = g - g0
+        db = b - b0
+        d0 = dr * dr + dg * dg + db * db
+        dr = r - r1
+        dg = g - g1
+        db = b - b1
+        d1 = dr * dr + dg * dg + db * db
         if d0 <= d1:
-            g0.append(p)
+            cnt0 += 1
+            sr0 += r
+            sg0 += g
+            sb0 += b
         else:
-            g1.append(p)
-    if g0 and g1:
-        def mean_c(g):
-            n = len(g)
-            return ((sum(p[0] for p in g) + n // 2) // n,
-                    (sum(p[1] for p in g) + n // 2) // n,
-                    (sum(p[2] for p in g) + n // 2) // n)
-        m0 = _pack565_rgb(mean_c(g0))
-        m1 = _pack565_rgb(mean_c(g1))
+            cnt1 += 1
+            sr1 += r
+            sg1 += g
+            sb1 += b
+    if cnt0 and cnt1:
+        h0 = cnt0 // 2
+        h1 = cnt1 // 2
+        m0 = _pack565_rgb(((sr0 + h0) // cnt0, (sg0 + h0) // cnt0,
+                           (sb0 + h0) // cnt0))
+        m1 = _pack565_rgb(((sr1 + h1) // cnt1, (sg1 + h1) // cnt1,
+                           (sb1 + h1) // cnt1))
         if m0 != m1:
             if m0 < m1:
                 m0, m1 = m1, m0
@@ -669,15 +870,60 @@ def encode_dxt1(w: int, h: int, px: bytearray, ch: int) -> bytes:
     bw = max(1, w // 4)
     bh = max(1, h // 4)
     out = bytearray()
-    for by in range(bh):
-        for bx in range(bw):
-            pix = []
-            for ly in range(4):
-                sy = min(by * 4 + ly, h - 1)
-                for lx in range(4):
-                    sx = min(bx * 4 + lx, w - 1)
-                    pix.append(_rgb_at(px, w, ch, sx, sy))
-            out += encode_dxt1_block(pix)
+    if ch == 3:
+        row_stride = w * 3
+        for by in range(bh):
+            rows = [min(by * 4 + ly, h - 1) * row_stride
+                    for ly in range(4)]
+            for bx in range(bw):
+                xs = [min(bx * 4 + lx, w - 1) * 3 for lx in range(4)]
+                pix = []
+                for rb in rows:
+                    i0 = rb + xs[0]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                    i0 = rb + xs[1]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                    i0 = rb + xs[2]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                    i0 = rb + xs[3]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                out += encode_dxt1_block(pix)
+    elif ch == 4:
+        row_stride = w * 4
+        for by in range(bh):
+            rows = [min(by * 4 + ly, h - 1) * row_stride
+                    for ly in range(4)]
+            for bx in range(bw):
+                xs = [min(bx * 4 + lx, w - 1) * 4 for lx in range(4)]
+                pix = []
+                for rb in rows:
+                    i0 = rb + xs[0]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                    i0 = rb + xs[1]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                    i0 = rb + xs[2]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                    i0 = rb + xs[3]
+                    pix.append((px[i0], px[i0 + 1], px[i0 + 2]))
+                out += encode_dxt1_block(pix)
+    else:
+        row_stride = w
+        for by in range(bh):
+            rows = [min(by * 4 + ly, h - 1) * row_stride
+                    for ly in range(4)]
+            for bx in range(bw):
+                xs = [min(bx * 4 + lx, w - 1) for lx in range(4)]
+                pix = []
+                for rb in rows:
+                    v = px[rb + xs[0]]
+                    pix.append((v, v, v))
+                    v = px[rb + xs[1]]
+                    pix.append((v, v, v))
+                    v = px[rb + xs[2]]
+                    pix.append((v, v, v))
+                    v = px[rb + xs[3]]
+                    pix.append((v, v, v))
+                out += encode_dxt1_block(pix)
     return bytes(out)
 
 
@@ -899,23 +1145,57 @@ def seam_check(img: TexImage):
                 "skipped": True}
     w, h, ch = img.w, img.h, img.channels
     px = img.pixels
-
-    def val(x, y):
-        i = (y * w + x) * ch
-        return px[i]
-
     wrap_dx = 0.0
     inner_dx = 0.0
-    for y in range(h):
-        wrap_dx += abs(val(0, y) - val(w - 1, y)) / 255.0
-        for x in range(1, w):
-            inner_dx += abs(val(x, y) - val(x - 1, y)) / 255.0
+    if ch == 1:
+        for y in range(h):
+            row = y * w
+            wrap_dx += abs(px[row] - px[row + w - 1]) / 255.0
+            prev = px[row]
+            for x in range(1, w):
+                cur = px[row + x]
+                inner_dx += abs(cur - prev) / 255.0
+                prev = cur
+    else:
+        step = ch
+        row_stride = w * step
+        last_off = (w - 1) * step
+        for y in range(h):
+            base = y * row_stride
+            wrap_dx += abs(px[base] - px[base + last_off]) / 255.0
+            prev = px[base]
+            idx = base + step
+            for x in range(1, w):
+                cur = px[idx]
+                inner_dx += abs(cur - prev) / 255.0
+                prev = cur
+                idx += step
     wrap_dy = 0.0
     inner_dy = 0.0
-    for x in range(w):
-        wrap_dy += abs(val(x, 0) - val(x, h - 1)) / 255.0
-        for y in range(1, h):
-            inner_dy += abs(val(x, y) - val(x, y - 1)) / 255.0
+    if ch == 1:
+        for x in range(w):
+            wrap_dy += abs(px[x] - px[(h - 1) * w + x]) / 255.0
+            prev = px[x]
+            idx = w + x
+            for y in range(1, h):
+                cur = px[idx]
+                inner_dy += abs(cur - prev) / 255.0
+                prev = cur
+                idx += w
+    else:
+        step = ch
+        row_stride = w * step
+        last_row = (h - 1) * row_stride
+        for x in range(w):
+            off = x * step
+            wrap_dy += abs(px[off] - px[last_row + off]) / 255.0
+            prev = px[off]
+            idx = row_stride + off
+            for y in range(1, h):
+                cur = px[idx]
+                inner_dy += abs(cur - prev) / 255.0
+                prev = cur
+                idx += row_stride
     wrap_dx /= h
     wrap_dy /= w
     inner_dx /= max(1, h * (w - 1))

@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Ночной запуск полного (slow) набора level-тестов (T-046); обычные
+  # job'ы на PR-событиях тяжёлые double-run тесты не исполняют.
+  schedule:
+    - cron: '0 3 * * *'
 
 permissions:
   contents: read
@@ -36,8 +40,8 @@ jobs:
             -DCMAKE_C_COMPILER=gcc -DPython3_EXECUTABLE="$(which python3)"
       - name: Build
         run: cmake --build build/linux
-      - name: Test
-        run: ctest --test-dir build/linux --output-on-failure
+      - name: Test (default set, no `slow` label, parallel)
+        run: ctest --test-dir build/linux --output-on-failure -LE slow -j "$(nproc)"
       - name: Gates (deps / flags / symbols)
         run: |
           python3 scripts/check_deps.py --root . --modules modules.json
@@ -78,10 +82,12 @@ jobs:
           QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
           MT_RUN_PREFIX: qemu-aarch64 -L /usr/aarch64-linux-gnu
           MT_EMULATED: "1"
-        # Тяжёлые контентные тесты level_race_ring_test / level_bando_test делают двойной
-        # полный pure-Python bake и не укладываются в таймаут на эмулируемом QEMU ARM64;
-        # на нативных jobs (linux-x64, windows-msvc, wasm) они проходят и остаются покрытыми.
-        run: ctest --test-dir build/arm64 --output-on-failure -E "level_(race_ring|bando)_test"
+        # T-046: все level-тесты несут метку `level` (fast-вариант делает один
+        # bake, slow — двойной). На эмулируемом QEMU ARM64 бинарник mtbake
+        # замедляется ~6-7x, поэтому level-тесты здесь исключаются по метке;
+        # нативные jobs (linux-x64, windows-msvc) гоняют быстрый default-набор,
+        # полный double-run — в отдельном job `linux-x64-slow` / `ctest -L slow`.
+        run: ctest --test-dir build/arm64 --output-on-failure -LE "slow|level"
       - name: Gates (deps / flags / symbols)
         run: |
           python3 scripts/check_deps.py --root . --modules modules.json
@@ -130,8 +136,8 @@ jobs:
             -DPython3_EXECUTABLE="$(which python3)"
       - name: Build
         run: cmake --build build/wasm
-      - name: Test (Node)
-        run: ctest --test-dir build/wasm --output-on-failure
+      - name: Test (Node; WASM build has no mtbake/level tests)
+        run: ctest --test-dir build/wasm --output-on-failure -LE slow
       - name: Gates (deps / flags / symbols)
         run: |
           python3 scripts/check_deps.py --root . --modules modules.json
@@ -180,9 +186,9 @@ jobs:
       - name: Build
         shell: bash
         run: cmake --build build/win
-      - name: Test
+      - name: Test (default set, no `slow` label, parallel)
         shell: bash
-        run: ctest --test-dir build/win --output-on-failure
+        run: ctest --test-dir build/win --output-on-failure -LE slow -j 4
       - name: Gates (deps / flags / symbols)
         shell: bash
         run: |
@@ -197,5 +203,45 @@ jobs:
           path: |
             build/win/*.hashes
             build/win/det_*/*.hashes
+          if-no-files-found: warn
+          retention-days: 14
+
+  # T-046: полный (двойной) детерминированный пересбор level-тестов с меткой
+  # `slow`. Не исполняется на PR: запускается на push в main, по расписанию
+  # (ночью) и вручную; нативно на linux-x64 (в QEMU ARM64 level-тесты
+  # исключены по метке `level`). Локально — `ctest -L slow`.
+  linux-x64-slow:
+    name: linux-x64 slow (full level determinism)
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake gcc binutils
+      - name: Configure (default cleanroom)
+        run: |
+          cmake -S . -B build/linux-slow -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DPython3_EXECUTABLE="$(which python3)"
+      - name: Build
+        run: cmake --build build/linux-slow
+      - name: "Test (slow label: full double-run level determinism)"
+        run: ctest --test-dir build/linux-slow --output-on-failure -L slow -j 2
+      - name: Upload determinism hash logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hashes-linux-x64-slow
+          path: |
+            build/linux-slow/*.hashes
+            build/linux-slow/det_*/*.hashes
           if-no-files-found: warn
           retention-days: 14
