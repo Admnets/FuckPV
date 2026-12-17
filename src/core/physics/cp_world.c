@@ -78,7 +78,8 @@ static int cp_fin(float x) { return mt_is_finite(x); }
 
 /* cp_env_state -> cb_env. turbulence_sigma > 0 включает турбулентность с фиксированным
  * W20 = 6 м/с и sigma_scale = 1 (в Stage 1 величина 0..1 не масштабирует интенсивность);
- * turbulence_seed в Stage 1 не используется (seed турбулентности задаётся cb_reset(master_seed)). */
+ * turbulence_seed зарезервировано (ADR-030 §3): поле игнорируется, seed турбулентности
+ * задаётся аргументом cp_reset/master_seed через cb_reset. Поведение в тике не меняется. */
 static void cp_env_build(const cp_env_state* es, cb_env* out) {
     memset(out, 0, sizeof(*out));
     float wx = es->wind[0];
@@ -147,11 +148,24 @@ static void cp_fill_state(cp_world* w, const pt_out* po_in, cp_state* out) {
     out->g_load = bs.g_load;
     out->height_agl_m = bs.height_agl_m;
     out->impact_energy_j = bs.impact_energy_j;
-    out->flags = bs.flags;              /* CB_FLAG_* (CP_STATE_FLAG_* в v1.0 не определены) */
+    /* Биты 0..7 = CB_FLAG_* (совпадают с CP_STATE_FLAG_*); 8..11 — агрегаты
+     * powertrain/контакта (ADR-030 §2). В cp_state_hash не входят. */
+    uint32_t flags = bs.flags;
+    if (bs.contact_flags != 0u) flags |= CP_STATE_FLAG_CONTACT;
+    for (uint32_t i = 0; i < PT_MAX_MOTORS; i++) {
+        if (po.esc_fault[i] != 0u) {
+            flags |= CP_STATE_FLAG_ESC_FAULT;
+            break;
+        }
+    }
+    if (po.flags & PT_OUT_FLAG_BAT_CUTOFF) flags |= CP_STATE_FLAG_BAT_CUTOFF;
+    if (po.flags & PT_OUT_FLAG_SIGNAL_LOST) flags |= CP_STATE_FLAG_SIGNAL_LOST;
+    out->flags = flags;
     out->nan_count = bs.nan_count;
     out->reserved0 = 0u;
     out->last_contact_point = bs.last_contact_point;
     out->last_contact_normal = bs.last_contact_normal;
+    out->pt_err_count = po.err_count;
 }
 
 /* ---------------- lifecycle ---------------- */
@@ -226,11 +240,19 @@ void cp_reset(cp_world* w, const cp_desc* desc, uint64_t seed) {
 
     mt_pose spawn;
     memset(&spawn, 0, sizeof(spawn));
-    /* Уровневая ориентация: FRD->world (вперёд=-Z, вправо=+X, вниз=-Y). */
-    spawn.rot.x = 0.5f;
-    spawn.rot.y = 0.5f;
-    spawn.rot.z = -0.5f;
-    spawn.rot.w = 0.5f;
+    /* Spawn-поза из desc (ADR-030 §1): pos = spawn_pos (нулевой = (0,0,0));
+     * spawn_rot нулевой -> каноническая уровневая ориентация ADR-020 §2
+     * (FRD->world, вперёд=-Z, вправо=+X, вниз=-Y), иначе — заданная единичная. */
+    spawn.pos = w->desc.spawn_pos;
+    if (w->desc.spawn_rot.x == 0.0f && w->desc.spawn_rot.y == 0.0f &&
+        w->desc.spawn_rot.z == 0.0f && w->desc.spawn_rot.w == 0.0f) {
+        spawn.rot.x = 0.5f;
+        spawn.rot.y = 0.5f;
+        spawn.rot.z = -0.5f;
+        spawn.rot.w = 0.5f;
+    } else {
+        spawn.rot = w->desc.spawn_rot;
+    }
     cb_reset(w->body, &w->desc.body, &spawn, seed);
     pt_reset(w->pt, &w->desc.powertrain, seed);
     cp_env_apply(w);
@@ -353,7 +375,30 @@ mt_status cp_validate(const cp_desc* desc, char* err, size_t err_cap) {
     ep[0] = '\0';
     mt_status sb = cb_validate(&desc->body, eb, sizeof(eb));
     mt_status sp = pt_validate(&desc->powertrain, ep, sizeof(ep));
-    if (sb == MT_OK && sp == MT_OK) return MT_OK;
+
+    /* --- ADR-030 §1: spawn-поза --- */
+    int spawn_ok = 1;
+    const char* spawn_msg = "invalid";
+    int rot_zero = (desc->spawn_rot.x == 0.0f && desc->spawn_rot.y == 0.0f &&
+                    desc->spawn_rot.z == 0.0f && desc->spawn_rot.w == 0.0f);
+    if (!mt_is_finite(desc->spawn_pos.x) || !mt_is_finite(desc->spawn_pos.y) ||
+        !mt_is_finite(desc->spawn_pos.z) || !mt_is_finite(desc->spawn_rot.x) ||
+        !mt_is_finite(desc->spawn_rot.y) || !mt_is_finite(desc->spawn_rot.z) ||
+        !mt_is_finite(desc->spawn_rot.w)) {
+        spawn_ok = 0;
+        spawn_msg = "spawn_pos/spawn_rot must be finite";
+    } else if (!rot_zero) {
+        float q2 = desc->spawn_rot.x * desc->spawn_rot.x +
+                   desc->spawn_rot.y * desc->spawn_rot.y +
+                   desc->spawn_rot.z * desc->spawn_rot.z +
+                   desc->spawn_rot.w * desc->spawn_rot.w;
+        if (q2 < 0.999f || q2 > 1.001f) {
+            spawn_ok = 0;
+            spawn_msg = "spawn_rot |q|^2 must be in 1±1e-3";
+        }
+    }
+
+    if (sb == MT_OK && sp == MT_OK && spawn_ok) return MT_OK;
 
     size_t pos = 0u;
     if (err && err_cap) err[0] = '\0';
@@ -365,6 +410,11 @@ mt_status cp_validate(const cp_desc* desc, char* err, size_t err_cap) {
         if (sb != MT_OK) pos = cp_err_append(err, err_cap, pos, "; ");
         pos = cp_err_append(err, err_cap, pos, "powertrain: ");
         pos = cp_err_append(err, err_cap, pos, ep[0] ? ep : "invalid");
+    }
+    if (!spawn_ok) {
+        if (sb != MT_OK || sp != MT_OK) pos = cp_err_append(err, err_cap, pos, "; ");
+        pos = cp_err_append(err, err_cap, pos, "spawn: ");
+        pos = cp_err_append(err, err_cap, pos, spawn_msg);
     }
     (void)pos;
     return MT_ERR_CONFIG;

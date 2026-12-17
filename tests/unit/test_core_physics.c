@@ -278,6 +278,107 @@ static void test_validate(void) {
     printf("validate: ok\n");
 }
 
+/* ---------------- ADR-030: spawn-поза ---------------- */
+
+static void test_spawn_pose(void) {
+    /* кастомная неканоническая поза сдвигает pose против канона */
+    cp_desc d = make_desc();
+    d.spawn_pos.x = 10.0f;
+    d.spawn_pos.y = 5.0f;
+    d.spawn_pos.z = -3.0f;
+    /* единичный quat: yaw 90° вокруг +Y (FRD->world), |q|^2 = 0.5+0.5 = 1 */
+    d.spawn_rot.x = 0.0f;
+    d.spawn_rot.y = 0.70710678f;
+    d.spawn_rot.z = 0.0f;
+    d.spawn_rot.w = 0.70710678f;
+    CHECK(cp_validate(&d, NULL, 0) == MT_OK, "SP0 custom pose valid");
+    cp_world* w = cp_create(&d, NULL);
+    CHECK(w != NULL, "SP0 create with custom pose");
+    if (!w) return;
+    cp_state st;
+    cp_get_state(w, &st);
+    CHECK_NEAR(st.pose.pos.x, 10.0, 1e-4, "SP1 pos.x from spawn_pos");
+    CHECK_NEAR(st.pose.pos.y, 5.0, 1e-4, "SP1 pos.y from spawn_pos");
+    CHECK_NEAR(st.pose.pos.z, -3.0, 1e-4, "SP1 pos.z from spawn_pos");
+    CHECK_NEAR(st.pose.rot.y, 0.70710678f, 1e-5, "SP1 rot.y from spawn_rot");
+    CHECK_NEAR(st.pose.rot.w, 0.70710678f, 1e-5, "SP1 rot.w from spawn_rot");
+    CHECK_NEAR(st.pose.rot.x, 0.0, 1e-5, "SP1 rot.x zero for yaw-90");
+
+    /* каноническая нулевая поза -> прежний результат (pos 0,0,0; уровня quat) */
+    cp_desc d0 = make_desc();
+    cp_world* w0 = cp_create(&d0, NULL);
+    CHECK(w0 != NULL, "SP2 default create");
+    if (w0) {
+        cp_state st0;
+        cp_get_state(w0, &st0);
+        CHECK(st0.pose.pos.x == 0.0f && st0.pose.pos.y == 0.0f && st0.pose.pos.z == 0.0f,
+              "SP2 canon pos (0,0,0)");
+        CHECK(st0.pose.rot.x == 0.5f && st0.pose.rot.y == 0.5f &&
+              st0.pose.rot.z == -0.5f && st0.pose.rot.w == 0.5f,
+              "SP2 canon level quat (0.5,0.5,-0.5,0.5)");
+        CHECK(cp_state_hash(w0) != 0u, "SP2 canon hash nonzero at reset");
+        cp_destroy(w0);
+    }
+
+    /* cp_reset с той же кастомной позой восстанавливает её */
+    cp_destroy(w);
+    w = cp_create(&d, NULL);
+    CHECK(w != NULL, "SP3 recreate");
+    if (w) {
+        cp_reset(w, &d, 1u);
+        cp_get_state(w, &st);
+        CHECK_NEAR(st.pose.pos.x, 10.0, 1e-4, "SP3 reset restores spawn_pos.x");
+        CHECK_NEAR(st.pose.rot.w, 0.70710678f, 1e-5, "SP3 reset restores spawn_rot.w");
+        cp_destroy(w);
+    }
+    printf("spawn_pose: ok\n");
+}
+
+static void test_validate_spawn(void) {
+    char err[512];
+
+    cp_desc g = make_desc();
+    g.spawn_pos.x = 3.0f; g.spawn_pos.y = -2.0f; g.spawn_pos.z = 1.0f;
+    g.spawn_rot.x = 0.5f; g.spawn_rot.y = 0.5f; g.spawn_rot.z = -0.5f; g.spawn_rot.w = 0.5f;
+    CHECK(cp_validate(&g, err, sizeof(err)) == MT_OK, "VS0 unit spawn_rot ok");
+
+    cp_desc bad = make_desc();
+    bad.spawn_pos.x = MT_NAN;
+    CHECK(cp_validate(&bad, err, sizeof(err)) == MT_ERR_CONFIG &&
+          strstr(err, "spawn") != NULL, "VS1 NaN spawn_pos rejected");
+    CHECK(cp_create(&bad, NULL) == NULL, "VS1 cp_create rejects NaN spawn_pos");
+
+    bad = make_desc();
+    bad.spawn_rot.z = MT_INF;
+    CHECK(cp_validate(&bad, err, sizeof(err)) == MT_ERR_CONFIG &&
+          strstr(err, "spawn") != NULL, "VS2 Inf spawn_rot rejected");
+
+    /* не единичный spawn_rot (масштаб 2): |q|^2 = 4 */
+    bad = make_desc();
+    bad.spawn_rot.x = 1.0f; bad.spawn_rot.w = 0.0f;   /* |q|^2 = 1 */
+    bad.spawn_rot.x = 2.0f;                            /* |q|^2 = 4 */
+    CHECK(cp_validate(&bad, err, sizeof(err)) == MT_ERR_CONFIG &&
+          strstr(err, "spawn") != NULL, "VS3 non-unit spawn_rot rejected");
+
+    /* чуть вне допуска 1±1e-3: |q|^2 = 1 + 2e-3 */
+    bad = make_desc();
+    bad.spawn_rot.w = 1.001f;
+    CHECK(cp_validate(&bad, err, sizeof(err)) == MT_ERR_CONFIG,
+          "VS4 |q|^2 slightly over 1+1e-3 rejected");
+
+    /* нулевой spawn_rot (канон) и нулевой pos допустимы */
+    bad = make_desc();
+    CHECK(cp_validate(&bad, err, sizeof(err)) == MT_OK, "VS5 zero spawn_rot/pos ok");
+
+    /* нефинитный spawn_rot наряду с битым телом -> spawn упомянут в агрегате */
+    bad = make_desc();
+    bad.body.dry_mass_kg = 0.0f;
+    bad.spawn_rot.y = MT_NAN;
+    CHECK(cp_validate(&bad, err, sizeof(err)) == MT_ERR_CONFIG &&
+          strstr(err, "spawn") != NULL, "VS6 spawn error aggregated with body error");
+    printf("validate_spawn: ok\n");
+}
+
 /* ---------------- hash canon ---------------- */
 
 static uint64_t expected_hash(const cp_desc* d, uint64_t seed) {
@@ -505,6 +606,97 @@ static void test_nan_env(void) {
     printf("nan_env: ok\n");
 }
 
+/* ---------------- ADR-030: флаги состояния и pt_err_count ---------------- */
+
+static void test_state_flags(void) {
+    /* CONTACT/CRASHED/ON_GROUND: удар о землю (auto_respawn=0) */
+    cp_desc d = make_desc();
+    d.body.ground_y_m = -1.5f;
+    d.body.auto_respawn = 0u;
+    cp_world* w = cp_create(&d, NULL);
+    CHECK(w != NULL, "FL0 create crash");
+    if (w) {
+        cp_esc_input in;
+        memset(&in, 0, sizeof(in));
+        cp_state st;
+        int saw_contact = 0, saw_crashed = 0, saw_ground = 0;
+        long long first_contact_tick = -1;
+        for (uint64_t k = 1; k <= 12000u; k++) {
+            cp_step(w, &in, &st);
+            if (st.contact_flags != 0u && first_contact_tick < 0) {
+                /* на этом же тике обязан стоять агрегированный CONTACT */
+                CHECK((st.flags & CP_STATE_FLAG_CONTACT) != 0u,
+                      "FL1 CONTACT set together with contact_flags");
+                first_contact_tick = (long long)k;
+            }
+            if (st.flags & CP_STATE_FLAG_CONTACT) saw_contact = 1;
+            if (st.flags & CP_STATE_FLAG_CRASHED) saw_crashed = 1;
+            if (st.flags & CP_STATE_FLAG_ON_GROUND) saw_ground = 1;
+        }
+        printf("flags crash: first_contact=%lld CONTACT=%d CRASHED=%d ON_GROUND=%d\n",
+               (long long)first_contact_tick, saw_contact, saw_crashed, saw_ground);
+        CHECK(first_contact_tick > 0, "FL1 ground contact occurred");
+        CHECK(saw_contact, "FL1 CP_STATE_FLAG_CONTACT over run");
+        CHECK(saw_crashed, "FL1 CP_STATE_FLAG_CRASHED over run");
+        /* бит ON_GROUND (== CB_FLAG_ON_GROUND) сохранён в bits 0..7 */
+        CHECK(saw_ground, "FL1 CP_STATE_FLAG_ON_GROUND set");
+        cp_destroy(w);
+    }
+
+    /* SIGNAL_LOST: арминг 4 ESC, затем мотор 0 перестаёт получать кадры */
+    cp_desc d2 = make_desc();
+    cp_world* w2 = cp_create(&d2, NULL);
+    CHECK(w2 != NULL, "FL2 create siglost");
+    if (w2) {
+        cp_esc_input in;
+        memset(&in, 0, sizeof(in));
+        in.dshot_valid = 0x0Fu;
+        cp_state st;
+        int saw_sl = 0;
+        for (uint64_t k = 1; k <= 2600u; k++) cp_step(w2, &in, &st); /* arm all, zero gas */
+        in.dshot_valid = 0x0Eu; /* мотор 0 без валидных кадров */
+        for (uint64_t k = 0; k <= 3000u; k++) {
+            cp_step(w2, &in, &st);
+            if (st.flags & CP_STATE_FLAG_SIGNAL_LOST) saw_sl = 1;
+        }
+        printf("flags siglost: SIGNAL_LOST=%d err_count=%u\n", saw_sl,
+               (unsigned)st.pt_err_count);
+        CHECK(saw_sl, "FL2 CP_STATE_FLAG_SIGNAL_LOST set after frame loss");
+        CHECK(st.pt_err_count == 0u, "FL2 normal run pt_err_count=0");
+        cp_destroy(w2);
+    }
+
+    /* pt_err_count: маппинг присутствует; фасад санитизирует весь вход до pt (R14),
+     * поэтому в публичном cp_step err_count не растёт (проверяем 0 на стресс-прогоне). */
+    cp_desc d3 = make_desc();
+    cp_world* w3 = cp_create(&d3, NULL);
+    CHECK(w3 != NULL, "FL3 create err_count");
+    if (w3) {
+        cp_env_state env;
+        memset(&env, 0, sizeof(env));
+        env.wind[0] = MT_NAN;
+        env.turbulence_sigma = MT_INF;
+        cp_set_env(w3, &env);
+        cp_esc_input in;
+        memset(&in, 0, sizeof(in));
+        in.dshot_valid = 0x0Fu;
+        for (int i = 0; i < 4; i++) in.dshot[i] = 700u;
+        in.motor_cmd[0] = MT_NAN;
+        cp_state st;
+        uint32_t max_err = 0u;
+        for (uint64_t k = 1; k <= 4000u; k++) {
+            cp_step(w3, &in, &st);
+            if (st.pt_err_count > max_err) max_err = st.pt_err_count;
+        }
+        printf("flags err_count: max_pt_err_count=%u finite=%d\n",
+               (unsigned)max_err, st_finite(&st));
+        CHECK(st_finite(&st), "FL3 state finite under NaN env/input");
+        CHECK(max_err == 0u, "FL3 facade hardens input: pt_err_count stays 0");
+        cp_destroy(w3);
+    }
+    printf("state_flags: ok\n");
+}
+
 /* ---------------- benchmark ---------------- */
 
 static void test_benchmark(void) {
@@ -553,10 +745,13 @@ int main(void) {
     mt_fp_env_init();
     printf("== core_physics tests ==\n");
     test_validate();
+    test_validate_spawn();
+    test_spawn_pose();
     test_hash();
     test_free_fall();
     test_hover();
     test_nan_env();
+    test_state_flags();
     test_benchmark();
     printf("== checks=%d fails=%d ==\n", checks, fails);
     if (fails == 0) printf("ALL TESTS PASSED\n");
