@@ -1432,3 +1432,57 @@ Cleanroom/stub-сборки, `mt_sim`, golden-хеши и `include/mt_api/*` н�
   «Отключить» → «Подключиться» — см. `configurator-log-excerpt.txt`. Для реального VCP/USB
   поведение зависит от появления порта в ОС.
 - `--arm` при входе в CLI в armed-режиме вручную не проверялся (CLI-прогон был disarmed).
+
+---
+
+## T-062 — потребление ADR-031: `cfg->tune` в cleanroom, валидация, единицы `loop_rate_hz`
+
+**Состояние:** cleanroom читает `fc_config.tune` (`fc_tune_params`): нулевое поле => дефолтная
+константа профиля, ненулевое — переопределяет. `FC_SITL_ABI_VERSION` = 3 (заголовок не менялся,
+T-056/ADR-031). Нулевой `tune` даёт бит-в-бит прежнее поведение: golden `hover_fc`
+(`0x84808355567409fc`) не изменён, `det_hover_fc` PASS.
+
+### Изменения
+- `src/fc_sitl/fc_cleanroom.c`:
+  - разрешение `tune` в `fc_init_state`: `gyro_lpf_hz` (default 200), `gyro_lpf_q` (0.70710678),
+    `dterm_lpf_hz` (100, через `d_alpha`), `pid_kp/ki/kd/kff` по осям (default
+    kp {0.08,0.08,0.12}, ki {0.20,0.20,0.30}, kd {0.0008,0.0008,0.0005}, kff {0.03,0.03,0.02});
+    значения хранятся в `fc_state` (конфигурация, в `fc_state_hash` не входят — влияют только
+    через поведение); `fc_control_step` использует разрешённые гейны; `fc_reset` повторно
+    применяет `tune` из нового конфига;
+  - `fc_validate_tune` в `fc_validate_config`: все поля `tune` должны быть конечными (NaN/Inf
+    отклоняются), нулевые допустимы, ненулевые — `> 0`: `pid_kp/ki/kd/kff` ≤ 100,
+    `gyro_lpf_hz` в (0, 4000], `gyro_lpf_q` в (0, 10], `dterm_lpf_hz` в (0, 2000]; ошибка =>
+    `-1` и текст в `err`; `tune.reserved` **намеренно игнорируется** (не валидируется —
+    зарезервирован под будущее использование, обратная совместимость);
+  - обновлены комментарии модуля/констант (ABI v3, tune).
+- `src/fc_sitl/fc_betaflight.c`: комментарий (ADR-031) — betaflight-бэкенд `cfg->tune` игнорирует
+  (PID/фильтры из конфигурации Betaflight 4.5.1); код не менялся, компиляция PENDING (см. ниже).
+- `src/stubs/fc_stub.c`: комментарий (ADR-031), `tune` хранится как часть `fc_config`, не
+  используется; stub-сборка компилируется и проходит `ctest` 34/34.
+- `src/app/mt_sim_fc.c`: `mt_sim_fc_default_config` явно обнуляет `out->tune` (memset) —
+  нулевой `tune`; `fc_msp_bridge.c`/`mt_sim_main.c` используют этот конструктор (изменений не
+  требовали).
+- `tests/unit/test_fc_sitl.c`: `test_tune_params` — ненулевые `pid_kp/ki/kd/kff`, `gyro_lpf_hz`,
+  `gyro_lpf_q`, `dterm_lpf_hz` меняют отклик относительно дефолта (сравнение накопленной суммы
+  `motor_cmd` за 800 тиков, без привязки к точным значениям); явно заданные дефолтные значения
+  дают тот же отклик, что нулевой `tune`; валидация отклоняет отрицательные/NaN/Inf/за
+  границами (все группы полей) и принимает нулевой `tune`, верхние границы и игнорируемый
+  `reserved`; `fc_stats.loop_rate_hz` проверяется в Гц (2000/4000/8000) вместе с
+  `out->loop_rate_hz` в кГц (2/4/8).
+
+### Проверки (T-062, локально Windows GCC 16.2.0, worktree `C:\Temp\fpv-t062`)
+- Cleanroom: `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc`, build OK;
+  `ctest --test-dir C:\Temp\build-t062 --output-on-failure -LE slow -j4` — **35/35 PASS**
+  (включая `fc_sitl_unit`, `det_hover_fc`); `test_fc_sitl` — 310 проверок, 0 fails;
+  `check_deps.py` OK (14 модулей); `check_flags.py` OK (25 файлов, gcc); `check_symbols.py
+  --platform windows` OK (7 библиотек, 47884 инструкций).
+- Stub: сборка `-DMT_FC_BACKEND=stub` OK; `ctest` — **34/34 PASS**.
+- Golden/реплеи не менялись; `hover_fc` финальный хеш прежний (`0x84808355567409fc`).
+
+### Отклонения / открытые вопросы (T-062)
+- Betaflight-сборка (`-DMT_FC_BACKEND=betaflight`) локально **PENDING**: в окружении нет
+  `clang-cl`/`lld-link` и submodule `third_party/betaflight` не инициализирован; изменения в
+  `fc_betaflight.c` — только комментарий, тип `fc_config` не менялся (заголовок уже ABI v3),
+  проверка — CI `betaflight-desktop`/`betaflight-windows`.
+- `tune.reserved` игнорируется (не проверяется на 0) — выбранный вариант по ADR-031/задаче.

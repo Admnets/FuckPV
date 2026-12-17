@@ -340,6 +340,9 @@ static void bf_set_err(char* err, size_t err_cap, const char* msg) {
     err[n] = '\0';
 }
 
+/* T-062/ADR-031: betaflight-бэкенд cfg->tune игнорирует (PID/фильтры задаются
+ * реальной конфигурацией Betaflight 4.5.1, host-HAL/ADR-026). Проверяются
+ * только существующие поля; tune намеренно не валидируется и не применяется. */
 int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
     if (!cfg) { bf_set_err(err, err_cap, "cfg is NULL"); return -1; }

@@ -1,5 +1,5 @@
 /* fc_cleanroom.c — clean-room FC для web (план B2-A, ADR-021) за контрактом
- * include/mt_api/fc_sitl.h (ABI v2).
+ * include/mt_api/fc_sitl.h (ABI v3; T-062/ADR-031: чтение cfg->tune).
  *
  * Модуль детерминирован: только float32 в горячем пути, без libm (кроме
  * mt_* из core_math), без FMA/SIMD/pthread/atomic, без malloc/time/rand/getenv
@@ -29,8 +29,8 @@ extern void free(void* ptr);
 extern uint64_t mt_xxh64(const void* data, size_t len, uint64_t seed);
 
 /* ------------------------------------------------------------------------- */
-/* Константы управляющего контура (в замороженном fc_config нет полей гейнов; */
-/* это фиксированные дефолты clean-room FC, см. docs/handoff/fc_sitl.md).    */
+/* Константы управляющего контура. T-062/ADR-031: поля fc_config.tune        */
+/* переопределяют дефолты; нулевое поле tune => значение этих констант.     */
 /* ------------------------------------------------------------------------- */
 
 #define FC_AUX_ARM_CH            4u      /* канал 5 (AUX1), 0-based          */
@@ -83,6 +83,16 @@ typedef struct {
     float d_filt[3];
     float i_term[3];
     float d_alpha;
+
+    /* Разрешённые параметры tune (ADR-031): 0 в cfg.tune => дефолт профиля.
+     * Конфигурация, в хеш не входит (влияет только через поведение). */
+    float gyro_lpf_hz;
+    float gyro_lpf_q;
+    float dterm_lpf_hz;
+    float pid_kp[3];
+    float pid_ki[3];
+    float pid_kd[3];
+    float pid_kff[3];
 
     mt_rng rng;
     float bias_g[3];
@@ -234,11 +244,29 @@ static void fc_init_state(fc_ctx* c) {
     c->st.status_flags = 0u;
     c->st.arming_flags = 1u; /* arm switch off */
 
+    {
+        const fc_tune_params* t = &c->cfg.tune;
+        static const float kp_def[3] = { 0.08f, 0.08f, 0.12f };
+        static const float ki_def[3] = { 0.20f, 0.20f, 0.30f };
+        static const float kd_def[3] = { 0.0008f, 0.0008f, 0.0005f };
+        static const float kff_def[3] = { 0.03f, 0.03f, 0.02f };
+        c->st.gyro_lpf_hz = (t->gyro_lpf_hz > 0.0f) ? t->gyro_lpf_hz : FC_GYRO_LPF_HZ;
+        c->st.gyro_lpf_q = (t->gyro_lpf_q > 0.0f) ? t->gyro_lpf_q : FC_GYRO_LPF_Q;
+        c->st.dterm_lpf_hz = (t->dterm_lpf_hz > 0.0f) ? t->dterm_lpf_hz : FC_DTERM_LPF_HZ;
+        for (int i = 0; i < 3; i++) {
+            c->st.pid_kp[i] = (t->pid_kp[i] > 0.0f) ? t->pid_kp[i] : kp_def[i];
+            c->st.pid_ki[i] = (t->pid_ki[i] > 0.0f) ? t->pid_ki[i] : ki_def[i];
+            c->st.pid_kd[i] = (t->pid_kd[i] > 0.0f) ? t->pid_kd[i] : kd_def[i];
+            c->st.pid_kff[i] = (t->pid_kff[i] > 0.0f) ? t->pid_kff[i] : kff_def[i];
+        }
+    }
+
     for (int i = 0; i < 3; i++) {
-        fc_biquad_lpf_init(&c->st.gyro_lpf[i], FC_GYRO_LPF_HZ, (float)lr, FC_GYRO_LPF_Q);
+        fc_biquad_lpf_init(&c->st.gyro_lpf[i], c->st.gyro_lpf_hz, (float)lr,
+                           c->st.gyro_lpf_q);
     }
     {
-        float tau = 1.0f / (MT_TWO_PI * FC_DTERM_LPF_HZ);
+        float tau = 1.0f / (MT_TWO_PI * c->st.dterm_lpf_hz);
         c->st.d_alpha = c->st.dt_loop / (tau + c->st.dt_loop);
     }
 
@@ -340,27 +368,22 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
     sp[1] = fc_stick_unit(st->rc.rc_us[1]) * FC_RATE_MAX_RP;
     sp[2] = fc_stick_unit(st->rc.rc_us[3]) * FC_RATE_MAX_YAW;
 
-    static const float kp[3] = { 0.08f, 0.08f, 0.12f };
-    static const float ki[3] = { 0.20f, 0.20f, 0.30f };
-    static const float kd[3] = { 0.0008f, 0.0008f, 0.0005f };
-    static const float kff[3] = { 0.03f, 0.03f, 0.02f };
-
     float axis_out[3];
     for (int i = 0; i < 3; i++) {
         float gyro_ax = st->gyro_filt[i];
         float err = sp[i] - gyro_ax;
-        float p = kp[i] * err;
+        float p = st->pid_kp[i] * err;
 
-        float it = st->i_term[i] + ki[i] * err * dt;
+        float it = st->i_term[i] + st->pid_ki[i] * err * dt;
         if (it > FC_PID_IT_LIMIT) it = FC_PID_IT_LIMIT;
         if (it < -FC_PID_IT_LIMIT) it = -FC_PID_IT_LIMIT;
         st->i_term[i] = fc_sanitize(c, it);
 
         float dmeas = (gyro_ax - st->gyro_prev[i]) / dt;
-        float d_raw = -kd[i] * dmeas;
+        float d_raw = -st->pid_kd[i] * dmeas;
         st->d_filt[i] = fc_sanitize(c, st->d_filt[i] + st->d_alpha * (d_raw - st->d_filt[i]));
 
-        float ff = kff[i] * sp[i];
+        float ff = st->pid_kff[i] * sp[i];
         axis_out[i] = fc_sanitize(c, p + st->i_term[i] + st->d_filt[i] + ff);
         st->gyro_prev[i] = gyro_ax;
     }
@@ -396,6 +419,48 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
 /* ------------------------------------------------------------------------- */
 /* Жизненный цикл                                                             */
 /* ------------------------------------------------------------------------- */
+
+static int fc_set_err(char* err, size_t err_cap, const char* msg) {
+    if (err && err_cap) {
+        strncpy(err, msg, err_cap - 1u);
+        err[err_cap - 1u] = '\0';
+    }
+    return -1;
+}
+
+/* T-062/ADR-031: нулевое поле tune допустимо (дефолт), ненулевое должно быть
+ * конечным и лежать в (0, верхняя граница]. reserved игнорируется (не
+ * валидируется — зарезервирован под будущее использование, см. handoff). */
+static int fc_validate_tune(const fc_tune_params* t, char* err, size_t err_cap) {
+    const float* gains[4] = { t->pid_kp, t->pid_ki, t->pid_kd, t->pid_kff };
+    const char* names[4] = { "tune.pid_kp must be 0 or finite in (0,100]",
+                             "tune.pid_ki must be 0 or finite in (0,100]",
+                             "tune.pid_kd must be 0 or finite in (0,100]",
+                             "tune.pid_kff must be 0 or finite in (0,100]" };
+    for (int k = 0; k < 4; k++) {
+        for (int i = 0; i < 3; i++) {
+            float v = gains[k][i];
+            if (!mt_is_finite(v)) return fc_set_err(err, err_cap, names[k]);
+            if (v != 0.0f && !(v > 0.0f && v <= 100.0f)) {
+                return fc_set_err(err, err_cap, names[k]);
+            }
+        }
+    }
+    if (!mt_is_finite(t->gyro_lpf_hz))
+        return fc_set_err(err, err_cap, "tune.gyro_lpf_hz must be 0 or finite in (0,4000]");
+    if (t->gyro_lpf_hz != 0.0f && !(t->gyro_lpf_hz > 0.0f && t->gyro_lpf_hz <= 4000.0f))
+        return fc_set_err(err, err_cap, "tune.gyro_lpf_hz must be 0 or finite in (0,4000]");
+    if (!mt_is_finite(t->gyro_lpf_q))
+        return fc_set_err(err, err_cap, "tune.gyro_lpf_q must be 0 or finite in (0,10]");
+    if (t->gyro_lpf_q != 0.0f && !(t->gyro_lpf_q > 0.0f && t->gyro_lpf_q <= 10.0f))
+        return fc_set_err(err, err_cap, "tune.gyro_lpf_q must be 0 or finite in (0,10]");
+    if (!mt_is_finite(t->dterm_lpf_hz))
+        return fc_set_err(err, err_cap, "tune.dterm_lpf_hz must be 0 or finite in (0,2000]");
+    if (t->dterm_lpf_hz != 0.0f &&
+        !(t->dterm_lpf_hz > 0.0f && t->dterm_lpf_hz <= 2000.0f))
+        return fc_set_err(err, err_cap, "tune.dterm_lpf_hz must be 0 or finite in (0,2000]");
+    return 0;
+}
 
 int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
@@ -498,6 +563,7 @@ int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
         }
         return -1;
     }
+    if (fc_validate_tune(&cfg->tune, err, err_cap) != 0) return -1;
     return 0;
 }
 

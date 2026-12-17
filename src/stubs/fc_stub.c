@@ -23,6 +23,8 @@ fc_ctx* fc_create(const fc_config* cfg, const mt_alloc* alloc) {
     else c = (fc_ctx*)malloc(sizeof(fc_ctx));
     if (!c) return NULL;
     memset(c, 0, sizeof(*c));
+    /* T-062/ADR-031: cfg.tune (нулевой у вызывающих) хранится как часть
+     * fc_config; заглушка его не использует. */
     if (cfg) c->cfg = *cfg;
     for (int i = 0; i < 16; i++) c->rc.rc_us[i] = (i == 3) ? 1000u : 1500u;
     c->rc.channel_count = 16;

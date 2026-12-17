@@ -165,6 +165,152 @@ static void test_validate_config(void) {
     c2.loop_rate_hz = (uint16_t)FC_LOOP_2K;
     c2.profile = (uint8_t)FC_PROFILE_LOW;
     CHECK(fc_validate_config(&c2, err, sizeof(err)) == 0, "validate 2k cfg");
+
+    /* T-062/ADR-031: валидация cfg.tune. Нулевой tune допустим (cfg выше). */
+    fc_config tv = make_cfg();
+    tv.tune.pid_kp[0] = 100.0f;
+    tv.tune.pid_ki[1] = 100.0f;
+    tv.tune.pid_kd[2] = 100.0f;
+    tv.tune.pid_kff[0] = 100.0f;
+    tv.tune.gyro_lpf_hz = 4000.0f;
+    tv.tune.gyro_lpf_q = 10.0f;
+    tv.tune.dterm_lpf_hz = 2000.0f;
+    CHECK(fc_validate_config(&tv, err, sizeof(err)) == 0, "validate tune upper bounds");
+
+    bad = cfg;
+    bad.tune.gyro_lpf_q = 0.0f; /* 0 => default, допустимо */
+    bad.tune.pid_kp[2] = 0.0f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == 0, "validate tune zero fields ok");
+
+    bad = cfg;
+    bad.tune.reserved = 123.0f; /* reserved игнорируется (T-062) */
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == 0, "validate ignores tune.reserved");
+
+    bad = cfg;
+    bad.tune.pid_kp[1] = -0.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1 && err[0] != '\0',
+          "validate tune negative kp rejected");
+    bad = cfg;
+    bad.tune.pid_ki[0] = MT_NAN;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1 && err[0] != '\0',
+          "validate tune NaN ki rejected");
+    bad = cfg;
+    bad.tune.pid_kd[2] = -MT_INF;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune -Inf kd rejected");
+    bad = cfg;
+    bad.tune.pid_kff[0] = 100.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune kff > 100 rejected");
+    bad = cfg;
+    bad.tune.pid_kp[0] = 100.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune kp > 100 rejected");
+    bad = cfg;
+    bad.tune.pid_ki[2] = 101.0f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune ki > 100 rejected");
+    bad = cfg;
+    bad.tune.pid_kd[1] = 100.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune kd > 100 rejected");
+    bad = cfg;
+    bad.tune.gyro_lpf_hz = -1.0f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune negative gyro_lpf_hz");
+    bad = cfg;
+    bad.tune.gyro_lpf_hz = 4000.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune gyro_lpf_hz > 4000");
+    bad = cfg;
+    bad.tune.gyro_lpf_q = MT_NAN;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune NaN gyro_lpf_q");
+    bad = cfg;
+    bad.tune.gyro_lpf_q = 10.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune gyro_lpf_q > 10");
+    bad = cfg;
+    bad.tune.dterm_lpf_hz = -5.0f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune negative dterm_lpf_hz");
+    bad = cfg;
+    bad.tune.dterm_lpf_hz = MT_INF;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune Inf dterm_lpf_hz");
+    bad = cfg;
+    bad.tune.dterm_lpf_hz = 2000.1f;
+    CHECK(fc_validate_config(&bad, err, sizeof(err)) == -1, "validate tune dterm_lpf_hz > 2000");
+    bad = cfg;
+    bad.tune.pid_kp[0] = 0.5f;
+    {
+        fc_ctx* cc = fc_create(&bad, NULL);
+        CHECK(cc != NULL, "create with nonzero valid tune");
+        if (cc) fc_destroy(cc);
+    }
+}
+
+/* T-062/ADR-031: ненулевые поля tune меняют отклик относительно дефолта. */
+static void tune_run(const fc_tune_params* tune, float* sig, fc_outputs* last) {
+    fc_config cfg = make_cfg();
+    if (tune) cfg.tune = *tune;
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "tune create");
+    memset(last, 0, sizeof(*last));
+    if (!c) {
+        *sig = 0.0f;
+        return;
+    }
+    fc_rc_input rc = make_rc(1500u, 1600u, 1520u, 1530u, 2000u);
+    fc_set_rc(c, &rc);
+    float acc = 0.0f;
+    for (uint64_t t = 0; t < 800u; t++) {
+        float gx = ((t % 64u) < 32u) ? 0.15f : -0.15f;
+        fc_sensors s = make_sensors(t, gx, -0.05f, 0.03f);
+        fc_outputs out;
+        memset(&out, 0, sizeof(out));
+        fc_step(c, &s, &out);
+        for (int i = 0; i < 4; i++) acc += out.motor_cmd[i];
+        *last = out;
+    }
+    *sig = acc;
+    fc_destroy(c);
+}
+
+static void test_tune_params(void) {
+    fc_outputs base, cur;
+    float base_sig = 0.0f, cur_sig = 0.0f;
+    tune_run(NULL, &base_sig, &base);
+    CHECK(mt_is_finite(base_sig), "tune default finite");
+
+    fc_tune_params t;
+#define RUN_TUNE_VARIANT(desc, setup)                                          \
+    do {                                                                       \
+        memset(&t, 0, sizeof(t));                                              \
+        setup;                                                                 \
+        tune_run(&t, &cur_sig, &cur);                                          \
+        CHECK(mt_is_finite(cur_sig), "tune variant finite: " desc);            \
+        CHECK(cur_sig != base_sig, "tune changes response: " desc);            \
+    } while (0)
+
+    RUN_TUNE_VARIANT("pid_kp", t.pid_kp[0] = 0.5f);
+    RUN_TUNE_VARIANT("pid_ki", t.pid_ki[0] = 2.0f);
+    RUN_TUNE_VARIANT("pid_kd", t.pid_kd[0] = 0.005f);
+    RUN_TUNE_VARIANT("pid_kff", t.pid_kff[0] = 0.2f);
+    RUN_TUNE_VARIANT("gyro_lpf_hz", t.gyro_lpf_hz = 50.0f);
+    RUN_TUNE_VARIANT("gyro_lpf_q", t.gyro_lpf_q = 3.0f);
+    RUN_TUNE_VARIANT("dterm_lpf_hz", t.dterm_lpf_hz = 20.0f);
+    RUN_TUNE_VARIANT("pid_kp_yaw", t.pid_kp[2] = 0.6f);
+#undef RUN_TUNE_VARIANT
+
+    /* Явно ненулевые дефолты эмулируют нулевой tune (0 => default). */
+    memset(&t, 0, sizeof(t));
+    t.pid_kp[0] = 0.08f;
+    t.pid_kp[1] = 0.08f;
+    t.pid_kp[2] = 0.12f;
+    t.pid_ki[0] = 0.20f;
+    t.pid_ki[1] = 0.20f;
+    t.pid_ki[2] = 0.30f;
+    t.pid_kd[0] = 0.0008f;
+    t.pid_kd[1] = 0.0008f;
+    t.pid_kd[2] = 0.0005f;
+    t.pid_kff[0] = 0.03f;
+    t.pid_kff[1] = 0.03f;
+    t.pid_kff[2] = 0.02f;
+    t.gyro_lpf_hz = 200.0f;
+    t.gyro_lpf_q = 0.70710678f;
+    t.dterm_lpf_hz = 100.0f;
+    tune_run(&t, &cur_sig, &cur);
+    CHECK(cur_sig == base_sig, "explicit default tune == zero tune");
 }
 
 static int g_alloc_calls = 0;
@@ -814,6 +960,9 @@ static void test_loop_rates(void) {
         run_fixed(c, 0u, 1600u, 1800u, 1500u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 2000u, &out);
         CHECK(out.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED, "loop rate armed");
         CHECK(out.loop_rate_hz == (uint8_t)(rates[r] / 1000u), "loop_rate_hz kHz");
+        fc_stats stats;
+        fc_get_stats(c, &stats);
+        CHECK(stats.loop_rate_hz == rates[r], "stats.loop_rate_hz Hz");
         int finite = 1;
         for (int i = 0; i < 4; i++) if (!mt_is_finite(out.motor_cmd[i])) finite = 0;
         CHECK(finite, "loop rate finite");
@@ -1008,6 +1157,7 @@ int main(void) {
 #ifdef MT_FC_SITL_CLEANROOM
     printf("-- cleanroom backend --\n");
     test_validate_config();
+    test_tune_params();
     test_allocator();
     test_alloc_missing_free();
     test_arm_disarm();

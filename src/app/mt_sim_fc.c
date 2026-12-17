@@ -99,6 +99,10 @@ void mt_sim_fc_default_config(const cp_desc* desc, uint64_t master_seed, fc_conf
     out->rx.rate_hz = 250u;
     out->rx.baud = 420000u;
     out->rx.channel_count = 16u;
+
+    /* T-062/ADR-031: tune нулевой (0 => дефолты cleanroom; betaflight tune
+     * игнорирует). Явно фиксируем, чтобы будущие правки выше его не задели. */
+    memset(&out->tune, 0, sizeof(out->tune));
 }
 
 void mt_sim_fc_fill_rc(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out) {
