@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/flag",
+  "type": "flag",
+  "seed": 6003,
+  "lod": 3,
+  "params": {
+    "width_m": 1.2,
+    "height_m": 0.8,
+    "cols": 6,
+    "rows": 4
+  }
+}

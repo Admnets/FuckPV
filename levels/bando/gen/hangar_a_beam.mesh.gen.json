@@ -1,0 +1,24 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/hangar_a_beam",
+  "type": "box",
+  "seed": 4112,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      30.0,
+      0.4,
+      0.4
+    ],
+    "anchor": "center",
+    "tile_m": 2.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      -40.0,
+      6.8,
+      -20.0
+    ]
+  }
+}

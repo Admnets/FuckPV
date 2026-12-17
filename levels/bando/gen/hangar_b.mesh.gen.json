@@ -1,0 +1,63 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/hangar_b",
+  "type": "hangar",
+  "seed": 4102,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      28.0,
+      18.0,
+      12.0
+    ],
+    "module_m": 2.0,
+    "wall_thickness_m": 0.3,
+    "roof": "flat",
+    "roof_thickness_m": 0.3,
+    "floor": true,
+    "floor_thickness_m": 0.15,
+    "interior": true,
+    "openings": [
+      {
+        "side": "n",
+        "kind": "garage",
+        "offset_m": 0.0,
+        "width_m": 8.0,
+        "height_m": 6.0,
+        "sill_m": 0.0
+      },
+      {
+        "side": "s",
+        "kind": "garage",
+        "offset_m": 0.0,
+        "width_m": 8.0,
+        "height_m": 6.0,
+        "sill_m": 0.0
+      },
+      {
+        "side": "w",
+        "kind": "opening",
+        "offset_m": 0.0,
+        "width_m": 4.0,
+        "height_m": 4.0,
+        "sill_m": 0.0
+      },
+      {
+        "side": "e",
+        "kind": "window",
+        "offset_m": 0.0,
+        "width_m": 2.0,
+        "height_m": 2.0,
+        "sill_m": 5.0
+      }
+    ]
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      34.0,
+      0.0,
+      -30.0
+    ]
+  }
+}

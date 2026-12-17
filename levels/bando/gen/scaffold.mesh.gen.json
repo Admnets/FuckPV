@@ -1,0 +1,30 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/scaffold",
+  "type": "scaffold",
+  "seed": 4104,
+  "lod": 3,
+  "params": {
+    "width_m": 2.5,
+    "length_m": 6.0,
+    "height_m": 14.0,
+    "bay_m": 2.0,
+    "sides": 6,
+    "pole_radius_m": 0.045,
+    "decks": [
+      3.5,
+      7.0,
+      10.5,
+      14.0
+    ]
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      39.4,
+      0.0,
+      15.0
+    ],
+    "yaw_deg": 90.0
+  }
+}

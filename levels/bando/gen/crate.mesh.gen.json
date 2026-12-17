@@ -1,0 +1,14 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/crate",
+  "type": "crate",
+  "seed": 6008,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  }
+}

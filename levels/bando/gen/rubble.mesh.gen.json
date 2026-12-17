@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/rubble",
+  "type": "rubble",
+  "seed": 6014,
+  "lod": 3,
+  "params": {
+    "count": 5,
+    "radius_m": 1.0,
+    "size_m": 0.35,
+    "seed": 6014
+  }
+}

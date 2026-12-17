@@ -1,0 +1,22 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/pole_flag_01",
+  "type": "pole",
+  "seed": 6101,
+  "lod": 3,
+  "params": {
+    "radius_m": 0.05,
+    "height_m": 3.3,
+    "sides": 6,
+    "cap": true,
+    "tile_m": 1.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      -52.0,
+      0.0,
+      -12.0
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/silo",
+  "type": "silo",
+  "seed": 4105,
+  "lod": 3,
+  "params": {
+    "radius_m": 4.0,
+    "height_m": 24.0,
+    "sides": 8,
+    "platform_y_m": 16.0,
+    "ladder": true,
+    "tile_m": 2.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      -6.0,
+      0.0,
+      -44.0
+    ]
+  }
+}

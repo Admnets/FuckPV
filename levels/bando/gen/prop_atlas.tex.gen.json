@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/prop_atlas",
+  "type": "prop_atlas",
+  "seed": 17415,
+  "w": 512,
+  "h": 512,
+  "format": "dxt1",
+  "params": {}
+}

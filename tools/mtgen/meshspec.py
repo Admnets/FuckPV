@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from mtlvl_hash import canonical_json, xxh64
-from .meshlib import write_mtmesh
+from .meshcommon import is_num
+from .meshlib import dcos, dsin, write_mtmesh
 from .meshes import MESH_TYPES, generate_mesh
 
 TOOL_VERSION = "1.2.0"
@@ -17,6 +18,7 @@ TOP_KEYS = {
     "schema", "format_version", "type", "generator", "id", "name",
     "description", "comment", "notes", "tags", "seed", "params", "lod",
     "lods", "ratios", "vertex_format", "budget_tris_lod0", "output",
+    "placement",
 }
 
 
@@ -187,6 +189,46 @@ def _parse_vertex_format(doc, td):
     raise GenError(1, "MT-E-ARG", "vertex_format must be world/prop or 0/1")
 
 
+def _parse_placement(doc):
+    raw = doc.get("placement")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise GenError(1, "MT-E-ARG", "placement must be an object")
+    unknown = sorted(set(raw.keys()) - {"position_m", "position", "yaw_deg"})
+    if unknown:
+        raise GenError(1, "MT-E-ARG",
+                       "unknown placement field(s): %s" % ", ".join(unknown))
+    pos = raw.get("position_m", raw.get("position", [0.0, 0.0, 0.0]))
+    if (not isinstance(pos, list) or len(pos) != 3
+            or not all(is_num(x) and not isinstance(x, bool) for x in pos)):
+        raise GenError(1, "MT-E-ARG",
+                       "placement.position_m must be [x, y, z]")
+    yaw = raw.get("yaw_deg", 0.0)
+    if not is_num(yaw) or isinstance(yaw, bool):
+        raise GenError(1, "MT-E-ARG", "placement.yaw_deg must be a number")
+    return ([float(pos[0]), float(pos[1]), float(pos[2])], float(yaw))
+
+
+def _apply_placement(builder, placement):
+    if placement is None:
+        return
+    pos, yaw = placement
+    rad = yaw * 0.017453292519943295
+    c = dcos(rad)
+    s = dsin(rad)
+    out = []
+    for entry in builder.verts:
+        p, n = entry[0], entry[1]
+        x = p[0] * c + p[2] * s + pos[0]
+        y = p[1] + pos[1]
+        z = -p[0] * s + p[2] * c + pos[2]
+        nx = n[0] * c + n[2] * s
+        nz = -n[0] * s + n[2] * c
+        out.append(((x, y, z), (nx, n[1], nz)) + tuple(entry[2:]))
+    builder.verts = out
+
+
 def parse_spec(path: Path, overrides=None, cli_lod=None):
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -253,6 +295,7 @@ def parse_spec(path: Path, overrides=None, cli_lod=None):
                 base = base[:-len(suf)]
                 break
         spec_id = base
+    placement = _parse_placement(doc)
     spec_id = _validate_id_path(str(spec_id), "id")
     output_override = doc.get("output")
     if output_override is not None:
@@ -269,6 +312,7 @@ def parse_spec(path: Path, overrides=None, cli_lod=None):
         "ratios": ratios,
         "budget": budget,
         "output": output_override,
+        "placement": placement,
         "spec_hash": "0x%016x" % xxh64(canonical_json(doc), 0),
     }
 
@@ -336,6 +380,7 @@ def run_mesh_cli(argv):
                     lod_count=spec["lod_count"],
                     vertex_format=spec["vertex_format"],
                     budget_tris_lod0=spec["budget"])
+                _apply_placement(builder, spec["placement"])
                 blob, info = write_mtmesh(
                     builder, lod_count=spec["lod_count"],
                     ratios=spec["ratios"],

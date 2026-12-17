@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/concrete_floor",
+  "type": "concrete_floor",
+  "seed": 17364,
+  "w": 512,
+  "h": 512,
+  "format": "dxt1",
+  "params": {}
+}

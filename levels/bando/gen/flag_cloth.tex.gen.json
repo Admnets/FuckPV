@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/flag_cloth",
+  "type": "flag_cloth",
+  "seed": 17534,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "params": {}
+}

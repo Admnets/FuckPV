@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/trailer",
+  "type": "trailer",
+  "seed": 6013,
+  "lod": 3,
+  "params": {
+    "length_m": 3.2,
+    "width_m": 1.6,
+    "height_m": 1.3
+  }
+}

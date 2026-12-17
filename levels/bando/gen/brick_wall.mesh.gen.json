@@ -1,0 +1,24 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando/brick_wall",
+  "type": "box",
+  "seed": 4113,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      6.0,
+      3.0,
+      0.5
+    ],
+    "anchor": "bottom",
+    "tile_m": 2.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      44.0,
+      0.0,
+      32.0
+    ]
+  }
+}

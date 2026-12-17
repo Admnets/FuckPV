@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/weeds",
+  "type": "weeds",
+  "seed": 17568,
+  "w": 256,
+  "h": 256,
+  "format": "rgba8",
+  "params": {}
+}

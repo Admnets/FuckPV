@@ -811,6 +811,13 @@ if(MT_BUILD_TESTS)
               --fixture-json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
               --fixture-mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_lightmap")
+    add_test(NAME level_bando_test
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_level_bando.py"
+              --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+              --mtbake "$<TARGET_FILE:mtbake>"
+              --c-checker "$<TARGET_FILE:test_render_retro_level>"
+              --level-dir "${CMAKE_SOURCE_DIR}/levels/bando"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/level_bando_test")
     # T-046: fast single-run gate stays in the default CTest set; the full
     # deterministic double-run rebuild carries the `slow` label and is run by
     # `ctest -L slow` (dedicated job / nightly / local, never every PR job).

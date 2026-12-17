@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/detail_noise",
+  "type": "detail_noise",
+  "seed": 17551,
+  "w": 256,
+  "h": 256,
+  "format": "r8",
+  "params": {}
+}
