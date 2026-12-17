@@ -599,9 +599,12 @@ outlier ≤ 0,5 %.
 
 **Ограничения/оговорки:** FPS сняты на Windows RX 550 (GPU класса выше эталона C3), с
 `NO_POST` и без OSD/UI/постобработки; полный игровой кадр Stage 4 и эталон 8600 GT не
-проверялись. На CI без GPU GL-тесты (`render_golden_test`, `mt_gl_smoke_test`) корректно
-получают SKIP 77; локально GL-путь проверен на реальном контексте. Linux EGL/GLX +
-llvmpipe не запускались (нет среды) — **закрыто в T-047, см. §18**.
+проверялись. FPS — wall-clock-величина и зависит от нагрузки машины: повторный замер
+(AUDIT-007a A-010) дал 3 636/3 002 FPS на `race_ring/start_gate` и `bando/yard_overview` при
+совпавших stats/хешах; для гейта опираться на запас к бюджету 60 FPS и на детерминированные
+`draw_calls`/`triangles`/`state_changes`/хеши, а не на единичное FPS-число. На CI без GPU
+GL-тесты (`render_golden_test`, `mt_gl_smoke_test`) корректно получают SKIP 77; локально
+GL-путь проверен на реальном контексте. Linux EGL/GLX + llvmpipe — **закрыто в T-047, см. §18**.
 
 ## 18. T-047: Linux EGL/GLX + Mesa llvmpipe smoke (headless)
 

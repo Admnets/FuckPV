@@ -686,3 +686,12 @@
 - decisions: PR #52 (T-047) принят и слит squash 93251cd; A-001 AUDIT-007a/007b закрыт по существу (llvmpipe smoke выполнен); статус fixed — требуется повторный аудит новым номером отчёта для fixed-verified (AUDITOR.md §5); T-048 (docs) уже выполнена (bd86f8, L-070); PO подтвердил очередь 2 (T-049..T-051), очередь 3 (T-052) ждёт PO
 - next: Запустить T-049 (бюджет default ctest), T-050 (сцена C/стресс), T-051 (L-068 хеш, устаревший приоритет, FPS-разброс, .gitignore, CI-логи); затем повторный аудит Stage 3 новым номером отчёта
 - refs: PR #52; merge 93251cd; T-047; AUDIT-007a A-001; AUDIT-007b A-001; T-048; L-069; L-070
+
+## L-072 — 2026-12-17 — T-051 выполнена (очередь 2, PO): исправлены L-068, устаревший приоритет, FPS-оговорка, .gitignore и CI-логи
+- actor: orchestrator (current model, T3)
+- task: T-051 (подтверждено PO): append-only исправление опечатки L-068 (в decisions указан несуществующий merge-хеш a957f1; верный fa957f1 — в refs L-068 и merge-коммите); актуализирован устаревший блок «Следующий приоритет» в STATUS; добавлена оговорка о разбросе FPS в docs/perf/render_retro.md (AUDIT-007a A-010); в .gitignore добавлены output/ и example-level-*.png (AUDIT-007b A-005); в STATUS добавлены ссылки на CI-раны PR #50/#51/#52 (AUDIT-007b A-008)
+- files: .gitignore, docs/STATUS.md, docs/perf/render_retro.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs/config only; факты сверены: git cat-file fa957f1 -> commit; git cat-file a957f1 -> not found; STATUS-блок «Следующий приоритет» обновлён; .gitignore содержит output/ и example-level-*.png; CI run ids сверены (PR #50 49971062046/49971062031, PR #51 49979448132/49979448112, PR #52 49991957140/49991957063)
+- decisions: Исправление ошибочного хеша L-068 сделано новой записью L-072 (append-only, L-068 не редактировалась); T-051 принята; очередь 3 (T-052) остаётся на подтверждении PO
+- next: T-049 (бюджет default ctest) и T-050 (сцена C/стресс) — постановка и приёмка; затем повторный аудит Stage 3 новым номером отчёта
+- refs: T-051; AUDIT-007a A-005/A-010; AUDIT-007b A-005/A-008; L-068; L-071; fa957f1
