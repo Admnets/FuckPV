@@ -1956,6 +1956,125 @@ draw-call/triangle путь кадра, а не объём уникальных 
 `.mtmesh` как есть (world-space); в 1.0-схеме `world.grid.pvs_compress` не
 принимается валидатором (только API/1.1).
 
+## Валидатор уровня T-063: тримеш-проверки V-05..V-08, V-32 round-trip, JSON Schema 2020-12
+
+**Файлы:** `tools/mtlvl_schema.py`, `tools/mtlvl_build.py`, `tools/mtool.py`,
+`tools/json_schema_2020.py` (новый), `tools/mtlvl_decode.py` (новый),
+`tests/tooling/test_mtlvl_build.py`, `tests/tooling/test_mtlvl_t063.py` (новый),
+`tests/tooling/test_level_race_ring.py`, `CMakeLists.txt`,
+`docs/handoff/render_retro.md`. `include/mt_api/`, `research/`, `src/`, `levels/`,
+формат `.mtlvl` v1 и фикстура 1.0 не менялись; зависимостей нет (stdlib Python).
+Ветка `task/T-063-validator-assets-schema`; ctest-тест `mtool_mtlvl_t063`.
+
+### 1. Полный движок JSON Schema Draft 2020-12 (`tools/json_schema_2020.py`)
+
+- Stdlib-валидатор, используется как базовый слой V-01 перед доменными V-*/G-*/F-*:
+  типы (`integer` включает `1.0`, bool не число), `const`/`enum` (JSON-равенство),
+  числовые `minimum/maximum/exclusiveMinimum/exclusiveMaximum/multipleOf`, строки
+  `minLength/maxLength/pattern/format` (format — assertion для совместимости с V-01:
+  date/date-time/time/duration/email/hostname/ipv4/ipv6/uri/uuid/regex/json-pointer),
+  массивы `prefixItems/items/contains/minContains/maxContains/uniqueItems/minItems/maxItems`,
+  объекты `properties/patternProperties/additionalProperties/propertyNames/required/
+  dependentRequired/dependentSchemas/minProperties/maxProperties`,
+  композиция `allOf/anyOf/oneOf/not/if-then-else`, ссылки `$ref`/`$defs`/JSON Pointer/
+  `$anchor`/`$id` (вложенные ресурсы), `$dynamicRef`/`$dynamicAnchor` с динамическим
+  стеком, `unevaluatedProperties`/`unevaluatedItems` (отслеживание аннотаций),
+  булевы схемы. Внешние `$ref` — только через `registry` (без сети/ФС); неразрешённый
+  `$ref`/невалидный pattern — V-01 `schema error: ...`.
+- Ограничения честно зафиксированы: ECMA-262 `pattern` исполняется Python `re`
+  (JS-специфичные escape-классы не эмулируются; схемы 1.0/1.1 используют простые
+  шаблоны); `format` — assertion (не annotation), как требовал прежний валидатор;
+  внешние документы не загружаются автоматически; `contentEncoding/MediaType` —
+  аннотации. Сообщения существующего V-01 сохранены (`missing required property`,
+  `additional property ... is not allowed`, `expected type ...` и т.д.).
+- Схемы `level_schema.json` (1.0) и `schemas/level_schema_1_1.json` проходят новый
+  движок без изменений.
+
+### 2. Тримеш-проверки V-05..V-08 по `.mtmesh` из `--asset-dir`
+
+- `mtlvl_build._collect_asset_info` декодирует LOD0-треугольники/позиции/i8-нормали
+  каждого `.mtmesh`, на который ссылается trimesh-коллайдер (`colliders[]`,
+  `type="trimesh"`, `mesh="mesh://..."`), в `assets["collider_meshes"]`.
+- При наличии полного набора ассетов (`complete=True`) проверки идут по фактической
+  геометрии; без ассетов — прежние warning-пропуски `mesh data unavailable`
+  (совместимость с фикстурой и тестами без `--asset-dir`). Если trimesh-коллайдер
+  не имеет `mesh` — V-05 error.
+  - **V-05** (замкнутость): каждое неориентированное ребро должно принадлежать ровно
+    2 треугольникам; `count=1` — open edge, `count>2` — non-manifold; любое нарушение →
+    error `measured=open+non_manifold, limit=0`.
+  - **V-06** (вырожденные/дубли): повтор индекса вершины в треугольнике, `area < 1e-6 м²`,
+    дубликат треугольника (одинаковый отсортированный набор индексов); доля `> 0.1 %` →
+    error, `>0` но `≤ 0.1 %` → warning (порог канона).
+  - **V-07** (нормали/ориентация): длина каждой вершиной нормали `∈ [0.99, 1.01]`
+    (i8-нормали декодируются /127); число рёбер с одинаково направленными обходами
+    (нарушение согласованности обхода) и отрицательный signed volume замкнутого меша
+    (flipped) → error. Средний dot грань↔вершинные нормали не используется: на
+    гладких многогранниках с тупыми углами он может быть отрицательным законно.
+  - **V-08** (самопересечение): детерминированный sweep-and-prune по AABB + тест
+    треугольника-с-треугольником (плоскости/интервалы/копланарный 2D SAT); пары с общей
+    вершиной пропускаются; треугольники с нулевой площадью пропускаются (V-06).
+    Бюджеты: `V08_MAX_TRIANGLES = 20000`, `V08_PAIR_BUDGET = 500000` тестов пар;
+    превышение → **warning** «skipped/incomplete … NOT a pass» (не молчаливый PASS),
+    найденное пересечение → error с номерами треугольников.
+- Реальные уровни `race_ring`/`bando` trimesh-коллайдеров не содержат, поэтому с
+  ассетами новых warning/error по V-05..V-08 не возникает (проверено тестами).
+
+### 3. V-32: декодер `.mtlvl → JSON` и round-trip
+
+- `tools/mtlvl_decode.py` (`decode_mtlvl(data)`): проверяет magic/version/header_size/
+  flags/размеры/`header_hash`/`file_hash`/`content_hash`/таблицу секций (границы,
+  16-alignment, непересечение, `elem_size`), затем декодирует все канонические секции:
+  `INFO`/`STRT` → `meta`/`world`/`race`/`strings`, `MATL`, `MESI`, `TEXI`, `LMPI`,
+  `SURF`, `GRID`, `PROP`, `OCTR`, `GATE`, `CKPT`, `SPWN`, `TRIG` (+ хвост плоскостей),
+  `COLL` (+ размер/хеш convex-хвоста), `CBVH`, `AUDI`, `NAVG`, `BSPL`/`LEAF`/`PVSD`
+  (сводка), `MESD`/`TEXD`/`LMPD` — размер и xxHash64. Декодированные строки STRT
+  подставляются в sound/text-поля. Выход детерминирован (`json.dumps(sort_keys=True)`).
+  `unrecoverable` перечисляет поля, которых нет в `.mtlvl` v1 (id/license/editor_hints/
+  track/prefab/URI-материалов/lightmap-конфиг/разбиение convex-хвоста и т.п.) — декодер
+  не выдаёт себя за lossless round-trip.
+- CLI: `mtlvl_build.py decode <file.mtlvl> [-o OUT.json] [--force]` и `mtool decode ...`
+  (stdout без `-o`; существующий `-o` без `--force` → exit 3; битый файл → exit 1
+  `MT-E-FORMAT`; IO → 3).
+- V-32 в валидаторе: `validate --full` (или явный `build_mod`) компилирует документ в
+  памяти без ассетов, декодирует результат и сравнивает с **проекцией источника**:
+  `source_hash` (канонический JSON), `meta` (name/description/author/mode/difficulty/
+  class), `world` (bounds/fog/ambient/sky+sun), `race` (laps/time_limit/countdown/order/
+  respawn/spawn_default/freestyle/counts), `materials` (class/flags/alpha_ref/tint/
+  emissive/uv/program_hash; `diffuse/detail_tex` в in-memory режиме = None, т.к. TEXI
+  не собирается), `meshes` (format/LOD-цепочка; счётчики/ AABB=0 без ассетов), `surfaces`
+  (сортированный набор mesh/material/flags/batch; lightmap=None), `props` (по `prop_id`
+  = исходному индексу), `gates`, `checkpoints`, `spawns`, `triggers` (включая plane
+  tail/action_target/sound/text), `colliders` (тип/поверхность/flags/трансформ/
+  half_extents/friction/restitution/prim), `audio_emitters`, `nav`, `geometry_mode`,
+  `mesh_count`, `has_nav`, `texture/lightmap/tri_count=0`. Сравнение чисел — допуск
+  `1e-4·max(1,|a|,|b|)` (f32-округление). Расхождение → error V-32 с путём поля.
+- `validate --binary PATH` декодирует заданный `.mtlvl` и сравнивает с источником в
+  asset-независимом режиме: исключены `MESD/TEXI`-зависимые поля (счётчики геометрии,
+  `MATL.diffuse/detail_tex`, `SURF.lightmap_*`, `banner_tex`, header `texture_count/
+  lightmap_count/tri_count`), `source_hash` проверяется всегда. Проверено на
+  `levels/race_ring/race_ring.mtlvl` и `levels/bando/bando.mtlvl` — 0 находок.
+- В обычном `validate` (без `--full`/`--binary`) V-32 не запускается и находок не даёт
+  (вечный warning-пропуск удалён). При сбое компиляции/недекодируемом выводе
+  компилятора — warning-пропуск (совместимо с `_FakeBuild` теста T-036); при явном
+  `--binary` битый файл → error V-32.
+
+### 4. Тесты и гейты T-063
+
+- `tests/tooling/test_mtlvl_t063.py` (ctest `mtool_mtlvl_t063`, 80 проверок): полный
+  набор проверок движка JSON Schema 2020-12 (включая `$dynamicRef`, `unevaluated*`,
+  `$anchor`/`$id`, registry), V-32 (`--full`, `--binary`, `decode` CLI/`mtool decode`,
+  детерминизм, tamper с пересчётом хешей → `$.meta.difficulty`, битый хеш, stale
+  `source_hash`), V-05..V-08 (валидный замкнутый тетраэдр проходит; open→V-05,
+  дубль/вырожденный→V-06, нулевые нормали/flipped→V-07, самопересечение→V-08, нет
+  `mesh`→V-05, бюджеты V-08 → warning, без ассетов — прежние warning-пропуски).
+- `test_mtlvl_build.py`: синтетический `.mtmesh` для trimesh-коллайдера фикстуры
+  заменён замкнутым тетраэдром (ожидаемый `tri_count` = `len(mesh_refs)+3`), ожидание
+  вечного V-32 warning убрано; `mtool_mtlvl` PASS. `test_mtlvl_1_1.py` PASS (158).
+- `test_level_race_ring.py --mode fast`: 296/0 (разрешённые warnings только V-37/F-03;
+  V-32/V-05..V-08 отсутствуют). `test_level_fast.py` (bando): 52/0.
+  `test_level_bando.py`: 653/0.
+- `CMakeLists.txt`: зарегистрирован `mtool_mtlvl_t063` (COST 15). C-часть не менялась.
+
 ## T-064: наполнение каталога `assets/props` (техдолг перед Stage 4, зона Dev-H)
 
 **Файлы:** `tools/props_catalog_build.py` (новый stdlib-сборщик каталога),
@@ -2039,12 +2158,12 @@ ground+префабы, `MATL.diffuse_tex` привязаны к `TEXI`, выво
   `mtool bake-lightmaps`/`bake-level` и `mtlvl_build --lightmap-dir` — T-039).
 - `SURF→GRID`/PVS для >512 ячеек, AABB-привязка SURF и `pvs_compress` в схеме 1.1
   **закрыты в T-057** (см. раздел T-057); остаётся рантайм-часть Dev-D (убрать/сузить
-  T-042-консерватизм в `src/render/rr_core.c`) и BSP-лимит 256 листьев;
-  проверки валидатора, требующие ассетов: V-05/08 (тримеш-треугольники) и V-32 (декодер
-  `.mtlvl → JSON`) — остаются warning-пропусками; V-23/V-24/V-27/V-28/V-29/V-41 и V-26 по
-  реальным ассетам закрыты в T-039; V-06/V-07/V-41 проверяют доступную часть, V-09/V-10/V-25/
-  V-31 закрыты; V-13…V-19 зарезервированы каноном; полный движок JSON Schema 2020-12
-  (сейчас — подмножество под `level_schema.json`).
+  T-042-консерватизм в `src/render/rr_core.c`) и BSP-лимит 256 листьев.
+- Проверки валидатора V-05..V-08 по `.mtmesh`, V-32 round-trip и полный движок JSON
+  Schema 2020-12 **закрыты в T-063**; V-23/V-24/V-27/V-28/V-29/V-41 и V-26 по реальным
+  ассетам закрыты в T-039; V-09/V-10/V-25/V-31 закрыты; V-13…V-19 зарезервированы
+  каноном. Остатки V-37: mesh-дубликаты по вершинам для trimesh по-прежнему не
+  проверяются (сравниваются только box/convex; V-37-предупреждение сохраняется).
 - `rr_level_raycast` для convex/trimesh-геометрии **закрыт в T-058** (convex — точный тест по
   плоскостям/вершинам для единственного convex-коллайдера; trimesh — консервативный OBB по
   `half_extents`, т.к. `.mtlvl` v1 COLL не хранит ссылку на меш; см. раздел «Рейкаст уровня T-058»).
@@ -2055,11 +2174,10 @@ ground+префабы, `MATL.diffuse_tex` привязаны к `TEXI`, выво
 ## Следующий шаг
 
 Stage 3 принят по рендеру реальных уровней (T-042); Linux EGL/GLX + Mesa llvmpipe smoke
-закрыт в T-047 (CI job `llvmpipe-smoke`, §18 perf-дока); далее — повторный независимый аудит
-Stage 3.
+закрыт в T-047 (CI job `llvmpipe-smoke`, §18 perf-дока); T-057 (PVS/SURF→GRID),
+T-058 (`rr_level_raycast` convex/trimesh), T-064 (каталог `assets/props`) и T-063
+(V-05..V-08, V-32, JSON Schema 2020-12) выполнены.
 Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и
-perf-бюджет с постобработкой; оставшиеся проверки валидатора с ассетами (V-05/08 тримеш, V-32);
-`SURF→GRID` для >512 ячеек закрыт в T-057; полный движок JSON Schema 2020-12.
-Рейкаст уровня `rr_level_raycast` для convex/trimesh закрыт в T-058 (см. раздел «Рейкаст уровня
-T-058»); остаются ограничения канона COLL (per-collider convex-хвост >1 коллайдера и ссылка на
-меш для trimesh отсутствуют в формате v1).
+perf-бюджет с постобработкой; ограничения канона COLL (per-collider convex-хвост >1
+коллайдера и ссылка на меш для trimesh отсутствуют в формате v1); рантайм-часть T-057
+Dev-D и BSP-лимит; V-37 mesh-дубликаты trimesh.

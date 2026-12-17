@@ -6,13 +6,18 @@ Python stdlib only (no jsonschema, no numpy).
 
 Commands:
   validate <level.json> [--json] [--report PATH] [--schema PATH]
-          [--props-dir DIR] [--asset-dir DIR]
+          [--props-dir DIR] [--asset-dir DIR] [--full] [--binary FILE]
   compile <level.json> -o <out.mtlvl> [--release] [--strip-editor]
           [--no-detail-props] [--force] [--schema PATH]
           [--props-dir DIR] [--asset-dir DIR] [--lightmap-dir DIR]
           [--synthetic-lightmaps]
   info <file.mtlvl> [--json]
   check-source <level.json> <file.mtlvl>
+  decode <file.mtlvl> [-o OUT.json] [--force]
+
+T-063: --asset-dir also feeds real V-05..V-08 trimesh collider checks
+(mtlvl_schema.py); --full enables V-31/V-32 (mtlvl_decode.py round-trip);
+--binary compares an explicit .mtlvl against the source.
 
 Schema selection: format_version "1.0" uses research/05_graphics_levels/
 level_schema.json (unchanged); "1.1" uses tools/schemas/level_schema_1_1.json.
@@ -42,9 +47,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mtlvl_hash import xxh64, xxh32, fnv1a64, canonical_json, f32  # noqa: E402
 import mtlvl_schema as schema_mod  # noqa: E402
+import mtlvl_decode  # noqa: E402
 import props_catalog  # noqa: E402
 
-TOOL_VERSION = "1.4.0"
+TOOL_VERSION = "1.5.0"
 BUILD_TOOL_VERSION = 0x00010000
 RR_LEVEL_VERSION = 1
 HEADER_SIZE = 128
@@ -2614,6 +2620,36 @@ def _collect_asset_info(doc, asset_dir):
                 max_v = vc
             geo_bytes = align16(geo_bytes) + vc * 32
             geo_bytes = align16(geo_bytes) + ic * 2
+    # T-063: decode LOD0 triangles/normals for trimesh colliders (V-05..V-08).
+    collider_meshes: dict = {}
+    trimesh_refs = sorted({
+        str(co.get("mesh"))
+        for co in (doc.get("colliders") or [])
+        if isinstance(co, dict) and str(co.get("type", "box")) == "trimesh"
+        and isinstance(co.get("mesh"), str) and co.get("mesh")
+    })
+    for ref in trimesh_refs:
+        asset = mesh_cache.get(ref)
+        if asset is None:
+            continue
+        vc = asset["vertex_count"]
+        verts = asset["vertices"]
+        idx_bytes = asset["indices"]
+        positions = [tuple(struct.unpack_from("<3f", verts, 32 * j))
+                     for j in range(vc)]
+        normals = []
+        for j in range(vc):
+            nx, ny, nz = struct.unpack_from("<3b", verts, 32 * j + 12)
+            normals.append((nx / 127.0, ny / 127.0, nz / 127.0))
+        triangles = [struct.unpack_from("<3H", idx_bytes, 6 * k)
+                     for k in range(len(idx_bytes) // 6)]
+        collider_meshes[ref] = {
+            "vertex_count": vc,
+            "vertex_format": asset["vertex_format"],
+            "positions": positions,
+            "normals": normals,
+            "triangles": triangles,
+        }
     lm_est = {"bake_surfaces": 0, "pages_est": 0, "bytes_est": 0,
               "page_size": 512, "error": None}
     if complete:
@@ -2643,6 +2679,8 @@ def _collect_asset_info(doc, asset_dir):
         "lightmap_page_size": lm_est.get("page_size", 512),
         "lightmap_bake_surfaces": lm_est.get("bake_surfaces", 0),
         "lightmap_error": lm_est.get("error"),
+        "trimesh_refs": trimesh_refs,
+        "collider_meshes": collider_meshes,
     }
 
 
@@ -2663,10 +2701,13 @@ def _count_mesh_triangles(doc, asset_dir):
 
 
 def _load_validate(doc_path: Path, schema_path=None, schema: dict | None = None,
-                   props_dir=None, asset_dir=None):
+                   props_dir=None, asset_dir=None, full: bool = False,
+                   binary=None):
     """Load + validate a level document (schema selected by format_version).
 
     Returns (issues, exit_code, raw_doc, resolved_doc, prefab_report).
+    `full` enables V-31/V-32 (build determinism + .mtlvl round-trip) and
+    `binary` supplies an explicit .mtlvl for the V-32 comparison.
     """
     issues: list = []
     try:
@@ -2703,7 +2744,8 @@ def _load_validate(doc_path: Path, schema_path=None, schema: dict | None = None,
     if tri_count is None:
         tri_count = pref_report.get("triangles_estimate")
     issues.extend(schema_mod.semantic_validate(
-        resolved_doc, tri_count=tri_count, assets=assets))
+        resolved_doc, tri_count=tri_count, assets=assets, full=full,
+        binary=binary, source_doc=raw_doc))
     code = 0
     if schema_mod.has_budget_error(issues):
         code = 2
@@ -2719,10 +2761,20 @@ def _run_validate(doc_path: Path, schema_path, schema: dict | None) -> tuple[lis
 
 def cmd_validate(args) -> int:
     schema_path = Path(args.schema) if args.schema else None
+    binary = None
+    binary_path = getattr(args, "binary", None)
+    if binary_path:
+        try:
+            binary = Path(binary_path).read_bytes()
+        except OSError as exc:
+            print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+            return 3
     issues, code, _raw, _resolved, _info = _load_validate(
         Path(args.level), schema_path, None,
         props_dir=getattr(args, "props_dir", None),
-        asset_dir=getattr(args, "asset_dir", None))
+        asset_dir=getattr(args, "asset_dir", None),
+        full=getattr(args, "full", False),
+        binary=binary)
     if args.report:
         try:
             report_path = Path(args.report)
@@ -2829,6 +2881,37 @@ def cmd_info(args) -> int:
     return 0 if all(info["checks"].values()) else 1
 
 
+def cmd_decode(args) -> int:
+    try:
+        data = Path(args.file).read_bytes()
+    except OSError as exc:
+        print(f"error: MT-E-IO-NOTFOUND: {exc}", file=sys.stderr)
+        return 3
+    try:
+        decoded = mtlvl_decode.decode_mtlvl(data)
+    except (mtlvl_decode.DecodeError, ValueError, struct.error) as exc:
+        print(f"error: MT-E-FORMAT: {exc}", file=sys.stderr)
+        return 1
+    text = json.dumps(decoded, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    if args.out:
+        out = Path(args.out)
+        if out.exists() and not args.force:
+            print(f"error: MT-E-IO-EXISTS: {out} exists (use --force)", file=sys.stderr)
+            return 3
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(out.name + ".tmp")
+            tmp.write_text(text, encoding="utf-8", newline="\n")
+            os.replace(tmp, out)
+        except OSError as exc:
+            print(f"error: MT-E-IO-WRITE: {exc}", file=sys.stderr)
+            return 3
+        print(f"decode: OK {out.name} sections={len(decoded['sections'])}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def cmd_check_source(args) -> int:
     try:
         doc = schema_mod.load_json_file(Path(args.level))
@@ -2866,7 +2949,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--props-dir", default=None,
                    help="props catalog directory for prefab:// resolution (default assets/props)")
     p.add_argument("--asset-dir", default=None,
-                   help="optional asset root for .mtmesh triangle counting")
+                   help="asset root for .mtmesh/.mttex budgets and trimesh checks")
+    p.add_argument("--full", action="store_true",
+                   help="enable V-31 build determinism and V-32 .mtlvl round-trip")
+    p.add_argument("--binary", default=None, metavar="FILE",
+                   help="explicit .mtlvl to compare against the source (V-32)")
     p.set_defaults(func=cmd_validate)
 
     p = sub.add_parser("compile", help="compile level.json to .mtlvl")
@@ -2896,6 +2983,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("level")
     p.add_argument("file")
     p.set_defaults(func=cmd_check_source)
+
+    p = sub.add_parser("decode", help="decode .mtlvl v1 into JSON representation")
+    p.add_argument("file")
+    p.add_argument("-o", "--out", default=None, metavar="PATH",
+                   help="write JSON to PATH (default: stdout)")
+    p.add_argument("--force", action="store_true", help="overwrite --out")
+    p.set_defaults(func=cmd_decode)
     return ap
 
 

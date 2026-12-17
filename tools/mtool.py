@@ -65,7 +65,7 @@ import zlib
 from pathlib import Path
 
 TOOL_VERSION = "1.3.0"
-BUILD_COMMANDS = ("validate", "compile", "info", "check-source")
+BUILD_COMMANDS = ("validate", "compile", "info", "check-source", "decode")
 GEN_COMMANDS = ("gen-texture", "gen-mesh")
 LIGHTMAP_COMMANDS = ("bake-lightmaps", "bake-level")
 MAGIC_MTLVL = b"MTLVL\x00\x00\x00"
@@ -1847,7 +1847,7 @@ class _ArgParser(argparse.ArgumentParser):
 def build_parser():
     parser = _ArgParser(
         prog="mtool",
-        description="FuckPV content tooling: level validate/compile/info/check-source "
+        description="FuckPV content tooling: level validate/compile/info/check-source/decode "
                     "(mtlvl_build delegation), gen-texture/gen-mesh (mtgen), "
                     "and deterministic preview.",
     )
@@ -1858,6 +1858,7 @@ def build_parser():
             ("compile", "compile level.json to .mtlvl"),
             ("info", "inspect .mtlvl header/sections/hashes"),
             ("check-source", "check .mtlvl source_hash against level.json"),
+            ("decode", "decode .mtlvl v1 into JSON representation"),
             ("gen-texture", "generate .mttex v1 from mt_texgen-1.0 spec"),
             ("gen-mesh", "generate .mtmesh v1 from mt_meshgen-1.0 spec"),
             ("bake-lightmaps", "build .mtbs v1 and run mtbake lightmap baker"),
@@ -1948,7 +1949,7 @@ def main(argv=None) -> int:
     if args.command != "preview":
         parser.print_help(sys.stderr)
         print("error: MT-E-ARG: command required "
-              "(preview|validate|compile|info|check-source|gen-texture|gen-mesh|"
+              "(preview|validate|compile|info|check-source|decode|gen-texture|gen-mesh|"
               "bake-lightmaps|bake-level)",
               file=sys.stderr)
         return 1

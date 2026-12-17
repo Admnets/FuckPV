@@ -143,6 +143,82 @@ def build_mttex(xxh64, width=64, height=64, fmt=2, mips=1, flags=1):
     return bytes(buf)
 
 
+def build_closed_mtmesh(xxh64, vertex_format=0):
+    """Closed tetrahedron .mtmesh (4 tris, outward CCW, unit normals)."""
+    positions = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+
+    def face_normal(a, b, c):
+        u = tuple(b[k] - a[k] for k in range(3))
+        v = tuple(c[k] - a[k] for k in range(3))
+        n = (u[1] * v[2] - u[2] * v[1],
+             u[2] * v[0] - u[0] * v[2],
+             u[0] * v[1] - u[1] * v[0])
+        ln = math.sqrt(sum(x * x for x in n)) or 1.0
+        return tuple(x / ln for x in n)
+
+    raw_tris = [(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)]
+    centroid = (0.25, 0.25, 0.25)
+    tris = []
+    normals = []
+    for a, b, c in raw_tris:
+        n = face_normal(positions[a], positions[b], positions[c])
+        fc = tuple((positions[a][k] + positions[b][k] + positions[c][k]) / 3.0
+                   for k in range(3))
+        out = tuple(fc[k] - centroid[k] for k in range(3))
+        if sum(n[k] * out[k] for k in range(3)) < 0:
+            b, c = c, b
+            n = tuple(-x for x in n)
+        tris.append((a, b, c))
+        normals.append(n)
+    vert_n = []
+    for i in range(4):
+        acc = [0.0, 0.0, 0.0]
+        for (a, b, c), n in zip(tris, normals):
+            if i in (a, b, c):
+                for k in range(3):
+                    acc[k] += n[k]
+        ln = math.sqrt(sum(x * x for x in acc)) or 1.0
+        vert_n.append(tuple(x / ln for x in acc))
+
+    vc = 4
+    verts = bytearray()
+    for i in range(vc):
+        p = positions[i]
+        n = vert_n[i]
+        verts += struct.pack("<3f", *p)
+        verts += struct.pack("<3bB",
+                             int(n[0] * 127.0 + (0.5 if n[0] >= 0 else -0.5)),
+                             int(n[1] * 127.0 + (0.5 if n[1] >= 0 else -0.5)),
+                             int(n[2] * 127.0 + (0.5 if n[2] >= 0 else -0.5)), 0)
+        if vertex_format == 0:
+            verts += struct.pack("<2f", 0.0, 0.0)
+            verts += struct.pack("<2f", 0.0, 0.0)
+        else:
+            verts += struct.pack("<4B", 255, 255, 255, 255)
+            verts += struct.pack("<2f", 0.0, 0.0)
+            verts += struct.pack("<4B", 0, 0, 0, 0)
+    idx = bytearray()
+    for a, b, c in tris:
+        idx += struct.pack("<3H", a, b, c)
+    lod_count = 1
+    flags = (1 if vertex_format == 0 else 0) | 0
+    table_end = 64 + 16 * lod_count
+    vert_off = _align16(table_end)
+    idx_off = _align16(vert_off + len(verts))
+    file_size = idx_off + len(idx) + 8
+    buf = bytearray(file_size)
+    buf[0:8] = b"MTMSH\x00\x00\x00"
+    struct.pack_into("<6I", buf, 8, 1, 64, flags, vertex_format, vc, lod_count)
+    struct.pack_into("<3f", buf, 32, 0.0, 0.0, 0.0)
+    struct.pack_into("<3f", buf, 44, 1.0, 1.0, 1.0)
+    struct.pack_into("<II", buf, 56, 64, 0)
+    struct.pack_into("<4I", buf, 64, 0, len(tris) * 3, 65536, 0)
+    buf[vert_off:vert_off + len(verts)] = verts
+    buf[idx_off:idx_off + len(idx)] = idx
+    struct.pack_into("<Q", buf, file_size - 8, xxh64(bytes(buf[:-8]), 0))
+    return bytes(buf)
+
+
 def build_mtmesh_lods(xxh64, vertex_format=0, lods=None, flags_extra=0):
     """Build a .mtmesh v1 with a real multi-LOD table (canonical §13)."""
     if lods is None:
@@ -821,12 +897,20 @@ def main() -> int:
               "asset clone references meshes and one .mttex")
         prop_meshes = {str(p.get("mesh")) for p in asset_doc.get("props", [])}
         static_meshes = {str(sg.get("mesh")) for sg in asset_doc.get("static_geometry", [])}
+        trimesh_meshes = {
+            str(c.get("mesh")) for c in asset_doc.get("colliders", [])
+            if isinstance(c, dict) and c.get("type") == "trimesh" and c.get("mesh")
+        }
         for ref in sorted(mesh_refs):
             rel = ref[len("mesh://"):]
             p = assets / Path(*rel.split("/"))
             p.parent.mkdir(parents=True, exist_ok=True)
             vfmt = 1 if (ref in prop_meshes and ref not in static_meshes) else 0
-            p.write_bytes(build_mtmesh(xxh64, vertex_format=vfmt))
+            if ref in trimesh_meshes:
+                p.write_bytes(build_closed_mtmesh(xxh64, vertex_format=vfmt))
+            else:
+                p.write_bytes(build_mtmesh(xxh64, vertex_format=vfmt))
+        expected_tri_count = len(mesh_refs) + 3 * len(trimesh_meshes)
         for ref in tex_refs:
             rel = ref[len("tex://"):]
             p = assets / Path(*rel.split("/"))
@@ -869,8 +953,8 @@ def main() -> int:
               f"asset mesh_count {len(mesh_refs)} (got {ainfo.get('mesh_count')})")
         check(ainfo.get("texture_count") == 1,
               f"asset texture_count 1 (got {ainfo.get('texture_count')})")
-        check(ainfo.get("tri_count") == len(mesh_refs),
-              f"asset tri_count {len(mesh_refs)} (got {ainfo.get('tri_count')})")
+        check(ainfo.get("tri_count") == expected_tri_count,
+              f"asset tri_count {expected_tri_count} (got {ainfo.get('tri_count')})")
         check(ainfo.get("lightmap_count") == bake_surfs,
               f"asset lightmap_count {bake_surfs} (got {ainfo.get('lightmap_count')})")
         check(ainfo.get("geometry_bytes", 0) > 0, "asset info geometry_bytes > 0")
@@ -1931,7 +2015,7 @@ def main() -> int:
                 ("V-23", "$.static_geometry"), ("V-24", "$.static_geometry"),
                 ("V-26", "$.world.lightmap"), ("V-27", "$"),
                 ("V-28", "$.static_geometry"), ("V-29", "$.static_geometry"),
-                ("V-32", "$"), ("V-41", "$.world.lightmap")):
+                ("V-41", "$.world.lightmap")):
             hits = [i for i in base_issues if i.get("code") == code]
             check(bool(hits) and all(i.get("severity") == "warning" for i in hits),
                   f"T-036 fixture reports {code} as warning (got {hits[:1]})")
@@ -1947,6 +2031,8 @@ def main() -> int:
         for reserved in ("V-13", "V-14", "V-15", "V-16", "V-17", "V-18", "V-19"):
             check(reserved not in base_codes, f"reserved code {reserved} not emitted")
         check("V-31" not in base_codes, "V-31 deterministic build emits no finding on fixture")
+        check("V-32" not in base_codes,
+              "T-063 default validate emits no V-32 finding (round-trip is --full)")
         check("V-25" not in base_codes, "V-25 draw-call estimate passes on fixture")
         check(any(i.get("code") == "V-20" and i.get("severity") == "warning"
                   and "col_warehouse_02" in i.get("message", "")

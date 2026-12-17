@@ -2,8 +2,9 @@
 """mtlvl_schema.py — level.json validation for the .mtlvl toolchain (T-009).
 
 Implements:
-  * a compact JSON-Schema (Draft 2020-12 subset) validator driven by
-    research/05_graphics_levels/level_schema.json (V-01);
+  * full JSON Schema Draft 2020-12 validation (json_schema_2020.py, stdlib)
+    driven by research/05_graphics_levels/level_schema.json or the canonical
+    additive schema tools/schemas/level_schema_1_1.json (V-01);
   * semantic checks: unique ids (V-02), referential integrity (V-03), world bounds
     (V-04), gate rules G1-G5/G7, gate corridor G6, apparent width G8, safe-area
     framing G9, spawn envelope V-11, spawn visibility V-12, checkpoint
@@ -13,25 +14,33 @@ Implements:
     (V-38), nav edges vs colliders V-39, audio radius (V-40).
 
 T-036 additions (canon research/05_graphics_levels/report.md §6.5):
-  * V-05..V-08: collider-mesh closure/degenerate/normals/self-intersection.
-    Triangle meshes are not present in level.json (trimesh colliders reference
-    .mtmesh assets); these checks verify the available box/convex proxies and
-    emit explicit warning skips for trimesh colliders.
   * V-09: collider-vs-collider penetration depth > 1 mm (OBB SAT, merge-tag
     exempt), V-10: downward raycast from 200 race-path points (30 m).
   * V-23/V-24/V-27/V-28/V-29: triangle/texture/geometry/vertex budgets need
     .mtmesh/.mttex metadata; reported as conservative warnings while mesh/tex
-    references exist.
+    references exist (real budgets with --asset-dir).
   * V-25: conservative draw-call estimate from JSON materials/props/gates.
-  * V-26: declared lightmap.max_pages <= 8 (error); actual page count needs mesh
-    surface areas (warning).
-  * V-31: build determinism — two in-memory compile_level runs must agree
-    (content_hash); runs when full=True or an explicit build module is supplied
-    (tool_specs --full semantics; default validate stays fast). V-32: .mtlvl ->
-    JSON round-trip is not available in the validator and is reported as a
-    warning skip.
+  * V-26: declared lightmap.max_pages <= 8 (error); actual page count with
+    --asset-dir (warning when unavailable).
   * V-41: known VRAM (declared lightmap pages + 8 MiB fixed buffers) <= 96 MiB
     (error above limit; warning when textures/geometry bytes are unavailable).
+
+T-063 additions:
+  * V-05..V-08: real trimesh-collider checks on .mtmesh LOD0 data from
+    --asset-dir: V-05 closure (every edge in exactly 2 triangles), V-06
+    degenerate/duplicate triangles (area < 1e-6 m^2, <= 0.1 %), V-07 vertex
+    normal length [0.99, 1.01] + winding consistency + non-flipped solid,
+    V-08 deterministic sweep-and-prune triangle self-intersection with explicit
+    triangle/pair-test budgets (exhaustion is a warning, never a silent PASS).
+    Without assets the previous explicit warning skips are preserved.
+  * V-31: build determinism — two in-memory compile_level runs must agree
+    (content_hash); runs when full=True or an explicit build module is supplied.
+  * V-32: .mtlvl -> JSON round-trip via mtlvl_decode.py: decodes the compiled
+    (or --binary supplied) .mtlvl and compares the preserved semantic view with
+    the source JSON plus canonical source_hash; asset-dependent fields are
+    excluded for explicit prebuilt binaries (see render_retro.md T-063).
+    Runs with --full, an explicit build module or --binary; default validate
+    emits no V-32 finding.
 
 V-13..V-19 are reserved by the canonical numbering
 (research/09_ai_tooling/report.md): no rules exist for them and no findings are
@@ -45,6 +54,13 @@ import re
 import struct
 import sys
 from pathlib import Path
+
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+import json_schema_2020  # noqa: E402
+import mtlvl_decode  # noqa: E402
+from mtlvl_hash import xxh64, canonical_json, fnv1a64  # noqa: E402
 
 RR_DRONE_ENVELOPE_R = 0.16
 BUDGET_CODES = {"V-23", "V-24", "V-25", "V-26", "V-27", "V-28", "V-29", "V-30",
@@ -146,125 +162,31 @@ def select_schema_path(doc, explicit=None) -> Path:
     return default_schema_path()
 
 
-def _is_type(inst, t: str) -> bool:
-    if t == "object":
-        return isinstance(inst, dict)
-    if t == "array":
-        return isinstance(inst, list)
-    if t == "string":
-        return isinstance(inst, str)
-    if t == "boolean":
-        return isinstance(inst, bool)
-    if t == "null":
-        return inst is None
-    if t == "integer":
-        return isinstance(inst, int) and not isinstance(inst, bool)
-    if t == "number":
-        return isinstance(inst, (int, float)) and not isinstance(inst, bool)
-    return True
-
-
-def _resolve_ref(ref: str, root: dict):
-    if not ref.startswith("#/"):
-        raise ValueError(f"unsupported $ref: {ref}")
-    node = root
-    for part in ref[2:].split("/"):
-        part = part.replace("~1", "/").replace("~0", "~")
-        node = node[part]
-    return node
-
-
-def _validate(inst, schema: dict, root: dict, path: str, out: list):
-    if not isinstance(schema, dict):
-        return
-    if "$ref" in schema:
-        _validate(inst, _resolve_ref(schema["$ref"], root), root, path, out)
-    if "allOf" in schema:
-        for sub in schema["allOf"]:
-            _validate(inst, sub, root, path, out)
-    if "oneOf" in schema:
-        branch_results = []
-        for sub in schema["oneOf"]:
-            probe: list = []
-            _validate(inst, sub, root, path, probe)
-            branch_results.append(probe)
-        matched = [r for r in branch_results if not r]
-        if len(matched) == 0:
-            if branch_results:
-                out.extend(min(branch_results, key=len))
-            else:
-                out.append((path, "value does not match oneOf schema"))
-        elif len(matched) > 1:
-            out.append((path, "value matches more than one oneOf schema branch"))
-    if "if" in schema:
-        probe: list = []
-        _validate(inst, schema["if"], root, path, probe)
-        if not probe and "then" in schema:
-            _validate(inst, schema["then"], root, path, out)
-    if "const" in schema:
-        if inst != schema["const"]:
-            out.append((path, f"expected const {schema['const']!r}"))
-    if "enum" in schema:
-        if inst not in schema["enum"]:
-            out.append((path, f"value {inst!r} not in enum {schema['enum']!r}"))
-    t = schema.get("type")
-    if t is not None:
-        types = t if isinstance(t, list) else [t]
-        if not any(_is_type(inst, one) for one in types):
-            out.append((path, f"expected type {'/'.join(types)}, got {type(inst).__name__}"))
-            return
-    if isinstance(inst, (int, float)) and not isinstance(inst, bool):
-        if not math.isfinite(float(inst)):
-            out.append((path, "non-finite number"))
-            return
-        if "minimum" in schema and inst < schema["minimum"]:
-            out.append((path, f"{inst} < minimum {schema['minimum']}"))
-        if "maximum" in schema and inst > schema["maximum"]:
-            out.append((path, f"{inst} > maximum {schema['maximum']}"))
-    if isinstance(inst, str):
-        if "minLength" in schema and len(inst) < schema["minLength"]:
-            out.append((path, f"string shorter than {schema['minLength']}"))
-        if "maxLength" in schema and len(inst) > schema["maxLength"]:
-            out.append((path, f"string longer than {schema['maxLength']}"))
-        if "pattern" in schema and re.search(schema["pattern"], inst) is None:
-            out.append((path, f"string does not match pattern {schema['pattern']}"))
-        if schema.get("format") == "date" and DATE_RE.match(inst) is None:
-            out.append((path, "invalid date format (expected YYYY-MM-DD)"))
-    if isinstance(inst, list):
-        if "minItems" in schema and len(inst) < schema["minItems"]:
-            out.append((path, f"array has {len(inst)} items < minItems {schema['minItems']}"))
-        if "maxItems" in schema and len(inst) > schema["maxItems"]:
-            out.append((path, f"array has {len(inst)} items > maxItems {schema['maxItems']}"))
-        if schema.get("uniqueItems"):
-            seen = []
-            for item in inst:
-                key = json.dumps(item, sort_keys=True, ensure_ascii=False)
-                if key in seen:
-                    out.append((path, "array items are not unique"))
-                    break
-                seen.append(key)
-        if "items" in schema:
-            for i, item in enumerate(inst):
-                _validate(item, schema["items"], root, f"{path}[{i}]", out)
-    if isinstance(inst, dict):
-        props = schema.get("properties", {})
-        for req in schema.get("required", []):
-            if req not in inst:
-                out.append((path, f"missing required property '{req}'"))
-        if schema.get("additionalProperties") is False:
-            allowed = set(props.keys())
-            for key in inst:
-                if key not in allowed:
-                    out.append((f"{path}.{key}", f"additional property '{key}' is not allowed"))
-        for key, sub in props.items():
-            if key in inst:
-                _validate(inst[key], sub, root, f"{path}.{key}", out)
+_SCHEMA_VALIDATOR_CACHE: dict = {}
 
 
 def schema_validate(doc, schema: dict) -> list:
-    out: list = []
-    _validate(doc, schema, schema, "$", out)
-    return out
+    """Validate doc against a JSON Schema 2020-12 schema (V-01).
+
+    Uses the complete stdlib Draft 2020-12 engine in json_schema_2020.py
+    as the base layer before semantic checks.  Returns (path, message)
+    tuples; schema errors are reported as a finding on '$'.
+    """
+    cached = _SCHEMA_VALIDATOR_CACHE.get(id(schema))
+    if cached is not None and cached[0] is schema:
+        validator = cached[1]
+    else:
+        try:
+            validator = json_schema_2020.Validator(schema)
+        except json_schema_2020.SchemaError as exc:
+            return [("$", f"schema error: {exc}")]
+        if len(_SCHEMA_VALIDATOR_CACHE) >= 8:
+            _SCHEMA_VALIDATOR_CACHE.clear()
+        _SCHEMA_VALIDATOR_CACHE[id(schema)] = (schema, validator)
+    try:
+        return validator.validate(doc)
+    except json_schema_2020.SchemaError as exc:
+        return [("$", f"schema error: {exc}")]
 
 
 def _finding(code: str, path: str, message: str, severity: str = "error",
@@ -646,6 +568,1211 @@ def _ray_down_distance(origin, geom, max_dist: float):
     return max(0.0, tmin)
 
 
+# ---------------------------------------------------------------------------
+# T-063: trimesh collider checks (V-05..V-08) on .mtmesh assets
+# ---------------------------------------------------------------------------
+
+V06_DEGENERATE_AREA_M2 = 1e-6
+V06_DEGENERATE_LIMIT_PCT = 0.1
+V07_NORMAL_MIN = 0.99
+V07_NORMAL_MAX = 1.01
+V08_MAX_TRIANGLES = 20000
+V08_PAIR_BUDGET = 500000
+
+
+def _tri_area(p0, p1, p2):
+    c = _vcross(_vsub(p1, p0), _vsub(p2, p0))
+    return 0.5 * _vlen(c)
+
+
+def _tri_normal_area(p0, p1, p2):
+    c = _vcross(_vsub(p1, p0), _vsub(p2, p0))
+    return c, 0.5 * _vlen(c)
+
+
+def _mesh_edge_stats(triangles):
+    edge_counts = {}
+    for a, b, c in triangles:
+        if a == b or b == c or a == c:
+            continue
+        for u, v in ((a, b), (b, c), (c, a)):
+            key = (u, v) if u < v else (v, u)
+            edge_counts[key] = edge_counts.get(key, 0) + 1
+    open_edges = sum(1 for n in edge_counts.values() if n == 1)
+    non_manifold = sum(1 for n in edge_counts.values() if n > 2 or n < 1)
+    return open_edges, non_manifold, len(edge_counts)
+
+
+def _mesh_winding_inconsistent(triangles):
+    directed = {}
+    for a, b, c in triangles:
+        if a == b or b == c or a == c:
+            continue
+        for u, v in ((a, b), (b, c), (c, a)):
+            key = (u, v) if u < v else (v, u)
+            directed.setdefault(key, []).append((u, v))
+    bad = 0
+    for uses in directed.values():
+        if len(uses) == 2 and uses[0] == uses[1]:
+            bad += 1
+    return bad
+
+
+def _tri_tri_coplanar_2d(a, b, normal, eps):
+    axis = max(range(3), key=lambda k: abs(normal[k]))
+    u_ax, v_ax = (1, 2) if axis == 0 else ((0, 2) if axis == 1 else (0, 1))
+    pa = [(p[u_ax], p[v_ax]) for p in a]
+    pb = [(p[u_ax], p[v_ax]) for p in b]
+    for tri in (pa, pb):
+        for i in range(3):
+            p0 = tri[i]
+            p1 = tri[(i + 1) % 3]
+            ex, ey = p1[0] - p0[0], p1[1] - p0[1]
+            ax, ay = -ey, ex
+            if ax * ax + ay * ay <= 1e-18:
+                continue
+            av = [p[0] * ax + p[1] * ay for p in pa]
+            bv = [p[0] * ax + p[1] * ay for p in pb]
+            if max(av) < min(bv) - eps or max(bv) < min(av) - eps:
+                return False
+    return True
+
+
+def _tri_tri_intersect(a0, a1, a2, b0, b1, b2):
+    n1 = _vcross(_vsub(a1, a0), _vsub(a2, a0))
+    n2 = _vcross(_vsub(b1, b0), _vsub(b2, b0))
+    l1 = _vlen(n1)
+    l2 = _vlen(n2)
+    if l1 <= 1e-12 or l2 <= 1e-12:
+        return False
+    n1 = _vscale(n1, 1.0 / l1)
+    n2 = _vscale(n2, 1.0 / l2)
+    scale = max(1.0, max(abs(c) for p in (a0, a1, a2, b0, b1, b2) for c in p))
+    eps = 1e-7 * scale
+    d1 = -_vdot(n1, a0)
+    d2 = -_vdot(n2, b0)
+
+    def snap(val):
+        return 0.0 if abs(val) <= eps else val
+
+    da = [snap(_vdot(n1, p) + d1) for p in (b0, b1, b2)]
+    if all(x > 0.0 for x in da) or all(x < 0.0 for x in da):
+        return False
+    db = [snap(_vdot(n2, p) + d2) for p in (a0, a1, a2)]
+    if all(x > 0.0 for x in db) or all(x < 0.0 for x in db):
+        return False
+    if all(x == 0.0 for x in da):
+        return _tri_tri_coplanar_2d((a0, a1, a2), (b0, b1, b2), n1, eps)
+    direction = _vcross(n1, n2)
+    dl = _vlen(direction)
+    if dl <= 1e-12:
+        return False
+    direction = _vscale(direction, 1.0 / dl)
+
+    def interval(tri, dists):
+        pts = []
+        for i in range(3):
+            if dists[i] == 0.0:
+                pts.append(tri[i])
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            if dists[i] * dists[j] < 0.0:
+                t = dists[i] / (dists[i] - dists[j])
+                pts.append(tuple(tri[i][k] + (tri[j][k] - tri[i][k]) * t
+                                 for k in range(3)))
+        if not pts:
+            return None
+        vals = [_vdot(direction, p) for p in pts]
+        return min(vals), max(vals)
+
+    ia = interval((a0, a1, a2), db)
+    ib = interval((b0, b1, b2), da)
+    if ia is None or ib is None:
+        return False
+    return ia[1] >= ib[0] - eps and ib[1] >= ia[0] - eps
+
+
+def _mesh_self_intersection(positions, triangles, max_tests=None):
+    """Deterministic sweep-and-prune triangle self-intersection test.
+
+    Adjacent triangles sharing a vertex index are skipped (closed meshes share
+    vertices/edges by construction).  Returns dict with complete/tested/hit.
+    """
+    if max_tests is None:
+        max_tests = V08_PAIR_BUDGET
+    tris = []
+    for ti, (a, b, c) in enumerate(triangles):
+        if a == b or b == c or a == c:
+            continue
+        pa, pb, pc = positions[a], positions[b], positions[c]
+        if _tri_area(pa, pb, pc) <= 1e-12:
+            continue
+        mn = (min(pa[0], pb[0], pc[0]), min(pa[1], pb[1], pc[1]),
+              min(pa[2], pb[2], pc[2]))
+        mx = (max(pa[0], pb[0], pc[0]), max(pa[1], pb[1], pc[1]),
+              max(pa[2], pb[2], pc[2]))
+        tris.append({"ti": ti, "v": (a, b, c), "p": (pa, pb, pc),
+                     "mn": mn, "mx": mx})
+    tris.sort(key=lambda t: (t["mn"][0], t["ti"]))
+    active = []
+    tested = 0
+    exhausted = False
+    hit = None
+    eps = 1e-9
+    for tr in tris:
+        active = [o for o in active if o["mx"][0] >= tr["mn"][0] - eps]
+        va = tr["v"]
+        for other in active:
+            vb = other["v"]
+            if (va[0] == vb[0] or va[0] == vb[1] or va[0] == vb[2]
+                    or va[1] == vb[0] or va[1] == vb[1] or va[1] == vb[2]
+                    or va[2] == vb[0] or va[2] == vb[1] or va[2] == vb[2]):
+                continue
+            if (other["mx"][1] < tr["mn"][1] - eps
+                    or other["mn"][1] > tr["mx"][1] + eps
+                    or other["mx"][2] < tr["mn"][2] - eps
+                    or other["mn"][2] > tr["mx"][2] + eps):
+                continue
+            if tested >= max_tests:
+                exhausted = True
+                break
+            tested += 1
+            if _tri_tri_intersect(other["p"][0], other["p"][1], other["p"][2],
+                                  tr["p"][0], tr["p"][1], tr["p"][2]):
+                hit = (other["ti"], tr["ti"])
+                break
+        if hit is not None or exhausted:
+            break
+        active.append(tr)
+    return {"complete": not exhausted, "tested": tested, "hit": hit}
+
+
+def _check_trimesh_collider(cid, idx, uri, mesh, add):
+    positions = mesh["positions"]
+    normals = mesh["normals"]
+    triangles = mesh["triangles"]
+    n_tris = len(triangles)
+
+    open_edges, non_manifold, edge_total = _mesh_edge_stats(triangles)
+    if open_edges or non_manifold:
+        add("V-05", f"$.colliders[{idx}]",
+            f"trimesh collider '{cid}' mesh '{uri}' is not closed: "
+            f"{open_edges} open edge(s), {non_manifold} non-manifold edge(s) "
+            f"(every edge must belong to exactly 2 triangles; {edge_total} edges)",
+            measured=open_edges + non_manifold, limit=0)
+
+    degenerate = 0
+    seen_tris = {}
+    duplicate = 0
+    for ti, (a, b, c) in enumerate(triangles):
+        repeated = (a == b or b == c or a == c)
+        if repeated:
+            degenerate += 1
+            continue
+        area = _tri_area(positions[a], positions[b], positions[c])
+        if area < V06_DEGENERATE_AREA_M2:
+            degenerate += 1
+            continue
+        key = tuple(sorted((a, b, c)))
+        if key in seen_tris:
+            duplicate += 1
+        else:
+            seen_tris[key] = ti
+    deg_total = degenerate + duplicate
+    if n_tris > 0 and deg_total > 0:
+        pct = 100.0 * deg_total / n_tris
+        if pct > V06_DEGENERATE_LIMIT_PCT + 1e-9:
+            add("V-06", f"$.colliders[{idx}]",
+                f"trimesh collider '{cid}' mesh '{uri}' has {deg_total} degenerate/"
+                f"duplicate triangle(s) of {n_tris} ({pct:.2f}% > "
+                f"{V06_DEGENERATE_LIMIT_PCT}%: zero-area {degenerate}, "
+                f"duplicate {duplicate})",
+                measured=round(pct, 3), limit=V06_DEGENERATE_LIMIT_PCT)
+        else:
+            add("V-06", f"$.colliders[{idx}]",
+                f"trimesh collider '{cid}' mesh '{uri}' has {deg_total} degenerate/"
+                f"duplicate triangle(s) of {n_tris} ({pct:.3f}% <= "
+                f"{V06_DEGENERATE_LIMIT_PCT}% allowed)",
+                severity="warning", measured=round(pct, 3),
+                limit=V06_DEGENERATE_LIMIT_PCT)
+
+    bad_normals = 0
+    for nrm in normals:
+        ln = math.sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2])
+        if not (V07_NORMAL_MIN <= ln <= V07_NORMAL_MAX):
+            bad_normals += 1
+    winding = _mesh_winding_inconsistent(triangles)
+    flipped_solid = False
+    if open_edges == 0 and non_manifold == 0:
+        signed_vol6 = 0.0
+        for a, b, c in triangles:
+            if a == b or b == c or a == c:
+                continue
+            pa, pb, pc = positions[a], positions[b], positions[c]
+            if _tri_area(pa, pb, pc) < V06_DEGENERATE_AREA_M2:
+                continue
+            signed_vol6 += _vdot(pa, _vcross(pb, pc))
+        if abs(signed_vol6) > 1e-12 and signed_vol6 < 0.0:
+            flipped_solid = True
+    v07_total = bad_normals + winding + (1 if flipped_solid else 0)
+    if v07_total > 0:
+        add("V-07", f"$.colliders[{idx}]",
+            f"trimesh collider '{cid}' mesh '{uri}' has invalid normals/orientation: "
+            f"{bad_normals} vertex normal(s) outside [{V07_NORMAL_MIN}, "
+            f"{V07_NORMAL_MAX}], {winding} inconsistent winding edge(s), "
+            f"flipped solid winding={flipped_solid}",
+            measured=v07_total, limit=0)
+
+    if n_tris > V08_MAX_TRIANGLES:
+        add("V-08", f"$.colliders[{idx}]",
+            f"trimesh collider '{cid}' mesh '{uri}' self-intersection check skipped: "
+            f"{n_tris} triangles > budget {V08_MAX_TRIANGLES} (not a silent pass)",
+            severity="warning", measured=n_tris, limit=V08_MAX_TRIANGLES)
+    else:
+        res = _mesh_self_intersection(positions, triangles)
+        if res["hit"] is not None:
+            add("V-08", f"$.colliders[{idx}]",
+                f"trimesh collider '{cid}' mesh '{uri}' self-intersects: "
+                f"triangles {res['hit'][0]} and {res['hit'][1]} intersect "
+                f"({res['tested']} pair test(s))",
+                measured=res["tested"], limit=0)
+        if not res["complete"]:
+            add("V-08", f"$.colliders[{idx}]",
+                f"trimesh collider '{cid}' mesh '{uri}' self-intersection check "
+                f"incomplete: pair-test budget {V08_PAIR_BUDGET} exhausted after "
+                f"{res['tested']} test(s); result is NOT a pass",
+                severity="warning", measured=res["tested"],
+                limit=V08_PAIR_BUDGET)
+
+
+# ---------------------------------------------------------------------------
+# T-063: V-32 .mtlvl -> JSON decoder round-trip (semantic comparison)
+# ---------------------------------------------------------------------------
+
+_MODE_MAP = {"race": 0, "freestyle": 1, "training": 2}
+_MODE_NAMES = {0: "race", 1: "freestyle", 2: "training"}
+_DRONE_CLASS_MAP = {"5inch_open": 0, "5inch_spec": 1, "5inch_freestyle": 2,
+                    "3inch": 3, "whoop": 4}
+_DRONE_CLASS_NAMES = {0: "5inch_open", 1: "5inch_spec", 2: "5inch_freestyle",
+                      3: "3inch", 4: "whoop"}
+_SURFACE_MAP = {"concrete": 0, "metal": 1, "wood": 2, "dirt": 3,
+                "grass": 4, "plastic": 5, "glass": 6, "carpet": 7}
+_SURFACE_NAMES = {v: k for k, v in _SURFACE_MAP.items()}
+_COLLIDER_FLAG_BITS = {"solid": 1, "one_way": 2, "kill": 4, "water": 8,
+                       "no_drone": 16}
+_NAV_NODE_FLAG_BITS = {"gate": 1, "turn": 2, "boost": 4, "slow": 8}
+_ANIM_KIND = {"none": 0, "flag": 1, "rotor": 2, "sway": 3, "blink": 4}
+_ANIM_KIND_NAMES = {v: k for k, v in _ANIM_KIND.items()}
+_SHAPE_MAP = {"box": 0, "sphere": 1, "convex": 2}
+_ACTION_MAP = {"checkpoint": 0, "finish": 1, "reset": 2, "audio": 3,
+               "teleport": 4, "respawn": 5, "message": 6}
+_GATE_KIND_MAP = {"race": 0, "freestyle": 1, "start_finish": 2}
+_GATE_KIND_NAMES = {v: k for k, v in _GATE_KIND_MAP.items()}
+_CHECKPOINT_KIND_MAP = {"gate": 0, "waypoint": 1}
+_CHECKPOINT_KIND_NAMES = {v: k for k, v in _CHECKPOINT_KIND_MAP.items()}
+_SPAWN_KIND_MAP = {"race": 0, "freestyle": 1, "respawn": 2}
+_SPAWN_KIND_NAMES = {v: k for k, v in _SPAWN_KIND_MAP.items()}
+_MAT_CLASS = {"": 0, "lightmap": 0, "world": 0, "vertexlit": 1, "prop": 1,
+              "masked": 2, "alpha_test": 2, "emissive": 3, "sky": 4,
+              "sprite": 5, "particle": 6, "decal": 7}
+_MAT_FLAGS = {"twosided": 1, "two_sided": 1, "unlit": 2, "emissive": 4,
+              "masked": 8, "alpha_test": 8, "additive": 16, "decal": 32}
+
+
+def _vec_n(v, n, default):
+    if (isinstance(v, list) and len(v) == n
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                    and math.isfinite(float(x)) for x in v)):
+        return [float(x) for x in v]
+    return [float(x) for x in default]
+
+
+def _num_f(v, default):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    return float(default)
+
+
+def _int_f(v, default):
+    if isinstance(v, int) and not isinstance(v, bool):
+        return int(v)
+    if isinstance(v, float) and math.isfinite(v) and v.is_integer():
+        return int(v)
+    return int(default)
+
+
+def _norm3_src(v, default=(0.0, 0.0, 1.0)):
+    if not (isinstance(v, list) and len(v) == 3
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                    for x in v)):
+        v = default
+    vals = [float(v[0]), float(v[1]), float(v[2])]
+    ln = math.sqrt(sum(x * x for x in vals))
+    if ln <= 1e-12:
+        vals = [float(default[0]), float(default[1]), float(default[2])]
+        ln = math.sqrt(sum(x * x for x in vals)) or 1.0
+    return [x / ln for x in vals]
+
+
+def _transform_src(item):
+    tr = item.get("transform") if isinstance(item, dict) else None
+    tr = tr if isinstance(tr, dict) else {}
+    pos = _vec_n(tr.get("position"), 3, [0.0, 0.0, 0.0])
+    rot = list(_quat_unit(tr.get("rotation")))
+    scale = _vec_n(tr.get("scale"), 3, [1.0, 1.0, 1.0])
+    return pos, rot, scale
+
+
+def _collect_mesh_refs_src(doc):
+    usage = {}
+
+    def reg(ref, fmt):
+        if ref:
+            usage.setdefault(str(ref), set()).add(fmt)
+
+    for sg in doc.get("static_geometry") or []:
+        if not isinstance(sg, dict):
+            continue
+        reg(sg.get("mesh"), 0)
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        for lm in lod.get("meshes") or []:
+            reg(lm, 0)
+    for pr in doc.get("props") or []:
+        if isinstance(pr, dict):
+            reg(pr.get("mesh"), 1)
+    for co in doc.get("colliders") or []:
+        if isinstance(co, dict):
+            reg(co.get("mesh"), 0)
+    world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
+    detail = world.get("detail_props") if isinstance(world.get("detail_props"), dict) else {}
+    for rule in detail.get("rules") or []:
+        if isinstance(rule, dict):
+            reg(rule.get("mesh"), 0)
+    return usage
+
+
+def _collect_tex_refs_src(doc):
+    found = set()
+
+    def walk(node):
+        if isinstance(node, str):
+            if node.startswith("tex://") and node.lower().endswith(".mttex"):
+                found.add(node)
+        elif isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(doc)
+    return sorted(found)
+
+
+def _source_view(doc, full_inmemory: bool = True):
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    world = doc.get("world") if isinstance(doc.get("world"), dict) else {}
+    race = doc.get("race") if isinstance(doc.get("race"), dict) else {}
+    sky = world.get("sky") if isinstance(world.get("sky"), dict) else {}
+    sun = sky.get("sun") if isinstance(sky.get("sun"), dict) else {}
+    fog = world.get("fog") if isinstance(world.get("fog"), dict) else {}
+    ambient = world.get("ambient") if isinstance(world.get("ambient"), dict) else {}
+    clouds = sky.get("clouds") if isinstance(sky.get("clouds"), dict) else {}
+    bounds = world.get("bounds") if isinstance(world.get("bounds"), dict) else {}
+
+    def by_id(arr):
+        return sorted([x for x in (arr or []) if isinstance(x, dict)],
+                      key=lambda o: str(o.get("id", "")))
+
+    static_geo = by_id(doc.get("static_geometry"))
+    props = by_id(doc.get("props"))
+    gates = by_id(doc.get("gates"))
+    spawns = by_id(doc.get("spawn_points"))
+    triggers = by_id(doc.get("triggers"))
+    colliders = by_id(doc.get("colliders"))
+    audios = by_id(doc.get("audio_emitters"))
+    checkpoints = sorted(
+        [c for c in (doc.get("checkpoints") or []) if isinstance(c, dict)],
+        key=lambda c: (_int_f(c.get("index"), 0), str(c.get("gate_id", ""))))
+    mode_num = _MODE_MAP.get(str(meta.get("mode", "race")), 0)
+    cls_name = meta.get("class") or race.get("class")
+    if cls_name is None and spawns:
+        cls_name = spawns[0].get("drone_class")
+    drone_class_num = _DRONE_CLASS_MAP.get(str(cls_name), 0)
+
+    view = {
+        "meta": {
+            "name": str(meta.get("name", "")),
+            "description": str(meta.get("description", "")),
+            "author": str(meta.get("author", "")),
+            "mode": _MODE_NAMES[mode_num],
+            "difficulty": _int_f(meta.get("difficulty"), 1),
+            "drone_class": _DRONE_CLASS_NAMES[drone_class_num],
+        },
+        "world": {
+            "bounds": {
+                "min": _vec_n(bounds.get("min"), 3, [-1.0, -1.0, -1.0]),
+                "max": _vec_n(bounds.get("max"), 3, [1.0, 1.0, 1.0]),
+            },
+            "fog": {
+                "start_m": _num_f(fog.get("start_m"), 40.0),
+                "end_m": _num_f(fog.get("end_m"), 220.0),
+                "density": _num_f(fog.get("density"), 0.008),
+                "color": _vec_n(fog.get("color"), 3, [0.0, 0.0, 0.0]),
+            },
+            "ambient": {
+                "color": _vec_n(ambient.get("color"), 3, [0.0, 0.0, 0.0]),
+                "intensity": _num_f(ambient.get("intensity"), 1.0),
+            },
+            "sky": {
+                "kind": "cubemap" if str(sky.get("kind", "gradient")) == "cubemap"
+                        else "gradient",
+                "zenith_color": _vec_n(sky.get("zenith_color"), 3,
+                                       [0.0, 0.0, 0.0]),
+                "horizon_color": _vec_n(sky.get("horizon_color"), 3,
+                                        [0.0, 0.0, 0.0]),
+                "clouds_coverage": _num_f(clouds.get("coverage"), 0.45),
+                "sun": {
+                    "direction": _norm3_src(sun.get("direction"), (0.0, 1.0, 0.0)),
+                    "color": _vec_n(sun.get("color"), 3, [1.0, 1.0, 1.0]),
+                    "intensity": _num_f(
+                        sun.get("intensity"), 1.0 if sun else 0.0),
+                },
+            },
+        },
+        "race": {
+            "laps": _int_f(race.get("laps"), 3),
+            "time_limit_s": _num_f(race.get("time_limit_s"), 180.0),
+            "countdown_s": _num_f(race.get("countdown_s"), 3.0),
+            "require_gate_order": bool(race.get("require_gate_order", True)),
+            "respawn_mode": (
+                "last_checkpoint"
+                if str((race.get("respawn") if isinstance(race.get("respawn"), dict)
+                        else {}).get("mode", "last_checkpoint")) == "last_checkpoint"
+                else "start"),
+            "no_laps": mode_num != 0,
+            "spawn_default": next(
+                (i for i, sp in enumerate(spawns) if sp.get("kind") == "race"),
+                0xFFFFFFFF),
+            "spawn_freestyle": next(
+                (i for i, sp in enumerate(spawns) if sp.get("kind") == "freestyle"),
+                0xFFFFFFFF),
+            "gate_count": len(gates),
+            "checkpoint_count": len(checkpoints),
+            "trigger_count": len(triggers),
+        },
+    }
+    # spawn_default None is represented as None in decoded INFO
+    if view["race"]["spawn_default"] == 0xFFFFFFFF:
+        view["race"]["spawn_default"] = None
+    if view["race"]["spawn_freestyle"] == 0xFFFFFFFF:
+        view["race"]["spawn_freestyle"] = None
+
+    mesh_usage = _collect_mesh_refs_src(doc)
+    mesh_refs = sorted(mesh_usage.keys())
+    mesh_id = {ref: i for i, ref in enumerate(mesh_refs)}
+    tex_refs = _collect_tex_refs_src(doc)
+    tex_index = {ref: i for i, ref in enumerate(tex_refs)}
+
+    mat_map = {}
+    for sg in static_geo:
+        m = sg.get("material") if isinstance(sg.get("material"), dict) else None
+        if m:
+            mat_map.setdefault((str(m.get("id", "")), str(m.get("variant", ""))), m)
+    for pr in props:
+        m = pr.get("material") if isinstance(pr.get("material"), dict) else None
+        if m:
+            mat_map.setdefault((str(m.get("id", "")), str(m.get("variant", ""))), m)
+    mat_keys = sorted(mat_map.keys())
+    mat_id = {k: i for i, k in enumerate(mat_keys)}
+
+    materials = []
+    for i, key in enumerate(mat_keys):
+        variant = key[1]
+        m = mat_map[key]
+        flags = _MAT_FLAGS.get(variant, 0)
+        mclass = _MAT_CLASS.get(variant, 0)
+        entry = {
+            "material_id": i,
+            "mat_class": mclass,
+            "flags": flags,
+            "alpha_ref": _num_f(m.get("alpha_ref"), 0.5),
+            "tint": _vec_n(m.get("tint"), 4, [1.0, 1.0, 1.0, 1.0]),
+            "emissive": _num_f(m.get("emissive"), 0.0),
+            "uv_scale": _vec_n(m.get("uv_scale"), 2, [1.0, 1.0]),
+            "uv_offset": _vec_n(m.get("uv_offset"), 2, [0.0, 0.0]),
+            "program_hash": fnv1a64(f"{variant}|{flags}|{mclass}".encode("utf-8"))
+                            & 0xFFFFFFFF,
+        }
+        if full_inmemory:
+            # in-memory compile runs without --asset-dir: TEXI is absent and
+            # MATL.diffuse_tex/detail_tex are written as 0xFFFFFFFF (None).
+            entry["diffuse_tex"] = None
+            entry["detail_tex"] = None
+        materials.append(entry)
+    view["materials"] = materials
+
+    mesh_lod = {}
+    for sg in static_geo:
+        lod = sg.get("lod") if isinstance(sg.get("lod"), dict) else {}
+        ms = lod.get("meshes") or []
+        base = sg.get("mesh")
+        if base not in mesh_id or len(ms) < 2 or ms[0] != base:
+            continue
+        dists_raw = lod.get("distances_m")
+        if dists_raw is None:
+            dists = [0.0]
+        elif isinstance(dists_raw, list) and dists_raw:
+            dists = [_num_f(d, 0.0) for d in dists_raw]
+        else:
+            continue
+        for k in range(len(ms) - 1):
+            a_ref, b_ref = ms[k], ms[k + 1]
+            if a_ref not in mesh_id or b_ref not in mesh_id:
+                continue
+            dist = dists[k] if k < len(dists) else dists[-1]
+            mesh_lod[mesh_id[a_ref]] = (mesh_id[b_ref], dist)
+
+    meshes = []
+    for i, ref in enumerate(mesh_refs):
+        vfmt = 0 if 0 in mesh_usage[ref] else 1
+        nxt, dist = mesh_lod.get(i, (None, 0.0))
+        entry = {
+            "mesh_id": i,
+            "vertex_format": vfmt,
+            "lod_next": nxt,
+            "lod_distance_m": dist,
+        }
+        if full_inmemory:
+            entry.update({
+                "vertex_count": 0,
+                "index_count": 0,
+                "aabb_min": [0.0, 0.0, 0.0],
+                "aabb_max": [0.0, 0.0, 0.0],
+            })
+        meshes.append(entry)
+    view["meshes"] = meshes
+
+    surface_rows = []
+    for sg in static_geo:
+        m = sg.get("material") if isinstance(sg.get("material"), dict) else {}
+        mkey = (str(m.get("id", "")), str(m.get("variant", "")))
+        mid = mat_id.get(mkey, 0)
+        mid_mesh = mesh_id.get(str(sg.get("mesh", "")), 0)
+        sflags = 0
+        for fl in sg.get("flags") or []:
+            if fl == "detail":
+                sflags |= 1
+            elif fl == "skybox":
+                sflags |= 2
+            elif fl == "unlit":
+                sflags |= 4
+        row = {
+            "mesh_id": mid_mesh,
+            "material_id": mid,
+            "flags": sflags,
+            "batch_group": mid,
+        }
+        if full_inmemory:
+            row["lightmap_page"] = None
+            row["lightmap_rect"] = [0.0, 0.0, 0.0, 0.0]
+        surface_rows.append(row)
+    view["surfaces"] = sorted(
+        surface_rows,
+        key=lambda r: (r["mesh_id"], r["material_id"], r["flags"],
+                       r["batch_group"], r.get("lightmap_page") or -1,
+                       r.get("lightmap_rect") or []))
+
+    prop_rows = []
+    for pr in props:
+        pos, rot, scale = _transform_src(pr)
+        m = pr.get("material") if isinstance(pr.get("material"), dict) else {}
+        mkey = (str(m.get("id", "")), str(m.get("variant", "")))
+        mid = mat_id.get(mkey, 0)
+        mid_mesh = mesh_id.get(str(pr.get("mesh", "")), 0)
+        anim = pr.get("animation") if isinstance(pr.get("animation"), dict) else None
+        akind = _ANIM_KIND.get(str(anim.get("kind", "none")) if anim else "none", 0)
+        pflags = 0
+        if pr.get("static", True):
+            pflags |= 1
+        if str(pr.get("shadow", "blob")) == "blob":
+            pflags |= 2
+        if anim and akind != 0:
+            pflags |= 4
+        if isinstance(pr.get("lod"), dict):
+            pflags |= 8
+        coll = pr.get("collider") if isinstance(pr.get("collider"), dict) else {}
+        half = _vec_n(coll.get("half_extents"), 3, [0.0, 0.0, 0.0])
+        prop_rows.append({
+            "mesh_id": mid_mesh,
+            "material_id": mid,
+            "flags": pflags,
+            "anim_kind": _ANIM_KIND_NAMES.get(akind, "none"),
+            "position": pos,
+            "rotation": rot,
+            "scale": scale,
+            "anim_amplitude": _num_f(anim.get("amplitude_m"), 0.05) if anim else 0.0,
+            "anim_frequency_hz": (_num_f(anim.get("frequency_hz"), 1.0)
+                                  if anim else 0.0),
+            "collider_half": half,
+            "batch_group": mid,
+        })
+    view["props"] = prop_rows
+
+    gate_rows = []
+    for gt in gates:
+        pos, rot, _scale = _transform_src(gt)
+        inner = gt.get("inner_size") if isinstance(gt.get("inner_size"), dict) else {}
+        w = _num_f(inner.get("width_m"), 1.5)
+        h = _num_f(inner.get("height_m"), 1.5)
+        pd = _norm3_src(gt.get("pass_direction"), (0.0, 0.0, -1.0))
+        corr = gt.get("corridor") if isinstance(gt.get("corridor"), dict) else {}
+        radius = corr.get("radius_m")
+        if radius is None:
+            radius = max(0.45, 0.15 + w / 4.0)
+        style = gt.get("style") if isinstance(gt.get("style"), dict) else {}
+        sflags = 0
+        if style.get("arrow", True):
+            sflags |= 1
+        if style.get("banner_text") is not None:
+            sflags |= 2
+        lm = str(style.get("light_mode", "pulse"))
+        if lm == "pulse":
+            sflags |= 4
+        elif lm == "chase":
+            sflags |= 8
+        row = {
+            "kind": _GATE_KIND_NAMES.get(
+                _GATE_KIND_MAP.get(str(gt.get("kind", "race")), 0), "race"),
+            "position": pos,
+            "rotation": rot,
+            "inner_size": [w, h],
+            "pass_direction": pd,
+            "corridor_radius": _num_f(radius, 0.0),
+            "approach_m": _num_f(corr.get("approach_m"), 18.0),
+            "exit_m": _num_f(corr.get("exit_m"), 12.0),
+            "checkpoint": _int_f(gt.get("checkpoint"), 0),
+            "style_flags": sflags,
+            "light_color": _vec_n(style.get("light_color"), 3, [0.0, 0.0, 0.0]),
+            "number": _int_f(style.get("number"), 0),
+        }
+        if full_inmemory:
+            row["banner_tex"] = None
+        gate_rows.append(row)
+    view["gates"] = gate_rows
+
+    gate_by_id = {str(g.get("id", "")): g for g in gates}
+    gate_index = {str(g.get("id", "")): i for i, g in enumerate(gates)}
+    ckpt_rows = []
+    for i, cp in enumerate(checkpoints):
+        pos, rot, _scale = _transform_src(cp)
+        gid_name = cp.get("gate_id")
+        gidx = (gate_index.get(str(gid_name))
+                if gid_name is not None else None)
+        dr = cp.get("direction")
+        if dr is None and gid_name is not None and str(gid_name) in gate_by_id:
+            dr = gate_by_id[str(gid_name)].get("pass_direction")
+        ckpt_rows.append({
+            "index": _int_f(cp.get("index"), i),
+            "gate_index": gidx,
+            "position": pos,
+            "rotation": rot,
+            "radius_m": _num_f(cp.get("radius_m"), 0.5),
+            "direction": _norm3_src(dr, (0.0, 0.0, -1.0)),
+            "angle_tolerance_deg": _num_f(cp.get("angle_tolerance_deg"), 80.0),
+            "kind": _CHECKPOINT_KIND_NAMES.get(
+                _CHECKPOINT_KIND_MAP.get(str(cp.get("kind", "gate")), 0), "gate"),
+        })
+    view["checkpoints"] = ckpt_rows
+
+    spawn_rows = []
+    for sp in spawns:
+        pos, rot, _scale = _transform_src(sp)
+        dc = sp.get("drone_class", cls_name if cls_name is not None else "5inch_open")
+        dc_num = _DRONE_CLASS_MAP.get(str(dc), 0)
+        spawn_rows.append({
+            "kind": _SPAWN_KIND_NAMES.get(
+                _SPAWN_KIND_MAP.get(str(sp.get("kind", "race")), 0), "race"),
+            "position": pos,
+            "rotation": rot,
+            "drone_class": _DRONE_CLASS_NAMES[dc_num],
+            "altitude_agl_m": _num_f(sp.get("altitude_agl_m"), 0.0),
+        })
+    view["spawns"] = spawn_rows
+
+    spawn_index = {str(s.get("id", "")): i for i, s in enumerate(spawns)}
+    trig_rows = []
+    plane_cursor = 0
+    for tr in triggers:
+        shape = tr.get("shape") if isinstance(tr.get("shape"), dict) else {}
+        act = tr.get("action") if isinstance(tr.get("action"), dict) else {}
+        shp = shape.get("transform") if isinstance(shape.get("transform"), dict) else {}
+        pos = _vec_n(shp.get("position"), 3, [0.0, 0.0, 0.0])
+        rot = list(_quat_unit(shp.get("rotation")))
+        size = _vec_n(shape.get("size"), 3, [0.0, 0.0, 0.0])
+        atype = str(act.get("type", "checkpoint"))
+        action_target = 0
+        if atype == "checkpoint":
+            action_target = _int_f(act.get("checkpoint_index"), 0)
+        elif atype in ("teleport", "respawn"):
+            sid = act.get("spawn_id")
+            action_target = None if sid is None else spawn_index.get(str(sid))
+        elif atype == "audio":
+            action_target = str(act.get("sound", "")) if act.get("sound") else None
+        elif atype == "message":
+            action_target = str(act.get("text", "")) if act.get("text") else None
+        planes = shape.get("planes") if isinstance(shape.get("planes"), list) else []
+        plane_list = [_vec_n(pl, 4, [0.0, 0.0, 0.0, 0.0]) for pl in planes]
+        trig_rows.append({
+            "shape": {0: "box", 1: "sphere", 2: "convex"}.get(
+                _SHAPE_MAP.get(str(shape.get("type", "box")), 0), "box"),
+            "action": {0: "checkpoint", 1: "finish", 2: "reset", 3: "audio",
+                       4: "teleport", 5: "respawn", 6: "message"}.get(
+                _ACTION_MAP.get(atype, 0), "checkpoint"),
+            "once": bool(tr.get("once", False)),
+            "position": pos,
+            "rotation": rot,
+            "size": size,
+            "radius_m": _num_f(shape.get("radius_m"), 0.0),
+            "action_target": action_target,
+            "cooldown_s": _num_f(tr.get("cooldown_s"), 0.5),
+            "sound": str(act.get("sound", "")) if act.get("sound") else None,
+            "text": (str(act.get("text", ""))
+                     if atype == "message" and act.get("text") else None),
+            "plane_offset": plane_cursor,
+            "plane_count": len(plane_list),
+            "planes": plane_list,
+        })
+        plane_cursor += len(plane_list)
+    view["triggers"] = trig_rows
+
+    coll_rows = []
+    prim_index = 0
+    for co in colliders:
+        pos, rot, _scale = _transform_src(co)
+        ctype = str(co.get("type", "box"))
+        mat = co.get("material") if isinstance(co.get("material"), dict) else {}
+        surface = _SURFACE_MAP.get(str(mat.get("surface", "concrete")), 0)
+        cflags = 0
+        for fl in co.get("flags", ["solid"]):
+            cflags |= _COLLIDER_FLAG_BITS.get(str(fl), 0)
+        he = co.get("half_extents")
+        if ctype == "convex" and he is None:
+            verts = co.get("vertices") if isinstance(co.get("vertices"), list) else []
+            if verts:
+                xs = [float(v[0]) for v in verts]
+                ys = [float(v[1]) for v in verts]
+                zs = [float(v[2]) for v in verts]
+                he = [(max(xs) - min(xs)) * 0.5, (max(ys) - min(ys)) * 0.5,
+                      (max(zs) - min(zs)) * 0.5]
+        half = _vec_n(he if isinstance(he, list) else None, 3, [0.0, 0.0, 0.0])
+        if ctype in ("box", "convex"):
+            poff, pcnt = prim_index, 1
+            prim_index += 1
+        else:
+            poff, pcnt = 0, 0
+        coll_rows.append({
+            "type": ctype,
+            "surface": _SURFACE_NAMES.get(surface, "concrete"),
+            "flags": cflags,
+            "position": pos,
+            "rotation": rot,
+            "half_extents": half,
+            "friction": _num_f(mat.get("friction"), 0.6),
+            "restitution": _num_f(mat.get("restitution"), 0.2),
+            "prim_offset": poff,
+            "prim_count": pcnt,
+        })
+    view["colliders"] = coll_rows
+
+    audio_rows = []
+    for em in audios:
+        cone = em.get("cone") if isinstance(em.get("cone"), dict) else None
+        cdir = (_norm3_src(cone.get("direction"), (0.0, 0.0, -1.0))
+                if cone else [0.0, 0.0, 0.0])
+        audio_rows.append({
+            "position": _vec_n(em.get("position"), 3, [0.0, 0.0, 0.0]),
+            "sound": str(em.get("sound", "")),
+            "gain_db": _num_f(em.get("gain_db"), 0.0),
+            "radius_m": _num_f(em.get("radius_m"), 0.0),
+            "loop": bool(em.get("loop", True)),
+            "has_cone": cone is not None,
+            "cone_dir": cdir,
+            "cone_inner_deg": _num_f(cone.get("inner_deg"), 60.0) if cone else 0.0,
+            "cone_outer_deg": _num_f(cone.get("outer_deg"), 120.0) if cone else 0.0,
+            "cone_outer_gain_db": (_num_f(cone.get("outer_gain_db"), -12.0)
+                                   if cone else 0.0),
+            "pitch_jitter": _num_f(em.get("pitch_jitter"), 0.0),
+        })
+    view["audio_emitters"] = audio_rows
+
+    nav = doc.get("nav") if isinstance(doc.get("nav"), dict) else None
+    if nav is not None:
+        nodes = sorted(
+            [nd for nd in (nav.get("nodes") or []) if isinstance(nd, dict)],
+            key=lambda nd: _int_f(nd.get("id"), 0))
+        node_map = {_int_f(nd.get("id"), 0): i for i, nd in enumerate(nodes)}
+        node_rows = []
+        for nd in nodes:
+            nflags = 0
+            for fl in nd.get("flags") or []:
+                nflags |= _NAV_NODE_FLAG_BITS.get(str(fl), 0)
+            node_rows.append({
+                "position": _vec_n(nd.get("position"), 3, [0.0, 0.0, 0.0]),
+                "clearance_m": _num_f(nd.get("clearance_m"), 0.5),
+                "flags": nflags,
+            })
+        edges = []
+        for ed in nav.get("edges") or []:
+            if not isinstance(ed, dict):
+                continue
+            a = node_map.get(_int_f(ed.get("a"), -1))
+            b = node_map.get(_int_f(ed.get("b"), -1))
+            if a is None or b is None:
+                continue
+            edges.append((a, b, _num_f(ed.get("speed_hint_m_s"), 0.0),
+                         1 if ed.get("bidirectional", True) else 0))
+        edges.sort()
+        view["nav"] = {
+            "agent_radius_m": _num_f(nav.get("agent_radius_m"), 0.25),
+            "max_climb_deg": _num_f(nav.get("max_climb_deg"), 35.0),
+            "nodes": node_rows,
+            "edges": [{"a": a, "b": b, "speed_hint_m_s": sp,
+                       "bidirectional": bool(bi)}
+                      for a, b, sp, bi in edges],
+        }
+    view["geometry_mode"] = str(world.get("geometry_mode", "grid"))
+    view["mesh_count"] = len(mesh_refs)
+    view["has_nav"] = nav is not None
+    if full_inmemory:
+        view["texture_count"] = 0
+        view["lightmap_count"] = 0
+        view["tri_count"] = 0
+    return view
+
+
+def _decoded_view(dec, full_inmemory: bool = True):
+    hdr = dec["header"]
+    meta = dec.get("meta") or {}
+    world = dec.get("world") or {}
+    race = dec.get("race") or {}
+    sections = {s["tag"] for s in dec["sections"]}
+    view = {
+        "meta": {
+            "name": meta.get("name"),
+            "description": meta.get("description"),
+            "author": meta.get("author"),
+            "mode": meta.get("mode"),
+            "difficulty": meta.get("difficulty"),
+            "drone_class": meta.get("drone_class"),
+        },
+        "world": world,
+        "race": {
+            "laps": race.get("laps"),
+            "time_limit_s": race.get("time_limit_s"),
+            "countdown_s": race.get("countdown_s"),
+            "require_gate_order": race.get("require_gate_order"),
+            "respawn_mode": race.get("respawn_mode"),
+            "no_laps": race.get("no_laps"),
+            "spawn_default": race.get("spawn_default"),
+            "spawn_freestyle": race.get("spawn_freestyle"),
+            "gate_count": race.get("gate_count"),
+            "checkpoint_count": race.get("checkpoint_count"),
+            "trigger_count": race.get("trigger_count"),
+        },
+    }
+    materials = []
+    for m in dec.get("materials") or []:
+        row = {
+            "material_id": m["material_id"],
+            "mat_class": m["mat_class"],
+            "flags": m["flags"],
+            "alpha_ref": m["alpha_ref"],
+            "tint": m["tint"],
+            "emissive": m["emissive"],
+            "uv_scale": m["uv_scale"],
+            "uv_offset": m["uv_offset"],
+            "program_hash": m["program_hash"],
+        }
+        if full_inmemory:
+            row["diffuse_tex"] = m["diffuse_tex"]
+            row["detail_tex"] = m["detail_tex"]
+        materials.append(row)
+    view["materials"] = materials
+    meshes = []
+    for m in dec.get("meshes") or []:
+        row = {
+            "mesh_id": m["mesh_id"],
+            "vertex_format": m["vertex_format"],
+            "lod_next": m["lod_next"],
+            "lod_distance_m": m["lod_distance_m"],
+        }
+        if full_inmemory:
+            row.update({
+                "vertex_count": m["vertex_count"],
+                "index_count": m["index_count"],
+                "aabb_min": m["aabb_min"],
+                "aabb_max": m["aabb_max"],
+            })
+        meshes.append(row)
+    view["meshes"] = meshes
+    surfaces = []
+    for s in dec.get("surfaces") or []:
+        row = {
+            "mesh_id": s["mesh_id"],
+            "material_id": s["material_id"],
+            "flags": s["flags"],
+            "batch_group": s["batch_group"],
+        }
+        if full_inmemory:
+            row["lightmap_page"] = s["lightmap_page"]
+            row["lightmap_rect"] = s["lightmap_rect"]
+        surfaces.append(row)
+    view["surfaces"] = sorted(
+        surfaces,
+        key=lambda r: (r["mesh_id"], r["material_id"], r["flags"],
+                       r["batch_group"], r.get("lightmap_page") or -1,
+                       r.get("lightmap_rect") or []))
+    props = sorted(dec.get("props") or [], key=lambda p: p["prop_id"])
+    view["props"] = [{
+        "mesh_id": p["mesh_id"],
+        "material_id": p["material_id"],
+        "flags": p["flags"],
+        "anim_kind": p["anim_kind"],
+        "position": p["position"],
+        "rotation": p["rotation"],
+        "scale": p["scale"],
+        "anim_amplitude": p["anim_amplitude"],
+        "anim_frequency_hz": p["anim_frequency_hz"],
+        "collider_half": p["collider_half"],
+        "batch_group": p["batch_group"],
+    } for p in props]
+    gates = []
+    for g in dec.get("gates") or []:
+        row = {
+            "kind": g["kind"],
+            "position": g["position"],
+            "rotation": g["rotation"],
+            "inner_size": g["inner_size"],
+            "pass_direction": g["pass_direction"],
+            "corridor_radius": g["corridor_radius"],
+            "approach_m": g["approach_m"],
+            "exit_m": g["exit_m"],
+            "checkpoint": g["checkpoint"],
+            "style_flags": g["style_flags"],
+            "light_color": g["light_color"],
+            "number": g["number"],
+        }
+        if full_inmemory:
+            row["banner_tex"] = g["banner_tex"]
+        gates.append(row)
+    view["gates"] = gates
+    view["checkpoints"] = [{
+        "index": c["index"],
+        "gate_index": c["gate_index"],
+        "position": c["position"],
+        "rotation": c["rotation"],
+        "radius_m": c["radius_m"],
+        "direction": c["direction"],
+        "angle_tolerance_deg": c["angle_tolerance_deg"],
+        "kind": c["kind"],
+    } for c in dec.get("checkpoints") or []]
+    view["spawns"] = [{
+        "kind": s["kind"],
+        "position": s["position"],
+        "rotation": s["rotation"],
+        "drone_class": s["drone_class"],
+        "altitude_agl_m": s["altitude_agl_m"],
+    } for s in dec.get("spawns") or []]
+    triggers = []
+    for t in dec.get("triggers") or []:
+        action = t["action"]
+        if action == "checkpoint":
+            target = t["action_index"]
+        elif action in ("teleport", "respawn"):
+            target = None if t["action_index"] == 0xFFFFFFFF else t["action_index"]
+        elif action == "audio":
+            target = t["sound"]
+        elif action == "message":
+            target = t["text"]
+        else:
+            target = 0
+        triggers.append({
+            "shape": t["shape"],
+            "action": action,
+            "once": t["once"],
+            "position": t["position"],
+            "rotation": t["rotation"],
+            "size": t["size"],
+            "radius_m": t["radius_m"],
+            "action_target": target,
+            "cooldown_s": t["cooldown_s"],
+            "sound": t["sound"],
+            "text": t["text"],
+            "plane_offset": t["plane_offset"],
+            "plane_count": t["plane_count"],
+            "planes": t["planes"],
+        })
+    view["triggers"] = triggers
+    view["colliders"] = [{
+        "type": c["type"],
+        "surface": c["surface"],
+        "flags": c["flags"],
+        "position": c["position"],
+        "rotation": c["rotation"],
+        "half_extents": c["half_extents"],
+        "friction": c["friction"],
+        "restitution": c["restitution"],
+        "prim_offset": c["prim_offset"],
+        "prim_count": c["prim_count"],
+    } for c in dec.get("colliders") or []]
+    view["audio_emitters"] = [{
+        "position": a["position"],
+        "sound": a["sound"],
+        "gain_db": a["gain_db"],
+        "radius_m": a["radius_m"],
+        "loop": a["loop"],
+        "has_cone": a["has_cone"],
+        "cone_dir": a["cone_dir"],
+        "cone_inner_deg": a["cone_inner_deg"],
+        "cone_outer_deg": a["cone_outer_deg"],
+        "cone_outer_gain_db": a["cone_outer_gain_db"],
+        "pitch_jitter": a["pitch_jitter"],
+    } for a in dec.get("audio_emitters") or []]
+    if "nav" in dec:
+        view["nav"] = {
+            "agent_radius_m": dec["nav"]["agent_radius_m"],
+            "max_climb_deg": dec["nav"]["max_climb_deg"],
+            "nodes": [{
+                "position": nd["position"],
+                "clearance_m": nd["clearance_m"],
+                "flags": nd["flags"],
+            } for nd in dec["nav"]["nodes"]],
+            "edges": [{
+                "a": e["a"], "b": e["b"],
+                "speed_hint_m_s": e["speed_hint_m_s"],
+                "bidirectional": e["bidirectional"],
+            } for e in dec["nav"]["edges"]],
+        }
+    view["geometry_mode"] = "grid" if "GRID" in sections else (
+        "bsp" if "BSPL" in sections else None)
+    view["mesh_count"] = hdr["mesh_count"]
+    view["has_nav"] = "NAVG" in sections
+    if full_inmemory:
+        view["texture_count"] = hdr["texture_count"]
+        view["lightmap_count"] = hdr["lightmap_count"]
+        view["tri_count"] = hdr["tri_count"]
+    return view
+
+
+def _compare_views(exp, act, path, out, limit=50):
+    if len(out) >= limit:
+        return
+    if isinstance(exp, dict) and isinstance(act, dict):
+        for key in sorted(set(exp) | set(act)):
+            if len(out) >= limit:
+                return
+            sub = f"{path}.{key}"
+            if key not in exp:
+                out.append((sub, "decoded value has no counterpart in source"))
+            elif key not in act:
+                out.append((sub, "source field missing in decoded binary"))
+            else:
+                _compare_views(exp[key], act[key], sub, out, limit)
+    elif isinstance(exp, list) and isinstance(act, list):
+        if len(exp) != len(act):
+            out.append((path, f"list length mismatch: source {len(exp)} vs "
+                              f"decoded {len(act)}"))
+            return
+        for i, (e, a) in enumerate(zip(exp, act)):
+            if len(out) >= limit:
+                return
+            _compare_views(e, a, f"{path}[{i}]", out, limit)
+    elif isinstance(exp, bool) or isinstance(act, bool):
+        if not (isinstance(exp, bool) and isinstance(act, bool) and exp == act):
+            out.append((path, f"value mismatch: source {exp!r} vs decoded {act!r}"))
+    elif isinstance(exp, (int, float)) and isinstance(act, (int, float)):
+        if not (math.isfinite(float(exp)) and math.isfinite(float(act))):
+            out.append((path, f"non-finite value: source {exp!r} vs decoded {act!r}"))
+            return
+        tol = 1e-4 * max(1.0, abs(float(exp)), abs(float(act)))
+        if abs(float(exp) - float(act)) > tol:
+            out.append((path, f"numeric mismatch: source {exp!r} vs decoded "
+                              f"{act!r} (tolerance {tol:.3g})"))
+    else:
+        if exp != act:
+            out.append((path, f"value mismatch: source {exp!r} vs decoded {act!r}"))
+
+
+def _v32_findings(doc, build_mod=None, binary=None, source_doc=None):
+    """V-32 round-trip: decode .mtlvl and compare the preserved semantic view.
+
+    With an explicit `binary`, the supplied .mtlvl is decoded and compared.
+    Otherwise the document is compiled in memory without external assets
+    (asset-dependent fields such as MESH geometry counts, TEXI lightmaps,
+    MATL texture bindings and DWARF-style bulk payloads are excluded in that
+    mode and documented in render_retro.md).  `source_hash` is always checked
+    against the canonical source JSON.
+    """
+    explicit = binary is not None
+    if binary is None:
+        mod = build_mod if build_mod is not None else _resolve_build_module()
+        if mod is None or not hasattr(mod, "compile_level"):
+            return [_finding(
+                "V-32", "$",
+                "round-trip check skipped: mtlvl_build.compile_level unavailable",
+                severity="warning")]
+        try:
+            try:
+                binary = mod.compile_level(doc, 0, source_doc=source_doc)
+            except TypeError:
+                binary = mod.compile_level(doc, 0)
+        except Exception as exc:  # noqa: BLE001
+            return [_finding(
+                "V-32", "$",
+                f"round-trip check skipped: compile_level failed "
+                f"({type(exc).__name__}: {exc})",
+                severity="warning")]
+        if not isinstance(binary, (bytes, bytearray)) or len(binary) < 136:
+            return [_finding(
+                "V-32", "$",
+                "round-trip check skipped: compile_level returned malformed binary",
+                severity="warning")]
+    try:
+        decoded = mtlvl_decode.decode_mtlvl(bytes(binary))
+    except (mtlvl_decode.DecodeError, ValueError, struct.error) as exc:
+        if explicit:
+            return [_finding("V-32", "$", f".mtlvl decode failed: {exc}")]
+        return [_finding(
+            "V-32", "$",
+            f"round-trip check skipped: compiled binary is not decodable ({exc})",
+            severity="warning")]
+    findings = []
+    src = source_doc if source_doc is not None else doc
+    expected_src_hash = f"0x{xxh64(canonical_json(src), 0):016x}"
+    actual_src_hash = decoded["header"]["source_hash"]
+    if expected_src_hash != actual_src_hash:
+        findings.append(_finding(
+            "V-32", "$.header.source_hash",
+            f"round-trip source_hash mismatch: computed {expected_src_hash} vs "
+            f"binary {actual_src_hash}",
+            measured=actual_src_hash, limit=expected_src_hash))
+    full_inmemory = not explicit
+    exp_view = _source_view(doc, full_inmemory=full_inmemory)
+    act_view = _decoded_view(decoded, full_inmemory=full_inmemory)
+    mismatches: list = []
+    _compare_views(exp_view, act_view, "$", mismatches, limit=50)
+    if mismatches:
+        total = len(mismatches)
+        for path, msg in mismatches[:20]:
+            findings.append(_finding("V-32", path, f"round-trip diverged: {msg}"))
+        if total > 20:
+            findings.append(_finding(
+                "V-32", "$",
+                f"round-trip diverged in {total}+ field(s) (first 20 reported)",
+                measured=total, limit=0))
+    return findings
+
+
 def _resolve_build_module():
     mod = sys.modules.get("mtlvl_build")
     if mod is not None and hasattr(mod, "compile_level"):
@@ -696,7 +1823,8 @@ def _v31_findings(doc, build_mod=None) -> list:
 
 
 def semantic_validate(doc: dict, build_mod=None, full: bool = False,
-                      tri_count=None, assets=None) -> list:
+                      tri_count=None, assets=None, binary=None,
+                      source_doc=None) -> list:
     issues: list = []
 
     def add(code, path, message, severity="error", measured=None, limit=None):
@@ -1480,13 +2608,41 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False,
             add("V-40", f"$.audio_emitters[{i}].radius_m",
                 f"audio radius {rad} must be > 0", measured=float(rad), limit=0.0)
 
-    # T-036: V-05..V-08 collider geometry validity (box/convex proxies available;
-    # trimesh colliders require .mtmesh assets that are absent from level.json).
+    # T-036/T-063: V-05..V-08 collider geometry validity.  Trimesh colliders
+    # are checked against real .mtmesh data from --asset-dir when available;
+    # without assets the explicit warning skips are kept for compatibility.
+    collider_meshes = (assets.get("collider_meshes")
+                       if isinstance(assets, dict)
+                       and isinstance(assets.get("collider_meshes"), dict)
+                       else None)
     if trimesh_ids:
-        warn_trimesh("V-05", "V-05 collider mesh closure")
-        warn_trimesh("V-06", "V-06 degenerate triangles")
-        warn_trimesh("V-07", "V-07 mesh normals")
-        warn_trimesh("V-08", "V-08 collider self-intersection")
+        if collider_meshes is not None:
+            for geom in geoms:
+                if geom["type"] != "trimesh":
+                    continue
+                idx = geom["index"]
+                cid = geom["id"]
+                item = (colliders[idx] if 0 <= idx < len(colliders)
+                        and isinstance(colliders[idx], dict) else {})
+                uri = item.get("mesh")
+                if not isinstance(uri, str) or not uri:
+                    add("V-05", f"$.colliders[{idx}].mesh",
+                        f"trimesh collider '{cid}' has no mesh reference "
+                        f"(closure/degenerate/normals/self-intersection "
+                        f"cannot be verified)")
+                    continue
+                mesh = collider_meshes.get(uri)
+                if mesh is None:
+                    add("V-05", f"$.colliders[{idx}]",
+                        f"trimesh collider '{cid}' skipped: mesh data unavailable "
+                        f"for '{uri}'", severity="warning", measured=1, limit=0)
+                    continue
+                _check_trimesh_collider(cid, idx, uri, mesh, add)
+        else:
+            warn_trimesh("V-05", "V-05 collider mesh closure")
+            warn_trimesh("V-06", "V-06 degenerate triangles")
+            warn_trimesh("V-07", "V-07 mesh normals")
+            warn_trimesh("V-08", "V-08 collider self-intersection")
     for geom in geoms:
         idx = geom["index"]
         cid = geom["id"]
@@ -2067,11 +3223,11 @@ def semantic_validate(doc: dict, build_mod=None, full: bool = False,
     if full or build_mod is not None:
         issues.extend(_v31_findings(doc, build_mod))
 
-    # V-32: binary->JSON round-trip decoder is not part of the validator.
-    add("V-32", "$",
-        "round-trip .mtlvl -> JSON skipped: binary-to-JSON decoder is not available "
-        "in the validator (only editor_hints divergence is allowed by canon)",
-        severity="warning")
+    # V-32: .mtlvl -> JSON decoder round-trip.  Runs in --full mode (or with an
+    # explicit build_mod / --binary); default validate emits no V-32 finding.
+    if full or build_mod is not None or binary is not None:
+        issues.extend(_v32_findings(
+            doc, build_mod=build_mod, binary=binary, source_doc=source_doc))
 
     return issues
 

@@ -769,12 +769,13 @@ def main() -> int:
         check(not errors, f"validate 0 errors (got {errors[:2]})")
         warn_codes = sorted({i.get("code") for i in issues
                              if i.get("severity") == "warning"})
-        check(set(warn_codes) <= {"V-37", "F-03", "V-32"},
+        check(set(warn_codes) <= {"V-37", "F-03"},
               f"validate warnings only documented advisory (got {warn_codes})")
-        check("V-37" in warn_codes and "V-32" in warn_codes,
-              f"expected V-37/V-32 warnings present ({warn_codes})")
+        check("V-37" in warn_codes,
+              f"expected V-37 warning present ({warn_codes})")
         for code in ("V-23", "V-24", "V-26", "V-27", "V-28", "V-29",
-                     "V-30", "V-41", "V-42", "V-09"):
+                     "V-30", "V-41", "V-42", "V-09", "V-32",
+                     "V-05", "V-06", "V-07", "V-08"):
             check(not any(i.get("code") == code for i in issues),
                   f"validate has no {code} issue with real assets")
 

@@ -739,6 +739,13 @@ if(MT_BUILD_TESTS)
             --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
             --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")
 
+  add_test(NAME mtool_mtlvl_t063
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtlvl_t063.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/mtlvl_build.py"
+            --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
+            --json "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.json"
+            --mlvl "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl")
+
   add_test(NAME mtool_gen_texture_test
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_gen_texture.py"
             --mtool "${CMAKE_SOURCE_DIR}/tools/mtool.py"
@@ -925,7 +932,7 @@ if(MT_BUILD_TESTS)
   foreach(_cost IN ITEMS
       "level_race_ring_test_slow=120" "level_bando_test=120"
       "level_race_ring_test=60" "level_bando_fast=60"
-      "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_gen_texture_test=20"
+      "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_mtlvl_t063=15" "mtool_gen_texture_test=20"
       "mtool_lightmap_test=20" "render_golden_test=35" "mt_gl_smoke_test=15"
       "mtool_preview_test=12" "mtool_gen_mesh_test=10"
       "render_stress_scene_test=6")
