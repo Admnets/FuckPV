@@ -20,7 +20,6 @@ T-046 modes:
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import hashlib
 import json
 import math
@@ -31,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from mtgen_cache import ensure_textures
 
 checks = 0
 fails = 0
@@ -107,7 +108,7 @@ def point_in_collider(pt, col, eps=1e-6):
 
 
 def build_once(root: Path, mtool: Path, mtbake: Path, level_path: Path,
-               tex_specs, mesh_specs):
+               tex_specs, mesh_specs, use_cache=True):
     assets = root / "assets"
     props = root / "props"
     reports = root / "reports"
@@ -118,21 +119,16 @@ def build_once(root: Path, mtool: Path, mtbake: Path, level_path: Path,
     # are pure-Python CPU-bound; the GIL makes threads within one process
     # useless, subprocesses give a ~3-4x wall-clock win on 4 cores while the
     # emitted .mttex bytes are identical because each spec is deterministic).
+    # T-049: fast mode may reuse a content-addressed cache entry (keyed by
+    # generator sources + spec bytes, verified by SHA-256); `full` mode
+    # passes use_cache=False to keep the fresh double-run determinism check.
     if tex_specs:
-        workers = min(len(tex_specs), max(1, os.cpu_count() or 1))
-
-        def _gen_one(spec):
-            r = run_tool(mtool, ["gen-texture", str(spec),
-                                 "--asset-dir", str(assets), "--force"])
-            return spec.name, r
-
-        with concurrent.futures.ThreadPoolExecutor(
-                max_workers=workers) as ex:
-            tex_results = list(ex.map(_gen_one, tex_specs))
-        for name, r in tex_results:
-            check(r.returncode == 0,
-                  f"gen-texture exit 0 {name} (root={root.name}): "
-                  f"{r.stderr[:300]}")
+        tex_results = ensure_textures(mtool, tex_specs, assets,
+                                      use_cache=use_cache)
+        for spec, ok, detail in tex_results:
+            check(ok,
+                  f"gen-texture exit 0 {spec.name} (root={root.name}): "
+                  f"{detail}")
     r = run_tool(mtool, ["gen-mesh"] + [str(p) for p in mesh_specs] +
                  ["--asset-dir", str(assets),
                   "--report", str(reports / "meshes.json"), "--force"])
@@ -580,12 +576,14 @@ def main() -> int:
         # byte-for-byte determinism between two fresh runs.
         run1 = root / "run1"
         assets1, props1, bake1, mtlvl1 = build_once(
-            run1, mtool, mtbake, level_path, tex_specs, mesh_specs)
+            run1, mtool, mtbake, level_path, tex_specs, mesh_specs,
+            use_cache=not full)
         assets2 = bake2 = mtlvl2 = None
         if full:
             run2 = root / "run2"
             assets2, props2, bake2, mtlvl2 = build_once(
-                run2, mtool, mtbake, level_path, tex_specs, mesh_specs)
+                run2, mtool, mtbake, level_path, tex_specs, mesh_specs,
+                use_cache=False)
         if not (mtlvl1.is_file() and (not full or mtlvl2.is_file())):
             print(f"checks={checks} fails={fails}")
             return 1

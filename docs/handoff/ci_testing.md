@@ -183,3 +183,99 @@ core EGL 1.5 `eglGetPlatformDisplay` + EXT/eglGetProcAddress); `49991134097` —
 
 **Локальный аналог (Linux):** команды — `docs/DEV_SETUP.md` §6 (подраздел «EGL/GLX +
 llvmpipe smoke»); для Windows-машины без Linux — только CI job (WSL/Docker отсутствуют).
+
+## 8. T-049: возврат default `ctest` в бюджет (оптимизация `mtbake` + кэш `gen-texture`)
+
+**Дата:** 2026-12-17. **Задача:** T-049 (AUDIT-007a A-002, MINOR). **Зона:** `tools/mtbake/`,
+`tests/tooling/`, `docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`. Цель — вернуть default
+`ctest -LE slow -j 4` в целевой бюджет (≤60–90 с, в `DEV_SETUP.md` ≤ 90 с) без изменения
+golden/байтовых артефактов, детерминизма и покрытия.
+
+### 8.1 Профилирование fast-пайплайна (ДО, `main` `88c613b`, GCC 16.2.0, 4 логических CPU)
+
+Машина: Windows, w64devkit, Python 3.13.3; один прогон пайплайна (этапы, без конкуренции).
+
+| Этап | race_ring, с | bando, с |
+|---|---:|---:|
+| `gen-texture` (параллельно, 4 воркера) | 10,94 (сумма CPU 34,1) | 10,03 (сумма CPU 38,7) |
+| `gen-mesh` | 1,18 | 0,69 |
+| `bake-lightmaps` | 40,23 | 19,53 |
+| `compile` | 1,70 | 2,50 |
+| `validate` / `info` / `check-source` / `preview` | 0,56 / 0,83 / 0,16 / 0,19 | 1,26 / 0,74 / 0,17 / 0,26 |
+| **один прогон (сумма)** | **55,8** | **35,2** |
+| `ctest -LE slow -j 4` ДО | **96,4–119,6** (доминирует `level_race_ring_test` 83–95 с под нагрузкой) | |
+
+Внутри `mtbake` (инструментированная сборка, `clock()`):
+
+| Фаза | race_ring ДО, с | bando ДО, с | race_ring ПОСЛЕ, с | bando ПОСЛЕ, с |
+|---|---:|---:|---:|---:|
+| `bvh_build` | 0,003 | 0,014 | 0,003 | 0,029 |
+| `rasterize+direct` (солнце 16 + AO 32 лучей/люксель) | 1,516 | 2,400 | 1,436 | 2,234 |
+| `build_patches` | 0,016 | 0,008 | 0,015 | 0,006 |
+| `patch_initial` | 0,244 | 0,269 | 0,229 | 0,257 |
+| `patch_bounce_pass` | 4,408 | 1,226 | 2,028 | 0,786 |
+| `transfer_3nn` (O(luxels×patches)) | **28,632** | **12,443** | 0 (all-zero shortcut) | 0 |
+| `hero_select`+`hero_exact_sum` | 3,168 | 1,285 | 0,440 | 0,313 |
+| `encode` | 0,008 | 0,007 | 0,007 | 0,005 |
+| **mtbake всего (wall)** | **39,0** | **17,3** | **4,06** | **3,60** |
+
+Причина: `patches=36864` (race_ring, сетка 1 м по 192×192 м) и `19200` (bando), при этом
+плоские копланарные патчи террейна/земли дают `cos_i = 0` — фактических лучей bounce/hero
+**0** (`bounce_patch_pairs=0`, `bounce_hero_rays=0` в `bake_report.json`), но исходный код
+всё равно проходил все `patches²` (пары) и `luxels×patches` (≈8,5 млрд итераций для race_ring)
+с `sqrtf` на каждой.
+
+### 8.2 Оптимизации `tools/mtbake/mtb_bake.c` (без изменения байтов/FP-порядка)
+
+- **2D-грид патчей** (`MtbPatchGrid`, CSR по XZ, ячейка `bounce_radius_m/4`): кандидаты
+  запроса с радиусом `bounce_radius_m` (30 м) перечисляются только из ячеек, пересекающих
+  XZ-квадрат `pos ± (rb + 1e-3)`; любой патч с `d <= rb` гарантированно попадает в этот
+  квадрат (|dx|,|dz| <= d <= rb). Все прошедшие кандидаты идут по прежнему точному пути.
+- **Безопасный префильтр до `sqrtf`**: `(double)d2 > rb*rb*(1+1e-6)` ⇒ `sqrtf(d2) > rb`
+  гарантированно (с запасом больше ошибки округления), поэтому пара отбрасывается до
+  `sqrtf`; вблизи границы считается точный `sqrtf` и прежнее сравнение `d > rb`.
+- **Сохранение порядка суммирования**: `patch_bounce_pass` по-прежнему суммирует пары в
+  строго возрастающем `j` (грид лишь помечает кандидатов `stamp`, затем скан `j=0..N-1`);
+  `transfer_3nn` переведён на полный порядок `(weight desc, patch index asc)` — это в
+  точности эквивалент исходной вставки top-3 при `j` по возрастанию со строгим `w > bw[k]`,
+  включая равенства; `hero_select` сохраняет top-k по `(score desc, index asc)` и сортировку
+  выбранных id. Сумма по k (рангам) и формулы весов не менялись.
+- **Точный all-zero shortcut**: если весь буфер косвенной радиации `e_total` побитово
+  равен `+0.0f`, `transfer_3nn` для любого люкселя даёт `+0` (веса строго положительны),
+  поэтому цикл `luxels×patches` пропускается; при любом ненулевом байте работает полный путь.
+- `mtbake` остаётся однопоточным (`--jobs` не влияет на байты), новых зависимостей нет.
+
+Проверка эквивалентности: `pages_hash` race_ring `0x060b953199f1b286` и bando
+`0xe26be25163da7b23` совпали до/после; `mtbake_core_test` PASS (1,07 с), `mtool_lightmap_test`
+PASS; `level_race_ring_test` 291/0, `level_bando_fast` 52/0; full double-run — PASS.
+
+### 8.3 Кэш `gen-texture` для fast-режима (`tests/tooling/mtgen_cache.py`)
+
+- Ключ SHA-256: `CACHE_VERSION`, `python major.minor`/`sys.platform`, SHA-256 всех
+  `tools/*.py` и `tools/mtgen/*.py`, а также **байтов всех** `*.tex.gen.json` уровня —
+  изменение любого спека/генератора/версии Python автоматически даёт промах (нет «залипания»).
+- Запись: приватный temp-каталог → `manifest.json` (per-file SHA-256/size + статус по спекам)
+  → атомарный `os.replace` каталога в `%TEMP%/fpv_mtgen_cache/<key>`. Попадание
+  перепроверяет SHA-256 всех файлов манифеста перед копированием в workdir; повреждённая
+  запись (проверено ручным порчей `.mttex`) обнаруживается и перегенерируется.
+- Используется **только** fast-режимом (`level_race_ring_test`, `level_bando_fast`);
+  полный double-run (`--mode full`, метка `slow`) передаёт `use_cache=False` и всегда
+  генерирует ассеты заново — детерминизм double-run не ослаблен. Проверки golden SHA-256
+  `.mttex` и счётчики проверок сохранены (291 и 52).
+
+### 8.4 Замеры ПОСЛЕ (та же машина, 4 логических CPU)
+
+| Показатель | ДО | ПОСЛЕ |
+|---|---:|---:|
+| default `ctest -LE slow -j 4`, холодный кэш | 96,4–119,6 с | **73,1 с** |
+| default `ctest -LE slow -j 4`, тёплый кэш (3 прогона) | — | **49,55 / 52,47 / 50,81 с** (среднее 50,94, min 49,55, max 52,47) |
+| `ctest -LE slow -j 4` результат | 34/34 | **34/34 PASS** (все 3 тёплых + холодный) |
+| `ctest -L slow -j 2` (double-run, cache-free) | race_ring ~109 с, bando ~70 с | **2/2 PASS, 59,84 с** (race_ring_slow 56,53; bando 59,84) |
+| `render_golden_test` / `mt_gl_smoke_test` | PASS | PASS (569/0; 97–98/0) |
+| `check_deps` / `check_flags` / `check_symbols` | PASS | PASS (14 модулей; 25 файлов gcc; 7 библиотек/47 876 инструкций) |
+
+Бюджет `≤ 90 с` (и цель ≤60–90 с) выполнен в обоих режимах; тёплый прогон укладывается и в
+60 с. `mtool_mtlvl`/`render_golden_test` остаются заметными single-thread CPU-тестами, но
+после ускорения `mtbake` и кэша не формируют хвост > бюджета. Изменённые файлы:
+`tools/mtbake/mtb_bake.c`, `tests/tooling/mtgen_cache.py` (новый), `tests/tooling/test_level_race_ring.py`,
+`tests/tooling/test_level_fast.py`, `docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`.

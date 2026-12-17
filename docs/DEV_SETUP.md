@@ -57,15 +57,16 @@ ctest --test-dir C:\dev\build-win --output-on-failure -LE slow -j 4
 # T-046: полный double-run детерминизма level-тестов — отдельно (метка `slow`)
 ctest --test-dir C:\dev\build-win -L slow -j 2
 ```
-Ожидается (после T-046, дефолтный бэкенд `cleanroom`): default-набор **33/33** PASS
-(включая `level_race_ring_test` в fast-режиме — один прогон пайплайна; `det_hover_fc`,
-`fc_sitl_unit`, `check_symbols_selftest` и др.); метка `slow` — `level_race_ring_test_slow`
-(полный двойной прогон + детерминизм; при наличии `levels/bando` — ещё `level_bando_test` и
-`level_bando_fast`). Сборка `-DMT_FC_BACKEND=stub` — `32/32` fast (без `det_hover_fc`).
+Ожидается (после T-046/T-049, дефолтный бэкенд `cleanroom`): default-набор **34/34** PASS
+(включая `level_race_ring_test` и `level_bando_fast` в fast-режиме — один прогон пайплайна;
+`det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest` и др.); метка `slow` —
+`level_race_ring_test_slow` и `level_bando_test` (полный двойной прогон + детерминизм, кэш
+не используется). Сборка `-DMT_FC_BACKEND=stub` — `32/32` fast (без `det_hover_fc`).
 Бюджеты времени (нативная машина, 4 CPU): default `ctest -LE slow -j 4` ≤ 90 с
-(замер T-046: 79,5 с, из них `level_race_ring_test` ~58–79 с под нагрузкой); полный
-`ctest -L slow -j 2` — отдельный ограниченный запуск (замер: race_ring full ~109 с,
-bando full ~70 с; см. `docs/handoff/ci_testing.md`). Тяжёлые level-тесты несут метку `level`
+(замер T-049: **49,6–52,5 с** на тёплом кэше gen-texture, **~73 с** холодный прогон;
+до T-049 — 96–120 с; см. `docs/handoff/ci_testing.md` §8); полный `ctest -L slow -j 2` —
+отдельный ограниченный запуск (замер T-049: 2/2 PASS за 59,8 с; race_ring full 56,5 с,
+bando full 59,8 с). Тяжёлые level-тесты несут метку `level`
 (плюс `slow` для double-run) и исключаются в QEMU ARM64 (`-LE "slow|level"`) и betaflight-job'ах;
 в PR-джобах `linux-x64`/`windows-msvc` выполняется только быстрый default-набор.
 Опции CMake: `MT_FC_BACKEND=stub|cleanroom|betaflight` (по умолчанию `cleanroom`; `betaflight` —

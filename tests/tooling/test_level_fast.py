@@ -16,7 +16,6 @@ the CTest `slow` label (`ctest -L slow`).
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -26,6 +25,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from mtgen_cache import ensure_textures
 
 checks = 0
 fails = 0
@@ -113,19 +114,12 @@ def main() -> int:
     assets.mkdir(parents=True, exist_ok=True)
 
     if tex_specs:
-        workers = min(len(tex_specs), max(1, os.cpu_count() or 1))
-
-        def _gen_one(spec):
-            r = run_tool(mtool, ["gen-texture", str(spec),
-                                 "--asset-dir", str(assets), "--force"])
-            return spec.name, r
-
-        with concurrent.futures.ThreadPoolExecutor(
-                max_workers=workers) as ex:
-            tex_results = list(ex.map(_gen_one, tex_specs))
-        for name, r in tex_results:
-            check(r.returncode == 0,
-                  f"gen-texture exit 0 {name}: {r.stderr[:300]}")
+        # T-049: fast mode reuses a content-addressed gen-texture cache entry
+        # (keyed by generator sources + spec bytes, SHA-256 verified).
+        tex_results = ensure_textures(mtool, tex_specs, assets,
+                                      use_cache=True)
+        for spec, ok, detail in tex_results:
+            check(ok, f"gen-texture exit 0 {spec.name}: {detail}")
 
     r = run_tool(mtool, ["gen-mesh"] + [str(p) for p in mesh_specs] +
                  ["--asset-dir", str(assets), "--force"])

@@ -992,6 +992,113 @@ typedef struct MtbPatch {
     uint32_t col;
 } MtbPatch;
 
+/* T-049: uniform XZ grid over patch centres for radius-limited queries.
+ * Any patch that can pass the exact `d <= bounce_radius_m` test has
+ * |dx| <= rb and |dz| <= rb, so its cell is inside the query box; the grid
+ * only prunes pairs that the original distance check would reject, and every
+ * surviving candidate takes the unchanged exact code path. */
+typedef struct MtbPatchGrid {
+    float cell;
+    int nx, nz;
+    float minx, minz;
+    uint32_t* start; /* nx*nz + 1 */
+    uint32_t* items;
+} MtbPatchGrid;
+
+static void patch_grid_free(MtbPatchGrid* g) {
+    if (!g) return;
+    free(g->start);
+    free(g->items);
+    memset(g, 0, sizeof(*g));
+}
+
+static int patch_grid_build(MtbPatchGrid* g, const MtbPatch* patches, uint32_t count,
+                            float radius, MtbErr* err) {
+    memset(g, 0, sizeof(*g));
+    if (count == 0) return 1;
+    float cell = radius * 0.25f;
+    if (!(cell > 0.0f)) cell = 1.0f;
+    float minx = patches[0].center[0], maxx = minx;
+    float minz = patches[0].center[2], maxz = minz;
+    for (uint32_t i = 1; i < count; i++) {
+        float x = patches[i].center[0], z = patches[i].center[2];
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (z < minz) minz = z;
+        if (z > maxz) maxz = z;
+    }
+    double inv = 1.0 / (double)cell;
+    double nxd = floor(((double)maxx - (double)minx) * inv) + 1.0;
+    double nzd = floor(((double)maxz - (double)minz) * inv) + 1.0;
+    if (!(nxd >= 1.0)) nxd = 1.0;
+    if (!(nzd >= 1.0)) nzd = 1.0;
+    if (nxd * nzd > 4000000.0 || nxd > 100000.0 || nzd > 100000.0) {
+        float spanx = maxx - minx;
+        float spanz = maxz - minz;
+        cell = (spanx > spanz ? spanx : spanz) + 1.0f;
+        nxd = 1.0;
+        nzd = 1.0;
+        inv = 1.0 / (double)cell;
+    }
+    int nx = (int)nxd;
+    int nz = (int)nzd;
+    size_t ncells = (size_t)nx * (size_t)nz;
+    g->cell = cell;
+    g->nx = nx;
+    g->nz = nz;
+    g->minx = minx;
+    g->minz = minz;
+    g->start = (uint32_t*)calloc(ncells + 1u, sizeof(uint32_t));
+    g->items = (uint32_t*)malloc((size_t)count * sizeof(uint32_t));
+    uint32_t* cur = (uint32_t*)malloc(ncells * sizeof(uint32_t));
+    if (!g->start || !g->items || !cur) {
+        free(cur);
+        patch_grid_free(g);
+        mtb_err_set(err, 4, "MT-E-INTERNAL", "out of memory building patch grid");
+        return 0;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        int ix = (int)floor(((double)patches[i].center[0] - (double)minx) * inv);
+        int iz = (int)floor(((double)patches[i].center[2] - (double)minz) * inv);
+        if (ix < 0) ix = 0;
+        if (ix >= nx) ix = nx - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nz) iz = nz - 1;
+        g->start[(size_t)iz * (size_t)nx + (size_t)ix + 1u]++;
+    }
+    for (size_t c = 1; c <= ncells; c++) g->start[c] += g->start[c - 1];
+    memcpy(cur, g->start, ncells * sizeof(uint32_t));
+    for (uint32_t i = 0; i < count; i++) {
+        int ix = (int)floor(((double)patches[i].center[0] - (double)minx) * inv);
+        int iz = (int)floor(((double)patches[i].center[2] - (double)minz) * inv);
+        if (ix < 0) ix = 0;
+        if (ix >= nx) ix = nx - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nz) iz = nz - 1;
+        size_t c = (size_t)iz * (size_t)nx + (size_t)ix;
+        g->items[cur[c]++] = i;
+    }
+    free(cur);
+    return 1;
+}
+
+static void patch_grid_range(const MtbPatchGrid* g, const float pos[3], float radius,
+                             int* ix0, int* ix1, int* iz0, int* iz1) {
+    double inv = 1.0 / (double)g->cell;
+    double rx = (double)radius + 1e-3;
+    int lx = (int)floor(((double)pos[0] - rx - (double)g->minx) * inv);
+    int hx = (int)floor(((double)pos[0] + rx - (double)g->minx) * inv);
+    int lz = (int)floor(((double)pos[2] - rx - (double)g->minz) * inv);
+    int hz = (int)floor(((double)pos[2] + rx - (double)g->minz) * inv);
+    if (lx < 0) lx = 0;
+    if (lz < 0) lz = 0;
+    if (hx > g->nx - 1) hx = g->nx - 1;
+    if (hz > g->nz - 1) hz = g->nz - 1;
+    if (hx < 0 || lx > g->nx - 1 || lx > hx) { lx = 1; hx = 0; }
+    if (hz < 0 || lz > g->nz - 1 || lz > hz) { lz = 1; hz = 0; }
+    *ix0 = lx; *ix1 = hx; *iz0 = lz; *iz1 = hz;
+}
+
 typedef struct MtbClipVert {
     float u;
     float v;
@@ -1257,41 +1364,81 @@ static void patch_initial_radiance(MtbBakeCtx* ctx, const MtbScene* scene,
     }
 }
 
+/* T-049: one patch-pair of the bounce pass. Callers still visit j in strict
+ * ascending order (stamp scan over the grid candidate set) so the float
+ * accumulation into acc is bit-identical to the original O(N^2) loop. */
+static inline void bounce_consider(const MtbBvh* bvh, float rb, double rbsq_safe,
+                                   const MtbPatch* pi, const MtbPatch* pj, uint32_t j,
+                                   const float* l_src, float acc[3],
+                                   uint64_t* ray_counter) {
+    float dx[3];
+    for (int c = 0; c < 3; c++) dx[c] = pj->center[c] - pi->center[c];
+    float d2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+    if (!(d2 > 1e-12f)) return;
+    if ((double)d2 > rbsq_safe) return;
+    float d = sqrtf(d2);
+    if (d > rb) return;
+    if (pi->surface_index == pj->surface_index && d < 0.75f) return;
+    float inv_d = 1.0f / d;
+    float dir[3] = { dx[0] * inv_d, dx[1] * inv_d, dx[2] * inv_d };
+    float cos_i = mtb_dot3(pi->normal, dir);
+    if (!(cos_i > 0.0f)) return;
+    float neg_dir[3] = { -dir[0], -dir[1], -dir[2] };
+    float cos_j = mtb_dot3(pj->normal, neg_dir);
+    if (!(cos_j > 0.0f)) return;
+    float origin[3];
+    for (int c = 0; c < 3; c++) {
+        origin[c] = pi->center[c] + pi->normal[c] * 1e-3f + dir[c] * 1e-3f;
+    }
+    float tmax = d - 1e-3f;
+    if (!(tmax > 1e-4f)) return;
+    (*ray_counter)++;
+    if (bvh_occluded(bvh, origin, dir, tmax)) return;
+    float factor = pj->area * cos_i * cos_j / (MTB_PI_F * d2);
+    for (int c = 0; c < 3; c++) {
+        acc[c] += l_src[(size_t)j * 3 + (size_t)c] * factor;
+    }
+}
+
 static void patch_bounce_pass(const MtbBvh* bvh, const MtbSettings* st,
                               const MtbPatch* patches, uint32_t count,
+                              const MtbPatchGrid* grid,
                               const float* l_src, float* e_ind, uint64_t* ray_counter) {
     float rb = st->bounce_radius_m;
+    /* Conservative pre-check: when d2 exceeds this bound, sqrtf(d2) > rb is
+     * guaranteed, so the exact `d > rb` branch would reject the pair anyway.
+     * Near the boundary we still compute sqrtf and compare exactly. */
+    double rbsq_safe = (double)rb * (double)rb * (1.0 + 1e-6);
+    uint32_t* stamp = NULL;
+    if (grid && count > 0) {
+        stamp = (uint32_t*)calloc((size_t)count, sizeof(uint32_t));
+    }
     for (uint32_t i = 0; i < count; i++) {
         const MtbPatch* pi = &patches[i];
         float acc[3] = { 0.0f, 0.0f, 0.0f };
-        for (uint32_t j = 0; j < count; j++) {
-            if (j == i) continue;
-            const MtbPatch* pj = &patches[j];
-            float dx[3];
-            for (int c = 0; c < 3; c++) dx[c] = pj->center[c] - pi->center[c];
-            float d2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
-            if (!(d2 > 1e-12f)) continue;
-            float d = sqrtf(d2);
-            if (d > rb) continue;
-            if (pi->surface_index == pj->surface_index && d < 0.75f) continue;
-            float inv_d = 1.0f / d;
-            float dir[3] = { dx[0] * inv_d, dx[1] * inv_d, dx[2] * inv_d };
-            float cos_i = mtb_dot3(pi->normal, dir);
-            if (!(cos_i > 0.0f)) continue;
-            float neg_dir[3] = { -dir[0], -dir[1], -dir[2] };
-            float cos_j = mtb_dot3(pj->normal, neg_dir);
-            if (!(cos_j > 0.0f)) continue;
-            float origin[3];
-            for (int c = 0; c < 3; c++) {
-                origin[c] = pi->center[c] + pi->normal[c] * 1e-3f + dir[c] * 1e-3f;
+        if (grid && stamp) {
+            int ix0, ix1, iz0, iz1;
+            patch_grid_range(grid, pi->center, rb, &ix0, &ix1, &iz0, &iz1);
+            uint32_t tag = i + 1u;
+            for (int iz = iz0; iz <= iz1; iz++) {
+                for (int ix = ix0; ix <= ix1; ix++) {
+                    uint32_t c = (uint32_t)(iz * grid->nx + ix);
+                    for (uint32_t t = grid->start[c]; t < grid->start[c + 1]; t++) {
+                        stamp[grid->items[t]] = tag;
+                    }
+                }
             }
-            float tmax = d - 1e-3f;
-            if (!(tmax > 1e-4f)) continue;
-            (*ray_counter)++;
-            if (bvh_occluded(bvh, origin, dir, tmax)) continue;
-            float factor = pj->area * cos_i * cos_j / (MTB_PI_F * d2);
-            for (int c = 0; c < 3; c++) {
-                acc[c] += l_src[(size_t)j * 3 + (size_t)c] * factor;
+            for (uint32_t j = 0; j < count; j++) {
+                if (stamp[j] != tag) continue;
+                if (j == i) continue;
+                bounce_consider(bvh, rb, rbsq_safe, pi, &patches[j], j,
+                                l_src, acc, ray_counter);
+            }
+        } else {
+            for (uint32_t j = 0; j < count; j++) {
+                if (j == i) continue;
+                bounce_consider(bvh, rb, rbsq_safe, pi, &patches[j], j,
+                                l_src, acc, ray_counter);
             }
         }
         for (int c = 0; c < 3; c++) {
@@ -1300,41 +1447,71 @@ static void patch_bounce_pass(const MtbBvh* bvh, const MtbSettings* st,
             e_ind[(size_t)i * 3 + (size_t)c] = v;
         }
     }
+    free(stamp);
+}
+
+/* T-049: one candidate of the 3-NN transfer. The top-3 selection uses the
+ * total order (weight desc, patch index asc) — identical to the original
+ * ascending-j insertion with strict `w > bw[k]`, including ties — so the
+ * candidate iteration order from the spatial grid does not change bw/bi. */
+static inline void transfer_consider(const MtbPatch* p, uint32_t j,
+                                     const float pos[3],
+                                     const float n[3], float rb, double rbsq_safe,
+                                     float bw[3], uint32_t bi[3]) {
+    float dx[3];
+    for (int c = 0; c < 3; c++) dx[c] = p->center[c] - pos[c];
+    float d2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+    if (!(d2 > 1e-12f)) return;
+    if ((double)d2 > rbsq_safe) return;
+    float d = sqrtf(d2);
+    if (d > rb) return;
+    float inv_d = 1.0f / d;
+    float dir[3] = { dx[0] * inv_d, dx[1] * inv_d, dx[2] * inv_d };
+    float cos_x = mtb_dot3(n, dir);
+    if (cos_x < 0.0f) return;
+    float neg_dir[3] = { -dir[0], -dir[1], -dir[2] };
+    float cos_j = mtb_dot3(p->normal, neg_dir);
+    if (!(cos_j > 0.0f)) return;
+    float denom = d2 > 0.25f ? d2 : 0.25f;
+    float w = cos_j / denom;
+    if (!(w > 0.0f)) return;
+    int slot = -1;
+    for (int k = 0; k < 3; k++) {
+        if (w > bw[k] || (w == bw[k] && j < bi[k])) { slot = k; break; }
+    }
+    if (slot < 0) return;
+    for (int k = 2; k > slot; k--) {
+        bw[k] = bw[k - 1];
+        bi[k] = bi[k - 1];
+    }
+    bw[slot] = w;
+    bi[slot] = j;
 }
 
 static void transfer_3nn(const MtbPatch* patches, uint32_t count, const float* e_ind,
-                         const float pos[3], const float n[3], float rb, float out[3]) {
+                         const float pos[3], const float n[3], float rb,
+                         const MtbPatchGrid* grid, float out[3]) {
     float bw[3] = { 0.0f, 0.0f, 0.0f };
     uint32_t bi[3] = { 0, 0, 0 };
-    for (uint32_t j = 0; j < count; j++) {
-        const MtbPatch* p = &patches[j];
-        float dx[3];
-        for (int c = 0; c < 3; c++) dx[c] = p->center[c] - pos[c];
-        float d2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
-        if (!(d2 > 1e-12f)) continue;
-        float d = sqrtf(d2);
-        if (d > rb) continue;
-        float inv_d = 1.0f / d;
-        float dir[3] = { dx[0] * inv_d, dx[1] * inv_d, dx[2] * inv_d };
-        float cos_x = mtb_dot3(n, dir);
-        if (cos_x < 0.0f) continue;
-        float neg_dir[3] = { -dir[0], -dir[1], -dir[2] };
-        float cos_j = mtb_dot3(p->normal, neg_dir);
-        if (!(cos_j > 0.0f)) continue;
-        float denom = d2 > 0.25f ? d2 : 0.25f;
-        float w = cos_j / denom;
-        if (!(w > 0.0f)) continue;
-        int slot = -1;
-        for (int k = 0; k < 3; k++) {
-            if (w > bw[k]) { slot = k; break; }
+    double rbsq_safe = (double)rb * (double)rb * (1.0 + 1e-6);
+    if (grid) {
+        int ix0, ix1, iz0, iz1;
+        patch_grid_range(grid, pos, rb, &ix0, &ix1, &iz0, &iz1);
+        for (int iz = iz0; iz <= iz1; iz++) {
+            for (int ix = ix0; ix <= ix1; ix++) {
+                uint32_t c = (uint32_t)(iz * grid->nx + ix);
+                for (uint32_t t = grid->start[c]; t < grid->start[c + 1]; t++) {
+                    uint32_t j = grid->items[t];
+                    transfer_consider(&patches[j], j, pos, n, rb,
+                                      rbsq_safe, bw, bi);
+                }
+            }
         }
-        if (slot < 0) continue;
-        for (int k = 2; k > slot; k--) {
-            bw[k] = bw[k - 1];
-            bi[k] = bi[k - 1];
+    } else {
+        for (uint32_t j = 0; j < count; j++) {
+            transfer_consider(&patches[j], j, pos, n, rb,
+                              rbsq_safe, bw, bi);
         }
-        bw[slot] = w;
-        bi[slot] = j;
     }
     float sumw = bw[0] + bw[1] + bw[2];
     if (!(sumw > 0.0f)) {
@@ -1414,39 +1591,67 @@ static void hero_heap_sift_down(uint32_t* ids, float* scores, uint32_t heap_size
     }
 }
 
+/* T-049: one hero candidate; the heap keeps the top-k under the total order
+ * (score desc, patch index asc), so candidate order from the grid does not
+ * affect the selected set. */
+static inline void hero_consider(const MtbPatch* p, uint32_t j, const float* l_lum,
+                                 const float pos[3], const float n[3], float rb,
+                                 double rbsq_safe, int k, uint32_t* heap_ids,
+                                 float* heap_scores, uint32_t* heap_size) {
+    float lum = l_lum[j];
+    if (!(lum > 0.0f) || !mtb_f32_finite(lum)) return;
+    float dx[3];
+    for (int c = 0; c < 3; c++) dx[c] = p->center[c] - pos[c];
+    float d2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+    if (!(d2 > 1e-12f)) return;
+    if ((double)d2 > rbsq_safe) return;
+    float d = sqrtf(d2);
+    if (d > rb) return;
+    float inv_d = 1.0f / d;
+    float dir[3] = { dx[0] * inv_d, dx[1] * inv_d, dx[2] * inv_d };
+    float cos_x = mtb_dot3(n, dir);
+    if (!(cos_x > 0.0f)) return;
+    float neg_dir[3] = { -dir[0], -dir[1], -dir[2] };
+    float cos_j = mtb_dot3(p->normal, neg_dir);
+    if (!(cos_j > 0.0f)) return;
+    float denom = d2 > 0.25f ? d2 : 0.25f;
+    float score = lum * p->area * cos_x * cos_j / denom;
+    if (!(score > 0.0f) || !mtb_f32_finite(score)) return;
+    if (*heap_size < (uint32_t)k) {
+        heap_ids[*heap_size] = j;
+        heap_scores[*heap_size] = score;
+        (*heap_size)++;
+        hero_heap_sift_up(heap_ids, heap_scores, *heap_size - 1);
+    } else if (hero_worse(heap_scores[0], heap_ids[0], score, j)) {
+        heap_ids[0] = j;
+        heap_scores[0] = score;
+        hero_heap_sift_down(heap_ids, heap_scores, *heap_size, 0);
+    }
+}
+
 static void hero_select(const MtbPatch* patches, uint32_t count, const float* l_lum,
                         const float pos[3], const float n[3], float rb, int k,
+                        const MtbPatchGrid* grid,
                         uint32_t* heap_ids, float* heap_scores, uint32_t* out_n) {
     uint32_t heap_size = 0;
-    for (uint32_t j = 0; j < count; j++) {
-        const MtbPatch* p = &patches[j];
-        float lum = l_lum[j];
-        if (!(lum > 0.0f) || !mtb_f32_finite(lum)) continue;
-        float dx[3];
-        for (int c = 0; c < 3; c++) dx[c] = p->center[c] - pos[c];
-        float d2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
-        if (!(d2 > 1e-12f)) continue;
-        float d = sqrtf(d2);
-        if (d > rb) continue;
-        float inv_d = 1.0f / d;
-        float dir[3] = { dx[0] * inv_d, dx[1] * inv_d, dx[2] * inv_d };
-        float cos_x = mtb_dot3(n, dir);
-        if (!(cos_x > 0.0f)) continue;
-        float neg_dir[3] = { -dir[0], -dir[1], -dir[2] };
-        float cos_j = mtb_dot3(p->normal, neg_dir);
-        if (!(cos_j > 0.0f)) continue;
-        float denom = d2 > 0.25f ? d2 : 0.25f;
-        float score = lum * p->area * cos_x * cos_j / denom;
-        if (!(score > 0.0f) || !mtb_f32_finite(score)) continue;
-        if (heap_size < (uint32_t)k) {
-            heap_ids[heap_size] = j;
-            heap_scores[heap_size] = score;
-            heap_size++;
-            hero_heap_sift_up(heap_ids, heap_scores, heap_size - 1);
-        } else if (hero_worse(heap_scores[0], heap_ids[0], score, j)) {
-            heap_ids[0] = j;
-            heap_scores[0] = score;
-            hero_heap_sift_down(heap_ids, heap_scores, heap_size, 0);
+    double rbsq_safe = (double)rb * (double)rb * (1.0 + 1e-6);
+    if (grid) {
+        int ix0, ix1, iz0, iz1;
+        patch_grid_range(grid, pos, rb, &ix0, &ix1, &iz0, &iz1);
+        for (int iz = iz0; iz <= iz1; iz++) {
+            for (int ix = ix0; ix <= ix1; ix++) {
+                uint32_t c = (uint32_t)(iz * grid->nx + ix);
+                for (uint32_t t = grid->start[c]; t < grid->start[c + 1]; t++) {
+                    uint32_t j = grid->items[t];
+                    hero_consider(&patches[j], j, l_lum, pos, n, rb, rbsq_safe,
+                                  k, heap_ids, heap_scores, &heap_size);
+                }
+            }
+        }
+    } else {
+        for (uint32_t j = 0; j < count; j++) {
+            hero_consider(&patches[j], j, l_lum, pos, n, rb, rbsq_safe,
+                          k, heap_ids, heap_scores, &heap_size);
         }
     }
     for (uint32_t i = 1; i < heap_size; i++) {
@@ -1531,6 +1736,9 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
     float* heap_scores = NULL;
     MtbHeroCand* cands = NULL;
     MtbHeroCand* cands_tmp = NULL;
+    MtbPatchGrid pgrid;
+    int e_total_all_zero = 0;
+    memset(&pgrid, 0, sizeof(pgrid));
 
     uint32_t page_size = (uint32_t)st->page_size;
     for (int i = 0; i < res->page_count; i++) {
@@ -1580,6 +1788,8 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
     if (st->bounce > 0) {
         if (!build_patches(scene, &patches, &patch_count, err)) goto cleanup;
         if (patch_count > 0) {
+            if (!patch_grid_build(&pgrid, patches, patch_count, st->bounce_radius_m, err))
+                goto cleanup;
             size_t n3 = (size_t)patch_count * 3u;
             l0 = (float*)calloc(n3, sizeof(float));
             e1 = (float*)calloc(n3, sizeof(float));
@@ -1588,7 +1798,7 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
                 goto cleanup;
             }
             patch_initial_radiance(&ctx, scene, patches, patch_count, l0);
-            patch_bounce_pass(&bvh, st, patches, patch_count, l0, e1, &bounce_rays);
+            patch_bounce_pass(&bvh, st, patches, patch_count, &pgrid, l0, e1, &bounce_rays);
             e_total = e1;
             l_total = l0;
             if (st->bounce >= 2) {
@@ -1608,7 +1818,7 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
                         l2[(size_t)i * 3 + (size_t)c] = v;
                     }
                 }
-                patch_bounce_pass(&bvh, st, patches, patch_count, l2, e2, &bounce_rays);
+                patch_bounce_pass(&bvh, st, patches, patch_count, &pgrid, l2, e2, &bounce_rays);
                 for (size_t k = 0; k < n3; k++) {
                     float ev = e1[k] + e2[k];
                     if (!mtb_f32_finite(ev) || ev < 0.0f) ev = 0.0f;
@@ -1686,6 +1896,18 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
         }
     }
 
+    /* T-049: radius-limited indirect queries use the patch grid; if the whole
+     * indirect irradiance buffer is exactly +0.0f, transfer_3nn is guaranteed
+     * to return +0 for every luxel (weights are positive), so skip it. */
+    if (do_transfer && patch_count > 0) {
+        e_total_all_zero = 1;
+        for (size_t k = 0; k < (size_t)patch_count * 3u; k++) {
+            uint32_t bits;
+            memcpy(&bits, &e_total[k], sizeof(bits));
+            if (bits != 0u) { e_total_all_zero = 0; break; }
+        }
+    }
+
     /* Finalize every valid luxel: bounce transfer / hero exact sum + radiance. */
     for (uint32_t oi = 0; oi < scene->surface_count; oi++) {
         MtbSurface* s = &scene->surfaces[scene->surface_order[oi]];
@@ -1698,13 +1920,15 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
             const float* pos = &lx->pos[idx * 3];
             const float* nrm = &lx->nrm[idx * 3];
             if (do_transfer) {
-                transfer_3nn(patches, patch_count, e_total, pos, nrm,
-                             st->bounce_radius_m, e_ind);
+                if (!e_total_all_zero) {
+                    transfer_3nn(patches, patch_count, e_total, pos, nrm,
+                                 st->bounce_radius_m, &pgrid, e_ind);
+                }
                 if (lx->hero[idx] && heap_ids && st->samples_hero > 0) {
                     uint32_t sel_n = 0;
                     hero_select(patches, patch_count, l_lum, pos, nrm,
                                 st->bounce_radius_m, st->samples_hero,
-                                heap_ids, heap_scores, &sel_n);
+                                &pgrid, heap_ids, heap_scores, &sel_n);
                     float e_hero[3];
                     hero_exact_sum(&bvh, patches, l_total, pos, nrm,
                                    heap_ids, sel_n, e_hero, &hero_rays);
@@ -1757,6 +1981,7 @@ int mtb_bake_pages(MtbScene* scene, MtbBakeResult* res, MtbErr* err) {
     if (st->bench) bench_run(&bvh);
     ok = 1;
 cleanup:
+    patch_grid_free(&pgrid);
     free_chart_lux_array(scene, lux);
     free(patches);
     free(l0);
