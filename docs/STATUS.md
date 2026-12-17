@@ -483,6 +483,44 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 | T-065 | **Docs/уборка:** актуализировать устаревшие секции handoff/STATUS («Уровни on hold», «Следующий шаг», «Что отложено», V-32, state_changes и т.п.) под фактическое состояние | Оркестратор (docs) | done | `docs/handoff/render_retro.md` актуализирован (V-32/T-059/T-060/T-063/T-064, «Что отложено», «Следующий шаг», убран on-hold по уровням); STATUS обновлён |
 | T-066 | **Остаток ADR-030 §6:** реализация `mt_api_version_string()` (строка "1.1"), тест контракта версии, CMake-цель `mt_api` | Dev-I/Dev-G (`src/app/`, `tests/unit/`, `CMakeLists.txt`) | done | PR #64 (squash-merged `3d6b6c8`); ветка `task/T-066-mt-api-version`; `src/app/mt_api_version.c`, `test_api_version.c`, ctest 38/38 cleanroom / 37/37 stub; CI 7/7 PASS |
 
+## Stage 4 — план задач (T-067+, старт 2026-12-17)
+
+**Цель Stage 4 (ORCHESTRATOR §5):** камера, аналоговый тракт/постобработка, OSD (2 режима), UI,
+ввод (HID/геймпад/клавиатура), без звука; гейт — сценарий «меню → пресет → уровень → полёт →
+пауза» на Windows, ввод ≤4 мс (desktop). Зоны: Dev-E (`src/ui/`, `src/ui/camera/`, `assets/ui/`),
+Dev-D (`src/render/`, `shaders/`, `tools/`), Dev-F (`src/platform/hid/`), Dev-I (`src/app/`).
+
+**Решения PO/оркестратора (2026-12-17):**
+- **UI:** требуется ресёрч по дизайну — сделать макеты основных экранов UI (HTML/CSS — design-time,
+  не рантайм; рантайм — императивный `ui_layer` на C по `research/06_camera_ui`); до реализации UI.
+- **Камеры/линзы:** нужен дополняющий мини-ресёрч по линзам популярных аналоговых FPV-камер
+  (реальные параметры, если доступны) и реализация нескольких самых популярных камер с разными
+  характеристиками.
+- **Тестовые картинки** (те же ракурсы `race_ring`/`bando` с аналоговыми искажениями + помехами +
+  OSD) — после реализации камеры, OSD и постобработки, **но до оконной реализации** (`mt_app`/окно).
+- **Позиция пилота (влияет на SNR)** — вопрос открытый; решить после полной реализации аналогового
+  видеотракта; предварительно «дом пилота» = точка спавна (см. «Открытые вопросы Stage 4»).
+
+| ID | Задача | Зона | Зависимости | Статус |
+|---|---|---|---|---|
+| T-067 | **RESEARCH (Deep Researcher, T3):** мини-ресёрч по линзам/камерам популярных аналоговых FPV-камер — реальные параметры (формат сенсора, f/HFOV/VFOV/DFOV, дисторсия/линза, тип), таблица источников, рекомендации 3–5 профилей камер/линз для реализации; отчёт `docs/current_research/04_fpv_lenses/report.md` | Deep Researcher (`docs/current_research/04_fpv_lenses/`) | — | planned |
+| T-068 | **RESEARCH/дизайн (T3/Dev-E):** ресёрч по дизайну UI — HTML/CSS-макеты основных экранов (`MAIN`, `LEVELS`, `FLIGHT`/HUD, `PAUSE`, `SETTINGS`, модалки; RU/EN) на виртуальном холсте 1280×720 (проверка 1920×1080) в рамках ограничений стека (только примитивы draw-list, 9-slice, растровые атласы, палитра/тема, без CSS-теней/градиентов/блюра); PNG-эталоны и рекомендации по компонентам/атласам; отчёт `docs/current_research/05_ui_design/` | Deep Researcher / дизайн + Dev-E (`docs/current_research/05_ui_design/`) | — | planned |
+| T-069 | **Camera core (`camera`):** по контракту `camera.h` — линзы/проекция (`mt_lens_solve`, equidistant 120–160°), `mt_cam_build_view`, вибрации, `mt_link_eval`/`mt_analog_from_link`/`mt_analog_defaults`, `mt_post_feature_mask`; **реализовать несколько (3–5) популярных аналоговых FPV-камер с разными характеристиками** по T-067 (профили сенсор/линза/дисторсия); unit-тесты `camera_unit` | Dev-E (`src/ui/camera/`, `tests/unit/`) | T-067 | planned |
+| T-070 | **Render post + draw-list каркас (`render_retro`):** 2 fullscreen-прохода (analog/distort → grade/display), `lens_k1/k2`, FBO A/B, выход на backbuffer/present-путь, `RR_FLAG_NO_POST`, draw-list для OSD/UI (RR_PASS_UI), паритет GL/`rr_ref`, тесты SSIM/golden/mock-GL | Dev-D (`src/render/`, `shaders/`, `tools/shader_gen.py`, `tests/`) | T-069 | planned |
+| T-071 | **OSD-композит (2 режима):** `fc_osd_frame` 30×16 → OSD-квады, атлас 256×512 R8, 12 Гц, «реалистичный» burn-in и «читаемый» overlay, `RR_FLAG_OSD`, тесты | Dev-E/Dev-D (`src/ui/`, `src/render/`, `tests/`) | T-070 | planned |
+| T-072 | **Генератор тестовых PNG (аналог + OSD + помехи):** те же 14 ракурсов `race_ring`/`bando` (`tests/fixtures/rr_ref/level_render_cameras.json`) с аналоговыми искажениями, шумом/помехами и OSD; CLI-флаги (`--analog`/профиль/SNR, `--osd`), детерминизм, 640×360 и 1920×1080; тесты/эталоны | Dev-D/Dev-H (`tools/`, `tests/tooling/`, `src/render/ref` при паритете) | T-069, T-070, T-071; **до T-075** | planned |
+| T-073 | **`platform_hid`:** desktop HID пульт ELRS/Crossfire (USB HID; решение SDL3/HIDAPI через ADR — SDL3 в `third_party/` пока нет), геймпад-fallback, клавиатура, JSON-профили/калибровка, SPSC-кольцо → ZOH на тик, failsafe, тест задержки ≤4 мс; web-заглушка | Dev-F (`src/platform/hid/`, `tests/unit/`) | ADR по SDL3/HIDAPI; параллельно | planned |
+| T-074 | **UI layer (`ui_layer`):** экраны `MAIN`/`LEVELS`/`FLIGHT`/`PAUSE`/`SETTINGS` (+модалки) по макетам T-068, RU/EN, полу-immediate `ui_build`/`ui_emit`/`ui_update`/`ui_input_key`, ассеты `assets/ui/` (9-slice/иконки/атласы/manifest), golden `ui_build_hash`, тесты | Dev-E (`src/ui/`, `assets/ui/`, `tests/`) | T-068, T-070 | planned |
+| T-075 | **`mt_app`: первая картинка в окне:** видимое окно (показ окна в `mt_platform`), GL-контекст, главный цикл (тик 8 кГц + рендер), загрузка пресета/уровня `.mtlvl`, камера из `cp_state`, `rr_render_frame` + present, выход | Dev-I (`src/app/`, `src/platform/`) | T-069, T-070, T-071, T-072; **после T-072** | planned |
+| T-076 | **`mt_app`: сценарий Stage 4:** «меню → пресет → уровень → полёт → пауза» на Windows, ввод → FC/RC, UI/OSD, настройки, e2e-smoke | Dev-I (`src/app/`, `tests/`) | T-073, T-074, T-075 | planned |
+| AUDIT-009 | Независимый read-only аудит Stage 4 и закрытие гейта (T3) | Аудитор | T-076 | planned |
+
+### Открытые вопросы Stage 4
+- **OQ-1 (позиция пилота → SNR):** открыт; решить после полной реализации аналогового видеотракта (T-069/T-070/T-071/T-072). Предварительно «дом пилота» = точка спавна уровня/старта; до решения сценарий задаёт SNR/профиль явно.
+- **OQ-2 (зависимость SDL3/HIDAPI):** SDL3 отсутствует в репозитории; до T-073 оформить ADR-решение (вендорить SDL3/HIDAPI или отдельный HID-бэкенд), учитывая C6/C7 и WebHID для Stage 5.
+- **OQ-3 (UI декларативный vs императивный):** по ресерчу рантайм — императивный `ui_layer`; HTML/CSS — только design-time макет (T-068). Отступление в сторону декларативного UI потребует ADR/решения PO.
+- **OQ-4 (первая картинка):** минимальный путь T-069 → T-070 → T-075 (3 задачи; без OSD/UI/HID), но по решению PO генератор тестовых картинок T-072 выполняется до T-075 и зависит от T-069/T-070/T-071.
+
 ## Независимый аудит Stage 3 (2026-12-17) — AUDIT-007a и AUDIT-007b
 
 **Вердикты:** оба независимых аудитора (T3, read-only, разные сессии без общего контекста) вернули
