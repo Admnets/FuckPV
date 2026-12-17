@@ -695,3 +695,12 @@
 - decisions: Исправление ошибочного хеша L-068 сделано новой записью L-072 (append-only, L-068 не редактировалась); T-051 принята; очередь 3 (T-052) остаётся на подтверждении PO
 - next: T-049 (бюджет default ctest) и T-050 (сцена C/стресс) — постановка и приёмка; затем повторный аудит Stage 3 новым номером отчёта
 - refs: T-051; AUDIT-007a A-005/A-010; AUDIT-007b A-005/A-008; L-068; L-071; fa957f1
+
+## L-073 — 2026-12-17 — T-049 принята: default ctest снова в бюджете ≤60–90 с (PR #53)
+- actor: orchestrator (current model, T3) + subagent Dev-G/Dev-H (T-049, T2/high)
+- task: T-049 (подтверждено PO, AUDIT-007a A-002): ускорение fast level-тестов и mtbake — грид патчей/префильтр/all-zero shortcut в mtb_bake.c (pages_hash совпали), content-addressed кэш gen-texture для fast-режима, slow cache-free; обновлены ci_testing/DEV_SETUP
+- files: tools/mtbake/mtb_bake.c, tests/tooling/mtgen_cache.py, tests/tooling/test_level_race_ring.py, tests/tooling/test_level_fast.py, docs/handoff/ci_testing.md, docs/DEV_SETUP.md, docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: оркестратор: свежая сборка PASS; ctest -LE slow -j4 34/34 PASS (68.07s — в бюджете ≤60–90 с); check_deps OK (14); check_flags OK (25); check_symbols OK (7/47876); CI PR #53 7/7 PASS (linux-x64 1m19s, arm64 2m22s, wasm 1m40s, msvc 1m37s, llvmpipe-smoke 30s, betaflight 1m22s/1m19s); субагент: cold 73.1s / warm 49.55–52.47s, ctest -L slow 2/2 (59.84s), mtbake race_ring 39.0→4.06s / bando 17.3→3.60s, pages_hash совпали
+- decisions: PR #53 (T-049) принят и слит squash 759c10a; AUDIT-007a A-002 закрыт (бюджет default ctest 60–90 с выполнен); кэш fast-режима валидирует содержимое, slow остаётся cache-free; T-050 и T-052 впереди
+- next: T-050 (подтверждено PO): сцена C/стресс-сцена ближе к бюджетным лимитам; затем повторный аудит Stage 3 новым номером отчёта (T-052 остаётся на подтверждении PO)
+- refs: PR #53; merge 759c10a; T-049; AUDIT-007a A-002; L-071; L-072
