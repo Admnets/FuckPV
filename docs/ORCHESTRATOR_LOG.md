@@ -668,3 +668,12 @@
 - decisions: Оба аудитора вернули FAIL: единственный блокер — A-001 (MAJOR) невыполненный exit-критерий «llvmpipe smoke». Классификация: [1] оба согласны -> T-047 (P0 llvmpipe smoke), T-048 (docs: STATUS header/числа/60 FPS wording/assets-props/PVS-ограничения); [2] одиночные -> T-049 (бюджет ctest), T-050 (сцена C/стресс), T-051 (L-068 хеш, FPS-разброс, .gitignore, CI-логи) — ожидают подтверждения PO; [3] противоречие warnings validate bando (007a A-006 vs 007b verified facts): прав 007a (с --asset-dir только V-37/V-32; 9 warnings — без сгенерированных ассетов) -> T-052, ожидает подтверждения PO
 - next: Запросить у Product Owner подтверждение очередей 2 и 3 (T-049…T-052); первую очередь (T-047 — P0 llvmpipe smoke, T-048 — docs) можно запускать без PO. После выполнения A-001 — повторный аудит новым номером отчёта
 - refs: AUDIT-007a; AUDIT-007b; ba6669a; T-047; T-048; T-049; T-050; T-051; T-052; L-068
+
+## L-070 — 2026-12-17 — T-048 выполнена: актуализация документации по согласованным находкам AUDIT-007a/007b
+- actor: orchestrator (current model, T3)
+- task: Первая очередь (без PO): актуализированы шапка/диапазон журнала STATUS, числовые факты (mtgen 12 модулей/5057 строк на T-044, 5363 на 2026-12-17; mtbs_build 1228 строк), актуальные счётчики проверок (mtool_mtlvl 1345, render_retro_shader_unit 1636, render_retro_core_unit 1136, render_retro_ref_unit 76, shader_gen_test 767), оговорка 60 FPS (RX 550 + NO_POST; целевой класс/полный кадр не измерялись), заметки по assets/props и PVS/state_changes; статусы T-047/T-048/T-049..T-052 обновлены по решению PO
+- files: docs/STATUS.md, docs/ORCHESTRATOR_LOG.md
+- checks: docs only; факты сверены с репозиторием (git show 9a01517, wc-файлы, ctest -V счётчики: 1345/1636/1136/76/767 — все PASS)
+- decisions: T-048 принята; PO 2026-12-17 подтвердил очередь 2 (T-049..T-051), очередь 3 (T-052) остаётся на подтверждении PO; T-047 запускается (P0, первая очередь)
+- next: T-047: постановка субагенту Dev-D/Dev-G — Linux EGL/GLX + Mesa llvmpipe smoke (P0 блокер Stage 3, A-001 обоих аудиторов); после — T-049..T-051 (подтверждено PO) и повторный аудит
+- refs: T-048; AUDIT-007a; AUDIT-007b; T-047; T-049; T-050; T-051; T-052; L-069
