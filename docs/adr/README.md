@@ -5,3 +5,5 @@
 - [ADR-019 — Флаги Emscripten 7.0.5 и WASM-цель mt_sim (Stage 0)](ADR-019-emscripten-7-flags.md)
 - [ADR-028 — GL-бэкенд Stage 3: встроенный GL 2.1 loader и headless-контекст](ADR-028-stage3-gl-loader-platform.md)
 - [ADR-029 — Уровни Stage 3: схема 1.1 и каталог props, привязка материалов, draw calls/detail props, границы](ADR-029-stage3-levels-schema-props-materials-bounds.md)
+- [ADR-032 — render_retro v0.3: параметры аналогового тракта в rr_frame_desc (append-only)](ADR-032-render-retro-analog-params.md)
+- [ADR-033 — render_retro v0.4: флаг RR_FLAG_OSD_READABLE для режима OSD «читаемый» (append-only)](ADR-033-render-retro-osd-readable-flag.md)

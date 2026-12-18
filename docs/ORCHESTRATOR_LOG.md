@@ -848,3 +848,21 @@
 - decisions: ADR-032: rr_frame_desc.analog (const mt_analog_params*) append-only, RR_API_VERSION 0x0210, render_retro deps += camera; analog=NULL/NO_POST = прежнее поведение; CPU rr_ref post не реализует (T-072 — GL-путь); OSD-композит/шрифт T-071
 - next: T-071 (OSD-композит 2 режима, атлас/шрифт RR_CMD_GLYPH/TEXT) после T-070; затем T-072 (тестовые PNG аналог+OSD+помехи) до T-075; T-073 — ADR по SDL3/HIDAPI; T-074 ждёт утверждения концепции UI PO
 - refs: PR #68 merge d40ed9e; ADR-032; T-070; T-071; T-072; L-088
+
+## L-090 — 2026-12-18 — PO decisions on OSD: fix incompatibilities (T-077), Configurator upload (T-078), encoding tech debt (T-079)
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: Зафиксированы решения PO по OSD (2026-12-18): глифы стартовой картинки в своём шрифте отложены (позже своя картинка), но добавлена задача T-078 на загрузку стартовых картинок/логотипов и шрифтов через Betaflight Configurator; несостыковки шрифта исправляем (T-077: кодировка пикселей MAX7456 0=black,1/3=transparent,2=white + регенерация встроенного шрифта + конвертер .mcm 16384<->13824); вне Stage 4 в техдолг добавлена T-079: исправить всю битую кодировку (mojibake) во всех файлах, только кодировка без изменения кода/функционала. Обновлены STATUS (решения PO, таблица Stage 4 T-077/T-078, раздел внепланового техдолга T-079, зависимости T-071, диапазон журнала L-016..L-090) и запись журнала.
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs only; build/test не запускались (PENDING, правки документации)
+- decisions: T-077 planned (до/параллельно T-071; без изменения include/mt_api); T-071 зависит от T-070/T-077, способ переключения режимов OSD real/readable — append-only ADR-033 (RR_FLAG_OSD_READABLE); T-078 planned (T-077+T-071); T-079 planned (техдолг вне Stage 4, исключить research/ и third_party/); глифы логотипа 0xA0..0xFF не рисуем до своей картинки
+- next: Оформить ADR-033 (RR_FLAG_OSD_READABLE) и запустить T-077; затем T-071; T-078 после T-077/T-071; T-079 — отдельным техдолгом вне Stage 4; T-074 ждёт выбора концепции UI PO
+- refs: T-071; T-077; T-078; T-079; L-086; L-089
+
+## L-091 — 2026-12-18 — ADR-033: render_retro v0.4 append-only RR_FLAG_OSD_READABLE (OSD readable/realistic)
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: Оформлен ADR-033: новый append-only флаг RR_FLAG_OSD_READABLE (1u<<7), RR_API_VERSION 0x0210->0x0220, render_retro v0.4; семантика: по умолчанию OSD после post A до post B (burn-in), с флагом — после post B (чистый читаемый overlay); rr_osd_mode остаётся SD/HD; T-071: добавить бит в RR_FRAME_FLAGS_KNOWN, декодер MAX7456 0=bg,1/3=transparent,2=white. Обновлены docs/adr/README.md, docs/STATUS.md (T-071 зависит от ADR-033 done).
+- files: docs/adr/ADR-033-render-retro-osd-readable-flag.md; docs/adr/README.md; include/mt_api/render_retro.h; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs/api only; сборка и тесты не запускались (ADR + append-only константа; build/test — в T-077/T-071)
+- decisions: ADR-033 принят; RR_API_VERSION 0x0220; флаг append-only, структуры без изменений; запуск T-077 и T-071 параллельно, T-078 после их приёмки; открытый вопрос: полный шумовой тракт на OSD (research) при необходимости — отдельный ADR
+- next: Запустить субагентов T-077 (Dev-H/Dev-C) и T-071 (Dev-E/Dev-D) от main (6f75e8f + ADR-033), затем приёмка/merge и T-078
+- refs: ADR-033; T-071; T-077; T-078; L-090; ADR-032

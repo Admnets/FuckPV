@@ -1,4 +1,4 @@
-/* mt_api/render_retro.h — retro graphics core, v0.3 (Agent 05; ADR-032: analog params)
+/* mt_api/render_retro.h — retro graphics core, v0.4 (Agent 05; ADR-032: analog params; ADR-033: OSD readable flag)
  *
  * Target: OpenGL 2.1 / GLSL 1.20 on desktop (GeForce 8600 GT class) and WebGL 1.0 /
  * GLSL ES 1.00 in the browser, from ONE shader source. The renderer never mutates
@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define RR_API_VERSION      0x0210u  /* 0.3 (ADR-032: rr_frame_desc.analog) */
+#define RR_API_VERSION      0x0220u  /* 0.4 (ADR-032: rr_frame_desc.analog; ADR-033: RR_FLAG_OSD_READABLE) */
 #define RR_LEVEL_MAGIC      0x4C56544Du /* 'MTVL' little-endian tag */
 #define RR_LEVEL_VERSION    1u
 #define RR_MAX_DRAW_CMDS    4096u
@@ -117,6 +117,8 @@ typedef enum {
 #define RR_FLAG_NO_POST      (1u << 4)  /* bypass both fullscreen passes (CI/compare) */
 #define RR_FLAG_WIREFRAME    (1u << 5)
 #define RR_FLAG_CAPTURE      (1u << 6)  /* keep the frame in the capture FBO */
+/* --- append-only flags (v0.4, ADR-033) --- */
+#define RR_FLAG_OSD_READABLE (1u << 7)  /* OSD after post B (clean overlay); clear => OSD after post A (burn-in) */
 
 typedef struct {
     uint32_t struct_size;
@@ -270,7 +272,8 @@ typedef struct {
  *   clear -> PVS/frustum cull -> world (lightmap) -> props -> alpha-test -> sky
  *   -> transparent -> particles -> [post A: lens] -> OSD -> [post B: grade]
  *   -> UI draw list -> debug lines -> present.
- * Exactly two fullscreen passes. No depth pre-pass (see report 5.1). */
+ * Exactly two fullscreen passes. No depth pre-pass (see report 5.1).
+ * ADR-033: with RR_FLAG_OSD_READABLE the OSD pass moves after post B (before UI). */
 mt_status rr_render_frame(const rr_frame_desc* f);
 // thread: main/render
 // alloc: 0

@@ -1,6 +1,6 @@
 ﻿# STATUS.md — доска оркестратора
 
-**Дата:** 2026-12-17. **Этап:** **Stage 3 «Рендер и уровни» — ЗАКРЫТ; техдолг перед Stage 4 закрыт** (T-055…T-064, T-066; ADR-030/ADR-031; `main` `6a13ea5`) (2026-12-17; повторный аудит
+**Дата:** 2026-12-18. **Этап:** **Stage 3 «Рендер и уровни» — ЗАКРЫТ; техдолг перед Stage 4 закрыт** (T-055…T-064, T-066; ADR-030/ADR-031; `main` `6a13ea5`) (2026-12-17; повторный аудит
 `AUDIT-008-stage3-reaudit.md` — PASS WITH FINDINGS, BLOCKER/MAJOR нет; `AUDIT-007a`/`AUDIT-007b`
 закрыты: A-001 fixed-verified после T-047; задачи T-038…T-052 выполнены; 60 FPS — RX 550 + NO_POST,
 waiver PO, полный кадр — Stage 4). **Stage 2 «FC SITL» — ЗАКРЫТ** (2026-12-16; `AUDIT-006` PR #17,
@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-089`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-091`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -483,6 +483,12 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 | T-065 | **Docs/уборка:** актуализировать устаревшие секции handoff/STATUS («Уровни on hold», «Следующий шаг», «Что отложено», V-32, state_changes и т.п.) под фактическое состояние | Оркестратор (docs) | done | `docs/handoff/render_retro.md` актуализирован (V-32/T-059/T-060/T-063/T-064, «Что отложено», «Следующий шаг», убран on-hold по уровням); STATUS обновлён |
 | T-066 | **Остаток ADR-030 §6:** реализация `mt_api_version_string()` (строка "1.1"), тест контракта версии, CMake-цель `mt_api` | Dev-I/Dev-G (`src/app/`, `tests/unit/`, `CMakeLists.txt`) | done | PR #64 (squash-merged `3d6b6c8`); ветка `task/T-066-mt-api-version`; `src/app/mt_api_version.c`, `test_api_version.c`, ctest 38/38 cleanroom / 37/37 stub; CI 7/7 PASS |
 
+## Внеплановый техдолг (вне Stage 4)
+
+| ID | Задача | Зона | Статус |
+|---|---|---|---|
+| T-079 | **Исправление битой кодировки (mojibake) во всех файлах:** пройтись по ВСЕМ текстовым файлам репозитория (исходники, инструменты, тесты, документация, конфиги; не трогать `research/` — архив и `third_party/` — submodule), найти и исправить всю кривую кодировку (например, `РЎРѕР·РґР°С‘С…` в `tools/gen_osd_font.py`). **Только кодировка:** запрещено менять исходный код, функционал, логику и прочее содержимое, кроме восстановления корректных символов; проверить, что дифф — только перекодировка, сборка/тесты не затронуты | Dev-G/Dev-H (весь репозиторий, кроме `research/`, `third_party/`) | planned (техдолг, вне Stage 4) |
+
 ## Stage 4 — план задач (T-067+, старт 2026-12-17)
 
 **Цель Stage 4 (ORCHESTRATOR §5):** камера, аналоговый тракт/постобработка, OSD (2 режима), UI,
@@ -501,13 +507,26 @@ Dev-D (`src/render/`, `shaders/`, `tools/`), Dev-F (`src/platform/hid/`), Dev-I 
 - **Позиция пилота (влияет на SNR)** — вопрос открытый; решить после полной реализации аналогового
   видеотракта; предварительно «дом пилота» = точка спавна (см. «Открытые вопросы Stage 4»).
 
+**Решения PO по OSD (2026-12-18):**
+- Глифы стартовой картинки в собственном шрифте пока не рисуем — позже будет своя картинка;
+  отдельная задача **T-078**: загрузка стартовых картинок/логотипов и шрифтов через Betaflight
+  Configurator.
+- Все остальные несостыковки OSD исправляем: кодировка пикселей шрифта по канону
+  MAX7456/Betaflight (`00`=чёрный/фон, `10`=белый=2, `01`/`11`=прозрачный) и конвертер `.mcm`
+  (256×64 = 16 384 Б, 54 данных + 10 паддинг) ↔ компактный шрифт (256×54 = 13 824 Б) — задача
+  **T-077** (до/параллельно T-071).
+- Вне Stage 4 в техдолг добавлена **T-079**: исправление всей битой кодировки (mojibake) в файлах
+  репозитория — только кодировка, без изменения кода/функционала.
+
 | ID | Задача | Зона | Зависимости | Статус |
 |---|---|---|---|---|
 | T-067 | **RESEARCH (Deep Researcher, T3):** мини-ресёрч по линзам/камерам популярных аналоговых FPV-камер — 7 моделей (Caddx Ratel 2, Foxeer Predator 5 M8/M12, Toothless 2, RunCam Phoenix 2 SP V3 / Standard, Micro Eagle, Caddx Ant), факты с источниками и оценки разделены; предложены 5 профилей P1–P5 (HFOV 122–150°, k1/k2 — оценки) для T-069; errata `camera_shaders.md` §1.2; отчёт `docs/current_research/04_fpv_lenses/report.md` + `profiles.json` | Deep Researcher (`docs/current_research/04_fpv_lenses/`) | — | done: PR #65 (squash-merged `270f2d4`), ветка `docs/T-067-fpv-lenses-research`; CI 7/7 PASS; открытые вопросы OQ-A/OQ-B (модель сенсора 1/3", k1/k2 — оценки) |
 | T-068 | **RESEARCH/дизайн (T3/Dev-E):** ресёрч по дизайну UI — HTML/CSS-макеты (design-time) **5 концепций** (night-crt-osd, industrial-utilitarian, aviation-2000s, magazine-dark, daylight-contrast), экраны MAIN/LEVELS/FLIGHT/PAUSE/SETTINGS + модалки, RU/EN, виртуальный холст 1280×720, учтены ограничения стека (примитивы draw-list, 9-slice, растровые атласы, без blur/теней/градиентов); галерея `concepts/index.html`, отчёт `docs/current_research/05_ui_design/report.md`; рекомендация Deep Researcher — концепция 1, **выбор за PO** | Deep Researcher / дизайн + Dev-E (`docs/current_research/05_ui_design/`) | — | done: PR #66 (squash-merged `e77e402`), ветка `docs/T-068-ui-design-research`; CI 7/7 PASS; **review: ждёт утверждения концепции PO перед T-074** |
 | T-069 | **Camera core (`camera`):** по контракту `camera.h` — линзы/проекция (`mt_lens_solve`, equidistant 120–160°, DFOV-разворот >144°), `mt_cam_build_view`, вибрации, `mt_link_eval`/`mt_analog_from_link`/`mt_analog_defaults`, `mt_post_feature_mask`; **профили камер P1–P5** по решениям PO (OQ-A гибрид: P3 Phoenix 2 SP — 1/2.8" 5.37×4.04, остальные 1/3" 4.8×3.6; OQ-B f из HFOV; k1/k2 — оценки T-067 с `k_source`; 16:9 CROP для P3/P4); модульный API профилей `src/ui/camera/camera_profiles.h`; `camera_unit` 319 + `camera_profiles_unit` 340, ctest 40/40; handoff `docs/handoff/camera.md` | Dev-E (`src/ui/camera/`, `tests/unit/`, `CMakeLists.txt`) | T-067 | done: PR #67 (squash-merged `64e4e3f`), ветка `task/T-069-camera-core`; CI 7/7 PASS; `check_deps/flags/symbols` OK (camera 4835 инстр., 0 libm); отклонение: `mt_analog_from_link` без счётчика кадров — `noise_seed` детерминированный хеш входов/состояния (рендерер может смешать свой `u_frame`; при необходимости — append-only ADR) |
 | T-070 | **Render post + draw-list каркас (`render_retro`):** 2 fullscreen-прохода (analog/distort → grade/display), `lens_k1/k2` (LUT 256×1 R8), FBO A/B, `analog` (`mt_analog_params`, ADR-032) — шум/снег/хрома/синхронизация/ghost/ringing/tear/roll/dirt/AGC/interlace детерминированно, `RR_FLAG_NO_POST` (бит-в-бит прежний результат), выход на backbuffer/present-путь + `rr_capture` после post, draw-list (`rr_draw.c`: арена 4096+32768 Б, `RR_PASS_UI`, QUAD/LINE/GLYPH/TEXT, сортировка по layer, overflow), `post_distort.glsl` расширен (12/25/50 сохранены) | Dev-D (`src/render/`, `shaders/`, `tools/shader_gen.py`, `tests/`) | T-069, ADR-032 | done: PR #68 (squash-merged `d40ed9e`), ветка `task/T-070-render-post-drawlist`; ctest 41/41 (43,5 с), `render_golden_test` 569/0 (SSIM/золотые не менялись), `render_stress_scene_test` PASS, `render_retro_core_unit` 1325/0, `render_retro_post_gl_test` 42/0, `shader_gen_test` 769/0; check_deps OK (14), check_flags OK (28), check_symbols OK (8/57 612); CI 7/7 PASS; ограничения: CPU `rr_ref` post/UI не реализует (NO_POST паритет сохранён), OSD-композит/Glyph-атлас/шрифт — T-071; `MT_POSTF_MOTION_BLUR/ROLLING_SHUT/FREEZE` во shader не реализованы; capture-after-post читает default framebuffer (на не-Windows headless не проверялось; T-075 — backbuffer ≥ viewport) |
-| T-071 | **OSD-композит (2 режима):** `fc_osd_frame` 30×16 → OSD-квады, атлас 256×512 R8, 12 Гц, «реалистичный» burn-in и «читаемый» overlay, `RR_FLAG_OSD`, тесты | Dev-E/Dev-D (`src/ui/`, `src/render/`, `tests/`) | T-070 | planned |
+| T-077 | **OSD: совместимость шрифта с MAX7456/Betaflight:** исправить кодировку пикселей в `tools/gen_osd_font.py` по даташиту MAX7456 (`00`=чёрный, `10`=белый=2, `01`/`11`=прозрачный), регенерировать `src/fc_sitl/fonts/fc_osd_font_data.c`, тест кодов пикселей; конвертер `.mcm` (256×64 = 16 384 Б, 54 данных + 10 паддинг) ↔ компактный шрифт 256×54 = 13 824 Б (импорт/экспорт Configurator, `rr_osd_set_font`/`fc_osd_upload_glyph`); доки/комментарии привести к канону; без изменения `include/mt_api` | Dev-H/Dev-C (`tools/`, `src/fc_sitl/fonts/`, `tests/`) | — | planned (до/параллельно T-071) |
+| T-071 | **OSD-композит (2 режима):** `fc_osd_frame` 30×16 → OSD-квады, атлас 256×512 R8 (декодер по канону MAX7456: 0=bg, 1/3=прозрачный, 2=white), 12 Гц, «реалистичный» burn-in и «читаемый» overlay, `RR_FLAG_OSD`, тесты; переключение режимов — `RR_FLAG_OSD_READABLE` (ADR-033: `RR_API_VERSION 0x0220`, render_retro v0.4) | Dev-E/Dev-D (`src/ui/`, `src/render/`, `tests/`) | T-070, T-077; ADR-033 (done) | planned |
+| T-078 | **Загрузка стартовых картинок/логотипов и шрифтов через Betaflight Configurator:** путь Font Manager (`MSP_OSD_CHAR_WRITE` → `fc_osd_upload_glyph`) и загрузка `.mcm` в SITL до виртуальной NVM MAX7456/`fc_osd_font` → `font_rev` → атлас OSD; поддержка стартовой картинки/логотипа (глифы 160…255, 24×4), загружаемой через Configurator; e2e/unit-тесты, обновление атласа по `font_rev`; собственные глифы стартовой картинки не рисуем (позже — своя картинка) | Dev-C/Dev-I/Dev-E (`src/fc_sitl/`, `src/render/`, `tests/`, `tools/`) | T-077, T-071 | planned |
 | T-072 | **Генератор тестовых PNG (аналог + OSD + помехи):** те же 14 ракурсов `race_ring`/`bando` (`tests/fixtures/rr_ref/level_render_cameras.json`) с аналоговыми искажениями, шумом/помехами и OSD; CLI-флаги (`--analog`/профиль/SNR, `--osd`), детерминизм, 640×360 и 1920×1080; тесты/эталоны | Dev-D/Dev-H (`tools/`, `tests/tooling/`, `src/render/ref` при паритете) | T-069, T-070, T-071; **до T-075** | planned |
 | T-073 | **`platform_hid`:** desktop HID пульт ELRS/Crossfire (USB HID; решение SDL3/HIDAPI через ADR — SDL3 в `third_party/` пока нет), геймпад-fallback, клавиатура, JSON-профили/калибровка, SPSC-кольцо → ZOH на тик, failsafe, тест задержки ≤4 мс; web-заглушка | Dev-F (`src/platform/hid/`, `tests/unit/`) | ADR по SDL3/HIDAPI; параллельно | planned |
 | T-074 | **UI layer (`ui_layer`):** экраны `MAIN`/`LEVELS`/`FLIGHT`/`PAUSE`/`SETTINGS` (+модалки) по утверждённой PO концепции T-068, RU/EN, полу-immediate `ui_build`/`ui_emit`/`ui_update`/`ui_input_key`, ассеты `assets/ui/` (9-slice/иконки/атласы/manifest), golden `ui_build_hash`, тесты | Dev-E (`src/ui/`, `assets/ui/`, `tests/`) | T-068 (после утверждения PO), T-070 | planned (waiting PO approval of design concept) |
