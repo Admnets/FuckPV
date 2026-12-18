@@ -66,6 +66,10 @@ typedef struct {
     float lod_distance_m;
 } rr__core_mesh_info;
 
+/* T-070: draw-list hooks (rr_draw.c) and public-resource lookup (rr_core.c). */
+int rr__core_texture_id_valid(mt_id_t id);
+void rr__core_notify_overflow(uint32_t n);
+
 rr_status rr__core_resource_stats_get(rr__core_resource_stats* out);
 rr_status rr__core_mesh_info_get(mt_id_t id, rr__core_mesh_info* out);
 

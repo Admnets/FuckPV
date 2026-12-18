@@ -101,6 +101,7 @@ mt_add_deterministic_module(render_retro SOURCES
   src/render/rr_hash.c
   src/render/rr_cpu_api.c
   src/render/rr_core.c
+  src/render/rr_draw.c
   src/render/rr_level.c
   src/render/rr_level_validate.c
   src/render/rr_level_sections.c
@@ -856,6 +857,24 @@ if(MT_BUILD_TESTS)
                 --ssim-tool "${CMAKE_SOURCE_DIR}/tools/mt_ssim.py"
                 --workdir "${CMAKE_CURRENT_BINARY_DIR}/render_stress_scene_test_work")
       set_tests_properties(render_stress_scene_test PROPERTIES SKIP_RETURN_CODE 77)
+      # T-070: real-GL post/analog/draw-list/capture-after-post smoke test.
+      add_executable(test_rr_post_gl tests/unit/test_rr_post_gl.c)
+      target_include_directories(test_rr_post_gl PRIVATE src/render)
+      target_link_libraries(test_rr_post_gl PRIVATE render_retro mt_platform rr_ref
+        core_math mt_deterministic)
+      target_compile_definitions(test_rr_post_gl PRIVATE _CRT_SECURE_NO_WARNINGS)
+      if(NOT WIN32)
+        target_link_libraries(test_rr_post_gl PRIVATE m)
+      endif()
+      set_target_properties(test_rr_post_gl PROPERTIES
+        C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      if(MT_WERROR)
+        target_compile_options(test_rr_post_gl PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+      endif()
+      add_test(NAME render_retro_post_gl_test
+        COMMAND $<TARGET_FILE:test_rr_post_gl>
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/synthetic_assets.mtlvl")
+      set_tests_properties(render_retro_post_gl_test PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   else()
     add_test(NAME mtool_preview_test

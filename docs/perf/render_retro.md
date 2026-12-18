@@ -1082,3 +1082,65 @@ state_changes 11, buffer_bytes 3 730 752).
   бюджет ≤120 проверять на полном кадре отдельно); `buffer_bytes` вырос за счёт merged
   буферов и учитывается в бюджете ≤8 МБ; при превышении 24 МБ геометрии merge отключается
   (fallback на per-item).
+
+## 22. T-070: post A/B и draw-list каркас (Stage 4, Dev-D)
+
+**Статус:** T-070. Изменены `src/render/rr_core.c`, `rr_draw.c/.h`, `rr_shader.*`,
+`rr_gl.h`, `shaders/src/post_distort.glsl`, `shaders/variants.json`,
+`shaders/README.md`, тесты. Полный кадр с постом/UI на реальных уровнях и `--bench`
+**не измерялся**; ниже — только фактические замеры генератора/тестов и честная
+пометка границ.
+
+### 22.1 Шейдеры/генератор
+
+- Число программ/вариантов/блобов не изменилось: **12 программ, 25 вариантов,
+  50 заголовков + `shader_catalog.h/.c` + `shader_manifest.json`** (18 material
+  bindings). `post_distort.glsl` расширен аналоговыми uniforms/ветками (FS 10 vec4 +
+  2 сэмплера = 12 из 16 минимума WebGL1; `variants.json`: `fs_uniform_vec4=10`,
+  `fs_tex=7`, `fs_alu=68`); два диалекта (GLSL 120 / ES 100) собираются из одного
+  источника, запрещённые конструкции не используются.
+- `shader_gen.py` (1.1) не менялся; один прогон на этой машине — **328,9 мс**
+  (Python 3.13.5, stdlib), 53 выходных файла, суммарный размер `.h` **768 067 Б**,
+  `shader_manifest.json` **11 002 Б**, SHA-256 `afc00de6d14f1b70b224558a2533e49ab391ca75f122b3c7e0392b53860d78ba`
+  (изменился из-за текста `post_distort.glsl`); детерминизм двух прогонов сохранён —
+  `shader_gen_test` проверяет байтовое равенство (**769 проверок,
+  0 fail**, ~1,7 с в ctest; `glslangValidator` локально отсутствует — структурные
+  проверки, реальная компиляция GLSL 120 ниже).
+- `post_distort.glsl` сверяется с research-эталоном после обратной подстановки
+  документированных T-070 правок (parity-edit в `test_shader_gen.py`), `osd_glyph`
+  остаётся байт-в-байт; проверки не ослаблены.
+
+### 22.2 Проходы/GL-путь и замеры тестов
+
+- **Pass A** `post_distort` (scene `color[0]` → FBO `post`/`color[1]`) + **Pass B**
+  `post_grade` (`color[1]` → default framebuffer): 2 fullscreen-квада = 2 draw calls,
+  4 треугольника, 2 batches; пост-текстуры (LUT 256×1, dither 8×8, белая 1×1) —
+  <1 КБ VRAM, создаются лениво при первом кадре с постом (в `vram_estimate_kb` не
+  входят; оценка `rt_vram_kb` по-прежнему 2×RGBA8 + D16). NO_POST обходит оба прохода
+  и не создаёт пост-ресурсы/программы — event stream и stats прежние.
+- **Mock-GL:** `render_retro_core_unit` — **1325 проверок, 0 fail** (~0,02 с):
+  добавлены draw-list API (4096 команд/32768 Б текста, overflow, stable sort) и
+  post/analog/UI/capture (post даёт draw_calls 5, triangles 30, batches 5,
+  state_changes 12 на synthetic-сцене; UI: QUAD solid/textured + LINE + TEXT
+  добавляют 4 draw calls / 8 треугольников / 1 state_change; capture после post
+  читает default FBO, после NO_POST — scene FBO). Прежние 1192 проверки сохранены.
+- **Реальный GL (локально Windows, NVIDIA GeForce GTX 1050 Ti, GL 4.6.0
+  compatibility, GLSL 120):** новый `render_retro_post_gl_test` (`tests/unit/
+  test_rr_post_gl.c`, 320×240 synthetic) — **42 проверки, 0 fail, ~0,38 с**: NO_POST
+  бит-в-бит детерминирован и игнорирует analog/lens; clean post детерминирован;
+  `lens_k1/k2` меняет пиксели; clean analog == NULL; analog детерминирован и
+  `noise_seed` меняет пиксели; UI-список (QUAD/LINE/TEXT/GLYPH) меняет кадр и stats;
+  UI под NO_POST; `mt_gl_swap`; capture после post из default framebuffer.
+  `render_golden_test` — **569/0** (~22,6 с) с неизменными golden/порогами SSIM
+  0,98/0,5 %; `render_stress_scene_test` — PASS (~2,6 с); `mt_gl_smoke_test` — PASS.
+- **Честное ограничение:** времена `rr_render_frame` с постом (Pass A/B), FPS/GPU-
+  бюджеты полного кадра, `state_changes ≤120` на полном кадре и стоимость 720p с
+  аналоговыми эффектами **не измерялись** (нужен `--bench` с постом — `mt_gl_smoke`
+  в T-070 не менялся, он рендерит `RR_FLAG_NO_POST`). `mt_gl_smoke --bench` и
+  `docs/perf/render_retro.md` §15–21 относятся к NO_POST и не подменяются этими
+  числами. На Linux/llvmpipe real-GL capture-after-post не проверялся: headless
+  pbuffer в `mt_platform` — 1×1; на не-Windows `test_rr_post_gl` компилирует и
+  исполняет пост-шейдеры без readback. В скрытом Win32-окне `mt_platform` внешний
+  размер окна больше клиентской области: для present/capture-after-post нужен
+  backbuffer не меньше `f->viewport` (T-075/`mt_app`). CPU `rr_ref` пост/UI не
+  реализует (NO_POST эталон не менялся).

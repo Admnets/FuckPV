@@ -1,4 +1,4 @@
-/* rr_cpu_api.c — non-GL part of render_retro: status/error and Stage-4 stubs.
+/* rr_cpu_api.c вЂ” non-GL part of render_retro: status/error and Stage-4 stubs.
  *
  * T-009 slice 1 implements the CPU .mtlvl loader/validator (rr_level.c).
  * T-024 moved lifecycle/caps/render-target/quality/stats state to rr_core.c.
@@ -49,36 +49,6 @@ const char* rr_status_string(rr_status st) {
         case RR_ERR_BUDGET: return "budget exceeded";
         default: return "unknown status";
     }
-}
-
-rr_draw_list* rr_draw_list_begin(rr_pass pass) {
-    if ((int)pass < RR_PASS_WORLD || (int)pass > RR_PASS_DEBUG) {
-        rr__set_error("rr_draw_list_begin: invalid pass %d", (int)pass);
-        return NULL;
-    }
-    rr__set_error("rr_draw_list_begin: UI draw lists are not implemented in T-009 slice 1");
-    return NULL;
-}
-
-mt_status rr_draw_list_push(rr_draw_list* dl, const rr_draw_cmd* cmd) {
-    if (!dl || !cmd) {
-        rr__set_error("rr_draw_list_push: NULL argument");
-        return (mt_status)RR_ERR_INVALID;
-    }
-    rr__set_error("rr_draw_list_push: UI draw lists are not implemented in T-009 slice 1");
-    return (mt_status)RR_ERR_STATE;
-}
-
-uint32_t rr_draw_list_text(rr_draw_list* dl, const char* utf8, size_t len) {
-    if (!dl || (!utf8 && len > 0u)) {
-        rr__set_error("rr_draw_list_text: NULL argument");
-        return 0u;
-    }
-    return 0u;
-}
-
-void rr_draw_list_end(rr_draw_list* dl) {
-    (void)dl;
 }
 
 mt_status rr_osd_set_font(const void* mcm, size_t len) {
@@ -136,3 +106,4 @@ void rr_debug_corridor(const float centre[3], const float dir[3], float radius,
 void rr_debug_text(float x, float y, const char* utf8, uint32_t rgba) {
     (void)x; (void)y; (void)utf8; (void)rgba;
 }
+

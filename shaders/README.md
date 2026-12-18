@@ -22,25 +22,30 @@
 | 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот | 3 | 3 | 1 | 12 | исходник |
 | 8 | `osd_glyph` | OSD | глифы 12×18 из R8-атласа 256×512 | 1 | 4 | 1 | 9 | исходник (референс) |
 | 9 | `ui_quad` | UI | меню/гараж: текст и панели через `rr_draw_list` | 1 | 3 | 1 | 6 | исходник |
-| 10 | `post_distort` | POST A | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация, виньетка | 0 | 2 | 4 | 20 | исходник (референс) |
+| 10 | `post_distort` | POST A | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация, виньетка + аналоговый канал T-070 (sync/tear/roll, chroma/ringing, шум, ghost, снег, виньетка, грязь, AGC, interlace) | 0 | 10 | 7 | 68 | расширен T-070 (parity-правка референса) |
 | 11 | `post_grade` | POST B | lift/gamma/gain, насыщенность, dither 16 бит, скан-линии, композит OSD | 1 | 9 | 3 | 34 | исходник |
 | 12 | `debug_line` | DEBUG | линии/боксы коллайдеров и коридоров ворот | 1 | 1 | 0 | 3 | исходник |
 
 Всего 25 линкуемых программ (12 базовых × варианты), ×2 диалекта = 50 `char[]`-блобов.
 Четыре референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`,
 `osd_glyph.glsl`, `post_distort.glsl`) перенесены из `research/05_graphics_levels/shaders/src/`;
-`osd_glyph.glsl` и `post_distort.glsl` остаются байт-в-байт копиями (BOM/CRLF, генератор
-нормализует их в LF без BOM), а `world_lightmap.glsl` и `alpha_test.glsl` в T-042 дополнены
-паритетными правками для реальных уровней (см. `tests/tooling/test_shader_gen.py` и
-`docs/handoff/render_retro.md`): `u_tint`/`u_uv`/`u_lm_rect` (материал и rect лайтмапа),
-`u_normal` и недостающие объявления `u_sun`/`u_sun_color` во fragment-стадии `alpha_test`.
+`osd_glyph.glsl` остаётся байт-в-байт копией (BOM/CRLF, генератор нормализует её в LF без
+BOM), а `world_lightmap.glsl` и `alpha_test.glsl` в T-042 дополнены паритетными правками для
+реальных уровней, `post_distort.glsl` в T-070 — документированными аналоговыми правками
+(см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro.md`):
+`u_tint`/`u_uv`/`u_lm_rect` (материал и rect лайтмапа), `u_normal` и недостающие объявления
+`u_sun`/`u_sun_color` во fragment-стадии `alpha_test`; в `post_distort` добавлены
+`u_sig`/`u_ghost`/`u_look`/`u_disp`/`u_feat`/`u_feat2`/`u_feat3`/`u_anim` и аналоговые ветки.
 `variants.json` — копия канона из research; в T-060 у `sky` поднят `fs_uniform_vec4` до 9
-(добавлен `u_horizon` из `INFO.horizon_color`).
+(добавлен `u_horizon` из `INFO.horizon_color`), в T-070 у `post_distort` — до 10 (8 новых
+vec4 аналоговых параметров + `u_lens`/`u_aspect`; 10 vec4 + 2 сэмплера = 12 из 16 минимума
+WebGL1). Число программ/вариантов не менялось: 12/25/50.
 
 Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
 `MAX_VARYING_VECTORS = 8`, `MAX_VERTEX_ATTRIBS = 8`, `MAX_TEXTURE_IMAGE_UNITS = 8`.
 Таблица `VS vec4`/`FS vec4` — целевые оценки из `variants.json`; фактические объявления
-в исходниках: FS не выходит за 9 vec4 (максимум `post_grade` — 7 vec4 + 3 сэмплера);
+в исходниках: FS не выходит за 10 vec4 (`post_distort` — 10 vec4 + 2 сэмплера; `post_grade` —
+7 vec4 + 3 сэмплера);
 `decal` (VS: `u_mvp` + `u_decal` = 5 vec4) и `debug_line` (VS: `u_view_proj` = 4 vec4)
 превышают целевые 3/1 vec4 на 1–3 vec4 (далеко от лимита 128); `sky` — `mat4 u_inv_vp`
 + 5 vec4 (`u_cam_pos`, `u_sun`, `u_sun_color`, `u_zenith`, `u_horizon`) = 9 vec4 (T-060:
@@ -92,7 +97,7 @@
 | Нет MRT | один color attachment; OSD и UI — отдельные проходы |
 | `gl_FragDepth` дорог | не пишется нигде; decal — polygon offset |
 | `discard` ломает early-Z | alpha-test идёт после opaque и сортируется front-to-back |
-| `MAX_FRAGMENT_UNIFORM_VECTORS = 16` | максимум 9 vec4 (post_grade), остальное — константы и атрибуты |
+| `MAX_FRAGMENT_UNIFORM_VECTORS = 16` | максимум 10 vec4 (`post_distort`, +2 сэмплера = 12/16), остальное — константы и атрибуты |
 | Нет `precision` в GLSL 1.20 | блок `precision` только в web-ветке префикса (и в референсных web-блоках) |
 | `sin/exp` в шейдере | разрешены (детерминизм кадра не требуется) |
 | Динамические циклы запрещены в ES | циклов в шейдерах нет вообще |
@@ -128,7 +133,11 @@
 Имена униформов референсных программ (`world_lightmap`, `alpha_test`, `osd_glyph`,
 `post_distort`) — в комментариях заголовков исходников; в T-042 к `world_lightmap` добавлены
 `u_uv`, `u_tint`, `u_lm_rect`, к `alpha_test` — `u_normal`, `u_sun`, `u_sun_color`, `u_tint`. К
-`prop_vertexlit` добавлены `u_tint` и `u_static` (ветка статики world-формата).
+`prop_vertexlit` добавлены `u_tint` и `u_static` (ветка статики world-формата). В T-070
+`post_distort` получил `u_sig` (noise/snow/chroma_bleed/ringing), `u_ghost`
+(ghost/offset_px/sync_jitter/tear), `u_look` (saturation/vignette/ca_px/dirt), `u_disp`
+(roll_lines_s/agc_gain/interlace), `u_feat`/`u_feat2`/`u_feat3` (0/1-флаги `MT_POSTF_*`) и
+`u_anim` (width/height/time_s/noise_seed).
 
 ## 7. Генератор `tools/shader_gen.py`
 

@@ -59,7 +59,8 @@ typedef float         rr_gl_float;
 #define RR_GL_ONE_MINUS_SRC_ALPHA 0x0303u
 #define RR_GL_ONE                0x0001u
 
-/* Draw primitives / vertex attribute types / texture units (T-031). */
+/* Draw primitives / vertex attribute types / texture units (T-031/T-070). */
+#define RR_GL_LINES              0x0001u
 #define RR_GL_TRIANGLES          0x0004u
 #define RR_GL_FLOAT              0x1406u
 #define RR_GL_BYTE               0x1400u

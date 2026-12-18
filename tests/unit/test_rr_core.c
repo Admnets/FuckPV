@@ -9,6 +9,7 @@
  * deterministic call sequence.
  */
 #include "rr_core.h"
+#include "rr_draw.h"
 #include "rr_hash.h"
 #include "rr_shader.h"
 
@@ -223,6 +224,10 @@ static int mock_read_pixels_last_x;
 static int mock_read_pixels_last_y;
 static int mock_read_pixels_last_w;
 static int mock_read_pixels_last_h;
+static int mock_read_pixels_fbo;
+static float mock_u4_by_loc[256][4];
+static int mock_u4_seen[256];
+static int mock_saw_lines_draw;
 
 static const char* mock_renderer;
 static const char* mock_version;
@@ -582,6 +587,16 @@ static void mock_delete_program(rr_gl_uint program) {
     mock_live_programs--;
 }
 
+static int mock_loc_of(const char* name) {
+    const unsigned char* p = (const unsigned char*)name;
+    int h = 17;
+    while (*p) {
+        h = (h * 31 + (int)*p) % 251;
+        p++;
+    }
+    return h + 1;
+}
+
 static rr_gl_int mock_get_uniform_location(rr_gl_uint program,
                                            const rr_gl_char* name) {
     log_call(EV_GET_UNIFORM_LOCATION, (int)program, 0);
@@ -590,7 +605,7 @@ static rr_gl_int mock_get_uniform_location(rr_gl_uint program,
         mock_protocol_errors++;
         return -1;
     }
-    return 7;
+    return (rr_gl_int)mock_loc_of(name);
 }
 
 /* ---- state mocks ---- */
@@ -702,24 +717,27 @@ static void mock_read_pixels(rr_gl_int x, rr_gl_int y, rr_gl_int w,
     mock_read_pixels_last_y = (int)y;
     mock_read_pixels_last_w = (int)w;
     mock_read_pixels_last_h = (int)h;
+    mock_read_pixels_fbo = mock_cur_fbo;
     if (w <= 0 || h <= 0 || !pixels || x < 0 || y < 0 ||
         format != RR_GL_RGBA || type != RR_GL_UNSIGNED_BYTE) {
         mock_protocol_errors++;
         return;
     }
-    if (mock_cur_fbo <= 0 || mock_cur_fbo > MOCK_MAX_FBO ||
-        !mock_fbos[mock_cur_fbo - 1].alive) {
-        mock_protocol_errors++;
-        return;
-    }
-    {
-        int ctex = mock_fbos[mock_cur_fbo - 1].color_tex;
-        if (ctex <= 0 || ctex > MOCK_MAX_TEX ||
-            !mock_textures[ctex - 1].alive ||
-            x + w > mock_textures[ctex - 1].width ||
-            y + h > mock_textures[ctex - 1].height) {
+    if (mock_cur_fbo != 0) {
+        if (mock_cur_fbo < 0 || mock_cur_fbo > MOCK_MAX_FBO ||
+            !mock_fbos[mock_cur_fbo - 1].alive) {
             mock_protocol_errors++;
             return;
+        }
+        {
+            int ctex = mock_fbos[mock_cur_fbo - 1].color_tex;
+            if (ctex <= 0 || ctex > MOCK_MAX_TEX ||
+                !mock_textures[ctex - 1].alive ||
+                x + w > mock_textures[ctex - 1].width ||
+                y + h > mock_textures[ctex - 1].height) {
+                mock_protocol_errors++;
+                return;
+            }
         }
     }
     /* Deterministic pixel pattern keyed by GL (bottom-up) coordinates. */
@@ -1257,8 +1275,10 @@ static void mock_draw_elements(rr_gl_enum mode, rr_gl_sizei count,
 static void mock_draw_arrays(rr_gl_enum mode, rr_gl_int first,
                              rr_gl_sizei count) {
     log_call(EV_DRAW_ARRAYS, (int)count, (int)first);
-    if (mode != RR_GL_TRIANGLES || first < 0 || count <= 0 ||
-        (count % 3) != 0 || !mock_attrib_enabled[0]) {
+    if (first < 0 || count <= 0 || !mock_attrib_enabled[0] ||
+        !(mode == RR_GL_TRIANGLES || mode == RR_GL_LINES) ||
+        ((mode == RR_GL_TRIANGLES && (count % 3) != 0) ||
+         (mode == RR_GL_LINES && (count % 2) != 0))) {
         mock_protocol_errors++;
         return;
     }
@@ -1266,12 +1286,13 @@ static void mock_draw_arrays(rr_gl_enum mode, rr_gl_int first,
         mock_protocol_errors++;
         return;
     }
-    mock_draws[mock_draw_count].kind = 1;
+    mock_draws[mock_draw_count].kind = (mode == RR_GL_LINES) ? 2 : 1;
     mock_draws[mock_draw_count].count = (int)count;
     mock_draws[mock_draw_count].vbo = mock_bound_vbo;
     mock_draws[mock_draw_count].ibo = 0;
     mock_draws[mock_draw_count].offset = 0;
     mock_draw_count++;
+    if (mode == RR_GL_LINES) mock_saw_lines_draw = 1;
 }
 
 static void mock_uniform1i(rr_gl_int location, rr_gl_int v0) {
@@ -1308,6 +1329,13 @@ static void mock_uniform4f(rr_gl_int location, rr_gl_float v0,
     mock_last_u4[1] = v1;
     mock_last_u4[2] = v2;
     mock_last_u4[3] = v3;
+    if (location > 0 && location < 256) {
+        mock_u4_by_loc[(int)location][0] = v0;
+        mock_u4_by_loc[(int)location][1] = v1;
+        mock_u4_by_loc[(int)location][2] = v2;
+        mock_u4_by_loc[(int)location][3] = v3;
+        mock_u4_seen[(int)location] = 1;
+    }
 }
 
 static void mock_uniform1fv(rr_gl_int location, rr_gl_sizei count,
@@ -1378,6 +1406,10 @@ static void reset_event_log(void) {
     mock_read_pixels_last_y = 0;
     mock_read_pixels_last_w = 0;
     mock_read_pixels_last_h = 0;
+    mock_read_pixels_fbo = 0;
+    memset(mock_u4_by_loc, 0, sizeof(mock_u4_by_loc));
+    memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
+    mock_saw_lines_draw = 0;
 }
 #endif
 
@@ -2681,6 +2713,13 @@ static float test_nan_f32(void) {
     return f;
 }
 
+static float test_inf_f32(void) {
+    uint32_t u = 0x7F800000u;
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
 static mock_tex* find_tex_l0(int w, int h, int internalformat) {
     int i;
     for (i = 0; i < MOCK_MAX_TEX; i++) {
@@ -3634,6 +3673,158 @@ static void test_mesh_geometry_budget(void) {
     (void)ids;
 }
 
+static void test_draw_list_api(void) {
+    rr_draw_list* dl;
+    rr_draw_cmd c;
+    uint32_t i;
+    uint32_t t_off;
+    static char big[RR_MAX_TEXT_BYTES + 16u];
+    rr_stats st;
+
+    ensure_clean();
+    rr_reset_stats();
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.kind = (uint32_t)RR_CMD_QUAD;
+    c.rect[2] = 10.0f;
+    c.rect[3] = 5.0f;
+    c.color = 0xFF112233u;
+
+    CHECK(rr_draw_list_begin(RR_PASS_WORLD) == NULL,
+          "draw list rejects scene pass");
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "draw list begin UI");
+    CHECK(rr_draw_list_begin(RR_PASS_UI) == NULL,
+          "second open draw list rejected");
+    rr_draw_list_end(dl);
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "draw list reopen after end");
+
+    /* Layer ordering + stable sort for equal layers. */
+    c.layer = 5u;
+    c.color = 0x00000005u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "push layer 5");
+    c.layer = 1u;
+    c.color = 0x00000001u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "push layer 1 first");
+    c.color = 0x00000002u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "push layer 1 second");
+    c.layer = 3u;
+    c.color = 0x00000003u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "push layer 3");
+    t_off = rr_draw_list_text(dl, "abc", 3u);
+    CHECK(t_off == 0u && rr_last_error()[0] == '\0', "text first offset 0");
+    CHECK(rr_draw_list_text(dl, "de", 2u) == 3u, "text second offset 3");
+    c.kind = (uint32_t)RR_CMD_TEXT;
+    c.text_offset = t_off;
+    c.text_len = 3u;
+    c.layer = 4u;
+    c.color = 0x00000004u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "push TEXT");
+
+    /* Validation. */
+    CHECK(rr_draw_list_push(NULL, &c) == (mt_status)RR_ERR_INVALID,
+          "push NULL list invalid");
+    CHECK(rr_draw_list_push(dl, NULL) == (mt_status)RR_ERR_INVALID,
+          "push NULL cmd invalid");
+    {
+        rr_draw_cmd bad = c;
+        bad.struct_size = 4u;
+        CHECK(rr_draw_list_push(dl, &bad) == (mt_status)RR_ERR_INVALID,
+              "push bad struct_size");
+        bad = c;
+        bad.kind = 99u;
+        CHECK(rr_draw_list_push(dl, &bad) == (mt_status)RR_ERR_INVALID,
+              "push bad kind");
+        bad = c;
+        bad.rect[0] = test_nan_f32();
+        CHECK(rr_draw_list_push(dl, &bad) == (mt_status)RR_ERR_INVALID,
+              "push non-finite rect");
+        bad = c;
+        bad.transform[3] = test_inf_f32();
+        CHECK(rr_draw_list_push(dl, &bad) == (mt_status)RR_ERR_INVALID,
+              "push non-finite transform");
+        bad = c;
+        bad.material = 0x0001u;
+        CHECK(rr_draw_list_push(dl, &bad) == (mt_status)RR_ERR_INVALID,
+              "push unknown material rejected");
+        bad = c;
+        bad.text_offset = 100u;
+        CHECK(rr_draw_list_push(dl, &bad) == (mt_status)RR_ERR_INVALID,
+              "push text range outside arena");
+    }
+    CHECK(rr_last_error()[0] != '\0', "push error text set");
+
+    /* Text arena overflow. */
+    memset(big, 'x', sizeof(big));
+    CHECK(rr_draw_list_text(dl, big, (size_t)RR_MAX_TEXT_BYTES + 1u) == 0u,
+          "text overflow returns 0");
+    CHECK(rr_last_error()[0] != '\0', "text overflow sets error");
+    CHECK(rr_draw_list_text(dl, big, (size_t)RR_MAX_TEXT_BYTES - 5u) == 5u,
+          "text fills remaining arena");
+    CHECK(rr_draw_list_text(dl, "z", 1u) == 0u, "text arena full returns 0");
+
+    rr_draw_list_end(dl);
+    CHECK(rr__draw_list_ready(RR_PASS_UI) != 0, "list ready after end");
+    CHECK(rr__draw_list_count() == 5u, "list count 5");
+    {
+        static const uint32_t want_color[5] = {
+            0x00000001u, 0x00000002u, 0x00000003u, 0x00000004u, 0x00000005u
+        };
+        static const uint32_t want_layer[5] = { 1u, 1u, 3u, 4u, 5u };
+        for (i = 0u; i < 5u; i++) {
+            const rr_draw_cmd* p = rr__draw_list_cmd(i);
+            CHECK(p != NULL && p->layer == want_layer[i] &&
+                      p->color == want_color[i],
+                  "draw list stable layer order");
+        }
+    }
+    CHECK(rr__draw_list_cmd(99u) == NULL, "draw list cmd out of range NULL");
+
+    /* Push after end is rejected; end(NULL) is a no-op. */
+    c.kind = (uint32_t)RR_CMD_QUAD;
+    c.text_offset = 0u;
+    c.text_len = 0u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_ERR_STATE,
+          "push after end rejected");
+    CHECK(rr_draw_list_text(dl, "q", 1u) == 0u, "text after end rejected");
+    rr_draw_list_end(NULL);
+    CHECK(rr__draw_list_count() == 5u, "end(NULL) does not clear list");
+
+    /* Command overflow increments rr_stats.overflow_cmds. */
+    rr_reset_stats();
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "begin overflow list");
+    c.struct_size = (uint32_t)sizeof(c);
+    c.kind = (uint32_t)RR_CMD_QUAD;
+    c.text_offset = 0u;
+    c.text_len = 0u;
+    c.layer = 0u;
+    for (i = 0u; i < RR_MAX_DRAW_CMDS; i++) {
+        c.color = i;
+        if (rr_draw_list_push(dl, &c) != (mt_status)RR_OK) {
+            CHECK(0, "push up to max succeeds");
+            break;
+        }
+    }
+    c.color = 0xFFFFFFFFu;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_ERR_BUDGET,
+          "command 4097 dropped with BUDGET");
+    fetch_stats(&st);
+    CHECK(st.overflow_cmds == 1u, "command overflow counted in stats");
+    CHECK(rr_last_error()[0] != '\0', "overflow error text set");
+    rr_draw_list_end(dl);
+    CHECK(rr__draw_list_count() == RR_MAX_DRAW_CMDS, "count capped at arena");
+
+    /* Empty ended list is not ready and render-safe. */
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "begin empty list");
+    rr_draw_list_end(dl);
+    CHECK(rr__draw_list_ready(RR_PASS_UI) == 0, "empty list not ready");
+    CHECK(rr__draw_list_count() == 0u, "empty list count 0");
+    rr_shutdown();
+}
+
 #ifndef __EMSCRIPTEN__
 static void test_level_upload_synthetic(void) {
     rr_gl_api gl;
@@ -3912,13 +4103,6 @@ static void test_level_errors(void) {
 
 /* ------------------------------------------------ T-031 frame/capture tests */
 
-static float test_inf_f32(void) {
-    uint32_t u = 0x7F800000u;
-    float f;
-    memcpy(&f, &u, sizeof(f));
-    return f;
-}
-
 static int test_near_f(float a, float b) {
     float d = a - b;
     if (d < 0.0f) d = -d;
@@ -3952,7 +4136,10 @@ static void test_make_frame(rr_frame_desc* fd, uint32_t level_id, float px,
     fd->level_id = level_id;
     fd->time_of_day = 12.0f;
     fd->time_s = 1.5f;
-    fd->flags = flags;
+    /* T-070: legacy scene-only mock frames stay on the NO_POST path; post/UI
+     * tests clear RR_FLAG_NO_POST explicitly after building the frame. */
+    fd->flags = flags | RR_FLAG_NO_POST;
+    fd->analog = NULL;
     memset(fd->cam.view, 0, sizeof(fd->cam.view));
     if (!look_plus_z) {
         fd->cam.view[0] = 1.0f;
@@ -4319,7 +4506,7 @@ static void test_frame_synthetic_render(void) {
     CHECK(st2.draw_calls == 3u && st2.triangles == 26u &&
               st2.objects_drawn == 2u,
           "Stage-4 flag stubs do not change scene draws");
-    fd.flags = 0u;
+    fd.flags = RR_FLAG_NO_POST;
 
     /* Stats disable/reset. */
     rr_set_stats_enabled(0u);
@@ -4350,6 +4537,444 @@ static void test_frame_synthetic_render(void) {
     CHECK(rr__core_unbind_gl() == RR_OK, "render unbind");
 }
 
+static float test_mock_u4(int loc, int k) { return mock_u4_by_loc[loc][k]; }
+
+static void test_snap_events(int* kinds, int* ea, int* eb, int* out_n) {
+    int i;
+    *out_n = mock_event_count;
+    for (i = 0; i < mock_event_count && i < MOCK_MAX_EVENTS; i++) {
+        kinds[i] = mock_events[i].kind;
+        ea[i] = mock_events[i].a;
+        eb[i] = mock_events[i].b;
+    }
+}
+
+static int test_events_equal(const int* k1, const int* a1, const int* b1, int n1,
+                             const int* k2, const int* a2, const int* b2, int n2) {
+    int i;
+    if (n1 != n2) return 0;
+    for (i = 0; i < n1 && i < MOCK_MAX_EVENTS; i++) {
+        if (k1[i] != k2[i] || a1[i] != a2[i] || b1[i] != b2[i]) return 0;
+    }
+    return 1;
+}
+
+static void test_frame_post_analog_ui(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    mt_analog_params an;
+    unsigned char texpx[16];
+    rr_texture_desc td;
+    mt_id_t tex_id = 0u;
+    unsigned char cap[16 * 8 * 4];
+    rr_image img;
+    static int sk1[MOCK_MAX_EVENTS], sa1[MOCK_MAX_EVENTS], sb1[MOCK_MAX_EVENTS];
+    static int sk2[MOCK_MAX_EVENTS], sa2[MOCK_MAX_EVENTS], sb2[MOCK_MAX_EVENTS];
+    int sn1 = 0;
+    int sn2 = 0;
+    int loc;
+    int i;
+
+    ensure_clean();
+    rr_reset_stats();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "post bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "post init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "post synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "post upload");
+    id = rr_level_id();
+
+    /* NO_POST: post/analog/lens ignored; capture reads scene FBO; bit-exact. */
+    reset_event_log();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    memset(&an, 0, sizeof(an));
+    an.noise = 0.8f;
+    an.snow = 0.5f;
+    an.chroma_bleed = 0.4f;
+    an.ringing = 0.3f;
+    an.ghost = 0.2f;
+    an.ghost_offset_px = 4.0f;
+    an.sync_jitter = 0.5f;
+    an.tear = 0.1f;
+    an.roll_lines_s = 20.0f;
+    an.saturation = 0.5f;
+    an.vignette = 0.4f;
+    an.chroma_shift_px = 2.0f;
+    an.dirt = 0.3f;
+    an.agc_gain = 1.2f;
+    an.interlace = 0.3f;
+    an.noise_seed = 0.37f;
+    an.flags = MT_POSTF_NOISE | MT_POSTF_SNOW | MT_POSTF_CHROMA |
+               MT_POSTF_RINGING | MT_POSTF_GHOST | MT_POSTF_SYNC |
+               MT_POSTF_VIGNETTE | MT_POSTF_CA | MT_POSTF_DIRT |
+               MT_POSTF_INTERLACE | MT_POSTF_AGC;
+    fd.analog = &an;
+    fd.cam.lens_k1 = 0.3f;
+    fd.cam.lens_k2 = 0.1f;
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "NO_POST analog frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u && st.batches == 3u &&
+              st.state_changes == 7u,
+          "NO_POST ignores post/analog/lens stats");
+    CHECK(mock_live_programs == 3 && mock_live_tex == 6,
+          "NO_POST creates no post resources/programs");
+    CHECK(mock_calls[EV_GEN_TEXTURES] == 0 &&
+              mock_calls[EV_TEX_IMAGE2D] == 0 &&
+              mock_calls[EV_DRAW_ARRAYS] == 1,
+          "NO_POST emits no post GL work");
+    reset_event_log();
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 64;
+    img.format = 0u;
+    img.data = cap;
+    img.capacity = sizeof(cap);
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "NO_POST capture ok");
+    CHECK(mock_read_pixels_fbo != 0, "NO_POST capture reads scene FBO");
+
+    /* First post frame (lazy resources + shaders), clean analog=NULL. */
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.analog = NULL;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post clean frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
+          "post adds two fullscreen passes");
+    CHECK(st.state_changes == 12u, "post state_changes counts texture binds");
+    CHECK(mock_live_programs == 5 && mock_live_tex == 9,
+          "post lazily creates 2 programs + 3 textures");
+    CHECK(mock_calls[EV_GEN_TEXTURES] == 1 &&
+              mock_calls[EV_TEX_IMAGE2D] == 3,
+          "post resources created once");
+    CHECK(mock_draw_count == 5 && mock_draws[3].kind == 1 &&
+              mock_draws[3].count == 6 && mock_draws[4].kind == 1 &&
+              mock_draws[4].count == 6,
+          "two fullscreen quads drawn after scene");
+    CHECK(mock_vp_x == 0 && mock_vp_y == 0 && mock_vp_w == 320 &&
+              mock_vp_h == 240 && mock_cur_fbo == 0,
+          "post pass B viewport on default framebuffer");
+    loc = mock_loc_of("u_anim");
+    CHECK(mock_u4_seen[loc] == 1 && test_near_f(test_mock_u4(loc, 0), 320.0f) &&
+              test_near_f(test_mock_u4(loc, 1), 240.0f) &&
+              test_near_f(test_mock_u4(loc, 2), 1.5f) &&
+              test_near_f(test_mock_u4(loc, 3), 0.0f),
+          "u_anim carries resolution/time_s/seed");
+    loc = mock_loc_of("u_lens");
+    CHECK(mock_u4_seen[loc] == 1 && test_near_f(test_mock_u4(loc, 0), 0.0f) &&
+              test_near_f(test_mock_u4(loc, 1), 0.20f) &&
+              test_near_f(test_mock_u4(loc, 2), 0.8333333f) &&
+              test_near_f(test_mock_u4(loc, 3), 0.0f),
+          "u_lens carries CA/lens vignette/rmax");
+    loc = mock_loc_of("u_feat");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f &&
+              test_mock_u4(loc, 1) == 0.0f && test_mock_u4(loc, 2) == 0.0f &&
+              test_mock_u4(loc, 3) == 0.0f,
+          "analog=NULL disables all analog features");
+    loc = mock_loc_of("u_feat2");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f &&
+              test_mock_u4(loc, 1) == 0.0f && test_mock_u4(loc, 2) == 0.0f &&
+              test_mock_u4(loc, 3) == 0.0f,
+          "analog=NULL analog vignette/sync off");
+
+    /* Capture after post reads default framebuffer. */
+    reset_event_log();
+    memset(cap, 0xAA, sizeof(cap));
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 64;
+    img.format = 0u;
+    img.data = cap;
+    img.capacity = sizeof(cap);
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "capture after post ok");
+    CHECK(mock_read_pixels_fbo == 0, "capture after post reads default FBO");
+    CHECK(mock_read_pixels_calls == 8, "capture after post reads 8 rows");
+
+    /* Warm-up repeat: resources not recreated, event stream deterministic. */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post repeat 1");
+    CHECK(mock_calls[EV_GEN_TEXTURES] == 0 &&
+              mock_calls[EV_TEX_IMAGE2D] == 0 &&
+              mock_live_programs == 5 && mock_live_tex == 9,
+          "post repeat reuses resources");
+    test_snap_events(sk1, sa1, sb1, &sn1);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post repeat 2");
+    test_snap_events(sk2, sa2, sb2, &sn2);
+    CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
+          "post repeat GL event stream identical");
+
+    /* Lens k1/k2 rebuilds the 256x1 LUT only when changed. */
+    fd.cam.lens_k1 = 0.25f;
+    fd.cam.lens_k2 = 0.08f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post lens frame");
+    CHECK(mock_calls[EV_TEX_IMAGE2D] == 1, "lens change uploads LUT once");
+    {
+        int saw_lut = 0;
+        for (i = 0; i < mock_event_count; i++) {
+            if (mock_events[i].kind == EV_TEX_IMAGE2D &&
+                mock_events[i].a == 256 && mock_events[i].b == 1) {
+                saw_lut = 1;
+            }
+        }
+        CHECK(saw_lut, "LUT upload is 256x1");
+    }
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post lens repeat");
+    CHECK(mock_calls[EV_TEX_IMAGE2D] == 0, "unchanged lens reuses LUT");
+    fd.cam.lens_k1 = 0.0f;
+    fd.cam.lens_k2 = 0.0f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post lens reset frame");
+    CHECK(mock_calls[EV_TEX_IMAGE2D] == 1, "lens reset rebuilds LUT");
+
+    /* Analog uniforms mapping and determinism; noise_seed changes uniform. */
+    fd.analog = &an;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post analog frame");
+    loc = mock_loc_of("u_sig");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.8f) &&
+              test_near_f(test_mock_u4(loc, 1), 0.5f) &&
+              test_near_f(test_mock_u4(loc, 2), 0.4f) &&
+              test_near_f(test_mock_u4(loc, 3), 0.3f),
+          "u_sig maps noise/snow/chroma/ringing");
+    loc = mock_loc_of("u_ghost");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.2f) &&
+              test_near_f(test_mock_u4(loc, 1), 4.0f) &&
+              test_near_f(test_mock_u4(loc, 2), 0.5f) &&
+              test_near_f(test_mock_u4(loc, 3), 0.1f),
+          "u_ghost maps ghost/offset/sync/tear");
+    loc = mock_loc_of("u_look");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.5f) &&
+              test_near_f(test_mock_u4(loc, 1), 0.4f) &&
+              test_near_f(test_mock_u4(loc, 2), 2.0f) &&
+              test_near_f(test_mock_u4(loc, 3), 0.3f),
+          "u_look maps saturation/vignette/ca_px/dirt");
+    loc = mock_loc_of("u_disp");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 20.0f) &&
+              test_near_f(test_mock_u4(loc, 1), 1.2f) &&
+              test_near_f(test_mock_u4(loc, 2), 0.0f) &&
+              test_near_f(test_mock_u4(loc, 3), 0.3f),
+          "u_disp maps roll_lines_s/agc/interlace");
+    loc = mock_loc_of("u_feat");
+    CHECK(test_mock_u4(loc, 0) == 1.0f && test_mock_u4(loc, 1) == 1.0f &&
+              test_mock_u4(loc, 2) == 1.0f && test_mock_u4(loc, 3) == 1.0f,
+          "u_feat enables CHROMA/RINGING/GHOST/CA");
+    loc = mock_loc_of("u_feat2");
+    CHECK(test_mock_u4(loc, 0) == 1.0f && test_mock_u4(loc, 1) == 1.0f &&
+              test_mock_u4(loc, 2) == 1.0f && test_mock_u4(loc, 3) == 1.0f,
+          "u_feat2 enables NOISE/SNOW/SYNC/VIGNETTE");
+    loc = mock_loc_of("u_feat3");
+    CHECK(test_mock_u4(loc, 0) == 1.0f && test_mock_u4(loc, 1) == 1.0f &&
+              test_mock_u4(loc, 2) == 1.0f && test_mock_u4(loc, 3) == 0.0f,
+          "u_feat3 enables DIRT/INTERLACE/AGC");
+    loc = mock_loc_of("u_anim");
+    CHECK(mock_u4_seen[loc] == 1 && test_near_f(test_mock_u4(loc, 3), 0.37f),
+          "u_anim carries noise_seed");
+    loc = mock_loc_of("u_lens");
+    CHECK(test_near_f(test_mock_u4(loc, 0), 2.0f / 320.0f),
+          "u_lens CA scale from chroma_shift_px/width");
+    test_snap_events(sk1, sa1, sb1, &sn1);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post analog repeat");
+    test_snap_events(sk2, sa2, sb2, &sn2);
+    CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
+          "post analog repeat identical GL stream");
+    an.noise_seed = 0.91f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post analog seed 2");
+    loc = mock_loc_of("u_anim");
+    CHECK(mock_u4_seen[loc] == 1 && test_near_f(test_mock_u4(loc, 3), 0.91f),
+          "different noise_seed reaches u_anim");
+
+    /* Clean analog params produce the same GL stream as analog == NULL. */
+    memset(&an, 0, sizeof(an));
+    an.saturation = 1.0f;
+    an.agc_gain = 1.0f;
+    an.flags = 0u;
+    fd.analog = &an;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post clean analog frame");
+    loc = mock_loc_of("u_feat");
+    CHECK(test_mock_u4(loc, 0) == 0.0f && test_mock_u4(loc, 1) == 0.0f &&
+              test_mock_u4(loc, 2) == 0.0f && test_mock_u4(loc, 3) == 0.0f,
+          "clean analog has zero feature flags");
+    loc = mock_loc_of("u_look");
+    CHECK(test_near_f(test_mock_u4(loc, 0), 1.0f),
+          "clean analog saturation 1");
+    fd.analog = NULL;
+
+    /* UI flag without a list is a safe no-op (same GL stream/stats). */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post baseline reframe");
+    test_snap_events(sk1, sa1, sb1, &sn1);
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI no list");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u,
+          "UI flag with empty list does not draw");
+    test_snap_events(sk2, sa2, sb2, &sn2);
+    CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
+          "UI flag with empty list GL stream unchanged");
+
+    /* Public texture for a textured UI quad. */
+    memset(texpx, 0x80, sizeof(texpx));
+    make_tex_desc(&td, 2, 2, (uint32_t)RR_TEX_RGBA8, texpx, sizeof(texpx),
+                  RR_TEX_FILTER_NEAREST | RR_TEX_WRAP_CLAMP, 1u);
+    CHECK(rr_upload_texture(&td, &tex_id) == (mt_status)RR_OK,
+          "upload UI texture");
+    CHECK(tex_id != 0u && mock_live_tex == 10, "UI texture live");
+
+    /* Build UI list: solid quad, textured quad, line, text, glyph. */
+    {
+        rr_draw_list* dl = rr_draw_list_begin(RR_PASS_UI);
+        rr_draw_cmd c;
+        uint32_t toff;
+        CHECK(dl != NULL, "UI begin");
+        toff = rr_draw_list_text(dl, "Hi", 2u);
+        memset(&c, 0, sizeof(c));
+        c.struct_size = (uint32_t)sizeof(c);
+        c.kind = (uint32_t)RR_CMD_QUAD;
+        c.layer = 2u;
+        c.rect[0] = 10.0f;
+        c.rect[1] = 10.0f;
+        c.rect[2] = 40.0f;
+        c.rect[3] = 20.0f;
+        c.color = 0xFF0000FFu;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "UI push solid");
+        c.layer = 1u;
+        c.material = tex_id;
+        c.uv[2] = 1.0f;
+        c.uv[3] = 1.0f;
+        c.color = 0x8000FFFFu;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "UI push textured");
+        c.kind = (uint32_t)RR_CMD_LINE;
+        c.material = 0u;
+        c.layer = 0u;
+        c.rect[0] = 2.0f;
+        c.rect[1] = 2.0f;
+        c.rect[2] = 30.0f;
+        c.rect[3] = 30.0f;
+        c.color = 0xFF00FF00u;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "UI push line");
+        memset(&c, 0, sizeof(c));
+        c.struct_size = (uint32_t)sizeof(c);
+        c.kind = (uint32_t)RR_CMD_TEXT;
+        c.layer = 3u;
+        c.rect[0] = 20.0f;
+        c.rect[1] = 60.0f;
+        c.rect[2] = 80.0f;
+        c.rect[3] = 12.0f;
+        c.color = 0xFFFFFFFFu;
+        c.text_offset = toff;
+        c.text_len = 2u;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "UI push text");
+        c.kind = (uint32_t)RR_CMD_GLYPH;
+        c.layer = 4u;
+        c.text_offset = 0u;
+        c.text_len = 0u;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "UI push glyph");
+        rr_draw_list_end(dl);
+    }
+
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 9u && st.triangles == 38u && st.batches == 9u,
+          "UI pass counted in draw_calls/triangles/batches");
+    CHECK(st.state_changes == 13u, "UI texture bind counted in state_changes");
+    CHECK(mock_saw_lines_draw == 1, "UI LINE draws GL_LINES");
+    CHECK(mock_live_programs == 7 && mock_live_tex == 10,
+          "UI compiles solid/textured ui_quad");
+    CHECK(rr__draw_list_ready(RR_PASS_UI) != 0,
+          "UI list remains for repeat after frame");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI warmup");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI repeat 1");
+    test_snap_events(sk1, sa1, sb1, &sn1);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI repeat 2");
+    test_snap_events(sk2, sa2, sb2, &sn2);
+    CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
+          "post + UI repeat GL stream identical");
+
+    /* Open (not ended) list is ignored by the frame safely. */
+    {
+        rr_draw_list* dl = rr_draw_list_begin(RR_PASS_UI);
+        rr_draw_cmd c;
+        CHECK(dl != NULL, "UI open list");
+        memset(&c, 0, sizeof(c));
+        c.struct_size = (uint32_t)sizeof(c);
+        c.kind = (uint32_t)RR_CMD_QUAD;
+        c.rect[2] = 8.0f;
+        c.rect[3] = 8.0f;
+        c.color = 0xFFFFFFFFu;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "UI open push");
+        reset_event_log();
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "frame with open list");
+        fetch_stats(&st);
+        CHECK(st.draw_calls == 5u, "open list ignored by frame");
+        rr_draw_list_end(dl);
+        reset_event_log();
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "frame after end");
+        fetch_stats(&st);
+        CHECK(st.draw_calls == 6u && st.triangles == 32u,
+              "ended one-quad list drawn");
+    }
+
+    /* UI under NO_POST draws into the scene target and is captured there. */
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI | RR_FLAG_NO_POST;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "NO_POST + UI frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u,
+          "NO_POST + one UI quad stats");
+    CHECK(mock_calls[EV_TEX_IMAGE2D] == 0 && mock_calls[EV_GEN_TEXTURES] == 0,
+          "NO_POST + UI runs no post passes");
+    reset_event_log();
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 64;
+    img.format = 0u;
+    img.data = cap;
+    img.capacity = sizeof(cap);
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "NO_POST+UI capture ok");
+    CHECK(mock_read_pixels_fbo != 0, "NO_POST+UI capture reads scene FBO");
+
+    /* Cleanup frees post resources, UI texture and programs. */
+    rr_release_texture(tex_id);
+    CHECK(mock_live_tex == 9, "UI texture released");
+    rr_shutdown();
+    CHECK(mock_live_tex == 0 && mock_live_programs == 0 &&
+              mock_live_fbo == 0,
+          "shutdown frees post resources");
+    CHECK(rr__draw_list_ready(RR_PASS_UI) == 0, "shutdown resets draw list");
+    CHECK(mock_protocol_errors == 0, "post/UI protocol errors");
+    rr_level_free(lvl);
+    CHECK(rr__core_unbind_gl() == RR_OK, "post unbind");
+}
 static uint32_t test_rd_u32(const unsigned char* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
@@ -5141,6 +5766,7 @@ static void test_frame_detail_variant(void) {
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
+    test_draw_list_api();
     test_bind_and_init_success();
     test_shutdown_and_restart();
     test_config_defaults_and_quality();
@@ -5167,6 +5793,7 @@ int main(void) {
     test_capture();
     test_frame_alpha_transparent_passes();
     test_frame_detail_variant();
+    test_frame_post_analog_ui();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif
@@ -5174,6 +5801,10 @@ int main(void) {
      * frame test), but the mock flag is set on every build; keep it read here
      * so Emscripten -Wunused-but-set-global stays clean. */
     (void)mock_saw_detail_shader;
+    /* Native-only post/UI/capture assertions read these mock flags; on
+     * Emscripten they are still set by mocks but not read by a test. */
+    (void)mock_read_pixels_fbo;
+    (void)mock_saw_lines_draw;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }

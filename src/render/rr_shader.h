@@ -83,6 +83,15 @@ typedef enum {
     RR_UNIFORM_LM_RECT,
     RR_UNIFORM_STATIC,
     RR_UNIFORM_HORIZON,
+    /* --- T-070 post_distort analog uniforms (append-only) --- */
+    RR_UNIFORM_SIG,
+    RR_UNIFORM_GHOST,
+    RR_UNIFORM_LOOK,
+    RR_UNIFORM_DISP,
+    RR_UNIFORM_FEAT,
+    RR_UNIFORM_FEAT2,
+    RR_UNIFORM_FEAT3,
+    RR_UNIFORM_ANIM,
     RR_UNIFORM_COUNT
 } rr_shader_uniform;
 

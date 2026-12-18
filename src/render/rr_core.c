@@ -10,6 +10,7 @@
  * rr_render_frame, no double/libm.
  */
 #include "rr_core.h"
+#include "rr_draw.h"
 #include "rr_internal.h"
 #include "rr_level_internal.h"
 #include "rr_shader.h"
@@ -55,10 +56,49 @@ static rr_rt g_rt;
 static rr_stats g_stats;
 static uint8_t g_stats_enabled = 1;
 /* Last successful frame with RR_FLAG_CAPTURE: capture FBO contents and the
- * RT-pixel viewport rectangle (x, y, w, h) the frame rendered into. */
+ * RT-pixel viewport rectangle (x, y, w, h) the frame rendered into. T-070:
+ * post-processed frames present into the default framebuffer; capture then
+ * reads default-fb pixels at the presented backbuffer rect. */
 static int g_capture_valid = 0;
+static int g_capture_source_post = 0;
 static uint32_t g_frame_vp[4];
 static uint8_t g_capture_row[RR_CORE_MAX_DIM * 4u];
+
+/* T-070: lazily created post-processing resources (outside NO_POST arrays so
+ * the existing NO_POST call stream and stats stay bit-identical). */
+static int g_post_res_ready = 0;
+static rr_gl_uint g_post_lut_tex = 0u;
+static rr_gl_uint g_post_dither_tex = 0u;
+static rr_gl_uint g_post_white_tex = 0u;
+static int g_post_lut_valid = 0;
+static float g_post_lut_k1 = 0.0f;
+static float g_post_lut_k2 = 0.0f;
+static uint8_t g_post_lut_data[256];
+static uint32_t g_draw_overflow_pending = 0u;
+
+static void destroy_post_resources(void) {
+    if (g_post_res_ready && g_gl_bound) {
+        rr_gl_uint ids[3];
+        rr_gl_sizei n = 0;
+        if (g_post_lut_tex != 0u) ids[n++] = g_post_lut_tex;
+        if (g_post_dither_tex != 0u) ids[n++] = g_post_dither_tex;
+        if (g_post_white_tex != 0u) ids[n++] = g_post_white_tex;
+        if (n > 0) g_gl.delete_textures(n, ids);
+    }
+    g_post_res_ready = 0;
+    g_post_lut_tex = 0u;
+    g_post_dither_tex = 0u;
+    g_post_white_tex = 0u;
+    g_post_lut_valid = 0;
+    g_post_lut_k1 = 0.0f;
+    g_post_lut_k2 = 0.0f;
+}
+
+void rr__core_notify_overflow(uint32_t n) {
+    if (!g_stats_enabled) return;
+    g_stats.overflow_cmds += n;
+    g_draw_overflow_pending += n;
+}
 
 static const char* missing_gl_fn(const rr_gl_api* gl) {
 #define RR_REQ(fn)          \
@@ -887,6 +927,29 @@ static int decode_resource_id(mt_id_t id, uint32_t* index, uint32_t* gen) {
     *index = low - 1u;
     *gen = g;
     return 1;
+}
+
+static rr_tex_slot* find_tex_slot(mt_id_t id) {
+    uint32_t idx;
+    uint32_t gen;
+    rr_tex_slot* s;
+    if (!decode_resource_id(id, &idx, &gen)) return NULL;
+    if (idx >= RR_CORE_MAX_TEXTURES) return NULL;
+    s = &g_tex_slots[idx];
+    if (!s->alive || s->gen != gen) return NULL;
+    return s;
+}
+
+int rr__core_texture_id_valid(mt_id_t id) {
+    if (id == 0u) return 1;
+    return find_tex_slot(id) != NULL;
+}
+
+static rr_gl_uint public_texture_gl(mt_id_t id) {
+    rr_tex_slot* s;
+    if (id == 0u) return 0u;
+    s = find_tex_slot(id);
+    return s ? s->gl_tex : 0u;
 }
 
 static uint32_t next_generation(uint32_t gen) {
@@ -2423,6 +2486,8 @@ mt_status rr_init(const rr_config* cfg) {
     g_stats.struct_size = (uint32_t)sizeof(rr_stats);
     g_stats.vram_estimate_kb = rt_vram_kb(rt_w, rt_h);
     g_capture_valid = 0;
+    g_capture_source_post = 0;
+    g_draw_overflow_pending = 0u;
     g_frame_vp[0] = 0u;
     g_frame_vp[1] = 0u;
     g_frame_vp[2] = rt_w;
@@ -2434,6 +2499,9 @@ mt_status rr_init(const rr_config* cfg) {
 
 void rr_shutdown(void) {
     if (!g_initialized) {
+        rr__draw_list_reset();
+        g_draw_overflow_pending = 0u;
+        g_capture_source_post = 0;
         rr__clear_error();
         return;
     }
@@ -2449,9 +2517,13 @@ void rr_shutdown(void) {
     g_mesh_releases = 0u;
     g_level_uploads = 0u;
     g_level_unloads = 0u;
+    destroy_post_resources();
     destroy_rt(&g_rt);
     memset(&g_rt, 0, sizeof(g_rt));
     rr_shader_shutdown();
+    rr__draw_list_reset();
+    g_draw_overflow_pending = 0u;
+    g_capture_source_post = 0;
     g_initialized = 0;
     memset(&g_caps, 0, sizeof(g_caps));
     g_flags = 0u;
@@ -2462,6 +2534,7 @@ void rr_shutdown(void) {
     g_quality = RR_QUALITY_MEDIUM;
     g_dialect = RR_SHADER_GLSL120;
     g_capture_valid = 0;
+    g_capture_source_post = 0;
     g_frame_vp[0] = 0u;
     g_frame_vp[1] = 0u;
     g_frame_vp[2] = 0u;
@@ -2544,6 +2617,7 @@ void rr_get_stats(rr_stats* out) {
 
 void rr_reset_stats(void) {
     memset(&g_stats, 0, sizeof(g_stats));
+    g_draw_overflow_pending = 0u;
     g_stats.struct_size = (uint32_t)sizeof(rr_stats);
     if (g_initialized) {
         g_stats.vram_estimate_kb = rt_vram_kb(g_rt.width, g_rt.height);
@@ -4448,6 +4522,560 @@ static rr_status frame_emit_sky(rr_frame_ctx* ctx, const rr_frame_desc* f,
     return RR_OK;
 }
 
+/* ------------------------------------------------ T-070 post / UI passes */
+
+static const uint8_t k_post_bayer8[64] = {
+    2u, 130u, 34u, 162u, 10u, 138u, 42u, 170u,
+    194u, 66u, 226u, 98u, 202u, 74u, 234u, 106u,
+    50u, 178u, 18u, 146u, 58u, 186u, 26u, 154u,
+    242u, 114u, 210u, 82u, 250u, 122u, 218u, 90u,
+    14u, 142u, 46u, 174u, 6u, 134u, 38u, 166u,
+    206u, 78u, 238u, 110u, 198u, 70u, 230u, 102u,
+    62u, 190u, 30u, 158u, 54u, 182u, 22u, 150u,
+    254u, 126u, 222u, 94u, 246u, 118u, 214u, 86u
+};
+
+static float frame_clampf(float v, float lo, float hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static rr_status post_ensure_resources(const char* fn) {
+    rr_gl_uint ids[3] = { 0u, 0u, 0u };
+    uint8_t white[4] = { 255u, 255u, 255u, 255u };
+    int i;
+    if (g_post_res_ready) return RR_OK;
+    g_gl.gen_textures(3, ids);
+    if (ids[0] == 0u || ids[1] == 0u || ids[2] == 0u) {
+        rr_gl_uint live[3];
+        rr_gl_sizei n = 0;
+        for (i = 0; i < 3; i++) {
+            if (ids[i] != 0u) live[n++] = ids[i];
+        }
+        if (n > 0) g_gl.delete_textures(n, live);
+        rr__set_error("%s: post resource allocation failed", fn);
+        return RR_ERR_GL;
+    }
+    for (i = 0; i < 256; i++) g_post_lut_data[i] = (uint8_t)i;
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, ids[0]);
+    g_gl.tex_image2d(RR_GL_TEXTURE_2D, 0, (rr_gl_int)RR_GL_LUMINANCE, 256,
+                     1, 0, (rr_gl_enum)RR_GL_LUMINANCE,
+                     (rr_gl_enum)RR_GL_UNSIGNED_BYTE, g_post_lut_data);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MIN_FILTER,
+                        (rr_gl_int)RR_GL_LINEAR);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MAG_FILTER,
+                        (rr_gl_int)RR_GL_LINEAR);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_S,
+                        (rr_gl_int)RR_GL_CLAMP_TO_EDGE);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_T,
+                        (rr_gl_int)RR_GL_CLAMP_TO_EDGE);
+
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, ids[1]);
+    g_gl.tex_image2d(RR_GL_TEXTURE_2D, 0, (rr_gl_int)RR_GL_LUMINANCE, 8, 8,
+                     0, (rr_gl_enum)RR_GL_LUMINANCE,
+                     (rr_gl_enum)RR_GL_UNSIGNED_BYTE, k_post_bayer8);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MIN_FILTER,
+                        (rr_gl_int)RR_GL_NEAREST);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MAG_FILTER,
+                        (rr_gl_int)RR_GL_NEAREST);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_S,
+                        (rr_gl_int)RR_GL_REPEAT);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_T,
+                        (rr_gl_int)RR_GL_REPEAT);
+
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, ids[2]);
+    g_gl.tex_image2d(RR_GL_TEXTURE_2D, 0, (rr_gl_int)RR_GL_RGBA8, 1, 1, 0,
+                     (rr_gl_enum)RR_GL_RGBA, (rr_gl_enum)RR_GL_UNSIGNED_BYTE,
+                     white);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MIN_FILTER,
+                        (rr_gl_int)RR_GL_NEAREST);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MAG_FILTER,
+                        (rr_gl_int)RR_GL_NEAREST);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_S,
+                        (rr_gl_int)RR_GL_CLAMP_TO_EDGE);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_T,
+                        (rr_gl_int)RR_GL_CLAMP_TO_EDGE);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+
+    g_post_lut_tex = ids[0];
+    g_post_dither_tex = ids[1];
+    g_post_white_tex = ids[2];
+    g_post_res_ready = 1;
+    g_post_lut_valid = 1;
+    g_post_lut_k1 = 0.0f;
+    g_post_lut_k2 = 0.0f;
+    return RR_OK;
+}
+
+/* Newton inverse of r_d = r_u (1 + k1 r_u^2 + k2 r_u^4), 256x1 R8 LUT
+ * (r_distorted -> r_undistorted normalized to the screen corner). */
+static rr_status post_update_lut(float k1, float k2) {
+    int i;
+    if (g_post_lut_valid && g_post_lut_k1 == k1 && g_post_lut_k2 == k2) {
+        return RR_OK;
+    }
+    for (i = 0; i < 256; i++) {
+        float rd = (float)i * (1.0f / 255.0f);
+        float ru = rd;
+        int it;
+        int q;
+        for (it = 0; it < 6; it++) {
+            float r2 = ru * ru;
+            float f = ru * (1.0f + k1 * r2 + k2 * r2 * r2) - rd;
+            float df = 1.0f + 3.0f * k1 * r2 + 5.0f * k2 * r2 * r2;
+            if (df < 0.001f) df = 0.001f;
+            ru -= f / df;
+            if (ru < 0.0f) ru = 0.0f;
+            if (ru > 1.0f) ru = 1.0f;
+        }
+        q = (int)(ru * 255.0f + 0.5f);
+        if (q < 0) q = 0;
+        if (q > 255) q = 255;
+        g_post_lut_data[i] = (uint8_t)q;
+    }
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, g_post_lut_tex);
+    g_gl.tex_image2d(RR_GL_TEXTURE_2D, 0, (rr_gl_int)RR_GL_LUMINANCE, 256, 1,
+                     0, (rr_gl_enum)RR_GL_LUMINANCE,
+                     (rr_gl_enum)RR_GL_UNSIGNED_BYTE, g_post_lut_data);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_post_lut_valid = 1;
+    g_post_lut_k1 = k1;
+    g_post_lut_k2 = k2;
+    return RR_OK;
+}
+
+static void frame_fullscreen_attribs(rr_frame_ctx* ctx, const void* quad) {
+    if (ctx->bound_vbo != 0u) {
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+        ctx->bound_vbo = 0u;
+    }
+    if (ctx->bound_ibo != 0u) {
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+        ctx->bound_ibo = 0u;
+    }
+    frame_set_sky_attribs(ctx, quad);
+}
+
+static int frame_analog_all_finite(const mt_analog_params* a) {
+    if (!a) return 1;
+    return core_f32_finite(a->noise) && core_f32_finite(a->snow) &&
+           core_f32_finite(a->chroma_bleed) &&
+           core_f32_finite(a->ringing) && core_f32_finite(a->ghost) &&
+           core_f32_finite(a->ghost_offset_px) &&
+           core_f32_finite(a->sync_jitter) && core_f32_finite(a->tear) &&
+           core_f32_finite(a->roll_lines_s) &&
+           core_f32_finite(a->saturation) &&
+           core_f32_finite(a->vignette) &&
+           core_f32_finite(a->chroma_shift_px) &&
+           core_f32_finite(a->dirt) && core_f32_finite(a->agc_gain) &&
+           core_f32_finite(a->interlace) &&
+           core_f32_finite(a->noise_seed);
+}
+
+static rr_status frame_emit_post_a(rr_frame_ctx* ctx, const rr_frame_desc* f,
+                                   const rr_frame_env* env) {
+    rr_shader_program* prog = NULL;
+    const mt_analog_params* a = f->analog;
+    uint32_t af = a ? a->flags : 0u;
+    float aspect = (g_rt.height > 0u)
+                       ? ((float)g_rt.width / (float)g_rt.height)
+                       : 1.0f;
+    float lens_vig = (g_quality == RR_QUALITY_LOW)
+                         ? 0.0f
+                         : ((g_quality == RR_QUALITY_MEDIUM) ? 0.20f : 0.30f);
+    float rmax = 0.5f * merge_sqrtf(aspect * aspect + 1.0f);
+    float ca_scale = 0.0f;
+    float noise = 0.0f, snow = 0.0f, chroma = 0.0f, ringing = 0.0f;
+    float ghost = 0.0f, ghost_px = 0.0f, sync_j = 0.0f, tear = 0.0f;
+    float roll = 0.0f, saturation = 1.0f, vig = 0.0f, ca_px = 0.0f;
+    float dirt = 0.0f, agc = 1.0f, interlace = 0.0f, seed = 0.0f;
+    float feat1[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float feat2[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float feat3[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    rr_status st;
+    const char* variant = (g_quality == RR_QUALITY_LOW) ? "no_ca" : "base";
+
+    if (a) {
+        noise = frame_clampf(a->noise, 0.0f, 1.0f);
+        snow = frame_clampf(a->snow, 0.0f, 1.0f);
+        chroma = frame_clampf(a->chroma_bleed, 0.0f, 1.0f);
+        ringing = frame_clampf(a->ringing, 0.0f, 1.0f);
+        ghost = frame_clampf(a->ghost, 0.0f, 1.0f);
+        ghost_px = frame_clampf(a->ghost_offset_px, 0.0f, 64.0f);
+        sync_j = frame_clampf(a->sync_jitter, 0.0f, 1.0f);
+        tear = frame_clampf(a->tear, 0.0f, 1.0f);
+        roll = frame_clampf(a->roll_lines_s, 0.0f, 400.0f);
+        saturation = frame_clampf(a->saturation, 0.0f, 1.0f);
+        vig = frame_clampf(a->vignette, 0.0f, 1.0f);
+        ca_px = frame_clampf(a->chroma_shift_px, 0.0f, 64.0f);
+        dirt = frame_clampf(a->dirt, 0.0f, 1.0f);
+        agc = frame_clampf(a->agc_gain, 0.2f, 4.0f);
+        interlace = frame_clampf(a->interlace, 0.0f, 1.0f);
+        seed = frame_clampf(a->noise_seed, 0.0f, 1.0f);
+
+        feat1[0] = (af & MT_POSTF_CHROMA) ? 1.0f : 0.0f;
+        feat1[1] = (af & MT_POSTF_RINGING) ? 1.0f : 0.0f;
+        feat1[2] = (af & MT_POSTF_GHOST) ? 1.0f : 0.0f;
+        feat1[3] = (af & MT_POSTF_CA) ? 1.0f : 0.0f;
+        feat2[0] = (af & MT_POSTF_NOISE) ? 1.0f : 0.0f;
+        feat2[1] = (af & MT_POSTF_SNOW) ? 1.0f : 0.0f;
+        feat2[2] = (af & MT_POSTF_SYNC) ? 1.0f : 0.0f;
+        feat2[3] = (af & MT_POSTF_VIGNETTE) ? 1.0f : 0.0f;
+        feat3[0] = (af & MT_POSTF_DIRT) ? 1.0f : 0.0f;
+        feat3[1] = (af & MT_POSTF_INTERLACE) ? 1.0f : 0.0f;
+        feat3[2] = (af & MT_POSTF_AGC) ? 1.0f : 0.0f;
+        if ((af & MT_POSTF_CA) && g_quality != RR_QUALITY_LOW &&
+            g_rt.width > 0u) {
+            ca_scale = ca_px / (float)g_rt.width;
+        }
+    }
+
+    st = rr_shader_use_named("post_distort", variant, &prog);
+    if (st != RR_OK) return st;
+    ctx->prog = prog;
+    ctx->batches++;
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.post);
+    g_gl.viewport(0, 0, (rr_gl_int)g_rt.width, (rr_gl_int)g_rt.height);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.disable(RR_GL_BLEND);
+
+    frame_bind_tex(ctx, 0u, g_rt.tex.color[0]);
+    frame_bind_tex(ctx, 1u, g_post_lut_tex);
+    frame_u1i(prog, RR_UNIFORM_SCENE, 0);
+    frame_u1i(prog, RR_UNIFORM_LENS_LUT, 1);
+    frame_u4f(prog, RR_UNIFORM_LENS, ca_scale, lens_vig, rmax, 0.0f);
+    frame_u4f(prog, RR_UNIFORM_ASPECT, aspect, 0.0f, 0.0f, 0.0f);
+    frame_u4f(prog, RR_UNIFORM_SIG, noise, snow, chroma, ringing);
+    frame_u4f(prog, RR_UNIFORM_GHOST, ghost, ghost_px, sync_j, tear);
+    frame_u4f(prog, RR_UNIFORM_LOOK, saturation, vig, ca_px, dirt);
+    frame_u4f(prog, RR_UNIFORM_DISP, roll, agc, 0.0f, interlace);
+    frame_u4f(prog, RR_UNIFORM_FEAT, feat1[0], feat1[1], feat1[2],
+              feat1[3]);
+    frame_u4f(prog, RR_UNIFORM_FEAT2, feat2[0], feat2[1], feat2[2],
+              feat2[3]);
+    frame_u4f(prog, RR_UNIFORM_FEAT3, feat3[0], feat3[1], feat3[2],
+              feat3[3]);
+    frame_u4f(prog, RR_UNIFORM_ANIM, (float)g_rt.width,
+              (float)g_rt.height, f->time_s, seed);
+
+    frame_fullscreen_attribs(ctx, k_frame_sky_quad);
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
+    ctx->draw_calls++;
+    ctx->triangles += 2u;
+    (void)env;
+    return RR_OK;
+}
+
+static rr_status frame_emit_post_b(rr_frame_ctx* ctx, const rr_frame_desc* f,
+                                   const uint32_t vp[4],
+                                   uint32_t out_present_vp[4]) {
+    rr_shader_program* prog = NULL;
+    const char* variant =
+        (g_quality == RR_QUALITY_HIGH) ? "base" : "no_scan";
+    uint64_t bx, by, bw, bh;
+    rr_status st;
+
+    if (g_rt.width == 0u || g_rt.height == 0u || g_bb_w == 0u ||
+        g_bb_h == 0u) {
+        rr__set_error("rr_render_frame: empty render target for post pass B");
+        return RR_ERR_STATE;
+    }
+    bx = ((uint64_t)vp[0] * (uint64_t)g_bb_w) / (uint64_t)g_rt.width;
+    by = ((uint64_t)vp[1] * (uint64_t)g_bb_h) / (uint64_t)g_rt.height;
+    bw = ((uint64_t)vp[2] * (uint64_t)g_bb_w) / (uint64_t)g_rt.width;
+    bh = ((uint64_t)vp[3] * (uint64_t)g_bb_h) / (uint64_t)g_rt.height;
+    if (bw == 0ull) bw = 1ull;
+    if (bh == 0ull) bh = 1ull;
+    if (bx + bw > (uint64_t)g_bb_w) bw = (uint64_t)g_bb_w - bx;
+    if (by + bh > (uint64_t)g_bb_h) bh = (uint64_t)g_bb_h - by;
+    out_present_vp[0] = (uint32_t)bx;
+    out_present_vp[1] = (uint32_t)by;
+    out_present_vp[2] = (uint32_t)bw;
+    out_present_vp[3] = (uint32_t)bh;
+
+    st = rr_shader_use_named("post_grade", variant, &prog);
+    if (st != RR_OK) return st;
+    ctx->prog = prog;
+    ctx->batches++;
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+    g_gl.viewport((rr_gl_int)bx, (rr_gl_int)by, (rr_gl_int)bw,
+                  (rr_gl_int)bh);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.disable(RR_GL_BLEND);
+
+    frame_bind_tex(ctx, 0u, g_rt.tex.color[1]);
+    frame_bind_tex(ctx, 1u, g_post_white_tex);
+    frame_bind_tex(ctx, 2u, g_post_dither_tex);
+    frame_u1i(prog, RR_UNIFORM_SCENE, 0);
+    frame_u1i(prog, RR_UNIFORM_OSD, 1);
+    frame_u1i(prog, RR_UNIFORM_DITHER, 2);
+    frame_u4f(prog, RR_UNIFORM_LIFT, 0.0f, 0.0f, 0.0f, 1.0f);
+    frame_u4f(prog, RR_UNIFORM_GAMMA, 1.0f, 1.0f, 1.0f, 1.0f);
+    frame_u4f(prog, RR_UNIFORM_GAIN, 1.0f, 1.0f, 1.0f, 1.0f);
+    frame_u4f(prog, RR_UNIFORM_SCAN,
+              (g_quality == RR_QUALITY_HIGH) ? 0.15f : 0.0f, 2.0f, 0.0f,
+              f->time_s);
+    frame_u4f(prog, RR_UNIFORM_OSD_PARAMS, 0.0f, 0.0f, 0.0f, 0.0f);
+    frame_u4f(prog, RR_UNIFORM_DITHER_PARAMS, 1.0f / 255.0f, 0.0f, 0.0f,
+              0.0f);
+
+    frame_fullscreen_attribs(ctx, k_frame_sky_quad);
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
+    ctx->draw_calls++;
+    ctx->triangles += 2u;
+    return RR_OK;
+}
+
+#define RR_UI_BATCH_CELLS 64u
+static float g_ui_pos[RR_UI_BATCH_CELLS * 6u * 3u];
+static float g_ui_uv[RR_UI_BATCH_CELLS * 6u * 2u];
+static float g_ui_col[RR_UI_BATCH_CELLS * 6u * 4u];
+
+static void ui_rgba(uint32_t c, float out[4]) {
+    out[0] = (float)(c & 0xFFu) * (1.0f / 255.0f);
+    out[1] = (float)((c >> 8) & 0xFFu) * (1.0f / 255.0f);
+    out[2] = (float)((c >> 16) & 0xFFu) * (1.0f / 255.0f);
+    out[3] = (float)((c >> 24) & 0xFFu) * (1.0f / 255.0f);
+}
+
+static void ui_set_vert(uint32_t base, uint32_t k, float x, float y, float u,
+                        float v, const float col[4]) {
+    uint32_t idx = (base + k);
+    uint32_t pi = idx * 3u;
+    uint32_t ui = idx * 2u;
+    uint32_t ci = idx * 4u;
+    g_ui_pos[pi + 0u] = x;
+    g_ui_pos[pi + 1u] = y;
+    g_ui_pos[pi + 2u] = 0.0f;
+    g_ui_uv[ui + 0u] = u;
+    g_ui_uv[ui + 1u] = v;
+    g_ui_col[ci + 0u] = col[0];
+    g_ui_col[ci + 1u] = col[1];
+    g_ui_col[ci + 2u] = col[2];
+    g_ui_col[ci + 3u] = col[3];
+}
+
+static void ui_fill_quad(uint32_t base, const rr_draw_cmd* cmd,
+                         const float col[4]) {
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    float x0 = cmd->rect[0];
+    float y0 = cmd->rect[1];
+    float x1 = x0 + cmd->rect[2];
+    float y1 = y0 + cmd->rect[3];
+    float u0 = cmd->uv[0];
+    float v0 = cmd->uv[1];
+    float u1 = cmd->uv[2];
+    float v1 = cmd->uv[3];
+    float xs[4] = { x0, x1, x1, x0 };
+    float ys[4] = { y0, y0, y1, y1 };
+    float us[4] = { u0, u1, u1, u0 };
+    float vs[4] = { v0, v0, v1, v1 };
+    int k;
+    for (k = 0; k < 6; k++) {
+        int q = order[k];
+        ui_set_vert(base, (uint32_t)k, xs[q], ys[q], us[q], vs[q], col);
+    }
+}
+
+static void ui_fill_box(uint32_t base, float x0, float y0, float x1, float y1,
+                        const float col[4]) {
+    rr_draw_cmd tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.rect[0] = x0;
+    tmp.rect[1] = y0;
+    tmp.rect[2] = x1 - x0;
+    tmp.rect[3] = y1 - y0;
+    tmp.uv[2] = 1.0f;
+    tmp.uv[3] = 1.0f;
+    ui_fill_quad(base, &tmp, col);
+}
+
+static void ui_set_attribs(rr_frame_ctx* ctx) {
+    uint32_t i;
+    for (i = 0u; i < 5u; i++) {
+        int want = (i == 0u || i == 2u || i == 4u);
+        int on = (int)((ctx->attrib_mask >> i) & 1u);
+        if (want && !on) {
+            g_gl.enable_vertex_attrib_array(i);
+            ctx->attrib_mask |= (1u << i);
+        } else if (!want && on) {
+            g_gl.disable_vertex_attrib_array(i);
+            ctx->attrib_mask &= ~(1u << i);
+        }
+    }
+    g_gl.vertex_attrib_pointer(0u, 3, RR_GL_FLOAT, RR_GL_FALSE, 0, g_ui_pos);
+    g_gl.vertex_attrib_pointer(2u, 2, RR_GL_FLOAT, RR_GL_FALSE, 0, g_ui_uv);
+    g_gl.vertex_attrib_pointer(4u, 4, RR_GL_FLOAT, RR_GL_FALSE, 0, g_ui_col);
+}
+
+static rr_status frame_ui_use(rr_frame_ctx* ctx, int textured,
+                              rr_shader_program** cur_prog, int* cur_variant,
+                              float vw, float vh) {
+    rr_status st;
+    if (*cur_variant == textured) return RR_OK;
+    st = rr_shader_use_named("ui_quad", textured ? "textured" : "solid",
+                             cur_prog);
+    if (st != RR_OK) return st;
+    *cur_variant = textured;
+    ctx->prog = *cur_prog;
+    frame_u4f(*cur_prog, RR_UNIFORM_ORTHO, 2.0f / vw, -2.0f / vh, -1.0f, 1.0f);
+    frame_u4f(*cur_prog, RR_UNIFORM_TINT, 1.0f, 1.0f, 1.0f, 1.0f);
+    frame_u4f(*cur_prog, RR_UNIFORM_PARAMS, 1.0f, 0.0f, 0.0f, 0.0f);
+    if (textured) frame_u1i(*cur_prog, RR_UNIFORM_TEX, 0);
+    return RR_OK;
+}
+
+static void frame_ui_flush(rr_frame_ctx* ctx, uint32_t cells) {
+    if (cells == 0u) return;
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, (rr_gl_sizei)(cells * 6u));
+    ctx->draw_calls++;
+    ctx->triangles += cells * 2u;
+    ctx->batches++;
+}
+
+static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
+                               uint32_t vp_h) {
+    uint32_t count = rr__draw_list_count();
+    const char* text = rr__draw_list_text_bytes();
+    rr_shader_program* cur_prog = NULL;
+    int cur_variant = -1;
+    uint32_t i;
+    rr_status st;
+    float vw;
+    float vh;
+
+    if (count == 0u || vp_w == 0u || vp_h == 0u) return RR_OK;
+    vw = (float)vp_w;
+    vh = (float)vp_h;
+
+    if (ctx->bound_vbo != 0u) {
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+        ctx->bound_vbo = 0u;
+    }
+    if (ctx->bound_ibo != 0u) {
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+        ctx->bound_ibo = 0u;
+    }
+    g_gl.enable(RR_GL_BLEND);
+    g_gl.blend_func(RR_GL_SRC_ALPHA, RR_GL_ONE_MINUS_SRC_ALPHA);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    ui_set_attribs(ctx);
+
+    for (i = 0u; i < count; i++) {
+        const rr_draw_cmd* cmd = rr__draw_list_cmd(i);
+        float col[4];
+        if (!cmd) continue;
+        ui_rgba(cmd->color, col);
+        if (cmd->kind == (uint32_t)RR_CMD_QUAD) {
+            int textured = (cmd->material != 0u);
+            st = frame_ui_use(ctx, textured, &cur_prog, &cur_variant, vw, vh);
+            if (st != RR_OK) return st;
+            if (textured) {
+                rr_gl_uint tex = public_texture_gl(cmd->material);
+                if (tex == 0u) tex = g_post_white_tex;
+                frame_bind_tex(ctx, 0u, tex);
+            }
+            ui_fill_quad(0u, cmd, col);
+            g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
+            ctx->draw_calls++;
+            ctx->triangles += 2u;
+            ctx->batches++;
+        } else if (cmd->kind == (uint32_t)RR_CMD_LINE) {
+            st = frame_ui_use(ctx, 0, &cur_prog, &cur_variant, vw, vh);
+            if (st != RR_OK) return st;
+            ui_set_vert(0u, 0u, cmd->rect[0], cmd->rect[1], 0.0f, 0.0f, col);
+            ui_set_vert(0u, 1u, cmd->rect[2], cmd->rect[3], 0.0f, 0.0f, col);
+            g_gl.draw_arrays(RR_GL_LINES, 0, 2);
+            ctx->draw_calls++;
+            ctx->batches++;
+        } else if (cmd->kind == (uint32_t)RR_CMD_GLYPH) {
+            /* OSD glyph atlas/font is owned by T-071: no atlas loaded yet. */
+            continue;
+        } else if (cmd->kind == (uint32_t)RR_CMD_TEXT) {
+            uint32_t off = cmd->text_offset;
+            uint32_t len = cmd->text_len;
+            uint32_t p = 0u;
+            uint32_t cells = 0u;
+            float cell_h = (cmd->rect[3] > 0.0f) ? cmd->rect[3] : 12.0f;
+            float cell_w = cell_h * 0.6f;
+            float x = cmd->rect[0];
+            float y = cmd->rect[1];
+            float max_x = (cmd->rect[2] > 0.0f)
+                              ? (x + cmd->rect[2])
+                              : 1.0e30f;
+            if (cell_w < 1.0f) cell_w = 1.0f;
+            if (len > 0u && text && off <= RR_MAX_TEXT_BYTES &&
+                len <= RR_MAX_TEXT_BYTES - off) {
+                st = frame_ui_use(ctx, 0, &cur_prog, &cur_variant, vw, vh);
+                if (st != RR_OK) return st;
+                while (p < len) {
+                    uint32_t b0 = (uint8_t)text[off + p];
+                    uint32_t cp = b0;
+                    uint32_t step = 1u;
+                    if (b0 >= 0xF0u && p + 3u < len) {
+                        cp = ((b0 & 0x07u) << 18) |
+                             (((uint32_t)(uint8_t)text[off + p + 1u] &
+                               0x3Fu) << 12) |
+                             (((uint32_t)(uint8_t)text[off + p + 2u] &
+                               0x3Fu) << 6) |
+                             ((uint32_t)(uint8_t)text[off + p + 3u] & 0x3Fu);
+                        step = 4u;
+                    } else if (b0 >= 0xE0u && p + 2u < len) {
+                        cp = ((b0 & 0x0Fu) << 12) |
+                             (((uint32_t)(uint8_t)text[off + p + 1u] &
+                               0x3Fu) << 6) |
+                             ((uint32_t)(uint8_t)text[off + p + 2u] & 0x3Fu);
+                        step = 3u;
+                    } else if (b0 >= 0xC0u && p + 1u < len) {
+                        cp = ((b0 & 0x1Fu) << 6) |
+                             ((uint32_t)(uint8_t)text[off + p + 1u] & 0x3Fu);
+                        step = 2u;
+                    }
+                    p += step;
+                    if (cp == (uint32_t)'\n') {
+                        x = cmd->rect[0];
+                        y += cell_h;
+                        continue;
+                    }
+                    if (cp == (uint32_t)'\r') continue;
+                    if (cp <= 0x20u) {
+                        x += cell_w;
+                        continue;
+                    }
+                    if (x + cell_w > max_x) break;
+                    ui_fill_box(cells * 6u, x, y,
+                                x + cell_w - 1.0f, y + cell_h - 1.0f, col);
+                    cells++;
+                    x += cell_w;
+                    if (cells >= RR_UI_BATCH_CELLS) {
+                        frame_ui_flush(ctx, cells);
+                        cells = 0u;
+                    }
+                }
+                frame_ui_flush(ctx, cells);
+            }
+        }
+    }
+    (void)cur_prog;
+    g_gl.disable(RR_GL_BLEND);
+    g_gl.enable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_TRUE);
+    g_gl.enable(RR_GL_CULL_FACE);
+    g_gl.cull_face(RR_GL_BACK);
+    return RR_OK;
+}
+
 static int frame_all_finite(const float* v, uint32_t count) {
     uint32_t i;
     for (i = 0u; i < count; i++) {
@@ -4549,6 +5177,10 @@ static rr_status frame_validate(const rr_frame_desc* f, uint32_t* out_vp) {
                       (unsigned)(f->flags & ~RR_FRAME_FLAGS_KNOWN));
         return RR_ERR_INVALID;
     }
+    if (!frame_analog_all_finite(f->analog)) {
+        rr__set_error("rr_render_frame: analog parameters are non-finite");
+        return RR_ERR_INVALID;
+    }
     if (f->viewport[0] == 0u && f->viewport[1] == 0u &&
         f->viewport[2] == 0u && f->viewport[3] == 0u) {
         out_vp[0] = 0u;
@@ -4582,15 +5214,25 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
     rr_frame_ctx ctx;
     rr_frame_env* env;
     uint32_t vp[4] = {0u, 0u, 0u, 0u};
+    uint32_t present_vp[4] = {0u, 0u, 0u, 0u};
     float inv_vp[16];
     rr_status st;
     rr_gl_enum err;
     uint32_t pos = 0u;
     uint32_t i;
+    int post_enabled;
+    int ui_drawn = 0;
 
     rr__clear_error();
     st = frame_validate(f, vp);
     if (st != RR_OK) return (mt_status)st;
+    post_enabled = ((f->flags & RR_FLAG_NO_POST) == 0u) ? 1 : 0;
+    if (post_enabled) {
+        st = post_ensure_resources("rr_render_frame");
+        if (st != RR_OK) return (mt_status)st;
+        st = post_update_lut(f->cam.lens_k1, f->cam.lens_k2);
+        if (st != RR_OK) return (mt_status)st;
+    }
 
     memset(&fb, 0, sizeof(fb));
     fb.lv = g_level_owned;
@@ -4712,8 +5354,56 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
         }
     }
 
-    /* Stage-4 stubs: post A/B, OSD, UI draw list and debug lines are not drawn
-     * in this slice (RR_FLAG_* accepted and documented in the handoff). */
+    /* T-070: two fullscreen post passes (A scene->FBO post, B FBO post->
+     * default framebuffer). RR_FLAG_NO_POST bypasses both bit-exactly. */
+    if (post_enabled) {
+        st = frame_emit_post_a(&ctx, f, env);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+        st = frame_emit_post_b(&ctx, f, vp, present_vp);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+    }
+
+    if ((f->flags & RR_FLAG_UI) != 0u && rr__draw_list_ready(RR_PASS_UI)) {
+        uint32_t ui_w;
+        uint32_t ui_h;
+        if (post_enabled) {
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            g_gl.viewport((rr_gl_int)present_vp[0], (rr_gl_int)present_vp[1],
+                          (rr_gl_int)present_vp[2], (rr_gl_int)present_vp[3]);
+            ui_w = present_vp[2];
+            ui_h = present_vp[3];
+        } else {
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.scene);
+            g_gl.viewport((rr_gl_int)vp[0], (rr_gl_int)vp[1],
+                          (rr_gl_int)vp[2], (rr_gl_int)vp[3]);
+            ui_w = vp[2];
+            ui_h = vp[3];
+        }
+        st = frame_emit_ui(&ctx, ui_w, ui_h);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+        ui_drawn = 1;
+        (void)ui_drawn;
+    }
+
+    if (post_enabled) {
+        g_gl.enable(RR_GL_DEPTH_TEST);
+        g_gl.depth_mask(RR_GL_TRUE);
+        g_gl.enable(RR_GL_CULL_FACE);
+        g_gl.cull_face(RR_GL_BACK);
+        g_gl.disable(RR_GL_BLEND);
+    }
     frame_disable_all_attribs(&ctx);
     g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
     g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
@@ -4728,10 +5418,19 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
         return (mt_status)RR_ERR_GL;
     }
 
-    g_frame_vp[0] = vp[0];
-    g_frame_vp[1] = vp[1];
-    g_frame_vp[2] = vp[2];
-    g_frame_vp[3] = vp[3];
+    if (post_enabled) {
+        g_frame_vp[0] = present_vp[0];
+        g_frame_vp[1] = present_vp[1];
+        g_frame_vp[2] = present_vp[2];
+        g_frame_vp[3] = present_vp[3];
+        g_capture_source_post = 1;
+    } else {
+        g_frame_vp[0] = vp[0];
+        g_frame_vp[1] = vp[1];
+        g_frame_vp[2] = vp[2];
+        g_frame_vp[3] = vp[3];
+        g_capture_source_post = 0;
+    }
     g_capture_valid = ((f->flags & RR_FLAG_CAPTURE) != 0u) ? 1 : 0;
 
     if (g_stats_enabled) {
@@ -4743,7 +5442,8 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
         g_stats.visible_leafs = fb.visible_leafs;
         g_stats.objects_culled = fb.objects_culled;
         g_stats.objects_drawn = fb.objects_drawn;
-        g_stats.overflow_cmds = fb.overflow;
+        g_stats.overflow_cmds = g_draw_overflow_pending + fb.overflow;
+        g_draw_overflow_pending = 0u;
     }
     rr__clear_error();
     return (mt_status)RR_OK;
@@ -4813,7 +5513,8 @@ mt_status rr_capture(const rr_image* img) {
         return (mt_status)RR_ERR_INVALID;
     }
 
-    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.scene);
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER,
+                          g_capture_source_post ? 0u : g_rt.fbo.scene);
     g_gl.pixel_storei(RR_GL_PACK_ALIGNMENT, 1);
     /* GL readback is bottom-up; read one GL row per output row in reverse so
      * the output has the rr_ref orientation: top image row first. */

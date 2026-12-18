@@ -227,22 +227,188 @@ def main() -> int:
             check(pattern.search(code) is None,
                   f"{src.name}: forbidden construct '{label}' in source")
 
-    # Four reference sources come from the research archive. osd_glyph and
-    # post_distort stay byte-identical; world_lightmap and alpha_test carry
-    # the documented T-042 real-level parity additions (tint/uv/lm_rect,
-    # normal transform, fragment-stage u_sun/u_sun_color declarations).
+    # Four reference sources come from the research archive. osd_glyph stays
+    # byte-identical; world_lightmap and alpha_test carry the documented T-042
+    # real-level parity additions (tint/uv/lm_rect, normal transform,
+    # fragment-stage u_sun/u_sun_color declarations); post_distort carries the
+    # documented T-070 analog-channel additions (uniforms/helpers/sync-noise-
+    # ghost-snow-vignette-dirt-AGC-interlace branches).
     research_src = repo_root / "research" / "05_graphics_levels" / "shaders" / "src"
     if research_src.is_dir():
         def _norm_ref(p):
             return (p.read_text(encoding="utf-8-sig")
                     .replace("\r\n", "\n").replace("\r", "\n"))
-        for name in ("osd_glyph.glsl", "post_distort.glsl"):
+        for name in ("osd_glyph.glsl",):
             check(
                 (shaders_dir / "src" / name).read_bytes()
                 == (research_src / name).read_bytes(),
                 f"{name}: identical to research reference source",
             )
         parity_edits = {
+            "post_distort.glsl": [
+                # T-070: analog channel uniforms/helpers + extended main; the
+                # documented additions replace back to the research fragment.
+                (
+                    "uniform vec4 u_sig;     // x: noise, y: snow, z: chroma_bleed, w: ringing\n"
+                    "uniform vec4 u_ghost;   // x: ghost, y: ghost_offset_px, z: sync_jitter, w: tear\n"
+                    "uniform vec4 u_look;    // x: saturation, y: vignette, z: ca_px, w: dirt\n"
+                    "uniform vec4 u_disp;    // x: roll_lines_s, y: agc_gain, z: unused, w: interlace\n"
+                    "uniform vec4 u_feat;    // x: CHROMA, y: RINGING, z: GHOST, w: CA\n"
+                    "uniform vec4 u_feat2;   // x: NOISE, y: SNOW, z: SYNC, w: VIGNETTE\n"
+                    "uniform vec4 u_feat3;   // x: DIRT, y: INTERLACE, z: AGC, w: unused\n"
+                    "uniform vec4 u_anim;    // x: width, y: height, z: time_s, w: noise_seed\n",
+                    "",
+                ),
+                (
+                    "varying vec2 v_uv;\n\n"
+                    "float rr_hash21(vec2 p) {\n"
+                    "    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n"
+                    "}\n\n"
+                    "vec3 rr_rgb2yuv(vec3 c) {\n"
+                    "    return vec3(dot(c, vec3(0.299, 0.587, 0.114)),\n"
+                    "                dot(c, vec3(-0.168736, -0.331264, 0.5)) + 0.5,\n"
+                    "                dot(c, vec3(0.5, -0.418688, -0.081312)) + 0.5);\n"
+                    "}\n\n"
+                    "vec3 rr_yuv2rgb(vec3 y) {\n"
+                    "    float yc_u = y.y - 0.5;\n"
+                    "    float yc_v = y.z - 0.5;\n"
+                    "    return vec3(y.x + 1.402 * yc_v,\n"
+                    "                y.x - 0.344136 * yc_u - 0.714136 * yc_v,\n"
+                    "                y.x + 1.772 * yc_u);\n"
+                    "}\n\n"
+                    "void main() {\n"
+                    "    // Aspect-corrected, radius normalised so the screen corner is at r = 1.\n"
+                    "    vec2 p = (v_uv - 0.5) * vec2(u_aspect.x, 1.0);\n"
+                    "    float rmax = u_lens.z;\n"
+                    "    vec2 n = p / max(rmax, 0.0001);\n"
+                    "    float rd = length(n);\n\n"
+                    "    float ru = texture2D(u_lens_lut, vec2(rd, 0.5)).r;\n"
+                    "    vec2 dir = n / max(rd, 0.0001);\n"
+                    "    vec2 uv = 0.5 + (dir * ru) * rmax / vec2(u_aspect.x, 1.0);\n\n"
+                    "    float resx = max(u_anim.x, 1.0);\n"
+                    "    float resy = max(u_anim.y, 1.0);\n"
+                    "    vec2 texel = vec2(1.0 / resx, 1.0 / resy);\n"
+                    "    vec2 uv0 = uv;\n"
+                    "    if (u_feat2.z > 0.5) {\n"
+                    "        float hash_frame = u_anim.w * 97.0;\n"
+                    "        float line = floor(v_uv.y * resy);\n"
+                    "        float h1 = rr_hash21(vec2(line, 0.123));\n"
+                    "        float h3 = rr_hash21(vec2(line + hash_frame, 3.333));\n"
+                    "        uv0.x += u_ghost.z * (h1 - 0.5) * 0.015;\n"
+                    "        float torn = step(h3, u_ghost.w);\n"
+                    "        uv0.x += torn * (h1 - 0.5) * 0.08;\n"
+                    "        float roll_ph = fract(u_disp.x * u_anim.z / resy);\n"
+                    "        uv0.y = fract(uv0.y + roll_ph * (h1 - 0.5));\n"
+                    "        uv0.x = fract(uv0.x);\n"
+                    "    }\n"
+                    "    float seam = step(0.985, uv0.y);\n\n"
+                    "    // Scene fetch: radial CA (R outward, B inward) when enabled.\n"
+                    "    vec3 c0;\n"
+                    "#ifdef RR_NO_CA\n"
+                    "    c0 = texture2D(u_scene, uv0).rgb;\n"
+                    "#else\n"
+                    "    vec2 d = (uv0 - 0.5) * u_lens.x;\n"
+                    "    c0 = vec3(texture2D(u_scene, uv0 + d).r,\n"
+                    "              texture2D(u_scene, uv0).g,\n"
+                    "              texture2D(u_scene, uv0 - d).b);\n"
+                    "#endif\n\n"
+                    "    vec3 rgbv = c0;\n"
+                    "    if (u_feat.x > 0.5 || u_feat.y > 0.5 || u_feat2.x > 0.5 ||\n"
+                    "        u_feat2.y > 0.5) {\n"
+                    "        vec3 c_blur = c0;\n"
+                    "        if (u_feat.x > 0.5 || u_feat.y > 0.5) {\n"
+                    "            vec2 dx = vec2(max(1.0, u_look.z + 1.0), 0.0) * texel;\n"
+                    "            vec3 cm = texture2D(u_scene, uv0 - dx).rgb;\n"
+                    "            vec3 cp = texture2D(u_scene, uv0 + dx).rgb;\n"
+                    "            c_blur = 0.25 * cm + 0.5 * c0 + 0.25 * cp;\n"
+                    "        }\n"
+                    "        vec3 yuv = rr_rgb2yuv(c0);\n"
+                    "        vec3 yuvb = rr_rgb2yuv(c_blur);\n"
+                    "        float bleed = u_sig.z * u_feat.x;\n"
+                    "        vec3 yc = vec3(yuv.x,\n"
+                    "                       mix(yuv.y, yuvb.y, bleed),\n"
+                    "                       mix(yuv.z, yuvb.z, bleed));\n"
+                    "        float ye = clamp(yuv.x + u_sig.w * u_feat.y * 1.5 *\n"
+                    "                         (yuv.x - yuvb.x), 0.0, 1.15);\n"
+                    "        vec2 px = floor(v_uv * vec2(resx, resy)) + vec2(0.5);\n"
+                    "        float seed = u_anim.w;\n"
+                    "        float tsec = u_anim.z;\n"
+                    "        if (u_feat2.x > 0.5) {\n"
+                    "            float n1 = rr_hash21(px + vec2(seed * 61.0 + tsec * 37.0, 0.0));\n"
+                    "            float n2 = rr_hash21(px + vec2(seed * 29.0, tsec * 53.0));\n"
+                    "            float ng = u_sig.x * (0.6 + 0.5 * n1);\n"
+                    "            ye += (n1 - 0.5) * ng;\n"
+                    "            yc.yz += (n2 - 0.5) * ng * 1.6;\n"
+                    "        }\n"
+                    "        rgbv = rr_yuv2rgb(vec3(ye, yc.yz));\n"
+                    "        if (u_feat2.y > 0.5) {\n"
+                    "            vec2 px2 = floor(v_uv * vec2(resx, resy)) + vec2(0.5);\n"
+                    "            float sn = rr_hash21(px2 + vec2(u_anim.w * 17.0 +\n"
+                    "                                            u_anim.z * 11.0, 3.0));\n"
+                    "            rgbv = mix(rgbv, vec3(0.35 + 0.6 * sn), u_sig.y);\n"
+                    "            rgbv = mix(rgbv, vec3(0.05), seam);\n"
+                    "        }\n"
+                    "    }\n\n"
+                    "    if (u_feat.z > 0.5) {\n"
+                    "        vec2 off = vec2(u_ghost.y / resx, 0.0);\n"
+                    "        vec3 gcol = texture2D(u_scene, fract(uv0 + off)).rgb;\n"
+                    "        rgbv = mix(rgbv, gcol, u_ghost.x * 0.6);\n"
+                    "    }\n\n"
+                    "    if (u_feat2.w > 0.5) {\n"
+                    "        vec2 vv = uv0 - 0.5;\n"
+                    "        rgbv *= 1.0 - u_look.y * dot(vv, vv) * 3.2;\n"
+                    "    }\n\n"
+                    "    if (u_feat3.x > 0.5) {\n"
+                    "        vec2 dcell = floor(uv0 * vec2(resx, resy) / 24.0);\n"
+                    "        float dn = rr_hash21(dcell + vec2(u_anim.w * 3.1, 1.7));\n"
+                    "        float spot = smoothstep(0.93, 0.995, dn);\n"
+                    "        rgbv = mix(rgbv, rgbv * 0.55 + vec3(0.06), spot * u_look.w * 0.7);\n"
+                    "    }\n\n"
+                    "    if (abs(u_look.x - 1.0) > 0.0001) {\n"
+                    "        vec3 luma = vec3(dot(rgbv, vec3(0.299, 0.587, 0.114)));\n"
+                    "        rgbv = clamp(mix(luma, rgbv, u_look.x), 0.0, 1.0);\n"
+                    "    }\n"
+                    "    if (u_feat3.z > 0.5) {\n"
+                    "        float gain = max(u_disp.y, 0.2);\n"
+                    "        rgbv = clamp(rgbv * gain, 0.0, 0.999);\n"
+                    "        rgbv = 1.0 - pow(1.0 - rgbv, vec3(1.0 / gain));\n"
+                    "        rgbv = clamp(rgbv, 0.0, 1.0);\n"
+                    "    }\n"
+                    "    if (u_feat3.y > 0.5) {\n"
+                    "        float out_line = floor(v_uv.y * resy);\n"
+                    "        float field = fract(floor(u_anim.z * 50.0) * 0.5);\n"
+                    "        float par = fract(out_line * 0.5);\n"
+                    "        rgbv *= 1.0 - 0.06 * u_disp.w * abs(field - par);\n"
+                    "    }\n\n"
+                    "    // Vignette + hard border falloff for pixels pushed outside the source.\n"
+                    "    vec2 e = abs(v_uv - 0.5) * 2.0;\n"
+                    "    float border = 1.0 - smoothstep(0.985, 1.0, max(e.x, e.y));\n"
+                    "    float v = (1.0 - u_lens.y * rd * rd) * border;\n\n"
+                    "    gl_FragColor = vec4(clamp(rgbv, 0.0, 1.0) * v, 1.0);\n"
+                    "}\n",
+                    "varying vec2 v_uv;\n\n"
+                    "void main() {\n"
+                    "    // Aspect-corrected, radius normalised so the screen corner is at r = 1.\n"
+                    "    vec2 p = (v_uv - 0.5) * vec2(u_aspect.x, 1.0);\n"
+                    "    float rmax = u_lens.z;\n"
+                    "    vec2 n = p / rmax;\n"
+                    "    float rd = length(n);\n\n"
+                    "    float ru = texture2D(u_lens_lut, vec2(rd, 0.5)).r;\n"
+                    "    vec2 dir = n / max(rd, 0.0001);\n"
+                    "    vec2 uv = 0.5 + (dir * ru) * rmax / vec2(u_aspect.x, 1.0);\n\n"
+                    "    // Radial chromatic aberration: R outward, B inward.\n"
+                    "    vec2 d = (uv - 0.5) * u_lens.x;\n"
+                    "    float r = texture2D(u_scene, uv + d).r;\n"
+                    "    float g = texture2D(u_scene, uv).g;\n"
+                    "    float b = texture2D(u_scene, uv - d).b;\n\n"
+                    "    // Vignette + hard border falloff for pixels pushed outside the source.\n"
+                    "    vec2 e = abs(v_uv - 0.5) * 2.0;\n"
+                    "    float border = 1.0 - smoothstep(0.985, 1.0, max(e.x, e.y));\n"
+                    "    float v = (1.0 - u_lens.y * rd * rd) * border;\n\n"
+                    "    gl_FragColor = vec4(vec3(r, g, b) * v, 1.0);\n"
+                    "}\n",
+                ),
+            ],
             "world_lightmap.glsl": [
                 ("uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n", ""),
                 ("    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;\n",

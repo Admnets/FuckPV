@@ -2336,10 +2336,165 @@ golden); `rr_ref` детерминизм ×2 и PNG байт-в-байт под�
 покрыты через `MATL.detail_tex`, формат `.mtlvl` не менялся. Perf `--bench` не
   перезамерялся (stats/DC/tris не изменились); llvmpipe/CI-прогон после T-060 — в PR.
 
+## T-070: post A/B + draw-list каркас `RR_PASS_UI` (Stage 4, Dev-D)
+
+**Ветка:** `task/T-070-render-post-drawlist` (от `origin/main` `8d59bfb`, ADR-032 v0.3).
+**Файлы:** `src/render/rr_core.c`, `src/render/rr_core.h`, `src/render/rr_draw.c`,
+`src/render/rr_draw.h`, `src/render/rr_cpu_api.c`, `src/render/rr_shader.h`,
+`src/render/rr_shader.c`, `src/render/rr_gl.h`; `shaders/src/post_distort.glsl`,
+`shaders/variants.json`, `shaders/README.md`; `tests/unit/test_rr_core.c`,
+`tests/unit/test_rr_post_gl.c`, `tests/tooling/test_shader_gen.py`, `CMakeLists.txt`;
+`docs/handoff/render_retro.md`, `docs/perf/render_retro.md`.
+`include/mt_api/*`, `research/`, `src/ui/`, `src/core/`, `src/platform/`, `tools/` (кроме
+`tools/shader_gen.py` не менялся) и `src/render/ref/rr_ref.c` не менялись.
+
+**1. Два fullscreen-прохода в GL-пути `rr_render_frame` (T-070).**
+- **Pass A (`post_distort`)** читает scene-текстуру `color[0]` и пишет в FBO `post`
+  (`color[1]`), viewport `0,0,rt_w,rt_h`:
+  - LUT 256×1 R8 (`GL_LUMINANCE`, LINEAR/CLAMP) — обратная радиальная дисторсия
+    Brown–Conrady `r_d = r_u(1 + k1 r_u² + k2 r_u⁴)` методом Ньютона (6 итераций,
+    ровно как в `camera_shaders.md`/`post_distort.glsl`); строится лениво при первом
+    включённом посте и перестраивается при изменении `rr_camera.lens_k1/lens_k2`
+    (одна `tex_image2d` 256×1; неизменённые k1/k2 повторно не загружаются);
+  - CA (`u_lens.x = chroma_shift_px/width` при `MT_POSTF_CA`, 0 без него; вариант
+    `no_ca` для `LOW`), виньетка линзы (`LOW 0`, `MED 0.20`, `HIGH 0.30`);
+  - при `f->analog != NULL` — аналоговый канал по `mt_analog_params` и флагам
+    `MT_POSTF_*` (0/1-uniforms `u_feat*`, GLSL 1.20 без bitwise): sync jitter/tear/roll
+    (`sync_jitter`,`tear`,`roll_lines_s`, phase от `time_s`), chroma bleed (3-tap
+    blur, 0.25/0.5/0.25), ringing (`1.5·ringing·(y−y_blur)`), детерминированный шум
+    (`noise`, `noise_seed` в hash пикселя; seed/time_s без wall-clock),
+    ghost (`ghost`, `ghost_offset_px`), снег (`snow`, шов 1.5 %), аналоговая
+    виньетка (`vignette`), грязь (`dirt`, процедурные пятна), насыщенность
+    (`saturation`), AGC (`agc_gain`, мягкий клип `1−pow(1−c,1/g)`), interlace
+    (`interlace`, 50 Гц фаза от `time_s`); `u_anim` несёт `width,height,time_s,noise_seed`;
+  - `analog == NULL` или `mt_analog_clean` → все `u_feat*` = 0, `u_sig/u_ghost=0`,
+    `saturation=1`, `agc_gain=1`: «чистый» аналог (шум/снег/хрома/ghost не применяются),
+    линза/CA/виньетка и grade-проход остаются; результат детерминирован.
+  - `MT_POSTF_MOTION_BLUR/ROLLING_SHUT/FREEZE` в T-070 не реализованы (freeze-кадр и
+    rolling shutter — вне среза; флаги игнорируются, не влияют на кадр).
+- **Pass B (`post_grade`)** читает `color[1]` и пишет в **default framebuffer** (0),
+  viewport — `f->viewport` в координатах RT, пропорционально отображённый в backbuffer:
+  - вариант `base` только для `HIGH` (скан-линии `intensity=0.15`, период 2 px, `time_s`),
+    иначе `no_scan` (`RR_NO_SCANLINES`);
+  - нейтральный grade: `lift=(0,0,0,1)`, `gamma=(1,1,1,1)`, `gain=(1,1,1,1)`
+    (насыщенность применяется в Pass A), dither 8×8 Bayer (`LUMINANCE`, REPEAT/NEAREST,
+    `1/255`); OSD-композит выключен (`u_osd_params=0`, `u_osd` = белая 1×1 заглушка),
+    параметры/uniforms зарезервированы для T-071.
+- Ресурсы пост-прохода (LUT, dither, белая 1×1) создаются **лениво** при первом кадре
+  с постом и удаляются в `rr_shutdown`: путь `RR_FLAG_NO_POST` не порождает ни одного
+  дополнительного GL-вызова/объекта/программы (init-поток, event stream, stats прежние).
+- **`RR_FLAG_NO_POST`:** оба прохода обходятся до любых пост-GL-вызовов; `analog` и
+  `lens_k1/k2` игнорируются; `rr_capture` читает scene FBO, как раньше. Golden/SSIM/
+  stats NO_POST не изменились (см. тесты ниже). `f->analog` с не-конечными полями
+  отклоняется `frame_validate` (`RR_ERR_INVALID`, без GL-вызовов).
+
+**2. Present-путь и capture.** При включённом посте финальный композит Pass B попадает
+в default framebuffer (до `mt_gl_swap`). `rr_capture` после post-кадра читает default
+framebuffer в области presented-rect (`g_frame_vp = present_vp`), а при `NO_POST` —
+прежний scene FBO. Ограничение: default framebuffer контекста должен быть не меньше
+`f->viewport`, отображённого в backbuffer (в `mt_platform` скрытое Win32-окно создаётся
+по внешнему размеру, клиентская область меньше; T-075/`mt_app` должен передавать
+фактический размер backbuffer; headless EGL/GLX pbuffer в `mt_platform` — 1×1, поэтому
+capture-after-post проверяется реальным GL только на Windows, а на не-Windows shader-
+путь компилируется/исполняется без readback).
+
+**3. Draw-list каркас (T-070).**
+- `src/render/rr_draw.c/.h`: статическая арена `RR_MAX_DRAW_CMDS=4096` + текстовая
+  `RR_MAX_TEXT_BYTES=32768` + стабильная merge-sort временная (0 heap-аллокаций);
+  один открытый список; `rr_draw_list_begin` разрешён для `RR_PASS_UI` и `RR_PASS_DEBUG`
+  (scene-проходы → `NULL`/ошибка; повторный begin при открытом списке → `NULL`).
+- `rr_draw_list_push` валидирует `struct_size==sizeof(rr_draw_cmd)`, `kind` 0..3,
+  конечность `rect[4]`/`uv[4]`/`transform[16]`, `material` (0 или живой публичный
+  `rr_upload_texture` id) и диапазон `text_offset/text_len` в текстовой арене;
+  копирует команду. Переполнение команд/текста: команда/текст отбрасываются,
+  `rr_stats.overflow_cmds++`, push возвращает `RR_ERR_BUDGET`, push текста — 0 + ошибка;
+  кадр не падает. `rr_draw_list_text` копирует UTF-8 и возвращает offset (0 при ошибке;
+  пустая строка — текущий offset).
+- `rr_draw_list_end` закрывает список и стабильно сортирует по `layer` (по возрастанию,
+  порядок push внутри равных `layer` сохраняется). `rr_shutdown` сбрасывает арену.
+  Открытый (не завершённый) список кадром игнорируется (безопасно).
+- Рендер в `rr_render_frame` при `RR_FLAG_UI` и готовом списке — после grade/OSD:
+  - цель: default framebuffer (с постом) или scene FBO (при `NO_POST`);
+    координаты — viewport, origin top-left; `ui_quad` solid (`RR_UNLIT`) для `material=0`
+    и textured для `material!=0` (неизвестный/освобождённый id → белая заглушка);
+  - `RR_CMD_QUAD` — 2 треугольника, `RR_CMD_LINE` — `GL_LINES` (2 вершины, добавлен
+    `RR_GL_LINES`), цвет распаковывается как `0xAABBGGRR` (байты R,G,B,A), straight
+    alpha blend (`SRC_ALPHA/ONE_MINUS_SRC_ALPHA`), depth test/write и cull выключены;
+  - `RR_CMD_TEXT` — до T-071 (шрифт/атлас, публичного сеттера в замороженном
+    `render_retro.h` нет) документированный fallback: моноширинные прямоугольники
+    `0.6·h × h` на каждый non-space UTF-8 codepoint (батч до 64 ячеек на draw),
+    цвет команды; `RR_CMD_GLYPH` без загруженного OSD-атласа — безопасный no-op
+    (OSD-атлас/композит — T-071); `\n` переносит строку, `\r`/пробелы сдвигают курсор;
+  - `draw_calls`/`triangles`/`batches`/`state_changes` учитывают UI-проход (строка —
+    draw_call без треугольников; texture bind — state_changes). После UI состояние
+    восстанавливается (blend off, depth test/write on, cull back).
+- OSD (`RR_FLAG_OSD`, `rr_osd_*`, debug-линии) остаются заглушками T-071/следующих
+  срезов; `RR_FLAG_DEBUG/WIREFRAME/VSYNC/OSD` по-прежнему принимаются без изменения
+  сцены.
+
+**4. Шейдеры/генератор.** `post_distort.glsl` расширен аналоговыми uniforms/функциями/
+ветками (в `variants.json`: `fs_uniform_vec4 2→10`, `fs_tex 4→7`, `fs_alu 20→68`;
+`fs_samplers=2`, вариант `no_ca` работает через `#ifdef RR_NO_CA`). Число программ/
+вариантов/блобов не изменилось: **12 / 25 / 50**, 18 bindings; детерминизм двух прогонов
+генератора сохранён; manifest 11002 Б (`sha256 afc00de6…d78ba`). `test_shader_gen.py`
+обновлён честной parity-проверкой: `osd_glyph.glsl` остаётся байт-в-байт с research,
+`post_distort.glsl` сверяется с research после обратной подстановки документированных
+T-070 правок (как T-042 для `world_lightmap`/`alpha_test`); проверки не ослаблены
+(**769 checks, 0 fail**, glslangValidator локально отсутствует — структурные проверки +
+реальный GL-компилятор NVIDIA ниже).
+
+**5. Тесты/гейты (локально Windows, NVIDIA GTX 1050 Ti, GL 4.6 compatibility, GLSL 120).**
+- `render_retro_core_unit` (mock-GL): добавлены `test_draw_list_api` (жизненный цикл,
+  scene-pass reject, один открытый список, валидация, material/color/границы, overflow
+  команд/текста + `overflow_cmds`, стабильная сортировка по layer, TEXT/GLYPH) и
+  `test_frame_post_analog_ui` (NO_POST без пост-вызовов/ресурсов/программ и с прежними
+  stats; 2 fullscreen-прохода/5 draw_calls/12 state_changes; ленивые 2 программы+3
+  текстуры один раз; детерминированный event stream; перестройка LUT только при смене
+  k1/k2 (256×1); маппинг всех `u_sig/u_ghost/u_look/u_disp/u_feat*/u_anim`, seed;
+  clean analog == NULL; UI QUAD solid/textured + LINE + TEXT + GLYPH, viewport, stats,
+  открытый список игнорируется, NO_POST+UI в scene FBO; capture после post читает
+  default FBO (0), после NO_POST — scene FBO; shutdown освобождает ресурсы) —
+  **1325 проверок, 0 fail** (прежние 1192 сохранены; `test_make_frame` теперь явно
+  добавляет `RR_FLAG_NO_POST` для старых scene-only тестов, `fd.flags=0` заменён на
+  `RR_FLAG_NO_POST`).
+- `render_retro_post_gl_test` (новый real-GL, `tests/unit/test_rr_post_gl.c`): NO_POST
+  бит-в-бит детерминирован и игнорирует `analog`/`lens_k1/k2`; clean post детерминирован;
+  lens k1/k2 меняет пиксели; clean analog params == `analog==NULL`; analog детерминирован
+  и `noise_seed` меняет пиксели; UI-список (QUAD/LINE/TEXT/GLYPH) меняет кадр и
+  учитывается в статистике; UI под NO_POST; `mt_gl_swap`; захват после post из default
+  framebuffer — **42 проверки, 0 fail** (~0.4 с). На не-Windows pbuffer — пост-шейдеры
+  исполняются, capture-проверки пропускаются (INFO).
+- `shader_gen_test` **769/0**; `render_retro_ref_unit` **87/0**; `mtlvl_unit`,
+  `render_retro_shader_unit` PASS; `mt_gl_smoke_test` PASS; `render_golden_test`
+  **569/0** (SSIM/пороги не менялись); `render_stress_scene_test` PASS; default
+  `ctest -LE slow -j4` — 41/41 PASS (43,5 с, включая `render_retro_post_gl_test`); `check_deps` OK (14), `check_flags` OK
+  (28 файлов, gcc), `check_symbols --platform windows` OK (8 библиотек / 57 612
+  инструкций, `render_retro` 22 167).
+
+**Ограничения/открытые вопросы T-070:**
+- CPU `rr_ref` постобработку и UI не реализует (T-070 не требовалась; NO_POST golden/
+  SSIM сохранены; T-072 использует GL-путь). `rr_ref` не менялся.
+- `RR_CMD_GLYPH` без OSD-атласа — no-op; `RR_CMD_TEXT` — fallback-прямоугольники до
+  T-071 (шрифт/OSD-атлас/2 режима OSD, `rr_osd_*`).
+- `MT_POSTF_MOTION_BLUR/ROLLING_SHUT/FREEZE` не реализованы во shader (флаги
+  игнорируются); freeze-удержание кадра — вне T-070.
+- Capture-after-post читает default framebuffer; в headless EGL/GLX pbuffer 1×1 и в
+  скрытом Win32-окне `mt_platform` (внешний размер < клиентского) нужно передавать
+  фактический backbuffer/клиентский размер (T-075). На реальных уровнях/`--bench`
+  пост-путь не замерялся; полный кадр с постом — не измерен (см. perf §22).
+- `f->analog` валидируется только на конечность; значения мягко клампятся при
+  формировании uniform (0..1, AGC 0.2..4, ghost/CA ≤64 px) — документировано в коде.
+- Draw-list: одна глобальная арена (не per-pass concurrently); `RR_PASS_DEBUG`
+  принимается `begin`, но кадром рисуется только `RR_PASS_UI` (debug — будущий срез).
+- `state_changes` с постом/UI растёт (2 прохода + texture binds; NO_POST остаётся 7 на
+  синтетике), бюджет полного кадра ≤120 проверять в T-072/перф-замерах.
+
 ## Что отложено (следующие срезы)
 
-- Пост A/B, OSD, UI draw-list, частицы, декали, debug-проводка и флаги `NO_POST/OSD/UI/DEBUG/
-  WIREFRAME/VSYNC`, ветер и two-sided cull (Stage 4); `lightmap_rect`, `tint/uv_scale/uv_offset`
+- POST A/B и UI draw-list каркас **закрыты в T-070** (см. раздел выше); OSD-композит
+  (2 режима), `rr_osd_*`/`RR_CMD_GLYPH` через атлас, debug-проводка, частицы/декали,
+  ветер/two-sided cull и флаги `OSD/DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-071+);
+  `lightmap_rect`, `tint/uv_scale/uv_offset`
   и emissive для реальных уровней закрыты в T-042; интеграция
   `rr_shader_use_material/uniform_loc` доведена в T-031, алиасы `a_ca/a_uv/a_col` закрыты в
   T-037 (алиас-биндинги в `rr_shader.c`).
@@ -2375,7 +2530,9 @@ Stage 3 принят по рендеру реальных уровней (T-042)
 T-058 (`rr_level_raycast` convex/trimesh), T-059 (merge статики/state_changes),
 T-060 (паритет `horizon_color`/detail), T-063 (V-05..V-08, V-32, JSON Schema 2020-12) и
 T-064 (каталог `assets/props`) выполнены.
-Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (post/OSD/UI/частицы) и
+Stage 4: T-069 (camera) и T-070 (post A/B + draw-list каркас) выполнены; следующий —
+T-071 (OSD-композит/режимы, шрифт/атлас UI), затем T-072 (тестовые PNG) и T-075 (окно).
+Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (OSD/UI-шрифт/частицы) и
 perf-бюджет с постобработкой; ограничения канона COLL (per-collider convex-хвост >1
 коллайдера и ссылка на меш для trimesh отсутствуют в формате v1); BSP-лимит 256 листьев;
 V-37 mesh-дубликаты trimesh; перевод уровней на каталог `prefab://` (бэклог).
