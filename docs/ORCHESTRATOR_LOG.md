@@ -1046,3 +1046,12 @@
 - decisions: T-073 принята (D-40: C7 p99 на реальном пульте PENDING, Linux/Emscripten не локально, CI submodules нужно обновить отдельно); T-074 принята (D-41: не pixel-perfect по PO, deadzone_permille uint8 50..255, switch_mask uint8 наружу, GARAGE/PID дизайн-уровень); T-075 запускается
 - next: Запустить и принять T-075 (Dev-I): окно SDL3, цикл 8 кГц + рендер, пресет/.mtlvl, камера, present, font_rev; затем T-076 и AUDIT-009
 - refs: PR #80 merge d997790; PR #79 merge 2198715; T-073; T-074; T-075; ADR-037; ADR-038; L-110
+
+## L-112 — 2026-12-19 — T-075 принята: mt_app первая картинка в окне (SDL3)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принята и squash-merged PR #81 (T-075: SDL3-окно/GL, mt_app, цикл 8 кГц+рендер, пресет/.mtlvl, камера, video_link, OSD font_rev, rr_render_frame+present, PNG, headless/GL smoke, 2a3435d); T-073/T-074 уже в main; UI/HID/сценарий Stage 4 остаются T-076
+- files: src/app/mt_app.c; src/platform/mt_window_sdl.{c,h}; src/platform/mt_platform_internal.h; src/platform/mt_platform.c; CMakeLists.txt; tests/tooling/test_mt_app.py; docs/handoff/mt_app.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 52/52 PASS (mt_app_smoke 30/30, mt_app_gl_smoke 10/10, GTX 1050 Ti); virtual-only build PASS (headless rc0, окно rc2); check_deps/flags/symbols/mojibake/format PASS; CI без submodule SDL — mt_app_gl_smoke SKIP 77
+- decisions: T-075 принята (D-42: UI/HID/сценарий отложены в T-076; cleanroom OSD пустой; автотест resize/focus/close не добавлен; CI workflow для SDL submodule/Xvfb не менялся); ветки task/T-073, T-074, T-075 удаляются
+- next: T-076 (сценарий Stage 4: меню → пресет → уровень → полёт → пауза, ввод → FC/RC, UI/OSD, настройки, e2e-smoke) после отдельного указания PO; затем AUDIT-009
+- refs: PR #81 merge 2a3435d; PR #80 d997790; PR #79 2198715; T-073; T-074; T-075; T-076; L-111
