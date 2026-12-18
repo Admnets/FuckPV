@@ -866,3 +866,12 @@
 - decisions: ADR-033 принят; RR_API_VERSION 0x0220; флаг append-only, структуры без изменений; запуск T-077 и T-071 параллельно, T-078 после их приёмки; открытый вопрос: полный шумовой тракт на OSD (research) при необходимости — отдельный ADR
 - next: Запустить субагентов T-077 (Dev-H/Dev-C) и T-071 (Dev-E/Dev-D) от main (6f75e8f + ADR-033), затем приёмка/merge и T-078
 - refs: ADR-033; T-071; T-077; T-078; L-090; ADR-032
+
+## L-092 — 2026-12-18 — T-077 и T-071 приняты: OSD-шрифт MAX7456/.mcm и OSD-композит 2 режима (PR #69, #70)
+- actor: orchestrator (deepseek-v4.1-flash/high) + subagents T-077/T-071 (T2/high)
+- task: Ревью PR #69 (T-077) и PR #70 (T-071), возврат T-071 на фикс wasm-сборки тестов, повторный CI 7/7; squash-merge в main: db0cd96 (T-077), 9c15df1 (T-071); локальные гейты оркестратора на merged main в C:\Temp\fpv-build-osd: ctest -LE slow -j4 42/42, render_golden_test 569/0, check_deps OK (14), check_flags OK (28 gcc), check_symbols OK (8/59918)
+- files: tools/gen_osd_font.py; tools/osd_mcm.py; src/fc_sitl/fonts/fc_osd_font_data.c; src/render/rr_core.c; src/render/rr_cpu_api.c; shaders/src/osd_glyph.glsl; tests/tooling/test_osd_mcm.py; tests/unit/test_rr_core.c; tests/unit/test_rr_post_gl.c; docs/handoff/{fc_sitl,render_retro}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 42/42 PASS (85.8s); render_golden_test -> 569/0; render_stress_scene_test -> PASS; check_deps -> OK (14); check_flags -> OK (28 gcc); check_symbols -> OK (8/59918); CI PR #69 7/7 PASS; CI PR #70 7/7 PASS (wasm-node после фикса d5184be)
+- decisions: T-077 принята (db0cd96); T-071 принята (9c15df1) с отклонениями: realistic OSD рисуется в FBO post color[1] после pass A до pass B; gpu_ms_osd/cpu_ms_osd=0 в детерминированном пути; HD 53x20 пустые ячейки вне 30x16; rr_ref OSD не композитит (NO_POST паритет); T-078 запускается; ADR-033 реализован
+- next: T-078: загрузка стартовых картинок/логотипов и шрифтов через Betaflight Configurator; затем T-072, T-073 (ADR SDL3/HIDAPI), T-074 ждёт PO
+- refs: PR #69 merge db0cd96; PR #70 merge 9c15df1; T-077; T-071; T-078; ADR-033; L-091
