@@ -16,6 +16,7 @@
  *   const char* mt__platform_gl_error(void);
  */
 #include "mt_api/mt_platform.h"
+#include "mt_platform_internal.h"
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -37,6 +38,26 @@ static const unsigned char* (*g_real_get_string)(unsigned int) = NULL;
 static void (*g_real_clear_depth)(double) = NULL;
 
 static char g_platform_error[256] = "";
+
+/* T-075: внешний GL-контекст (SDL3-окно mt_app). Пока хук активен,
+ * mt__platform_gl_proc() берёт указатели из него, а адаптеры ядра —
+ * из переданных функций. */
+static mt_platform_proc_hook g_gl_proc_hook = NULL;
+
+void mt__platform_set_gl_hook(mt_platform_proc_hook hook,
+                              const void* get_string_fn,
+                              const void* clear_depth_fn) {
+    g_gl_proc_hook = hook;
+    memset(&g_real_get_string, 0, sizeof(g_real_get_string));
+    memset(&g_real_clear_depth, 0, sizeof(g_real_clear_depth));
+    if (!hook) return;
+    if (get_string_fn) {
+        memcpy(&g_real_get_string, get_string_fn, sizeof(g_real_get_string));
+    }
+    if (clear_depth_fn) {
+        memcpy(&g_real_clear_depth, clear_depth_fn, sizeof(g_real_clear_depth));
+    }
+}
 
 static void plat_clear_error(void) {
     g_platform_error[0] = '\0';
@@ -885,6 +906,15 @@ void mt_gl_swap(mt_gl_context* gl) {
 
 void* mt__platform_gl_proc(const char* name) {
     if (!name) return NULL;
+    if (g_gl_proc_hook) {
+        if (strcmp(name, "glGetString") == 0) {
+            return g_real_get_string ? adapterGetStringPtr() : NULL;
+        }
+        if (strcmp(name, "glClearDepth") == 0) {
+            return g_real_clear_depth ? adapterClearDepthPtr() : NULL;
+        }
+        return g_gl_proc_hook(name);
+    }
     if (strcmp(name, "glGetString") == 0) {
         return g_real_get_string ? adapterGetStringPtr() : NULL;
     }

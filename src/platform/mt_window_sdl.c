@@ -1,0 +1,436 @@
+/* mt_window_sdl.c — SDL3 3.4.22 окно + GL-контекст + события для mt_app (T-075).
+ *
+ * Собирается только для desktop (не Emscripten). При MT_WINDOW_SDL_HAVE_SDL=1
+ * использует SDL3 (ADR-037), регистрирует резолвер GL в mt_platform через
+ * mt__platform_set_gl_hook(); при 0 — заглушка, чтобы mt_app --headless
+ * собирался и работал без submodule third_party/SDL.
+ */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "mt_window_sdl.h"
+#include "mt_platform_internal.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef MT_WINDOW_SDL_HAVE_SDL
+#define MT_WINDOW_SDL_HAVE_SDL 0
+#endif
+
+static char g_win_error[256] = "";
+
+static void win_clear_error(void) {
+    g_win_error[0] = '\0';
+}
+
+static void win_set_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_win_error, sizeof(g_win_error), fmt, ap);
+    va_end(ap);
+    g_win_error[sizeof(g_win_error) - 1u] = '\0';
+}
+
+const char *mt_app_window_error(void) {
+    return g_win_error;
+}
+
+#if MT_WINDOW_SDL_HAVE_SDL
+
+#ifndef SDL_MAIN_HANDLED
+#define SDL_MAIN_HANDLED 1
+#endif
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+struct mt_app_window {
+    SDL_Window *win;
+};
+
+struct mt_app_gl {
+    SDL_Window *win;
+    SDL_GLContext ctx;
+    int vsync;
+};
+
+static int g_sdl_video_up = 0;
+
+static void *sdl_gl_proc_hook(const char *name) {
+    SDL_FunctionPointer p;
+    void *out = NULL;
+    if (!name)
+        return NULL;
+    p = SDL_GL_GetProcAddress(name);
+    if (!p)
+        return NULL;
+    memcpy(&out, &p, sizeof(out) < sizeof(p) ? sizeof(out) : sizeof(p));
+    return out;
+}
+
+int mt_app_sdl_available(void) {
+    return 1;
+}
+
+mt_status mt_app_sdl_init(void) {
+    win_clear_error();
+    if (g_sdl_video_up)
+        return MT_OK;
+    SDL_SetMainReady();
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        win_set_error("SDL_InitSubSystem(VIDEO) failed: %s", SDL_GetError());
+        return MT_ERR_CONFIG;
+    }
+    g_sdl_video_up = 1;
+    return MT_OK;
+}
+
+void mt_app_sdl_shutdown(void) {
+    if (g_sdl_video_up) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        g_sdl_video_up = 0;
+    }
+}
+
+mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out) {
+    mt_app_window *w;
+    SDL_Window *win;
+    if (!out)
+        return MT_ERR_INVALID;
+    *out = NULL;
+    if (width <= 0 || height <= 0)
+        return MT_ERR_INVALID;
+    win_clear_error();
+    if (!g_sdl_video_up) {
+        win_set_error("SDL video subsystem is not initialized");
+        return MT_ERR_CONFIG;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    win = SDL_CreateWindow((title && title[0]) ? title : "FuckPV", width, height,
+                           SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    if (!win) {
+        win_set_error("SDL_CreateWindow failed: %s", SDL_GetError());
+        return MT_ERR_CONFIG;
+    }
+    w = (mt_app_window *)calloc(1u, sizeof(*w));
+    if (!w) {
+        SDL_DestroyWindow(win);
+        return MT_ERR_NOMEM;
+    }
+    w->win = win;
+    *out = w;
+    return MT_OK;
+}
+
+void mt_app_window_destroy(mt_app_window *w) {
+    if (!w)
+        return;
+    if (w->win)
+        SDL_DestroyWindow(w->win);
+    free(w);
+}
+
+void mt_app_window_drawable_size(const mt_app_window *w, int *out_w, int *out_h) {
+    int ww = 0;
+    int hh = 0;
+    if (out_w)
+        *out_w = 0;
+    if (out_h)
+        *out_h = 0;
+    if (!w || !w->win)
+        return;
+    if (!SDL_GetWindowSizeInPixels(w->win, &ww, &hh)) {
+        if (!SDL_GetWindowSize(w->win, &ww, &hh)) {
+            ww = 0;
+            hh = 0;
+        }
+    }
+    if (out_w)
+        *out_w = ww;
+    if (out_h)
+        *out_h = hh;
+}
+
+void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
+    SDL_Event e;
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (!w || !w->win)
+        return;
+    while (SDL_PollEvent(&e)) {
+        switch (e.type) {
+        case SDL_EVENT_QUIT:
+            out->quit = 1u;
+            break;
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            out->quit = 1u;
+            break;
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            out->resize = 1u;
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            out->focus_lost = 1u;
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            out->focus_gained = 1u;
+            break;
+        case SDL_EVENT_WINDOW_MINIMIZED:
+            out->minimized = 1u;
+            break;
+        case SDL_EVENT_WINDOW_RESTORED:
+            out->restored = 1u;
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            if (!e.key.repeat && e.key.key == SDLK_ESCAPE) {
+                out->key_escape = 1u;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+mt_status mt_app_gl_create(mt_app_window *w, int major, int minor, int vsync, mt_app_gl **out) {
+    mt_app_gl *gl;
+    SDL_GLContext ctx;
+    SDL_FunctionPointer p_get;
+    SDL_FunctionPointer p_clear;
+    const unsigned char *(*get_fn)(unsigned int) = NULL;
+    void (*clear_fn)(double) = NULL;
+    int gl_vsync_applied = 0;
+    if (!out)
+        return MT_ERR_INVALID;
+    *out = NULL;
+    if (!w || !w->win)
+        return MT_ERR_INVALID;
+    win_clear_error();
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major > 0 ? major : 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor > 0 ? minor : 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+    ctx = SDL_GL_CreateContext(w->win);
+    if (!ctx) {
+        win_set_error("SDL_GL_CreateContext failed: %s", SDL_GetError());
+        return MT_ERR_CONFIG;
+    }
+    if (!SDL_GL_MakeCurrent(w->win, ctx)) {
+        win_set_error("SDL_GL_MakeCurrent failed: %s", SDL_GetError());
+        SDL_GL_DestroyContext(ctx);
+        return MT_ERR_CONFIG;
+    }
+    {
+        int applied = 0;
+        if (vsync) {
+            applied = SDL_GL_SetSwapInterval(1) ? 1 : 0;
+        } else {
+            (void)SDL_GL_SetSwapInterval(0);
+        }
+        gl_vsync_applied = applied;
+    }
+    p_get = SDL_GL_GetProcAddress("glGetString");
+    p_clear = SDL_GL_GetProcAddress("glClearDepth");
+    if (p_get) {
+        memcpy(&get_fn, &p_get, sizeof(get_fn) < sizeof(p_get) ? sizeof(get_fn) : sizeof(p_get));
+    }
+    if (p_clear) {
+        memcpy(&clear_fn, &p_clear,
+               sizeof(clear_fn) < sizeof(p_clear) ? sizeof(clear_fn) : sizeof(p_clear));
+    }
+    mt__platform_set_gl_hook(sdl_gl_proc_hook, &get_fn, &clear_fn);
+    gl = (mt_app_gl *)calloc(1u, sizeof(*gl));
+    if (!gl) {
+        mt__platform_set_gl_hook(NULL, NULL, NULL);
+        SDL_GL_DestroyContext(ctx);
+        return MT_ERR_NOMEM;
+    }
+    gl->win = w->win;
+    gl->ctx = ctx;
+    gl->vsync = gl_vsync_applied;
+    *out = gl;
+    return MT_OK;
+}
+
+void mt_app_gl_destroy(mt_app_gl *gl) {
+    if (!gl)
+        return;
+    mt__platform_set_gl_hook(NULL, NULL, NULL);
+    if (gl->ctx) {
+        SDL_GL_MakeCurrent(gl->win, NULL);
+        SDL_GL_DestroyContext(gl->ctx);
+        gl->ctx = NULL;
+    }
+    free(gl);
+}
+
+void mt_app_gl_swap(mt_app_gl *gl) {
+    if (!gl || !gl->win)
+        return;
+    SDL_GL_SwapWindow(gl->win);
+}
+
+void mt_app_gl_set_vsync(mt_app_gl *gl, int on) {
+    if (!gl || !gl->ctx)
+        return;
+    (void)SDL_GL_MakeCurrent(gl->win, gl->ctx);
+    if (on) {
+        gl->vsync = SDL_GL_SetSwapInterval(1) ? 1 : 0;
+    } else {
+        (void)SDL_GL_SetSwapInterval(0);
+        gl->vsync = 0;
+    }
+}
+
+int mt_app_gl_vsync(const mt_app_gl *gl) {
+    return gl ? gl->vsync : 0;
+}
+
+uint64_t mt_app_now_ns(void) {
+    uint64_t freq = SDL_GetPerformanceFrequency();
+    uint64_t c = SDL_GetPerformanceCounter();
+    if (freq == 0u)
+        return 0u;
+    return (c / freq) * 1000000000ull + ((c % freq) * 1000000000ull) / freq;
+}
+
+void mt_app_sleep_ms(uint32_t ms) {
+    if (ms > 0u)
+        SDL_Delay(ms);
+}
+
+#else /* !MT_WINDOW_SDL_HAVE_SDL */
+
+struct mt_app_window {
+    int unused;
+};
+
+struct mt_app_gl {
+    int unused;
+};
+
+int mt_app_sdl_available(void) {
+    win_clear_error();
+    win_set_error("SDL3 is not built (initialize third_party/SDL submodule or use "
+                  "--headless)");
+    return 0;
+}
+
+mt_status mt_app_sdl_init(void) {
+    win_clear_error();
+    win_set_error("SDL3 is not built (initialize third_party/SDL submodule or use "
+                  "--headless)");
+    return MT_ERR_CONFIG;
+}
+
+void mt_app_sdl_shutdown(void) {}
+
+mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out) {
+    (void)title;
+    (void)width;
+    (void)height;
+    if (out)
+        *out = NULL;
+    win_set_error("SDL3 is not built (initialize third_party/SDL submodule or use "
+                  "--headless)");
+    return MT_ERR_CONFIG;
+}
+
+void mt_app_window_destroy(mt_app_window *w) {
+    (void)w;
+}
+
+void mt_app_window_drawable_size(const mt_app_window *w, int *out_w, int *out_h) {
+    (void)w;
+    if (out_w)
+        *out_w = 0;
+    if (out_h)
+        *out_h = 0;
+}
+
+void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
+    (void)w;
+    if (out)
+        memset(out, 0, sizeof(*out));
+}
+
+mt_status mt_app_gl_create(mt_app_window *w, int major, int minor, int vsync, mt_app_gl **out) {
+    (void)w;
+    (void)major;
+    (void)minor;
+    (void)vsync;
+    if (out)
+        *out = NULL;
+    win_set_error("SDL3 is not built (initialize third_party/SDL submodule or use "
+                  "--headless)");
+    return MT_ERR_CONFIG;
+}
+
+void mt_app_gl_destroy(mt_app_gl *gl) {
+    (void)gl;
+}
+
+void mt_app_gl_swap(mt_app_gl *gl) {
+    (void)gl;
+}
+
+void mt_app_gl_set_vsync(mt_app_gl *gl, int on) {
+    (void)gl;
+    (void)on;
+}
+
+int mt_app_gl_vsync(const mt_app_gl *gl) {
+    (void)gl;
+    return 0;
+}
+
+#if defined(_WIN32)
+#include <windows.h>
+uint64_t mt_app_now_ns(void) {
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER c;
+    uint64_t q;
+    uint64_t r;
+    if (freq.QuadPart == 0) {
+        if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0)
+            return 0u;
+    }
+    if (!QueryPerformanceCounter(&c) || c.QuadPart < 0)
+        return 0u;
+    q = (uint64_t)c.QuadPart / (uint64_t)freq.QuadPart;
+    r = (uint64_t)c.QuadPart % (uint64_t)freq.QuadPart;
+    return q * 1000000000ull + (r * 1000000000ull) / (uint64_t)freq.QuadPart;
+}
+void mt_app_sleep_ms(uint32_t ms) {
+    if (ms > 0u)
+        Sleep(ms);
+}
+#else
+#include <time.h>
+uint64_t mt_app_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0u;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+void mt_app_sleep_ms(uint32_t ms) {
+    struct timespec ts;
+    if (ms == 0u)
+        return;
+    ts.tv_sec = (time_t)(ms / 1000u);
+    ts.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    nanosleep(&ts, NULL);
+}
+#endif
+
+#endif /* MT_WINDOW_SDL_HAVE_SDL */

@@ -150,6 +150,34 @@ else()
   target_compile_definitions(platform_hid PRIVATE MT_HID_VIRTUAL_ONLY=1)
 endif()
 
+# T-075: приватный SDL3-модуль окна/GL-контекста/событий для mt_app (ADR-037).
+# Без SDL (submodule не инициализирован / MT_HID_VIRTUAL_ONLY=1) собирается
+# заглушка; headless-путь mt_app работает, окно возвращает «GL недоступен».
+if(NOT EMSCRIPTEN)
+  add_library(mt_window_sdl STATIC src/platform/mt_window_sdl.c)
+  target_include_directories(mt_window_sdl PUBLIC src/platform)
+  target_link_libraries(mt_window_sdl PUBLIC mt_platform)
+  target_compile_definitions(mt_window_sdl PRIVATE _CRT_SECURE_NO_WARNINGS)
+  set_target_properties(mt_window_sdl PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(mt_window_sdl PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
+  if(MT_HID_BACKEND STREQUAL "desktop")
+    target_compile_definitions(mt_window_sdl PRIVATE
+      MT_WINDOW_SDL_HAVE_SDL=1 SDL_MAIN_HANDLED=1)
+    if(TARGET SDL3::SDL3-static)
+      target_link_libraries(mt_window_sdl PUBLIC SDL3::SDL3-static)
+    elseif(TARGET SDL3-static)
+      target_link_libraries(mt_window_sdl PUBLIC SDL3-static)
+    else()
+      message(FATAL_ERROR "mt_window_sdl: не найдена статическая цель SDL3-static (ADR-037)")
+    endif()
+  else()
+    target_compile_definitions(mt_window_sdl PRIVATE MT_WINDOW_SDL_HAVE_SDL=0)
+  endif()
+endif()
+
 # T-074: UI layer (ui_layer.h v2, ADR-038) — night-crt-osd / Phosphor screens,
 # 9 IBM Plex Sans R8 strike metrics; draws only via rr_draw_list_* (RR_PASS_UI).
 mt_add_deterministic_module(ui_layer DEPS core_math render_retro core_physics fc_sitl platform_hid SOURCES
@@ -518,6 +546,35 @@ if(NOT EMSCRIPTEN)
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
     target_compile_options(mt_test_frames PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
+
+  # T-075: mt_app — первая картинка в видимом окне SDL3 (ADR-037): пресет +
+  # уровень .mtlvl, cp_world + fc_ctx 8 кГц, камера, video_link (T-082), OSD
+  # (font_rev -> rr_osd_set_font), rr_render_frame + present; --headless smoke.
+  add_executable(mt_app
+    src/app/mt_app.c
+    src/app/mt_preset.c
+    src/app/mt_sim_fc.c)
+  target_include_directories(mt_app PRIVATE src/app src/render src/platform)
+  target_link_libraries(mt_app PRIVATE render_retro video_link camera
+    core_physics fc_sitl core_math mt_api mt_window_sdl)
+  target_compile_definitions(mt_app PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    MT_DEFAULT_LEVEL="${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
+    MT_DEFAULT_PRESET="${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_5_freestyle.json"
+    MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+  if(MT_FC_BACKEND STREQUAL "cleanroom")
+    target_compile_definitions(mt_app PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+  elseif(MT_FC_BACKEND STREQUAL "betaflight")
+    target_compile_definitions(mt_app PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+  endif()
+  if(NOT WIN32)
+    target_link_libraries(mt_app PRIVATE m)
+  endif()
+  set_target_properties(mt_app PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(mt_app PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
   endif()
 endif()
 
@@ -1143,6 +1200,28 @@ if(MT_BUILD_TESTS)
     endif()
   endif()
 
+  if(TARGET mt_app)
+    # T-075: headless-smoke mt_app (без окна/GL) и опциональный реальный GL
+    # smoke/скриншот (нет SDL/дисплея -> SKIP 77, если не MT_APP_REQUIRE_GL=1).
+    add_test(NAME mt_app_smoke
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mt_app.py"
+              --mode headless
+              --app "$<TARGET_FILE:mt_app>"
+              --level "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
+              --level-bando "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl"
+              --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_smoke_work")
+    add_test(NAME mt_app_gl_smoke
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mt_app.py"
+              --mode gl
+              --app "$<TARGET_FILE:mt_app>"
+              --level "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
+              --level-bando "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl"
+              --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_gl_smoke_work")
+    set_tests_properties(mt_app_gl_smoke PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
+
   add_test(NAME check_symbols_selftest
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_check_symbols.py"
             --script "${CMAKE_SOURCE_DIR}/scripts/check_symbols.py")
@@ -1199,6 +1278,7 @@ if(MT_BUILD_TESTS)
       "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_mtlvl_t063=15" "mtool_gen_texture_test=20"
       "mtool_lightmap_test=20" "render_golden_test=35" "mt_gl_smoke_test=15"
       "mt_test_frames_test=25"
+      "mt_app_smoke=20" "mt_app_gl_smoke=25"
       "mtool_preview_test=12" "mtool_gen_mesh_test=10"
       "render_stress_scene_test=6")
     string(REPLACE "=" ";" _kv "${_cost}")
