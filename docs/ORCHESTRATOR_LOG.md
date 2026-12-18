@@ -929,3 +929,12 @@
 - decisions: T-083 принята (daf641d); motion blur в Pass 1 (4 тапа, до OSD), rolling shutter в VS 6 scene-программ (sky без shear), валидация полей, clamp [-1,1], NO_POST/нули бит-в-бит; MT_POSTF_FREEZE не реализован (PO не выбрал); mt_test_frames получил флаги motion/roll; все OSD/VTX/камера задачи Stage 4 T-080..T-083 закрыты
 - next: Массовая генерация тестовых кадров в output/test-frames (уровни, камеры, разрешения, профили, SNR/снег, OSD/readable, motion/roll); далее T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-075, T-076, AUDIT-009
 - refs: PR #77 merge daf641d; T-083; T-080; T-081; T-082; ADR-036; L-097
+
+## L-099 — 2026-12-18 — PO decision T-074: design night-crt-osd + IBM Plex Sans; launch UI research 06
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: Зафиксировано решение PO по T-074: дизайн night-crt-osd, шрифт IBM Plex Sans (растровый атлас); запускается дополняющий Deep-Researcher 06_ui_design_night_crt (детальные HTML/CSS-макеты экранов/компонентов/настроек, PID/рейты и гараж design-only, несколько вариантов night-crt-osd, 640x360/1280x720/1920x1080, реальный растровый атлас); ресёрч дополняет research/06_camera_ui и current_research/05_ui_design; T-074 не начинать до приёмки ресёрча и отдельного указания PO.
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs only; изменения в STATUS (решение PO, T-074 blocked); код не менялся
+- decisions: PO: night-crt-osd + IBM Plex Sans; T-074 blocked до приёмки 06_ui_design_night_crt и отдельного указания PO; ресёрч 06 дополняет предыдущие, не отменяет
+- next: Запустить Deep Researcher 06_ui_design_night_crt; принять docs-only PR, обновить README/STATUS/журнал; остановиться после приёмки ресёрча (T-074 не начинать)
+- refs: T-074; T-068; research 05_ui_design; L-098
