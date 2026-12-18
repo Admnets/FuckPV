@@ -224,8 +224,134 @@
    в `mt_cam_build_view` трактуется как «игнорировать vib этот кадр» (сам сброс делает
    вызывающий через `mt_cam_vib_init`). `mt_cam_vib_step` не зависит от флагов `rig` (их нет
    в `mt_cam_vib_in`).
-7. **OQ-1 (позиция пилота → SNR)** остаётся открытым на уровне Stage 4: `mt_link_eval` получает
-   `home_pos`/`pilot_rot` явно; модуль камеры не выбирает «дом пилота».
+7. **OQ-1 (позиция пилота → SNR):** решён PO (2026-12-18) для Stage 4 — «дом пилота» = точка
+   спавна уровня/старта; реализация — T-082 (`src/app/video_link.c/.h`), см. раздел T-082 ниже.
+   `mt_link_eval` по-прежнему получает `home_pos`/`pilot_rot` явно.
 8. **OQ-3 / UI:** профили — модульный API (`camera_profiles.h`), публичный `camera.h` не
    изменялся; интеграция в UI/гараж — T-074 после утверждения концепции PO.
 9. **WASM:** локальный Emscripten 3.1.40 не целевой (7.0.5); полный WASM-прогон — в CI.
+
+
+## 9. T-082 — радиотракт/VTX Stage 4 (`src/app/video_link.c/.h`)
+
+**Дата:** 2026-12-18. **Зона:** `src/app/video_link.c/.h`, `src/app/mt_preset.c/.h`,
+`presets/drone_*.json`, `tests/unit/test_video_link.c`, `CMakeLists.txt`,
+`scripts/check_flags.py`, `scripts/check_symbols.py`, `docs/handoff/camera.md`.
+`include/mt_api/*`, `research/`, `tools/mt_test_frames.c`, `src/render/`, `shaders/` не изменялись.
+
+### 9.1 Модуль и API
+
+- CMake-цель `video_link` (`mt_add_deterministic_module(video_link DEPS core_math camera
+  render_retro)`); только float32, `mt_*` из `core_math`, без libm/аллокаций/wall-clock;
+  включена в `check_flags.py` (`src/app/video_link.c`) и `check_symbols.py` (`video_link`).
+- `mt_vl_config { mt_link_desc link; mt_analog_tuning tuning; uint32_t feature_mask; }`:
+  - `mt_vl_config_default()` — дефолты 5" класса: 5800 МГц, 27 дБм (500 мВт), 2/2 dBi,
+    cable 0.5 дБ, NF 4 дБ, полоса 8 МГц, `snr_usable_db` 6 дБ, `pol_loss_linear_db` 3 дБ,
+    `multipath_gain` 0.35, `range_scale` 0.35, `fresnel_samples` 4, `tuning` из
+    `mt_analog_defaults()`, `feature_mask=0` (все флаги).
+  - `mt_vl_config_apply_preset(&cfg, &preset_vl)` копирует VTX/антенны из пресета.
+- `mt_vl_home { pos, rot, kind, source }` — дом пилота (OQ-1: точка спавна):
+  - `mt_vl_home_from_mtlvl(bytes, size, prefer_kind, &home)` — читает SPWN-секцию `.mtlvl`
+    (elem 64 Б: kind +4, pos f32x3 +8, rot f32x4 +20), без аллокаций; `prefer_kind`:
+    `MT_VL_SPAWN_ANY` (freestyle → respawn → любой), `MT_VL_SPAWN_FREESTYLE`,
+    `MT_VL_SPAWN_RESPAWN`, `MT_VL_SPAWN_RACE`. Кватернион `transform.rotation` уровня —
+    ориентация GL-локальной системы (-Z вперёд, +Y вверх); переводится в FRD->world
+    `q_world = q_spawn ⊗ q_canon` (`q_canon=(0.5,0.5,−0.5,0.5)`), чтобы ось антенны (+Z FRD,
+    вниз) оставалась вертикальной при любом yaw спавна. Нулевой `q_spawn` = identity.
+    Полноту/хеш файла helper не проверяет (ожидается уже проверенный `.mtlvl`/`rr_level_load`).
+  - `mt_vl_home_from_cp_desc(&cp_desc, &home)` — `spawn_pos/spawn_rot` (`spawn_rot` FRD->world;
+    нулевой = канон `(0.5,0.5,−0.5,0.5)`); `MT_ERR_CONFIG` при нечисловых полях.
+  - `mt_vl_home_set_pose(&home, pos, rot_or_NULL)` / `mt_vl_home_default()`.
+- `mt_vl_state { agc_state=1.0, freeze_state=0.0, frame_index=0, reserved }` — caller-owned,
+  переживает кадры; `mt_vl_state_init()` при старте уровня/реплея/смене пресета.
+- `mt_vl_eval_link(&link, &cfg, &home, &drone_pose, level_or_NULL, sim_time_s, &ray_calls)` —
+  только `mt_link_eval`: Friis/Fresnel/поляризация/multipath; `level!=NULL` передаёт
+  occlusion-callback, вызывающий `rr_level_raycast` по COLL (центральный луч + `fresnel_samples`
+  лучей, ≤ `1+fresnel_samples` вызовов). Callback: 0/1 (луч не пересёк коллайдер / пересёк);
+  отрезок укорачивается на 0.02 м с каждого конца (защита от самопересечения у поверхности).
+- `mt_vl_update(&state, &cfg, &home, &cp_state, level_or_NULL, sim_time_s, dt_s, &frame)`:
+  1. санитизация конечности/диапазонов config/home/pose/time/dt (при исправлении — `MT_ERR_CONFIG`,
+     но `frame` всегда конечен и заполнен; `NULL` в обязательных входах — `MT_ERR_INVALID`);
+  2. `mt_link_eval` → `frame.link` (диагностика: `snr_db`, `rx_power_dbm`, `noise_dbm`,
+     `distance_m`, `obstruction`, `fresnel_clearance`, `pol_cos`, `pol_loss_db`, `fade_db`,
+     `flags` `MT_LINKF_*`);
+  3. `mt_analog_from_link(&frame.analog, &frame.link, &cfg.tuning, dt, &state.agc_state,
+     &state.freeze_state)` — AGC/freeze сохраняются между кадрами;
+  4. `noise_seed` дополнительно смешивается avalanche-хешем с `state.frame_index` (номер кадра
+     инкрементируется на каждый посчитанный кадр; wall-clock нет);
+  5. `frame.analog.flags &= cfg.feature_mask`, если `feature_mask != 0`; `frame.ray_calls` —
+     фактическое число лучей, `frame.frame_index`, `frame.dt_s`.
+- Крайние случаи: `distance=0` → `d_eff=0.001 м`, конечный максимальный SNR (~128 дБ при 500 мВт);
+  перекрытие → `obstruction`/Френель режут SNR (полное перекрытие +28 дБ + ножевой дифракцией);
+  `range_scale` укорачивает звено; нечисловые входы санитизируются; `vel`/`ang_vel` позы в
+  радиомодели не участвуют (в `mt_link_eval` нет Доплера; ориентация уже в `rot`).
+
+### 9.2 VTX/антенны из пресета
+
+- В `presets/drone_*.json` добавлен опциональный корневой объект `"video_link"` (12 полей:
+  `freq_mhz`, `tx_power_dbm`, `tx_gain_dbi`, `rx_gain_dbi`, `cable_loss_db`,
+  `rx_noise_figure_db`, `rx_bandwidth_mhz`, `snr_usable_db`, `pol_loss_linear_db`,
+  `multipath_gain`, `range_scale`, `fresnel_samples`); в `notes` зафиксировано происхождение.
+- Значения — **оценки класса** (не стенд, research не редактировался):
+
+  | Пресет | VTX | Антенна/кабель (TX/RX) | Остальное |
+  |---|---|---|---|
+  | `drone_3_cinewhoop` | 200 мВт / 23 дБм | RHCP 2 dBi / 0.5 дБ | 5800 МГц, 8 МГц, NF 4 дБ, usable 6 дБ, pol 3 дБ, multipath 0.35, range 0.35, fresnel 4 |
+  | `drone_5_freestyle` | 500 мВт / 27 дБм | RHCP 2 dBi / 0.5 дБ | то же |
+  | `drone_7_longrange` | 1000 мВт / 30 дБм | RHCP 2 dBi / 0.5 дБ | то же |
+
+- `mt_preset.h/.c`: `mt_preset_video_link`, `mt_preset_video_link_default()`,
+  `mt_preset_load_video_link_text/file()`. Старые `mt_preset_load_text/file` / формат v2 /
+  `test_presets` не сломаны: ключ `"video_link"` добавлен в `ROOT_KEYS` и валидируется при
+  наличии; без него пресет грузится как раньше, а отдельный загрузчик возвращает дефолты 5".
+  Диапазоны валидации пресета: freq 5000–6000 МГц, tx_power −10…40 дБм, gains 0…12 dBi,
+  cable 0…10 дБ, NF 0…15 дБ, BW 1…40 МГц, usable 0…30 дБ, pol 0…12 дБ, multipath 0…1,
+  range 0.05…2, fresnel 0…4. Схема в `research/06_camera_ui/drone_preset.schema.json`
+  (ui_layer v1, другой формат) не менялась.
+
+### 9.3 Подключение в T-075/T-076 (mt_app)
+
+```c
+/* init (после чтения/валидации .mtlvl и пресета): */
+mt_vl_home home;
+mt_vl_home_from_mtlvl(mtlvl_bytes, mtlvl_size, MT_VL_SPAWN_ANY, &home); /* или from_cp_desc */
+mt_preset_video_link pvl;
+mt_preset_load_video_link_file(preset_path, &pvl, err, sizeof err);
+mt_vl_config cfg;
+mt_vl_config_default(&cfg);
+mt_vl_config_apply_preset(&cfg, &pvl);
+cfg.feature_mask = mt_post_feature_mask(MT_POST_MEDIUM); /* по выбранному профилю */
+mt_vl_state vl_state;
+mt_vl_state_init(&vl_state);
+mt_vl_frame vl_frame;
+
+/* каждый рендер-кадр (после T-081 рендер 3-проходный; cp_state — свежий снапшот): */
+mt_vl_update(&vl_state, &cfg, &home, &cp_state, level, sim_time_s, dt_s, &vl_frame);
+rr_frame_desc fd = ...;
+fd.analog = &vl_frame.analog;   /* Pass 2 VTX; NO_POST игнорирует */
+```
+
+- Смена уровня/пресета → пересчитать `home`/`cfg` и вызвать `mt_vl_state_init()`.
+- `mt_vl_update` вызывается на рендер-частоте (не в тике 8 кГц), читает только `const cp_state`
+  и `const rr_level_gpu`; физика/`fc_state_hash`/golden не затрагиваются.
+- `tools/mt_test_frames.c` не изменялся (SNR там по-прежнему задаётся флагом `--snr`).
+
+### 9.4 Точность/упрощения и тесты
+
+- Окклюзия бинарная (0/1) по каждому лучу (raycast возвращает первое попадание); коллайдеры
+  обходятся линейно (43 в `race_ring`), ≤5 лучей на кадр; оценка по `rr_level_raycast` —
+  0.6–3 мкс на луч (≈3–15 мкс/кадр), плюс `mt_link_eval` ~0.15 мкс и `mt_analog_from_link`
+  ~0.05 мкс; бюджет кадра не затронут.
+- `fade`/ghost — из двухлучевой модели `mt_link_eval` (как в T-069); Доплер/скорость не
+  моделируются; `vel`/`ang_vel` не влияют на SNR.
+- Санитизация: нечисловые/внедиапазонные config/home/pose/time/dt (dt clamp 0…10 с) дают
+  `MT_ERR_CONFIG` с конечным результатом; quaternion нормализуется; нулевой home/pose rot =
+  канон FRD->world.
+- `test_video_link.c` (`video_link_unit`, 229 проверок): пресеты (3"/5"/7", legacy без
+  `video_link`, негативные кейсы), дом из `.mtlvl` race_ring/bando и `cp_desc`, FSPL
+  (100→200→400 м +6.02 дБ), `range_scale` 0.35 (~9.12 дБ), мощность VTX 25/500/1000 мВт и
+  пресеты (+4/+3 дБ), поляризация 90° (~29 дБ, флаг), multipath/fade и ghost, окклюзия
+  реального `race_ring.mtlvl` (склад: obstruction≈1, −SNR ≥30 дБ, 5 лучей; чистая точка),
+  analog на высоком/среднем/низком/очень низком SNR, `feature_mask`, AGC attack/release,
+  freeze/hold/сброс, детерминизм ×2 (60 кадров), `noise_seed` по номеру кадра, валидация
+  NaN/отрицательный dt/NULL, неизменность `cp_state` и `cp_state_hash`.

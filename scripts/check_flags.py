@@ -30,6 +30,7 @@ FORBIDDEN_RE = re.compile(
 OPT_RE = re.compile(r"(?<!\S)(-O[0-3sz]|/O[12dx])(?=\s|$)")
 DET_PATTERNS = ("/src/core/", "\\src\\core\\", "/src/fc_sitl/", "\\src\\fc_sitl\\",
                 "/src/render/", "\\src\\render\\", "/src/ui/camera/", "\\src\\ui\\camera\\",
+                "/src/app/video_link.c", "\\src\\app\\video_link.c",
                 "/bf-src/", "\\bf-src\\")
 
 

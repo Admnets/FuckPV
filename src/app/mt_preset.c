@@ -844,6 +844,53 @@ static int check_known_keys(mctx* m, const jval* o, const char* const* keys,
     return 1;
 }
 
+/* --- T-082: опциональный объект "video_link" (VTX/антенны) ---------------- */
+
+static const char* const VIDEO_LINK_KEYS[] = {
+    "freq_mhz", "tx_power_dbm", "tx_gain_dbi", "rx_gain_dbi", "cable_loss_db",
+    "rx_noise_figure_db", "rx_bandwidth_mhz", "snr_usable_db", "pol_loss_linear_db",
+    "multipath_gain", "range_scale", "fresnel_samples"
+};
+
+static int get_vl_f32(mctx* m, const jval* o, const char* key, float lo, float hi,
+                      float* out) {
+    float v = 0.0f;
+    if (!get_f32(m, o, key, 1, &v)) return 0;
+    if (!(v >= lo && v <= hi)) {
+        m_failf(m, o, "field '%s' out of range [%g, %g]", key, (double)lo, (double)hi);
+        return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+static int map_video_link_obj(mctx* m, const jval* o, mt_preset_video_link* out) {
+    memset(out, 0, sizeof(*out));
+    if (!o || o->type != J_OBJ) {
+        m_failf(m, o, "field 'video_link' must be an object");
+        return 0;
+    }
+    long long iv = 0;
+    if (!get_vl_f32(m, o, "freq_mhz", 5000.0f, 6000.0f, &out->freq_mhz)) return 0;
+    if (!get_vl_f32(m, o, "tx_power_dbm", -10.0f, 40.0f, &out->tx_power_dbm)) return 0;
+    if (!get_vl_f32(m, o, "tx_gain_dbi", 0.0f, 12.0f, &out->tx_gain_dbi)) return 0;
+    if (!get_vl_f32(m, o, "rx_gain_dbi", 0.0f, 12.0f, &out->rx_gain_dbi)) return 0;
+    if (!get_vl_f32(m, o, "cable_loss_db", 0.0f, 10.0f, &out->cable_loss_db)) return 0;
+    if (!get_vl_f32(m, o, "rx_noise_figure_db", 0.0f, 15.0f, &out->rx_noise_figure_db))
+        return 0;
+    if (!get_vl_f32(m, o, "rx_bandwidth_mhz", 1.0f, 40.0f, &out->rx_bandwidth_mhz))
+        return 0;
+    if (!get_vl_f32(m, o, "snr_usable_db", 0.0f, 30.0f, &out->snr_usable_db)) return 0;
+    if (!get_vl_f32(m, o, "pol_loss_linear_db", 0.0f, 12.0f, &out->pol_loss_linear_db))
+        return 0;
+    if (!get_vl_f32(m, o, "multipath_gain", 0.0f, 1.0f, &out->multipath_gain)) return 0;
+    if (!get_vl_f32(m, o, "range_scale", 0.05f, 2.0f, &out->range_scale)) return 0;
+    if (!get_i64(m, o, "fresnel_samples", 1, 0, 4, &iv)) return 0;
+    out->fresnel_samples = (int)iv;
+    return check_known_keys(m, o, VIDEO_LINK_KEYS,
+                            sizeof(VIDEO_LINK_KEYS) / sizeof(VIDEO_LINK_KEYS[0]));
+}
+
 static const char* const BATTERY_KEYS[] = {
     "chemistry", "chemistry_id", "cells_series", "cells_parallel", "flags",
     "cap_ah_cell", "ocv_v", "r0_ohm", "r1_ohm", "c1_f", "r2_ohm", "c2_f",
@@ -1229,7 +1276,7 @@ static int map_powertrain(mctx* m, const jval* o, pt_desc* d) {
 
 static const char* const ROOT_KEYS[] = {
     "$schema", "format_version", "kind", "name", "class", "notes", "master_seed",
-    "body", "powertrain"
+    "body", "powertrain", "video_link"
 };
 
 static mt_status map_root(mctx* m, const jval* root, cp_desc* out) {
@@ -1266,6 +1313,11 @@ static mt_status map_root(mctx* m, const jval* root, cp_desc* out) {
     if (!get_obj(m, root, "body", 1, &body)) return MT_ERR_INVALID;
     const jval* pt = NULL;
     if (!get_obj(m, root, "powertrain", 1, &pt)) return MT_ERR_INVALID;
+    const jval* vl = obj_get(root, "video_link");
+    if (vl) {
+        mt_preset_video_link tmp;
+        if (!map_video_link_obj(m, vl, &tmp)) return MT_ERR_INVALID;
+    }
     if (!check_known_keys(m, root, ROOT_KEYS, sizeof(ROOT_KEYS) / sizeof(ROOT_KEYS[0])))
         return MT_ERR_INVALID;
 
@@ -1371,6 +1423,126 @@ mt_status mt_preset_load_file(const char* path, cp_desc* out,
     }
     buf[n] = '\0';
     mt_status st = mt_preset_load_text(buf, n, out, err, err_cap);
+    free(buf);
+    return st;
+}
+
+void mt_preset_video_link_default(mt_preset_video_link* out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->freq_mhz = 5800.0f;
+    out->tx_power_dbm = 27.0f;
+    out->tx_gain_dbi = 2.0f;
+    out->rx_gain_dbi = 2.0f;
+    out->cable_loss_db = 0.5f;
+    out->rx_noise_figure_db = 4.0f;
+    out->rx_bandwidth_mhz = 8.0f;
+    out->snr_usable_db = 6.0f;
+    out->pol_loss_linear_db = 3.0f;
+    out->multipath_gain = 0.35f;
+    out->range_scale = 0.35f;
+    out->fresnel_samples = 4;
+}
+
+mt_status mt_preset_load_video_link_text(const char* json, size_t len,
+                                         mt_preset_video_link* out,
+                                         char* err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!out) {
+        set_err0(err, err_cap, "out video_link is NULL");
+        return MT_ERR_INVALID;
+    }
+    mt_preset_video_link_default(out);
+    if (!json) {
+        set_err0(err, err_cap, "json input is NULL");
+        return MT_ERR_INVALID;
+    }
+    if (len == 0u) {
+        set_err0(err, err_cap, "empty JSON input");
+        return MT_ERR_INVALID;
+    }
+    jparse p;
+    jval* root = jp_parse(json, len, err, err_cap, &p);
+    if (!root) return MT_ERR_INVALID;
+    if (root->type != J_OBJ) {
+        set_err0(err, err_cap, "preset root must be a JSON object");
+        jval_free(root);
+        return MT_ERR_INVALID;
+    }
+    mctx m;
+    memset(&m, 0, sizeof(m));
+    m.src = json;
+    m.len = len;
+    m.err = err;
+    m.err_cap = err_cap;
+    const jval* vl = obj_get(root, "video_link");
+    if (vl) {
+        mt_preset_video_link tmp;
+        if (map_video_link_obj(&m, vl, &tmp)) {
+            *out = tmp;
+            jval_free(root);
+            return MT_OK;
+        }
+        jval_free(root);
+        return MT_ERR_INVALID;
+    }
+    jval_free(root);
+    return MT_OK;
+}
+
+mt_status mt_preset_load_video_link_file(const char* path, mt_preset_video_link* out,
+                                         char* err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!out) {
+        set_err0(err, err_cap, "out video_link is NULL");
+        return MT_ERR_INVALID;
+    }
+    if (!path || path[0] == '\0') {
+        set_err0(err, err_cap, "preset path is NULL or empty");
+        return MT_ERR_INVALID;
+    }
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        if (err && err_cap) snprintf(err, err_cap, "cannot open preset file '%s'", path);
+        return MT_ERR_INVALID;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        set_err0(err, err_cap, "cannot seek preset file");
+        return MT_ERR_INVALID;
+    }
+    long sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        set_err0(err, err_cap, "cannot determine preset file size");
+        return MT_ERR_INVALID;
+    }
+    if ((unsigned long)sz > (unsigned long)MT_PRESET_MAX_FILE_BYTES) {
+        fclose(f);
+        set_err0(err, err_cap, "preset file too large");
+        return MT_ERR_INVALID;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        set_err0(err, err_cap, "cannot rewind preset file");
+        return MT_ERR_INVALID;
+    }
+    size_t n = (size_t)sz;
+    char* buf = (char*)malloc(n + 1u);
+    if (!buf) {
+        fclose(f);
+        set_err0(err, err_cap, "out of memory");
+        return MT_ERR_NOMEM;
+    }
+    size_t rd = (n > 0u) ? fread(buf, 1u, n, f) : 0u;
+    fclose(f);
+    if (rd != n) {
+        free(buf);
+        set_err0(err, err_cap, "short read of preset file");
+        return MT_ERR_INVALID;
+    }
+    buf[n] = '\0';
+    mt_status st = mt_preset_load_video_link_text(buf, n, out, err, err_cap);
     free(buf);
     return st;
 }

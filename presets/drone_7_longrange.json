@@ -4,7 +4,21 @@
   "kind": "pt_drone",
   "name": "7\" Long-Range (2807 1300KV, 6S1P Li-Ion P45B, 7x4x3)",
   "class": "7in_longrange_6s_liion",
-  "notes": "Пресет 7\" long-range по PRODUCT_DECISIONS.md §2-3 и physics_model.md §8. Body: dry_mass_kg = 0.520 (рама, 4 мотора 2807, электроника), battery_mass_kg = 0.420; суммарная масса 0.940 кг. Батарея: 6S1P Molicel P45B 4.5 А·ч Li-Ion (21.6 В ном., 97.2 Вт·ч, 45 А, 420 г) из research/03_powertrain_battery/presets/battery_liion_6s_p45b.json — выбрана вместо 4S ради меньшего тока при той же мощности и энергии 97 Вт·ч (втрое больше, чем 6S 1300 LiPo); масса в body.battery_mass_kg и battery.mass_kg совпадает (0.420 кг). Inertia: 7.5e-3 / 7.5e-3 / 1.25e-2 кг·м² (база physics_model.md §8 для 7\" класса, class_estimate); drag_area 0.018/0.022/0.034 м²; k_wash 0.10, k_interference 0.15, propwash_gain 0.8. Мотор: класс 2807 12N14P, 1300KV (kt = 60/(2*pi*1300) = 7.345e-3 Н·м/А, R_ф 45 мОм, L_ф 20 мкГн, J_р 4.8e-6 кг·м²) — типовые оценочные параметры класса, требуют стендового замера; пониженный KV под 6S Li-Ion и 7\" винт. Винт: 7x4x3, D = 0.1778 м, шаг 0.1016 м, 3 лопасти, 6.5 г, C_T(0)=0.17, C_P(0)=0.115. ESC: Bluejay-подобные параметры 48 кГц, timing=3 (MediumHigh), demag=1 (Low), dither=1, bidirectional DShot, EDT off. Висение: m*g = 0.940*9.80665 = 9.22 Н ≈ 4×2.30 Н. Ориентир тяговооружённости при полном газе: расчётная статическая оценка ~48 Н суммарно (≈12 Н/мотор, ~14 тыс. об/мин), T/W ≈ 5.2; при этом ток полного газа превышает длительный предел P45B (10C = 45 А), поэтому длительно допустима меньшая тяга (burst 13.3C = 60 А), а номинальная оценка крейсерской тяговооружённости ~2.5-3. Подлежит калибровке по стенду. Источники: docs/PRODUCT_DECISIONS.md §2-3; research/04_aerodynamics/physics_model.md §8; research/03_powertrain_battery/report.md §6.1-6.2, Приложение A; research/03_powertrain_battery/presets/battery_liion_6s_p45b.json.",
+  "notes": "Пресет 7\" long-range по PRODUCT_DECISIONS.md §2-3 и physics_model.md §8. Body: dry_mass_kg = 0.520 (рама, 4 мотора 2807, электроника), battery_mass_kg = 0.420; суммарная масса 0.940 кг. Батарея: 6S1P Molicel P45B 4.5 А·ч Li-Ion (21.6 В ном., 97.2 Вт·ч, 45 А, 420 г) из research/03_powertrain_battery/presets/battery_liion_6s_p45b.json — выбрана вместо 4S ради меньшего тока при той же мощности и энергии 97 Вт·ч (втрое больше, чем 6S 1300 LiPo); масса в body.battery_mass_kg и battery.mass_kg совпадает (0.420 кг). Inertia: 7.5e-3 / 7.5e-3 / 1.25e-2 кг·м² (база physics_model.md §8 для 7\" класса, class_estimate); drag_area 0.018/0.022/0.034 м²; k_wash 0.10, k_interference 0.15, propwash_gain 0.8. Мотор: класс 2807 12N14P, 1300KV (kt = 60/(2*pi*1300) = 7.345e-3 Н·м/А, R_ф 45 мОм, L_ф 20 мкГн, J_р 4.8e-6 кг·м²) — типовые оценочные параметры класса, требуют стендового замера; пониженный KV под 6S Li-Ion и 7\" винт. Винт: 7x4x3, D = 0.1778 м, шаг 0.1016 м, 3 лопасти, 6.5 г, C_T(0)=0.17, C_P(0)=0.115. ESC: Bluejay-подобные параметры 48 кГц, timing=3 (MediumHigh), demag=1 (Low), dither=1, bidirectional DShot, EDT off. Висение: m*g = 0.940*9.80665 = 9.22 Н ≈ 4×2.30 Н. Ориентир тяговооружённости при полном газе: расчётная статическая оценка ~48 Н суммарно (≈12 Н/мотор, ~14 тыс. об/мин), T/W ≈ 5.2; при этом ток полного газа превышает длительный предел P45B (10C = 45 А), поэтому длительно допустима меньшая тяга (burst 13.3C = 60 А), а номинальная оценка крейсерской тяговооружённости ~2.5-3. Подлежит калибровке по стенду. Источники: docs/PRODUCT_DECISIONS.md §2-3; research/04_aerodynamics/physics_model.md §8; research/03_powertrain_battery/report.md §6.1-6.2, Приложение A; research/03_powertrain_battery/presets/battery_liion_6s_p45b.json. Видеотракт (video_link, T-082): VTX 1000 мВт (30 дБм) для класса 7\" — оценка класса; антенна RHCP 2 dBi (оценка), кабель 0.5 дБ, VRX NF 4 дБ/8 МГц, snr_usable 6 дБ; multipath_gain 0.35 и range_scale 0.35 — gameplay-оценка из research/06_camera_ui/analog_link.md §6 (не стенд).",
+  "video_link": {
+    "freq_mhz": 5800.0,
+    "tx_power_dbm": 30.0,
+    "tx_gain_dbi": 2.0,
+    "rx_gain_dbi": 2.0,
+    "cable_loss_db": 0.5,
+    "rx_noise_figure_db": 4.0,
+    "rx_bandwidth_mhz": 8.0,
+    "snr_usable_db": 6.0,
+    "pol_loss_linear_db": 3.0,
+    "multipath_gain": 0.35,
+    "range_scale": 0.35,
+    "fresnel_samples": 4
+  },
   "body": {
     "arm_len_m": 0.160,
     "motor_order": "FR,RL,FL,RR",

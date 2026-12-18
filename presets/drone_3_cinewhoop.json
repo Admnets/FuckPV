@@ -4,7 +4,21 @@
   "kind": "pt_drone",
   "name": "3\" Cinewhoop (GEPRC Cinelog30 class, 4S)",
   "class": "3in_cinewhoop_4s",
-  "notes": "Пресет класса GEPRC Cinelog30 (PRODUCT_DECISIONS.md §2: тяжёлый 4S cinewhoop, моторы класса 1404, 3\" винты, защиты). Батарея: 4S 850 mAh LiPo (14.8 В ном., 12.6 Вт·ч, 95 г) — типовой компромисс для 3\" cinewhoop 4S: 650 mAh даёт малое время полёта, 1100 mAh утяжеляет и смещает центровку; 850 mAh держит AUW 0.180 (dry) + 0.095 (battery) = 0.275 кг. Мотор: 1404 4600KV 12N14P, kt = 60/(2*pi*4600) = 2.076e-3, R_phase/L_phase/потери и тепло — типовые для класса 1404 (оценка, не стенд). Винт: 3x2.5x3, D = 0.0762 м, шаг 0.0635 м, 3 лопасти. ESC: Bluejay-подобные параметры 48 кГц, timing=3 (MediumHigh), demag=1 (Low), dither=1, bidirectional DShot, EDT off. Защиты/насадки учтены без отдельной модели (PRODUCT_DECISIONS.md §2): drag_area увеличен относительно physics_model.md §8 (0.020/0.022/0.030 -> 0.026/0.028/0.040), k_wash = 0.16, k_interference = 0.22, propwash_gain = 1.2, ground_effect_max = 1.35; vrs_gain = 0.25. Масса/инерция/аэродинамика — база physics_model.md §8 с поправкой на battery mass 0.095 кг и массу защиты (Ixx=Iyy=6.0e-4, Izz=1.15e-3). Висение: mg = 0.275*9.80665 = 2.70 Н (0.675 Н/мотор). Ориентир тяговооружённости при полном газе: расчётная статическая оценка ~15 Н суммарно (≈3.8 Н/мотор, ~47 тыс. об/мин, просадка 4S 850 до ~14.8 В, ~16 А/мотор, ~65 А на батарее), T/W ≈ 5.6; подлежит калибровке по стенду. Источники: docs/PRODUCT_DECISIONS.md §2-3; research/04_aerodynamics/physics_model.md §8; research/03_powertrain_battery/report.md §6.1-6.2, Приложение A; research/03_powertrain_battery/presets/battery_lipo_6s_1300.json (OCV/R-структура LiPo, масштабирована на 4S 850 mAh).",
+  "notes": "Пресет класса GEPRC Cinelog30 (PRODUCT_DECISIONS.md §2: тяжёлый 4S cinewhoop, моторы класса 1404, 3\" винты, защиты). Батарея: 4S 850 mAh LiPo (14.8 В ном., 12.6 Вт·ч, 95 г) — типовой компромисс для 3\" cinewhoop 4S: 650 mAh даёт малое время полёта, 1100 mAh утяжеляет и смещает центровку; 850 mAh держит AUW 0.180 (dry) + 0.095 (battery) = 0.275 кг. Мотор: 1404 4600KV 12N14P, kt = 60/(2*pi*4600) = 2.076e-3, R_phase/L_phase/потери и тепло — типовые для класса 1404 (оценка, не стенд). Винт: 3x2.5x3, D = 0.0762 м, шаг 0.0635 м, 3 лопасти. ESC: Bluejay-подобные параметры 48 кГц, timing=3 (MediumHigh), demag=1 (Low), dither=1, bidirectional DShot, EDT off. Защиты/насадки учтены без отдельной модели (PRODUCT_DECISIONS.md §2): drag_area увеличен относительно physics_model.md §8 (0.020/0.022/0.030 -> 0.026/0.028/0.040), k_wash = 0.16, k_interference = 0.22, propwash_gain = 1.2, ground_effect_max = 1.35; vrs_gain = 0.25. Масса/инерция/аэродинамика — база physics_model.md §8 с поправкой на battery mass 0.095 кг и массу защиты (Ixx=Iyy=6.0e-4, Izz=1.15e-3). Висение: mg = 0.275*9.80665 = 2.70 Н (0.675 Н/мотор). Ориентир тяговооружённости при полном газе: расчётная статическая оценка ~15 Н суммарно (≈3.8 Н/мотор, ~47 тыс. об/мин, просадка 4S 850 до ~14.8 В, ~16 А/мотор, ~65 А на батарее), T/W ≈ 5.6; подлежит калибровке по стенду. Источники: docs/PRODUCT_DECISIONS.md §2-3; research/04_aerodynamics/physics_model.md §8; research/03_powertrain_battery/report.md §6.1-6.2, Приложение A; research/03_powertrain_battery/presets/battery_lipo_6s_1300.json (OCV/R-структура LiPo, масштабирована на 4S 850 mAh). Видеотракт (video_link, T-082): VTX 200 мВт (23 дБм) для класса 3\" — оценка класса; антенна RHCP 2 dBi (оценка), кабель 0.5 дБ, VRX NF 4 дБ/8 МГц, snr_usable 6 дБ; multipath_gain 0.35 и range_scale 0.35 — gameplay-оценка из research/06_camera_ui/analog_link.md §6 (не стенд).",
+  "video_link": {
+    "freq_mhz": 5800.0,
+    "tx_power_dbm": 23.0,
+    "tx_gain_dbi": 2.0,
+    "rx_gain_dbi": 2.0,
+    "cable_loss_db": 0.5,
+    "rx_noise_figure_db": 4.0,
+    "rx_bandwidth_mhz": 8.0,
+    "snr_usable_db": 6.0,
+    "pol_loss_linear_db": 3.0,
+    "multipath_gain": 0.35,
+    "range_scale": 0.35,
+    "fresnel_samples": 4
+  },
   "body": {
     "arm_len_m": 0.070,
     "motor_order": "FR,RL,FL,RR",

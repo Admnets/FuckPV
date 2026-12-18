@@ -4,7 +4,21 @@
   "kind": "pt_drone",
   "name": "5\" Freestyle (2306 1750KV, 6S 1300 LiPo, 51466)",
   "class": "5in_freestyle_6s",
-  "notes": "Пресет 5\" freestyle по PRODUCT_DECISIONS.md §2-3 и physics_model.md §8. Body: dry_mass_kg = 0.385, battery_mass_kg = 0.215 (адаптировано с 0.205 кг в research/03_powertrain_battery/presets/battery_lipo_6s_1300.json до таблицы physics_model.md §2.3/§8: суммарная масса 0.600 кг; в battery.mass_kg указано то же 0.215 кг). Inertia: 2.60e-3 / 2.60e-3 / 4.40e-3 кг·м² (class_estimate, physics_model.md §2.3); drag_area 0.012/0.015/0.024 м²; k_wash 0.12, k_interference 0.18, propwash_gain 1.0. Мотор: 2306 1750KV 12N14P из пресета motor_2306_1750 (kt 5.459e-3, R_ф 75 мОм, L_ф 15 мкГн, J_р 2.2e-6). Винт: Gemfan Hurricane 51466 V2 из prop_51466 (D 0.12954 м, шаг 0.11684 м, 3 лопасти, C_T(0)=0.182, C_P(0)=0.123). Батарея: 6S1P 1300 мА·ч LiPo 100C из battery_lipo_6s_1300 (OCV 3.00-4.20 В, R0/R1/R2 = 2.2/1.2/1.4 мОм, шлейф 1.2 мОм). ESC: Bluejay-подобные параметры 48 кГц, timing=3 (MediumHigh), demag=1 (Low), dither=1, bidirectional DShot, EDT off. Проверка здравым смыслом (Приложение A research/03): висение m*g = 0.600*9.80665 = 5.88 Н ≈ 4×1.47 Н; контрольная точка 6S/51466 — 28 050 об/мин, 35 А, 13.7 Н на мотор (≈1.40 кгс), т.е. суммарная статическая тяга полного газа ≈ 4×13.7 = 54.8 Н (тяговооружённость ≈ 9.3, ограничена просадкой 6S 1300; модельная оценка с просадкой до ~21.1 В даёт ~27.8 тыс. об/мин, ~13.5 Н/мотор, ~54 Н суммарно, ~34 А/мотор и ~138 А от батареи). Источники: research/04_aerodynamics/physics_model.md §2.3, §8; research/03_powertrain_battery/report.md §6.1-6.2, Приложение A; research/03_powertrain_battery/presets/{battery_lipo_6s_1300,motor_2306_1750,prop_51466}.json.",
+  "notes": "Пресет 5\" freestyle по PRODUCT_DECISIONS.md §2-3 и physics_model.md §8. Body: dry_mass_kg = 0.385, battery_mass_kg = 0.215 (адаптировано с 0.205 кг в research/03_powertrain_battery/presets/battery_lipo_6s_1300.json до таблицы physics_model.md §2.3/§8: суммарная масса 0.600 кг; в battery.mass_kg указано то же 0.215 кг). Inertia: 2.60e-3 / 2.60e-3 / 4.40e-3 кг·м² (class_estimate, physics_model.md §2.3); drag_area 0.012/0.015/0.024 м²; k_wash 0.12, k_interference 0.18, propwash_gain 1.0. Мотор: 2306 1750KV 12N14P из пресета motor_2306_1750 (kt 5.459e-3, R_ф 75 мОм, L_ф 15 мкГн, J_р 2.2e-6). Винт: Gemfan Hurricane 51466 V2 из prop_51466 (D 0.12954 м, шаг 0.11684 м, 3 лопасти, C_T(0)=0.182, C_P(0)=0.123). Батарея: 6S1P 1300 мА·ч LiPo 100C из battery_lipo_6s_1300 (OCV 3.00-4.20 В, R0/R1/R2 = 2.2/1.2/1.4 мОм, шлейф 1.2 мОм). ESC: Bluejay-подобные параметры 48 кГц, timing=3 (MediumHigh), demag=1 (Low), dither=1, bidirectional DShot, EDT off. Проверка здравым смыслом (Приложение A research/03): висение m*g = 0.600*9.80665 = 5.88 Н ≈ 4×1.47 Н; контрольная точка 6S/51466 — 28 050 об/мин, 35 А, 13.7 Н на мотор (≈1.40 кгс), т.е. суммарная статическая тяга полного газа ≈ 4×13.7 = 54.8 Н (тяговооружённость ≈ 9.3, ограничена просадкой 6S 1300; модельная оценка с просадкой до ~21.1 В даёт ~27.8 тыс. об/мин, ~13.5 Н/мотор, ~54 Н суммарно, ~34 А/мотор и ~138 А от батареи). Источники: research/04_aerodynamics/physics_model.md §2.3, §8; research/03_powertrain_battery/report.md §6.1-6.2, Приложение A; research/03_powertrain_battery/presets/{battery_lipo_6s_1300,motor_2306_1750,prop_51466}.json. Видеотракт (video_link, T-082): VTX 500 мВт (27 дБм) для класса 5\" — оценка класса; антенна RHCP 2 dBi (оценка), кабель 0.5 дБ, VRX NF 4 дБ/8 МГц, snr_usable 6 дБ; multipath_gain 0.35 и range_scale 0.35 — gameplay-оценка из research/06_camera_ui/analog_link.md §6 (не стенд).",
+  "video_link": {
+    "freq_mhz": 5800.0,
+    "tx_power_dbm": 27.0,
+    "tx_gain_dbi": 2.0,
+    "rx_gain_dbi": 2.0,
+    "cable_loss_db": 0.5,
+    "rx_noise_figure_db": 4.0,
+    "rx_bandwidth_mhz": 8.0,
+    "snr_usable_db": 6.0,
+    "pol_loss_linear_db": 3.0,
+    "multipath_gain": 0.35,
+    "range_scale": 0.35,
+    "fresnel_samples": 4
+  },
   "body": {
     "arm_len_m": 0.115,
     "motor_order": "FR,RL,FL,RR",

@@ -62,6 +62,11 @@ mt_add_deterministic_module(camera DEPS core_math SOURCES
   src/ui/camera/camera.c
   src/ui/camera/camera_profiles.c)
 
+# T-082: прикладной радиотракт/VTX (пресет VTX/антенны -> динамический SNR ->
+# analog params для rr_frame_desc.analog).
+mt_add_deterministic_module(video_link DEPS core_math camera render_retro SOURCES
+  src/app/video_link.c)
+
 # T-023: generated shader catalog (12 programs / 25 variants / 2 dialects)
 # lives in the build tree; artifacts are never committed.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -718,6 +723,26 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME camera_profiles_unit COMMAND test_camera_profiles)
 
+  # T-082: радиотракт/VTX — video_link в пресетах, дом пилота = спавн уровня,
+  # динамический SNR/окклюзия/Френель, analog-параметры, AGC/freeze, детерминизм.
+  add_executable(test_video_link tests/unit/test_video_link.c
+    src/app/mt_preset.c)
+  target_include_directories(test_video_link PRIVATE src/app src/core/math)
+  target_link_libraries(test_video_link PRIVATE video_link render_retro camera
+    core_math core_physics core_body core_powertrain)
+  set_target_properties(test_video_link PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_video_link PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME video_link_unit COMMAND test_video_link
+    "${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_3_cinewhoop.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_5_freestyle.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_7_longrange.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl")
+
   # T-066 (ADR-030 §6): контракт версии mt_api — строка "1.1" и макросы.
   add_executable(test_api_version tests/unit/test_api_version.c)
   target_link_libraries(test_api_version PRIVATE mt_api)
@@ -1068,7 +1093,8 @@ endif()
 
 if(EMSCRIPTEN)
   set(MT_WASM_NODE_FLAGS -sENVIRONMENT=node -sEXIT_RUNTIME=1)
-  foreach(tgt mt_sim test_replay test_presets test_render_retro_level test_rr_ref)
+  foreach(tgt mt_sim test_replay test_presets test_render_retro_level test_rr_ref
+          test_video_link)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS}
       -sFILESYSTEM=1 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1
       -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=268435456

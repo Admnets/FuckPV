@@ -27,10 +27,10 @@ from pathlib import Path
 
 DET_MODULES = ["core_math", "core_units", "core_body", "core_powertrain",
                "core_physics", "fc_sitl", "fc_sitl_port", "fc_sitl_bf", "rr_ref",
-               "render_retro", "camera"]
+               "render_retro", "camera", "video_link"]
 DISASM_MODULES = ["core_math", "core_units", "core_body", "core_powertrain",
                   "core_physics", "fc_sitl", "fc_sitl_port", "fc_sitl_bf", "rr_ref",
-                  "render_retro", "camera"]
+                  "render_retro", "camera", "video_link"]
 NO_DOUBLE_MODULES = set(DISASM_MODULES) - {"fc_sitl_bf"}   # upstream FC имеет double в CLI/GPS (Agent 02)
 MIN_DISASM_INSTRUCTIONS = 1   # ниже порога — вероятна регрессия парсера (A-001)
 
