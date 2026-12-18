@@ -920,3 +920,12 @@
 - decisions: T-080 принята (6727892): прозрачный фон + обводка, тесты обновлены; T-081 принята (63b5c46): 3 прохода, 13 программ/27 вариантов/54 файла, 720p clean 0.551 мс / analog 1.079 мс на RX550, motion/rolling/freeze не реализованы (T-083/не выбрано); T-082 принята (500fd56): модуль video_link, VTX/антенны из пресетов (оценки), дом пилота=спавн, интеграция в рендер-цикл T-075/T-076; T-083 запускается сейчас
 - next: Запустить и принять T-083 (motion blur/rolling shutter, ADR-036); затем сгенерировать много тестовых кадров в output; далее T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-075, T-076, AUDIT-009
 - refs: PR #74 merge 6727892; PR #75 merge 500fd56; PR #76 merge 63b5c46; T-080; T-081; T-082; T-083; L-096
+
+## L-098 — 2026-12-18 — T-083 принята: motion blur и rolling shutter (ADR-036, PR #77)
+- actor: orchestrator (deepseek-v4.1-flash/high) + subagent T-083 (T2/high)
+- task: Ревью PR #77, CI 7/7, squash-merge daf641d; локальные гейты оркестратора на merged main C:\Temp\fpv-build-osd: cmake build PASS, ctest -LE slow -j4 46/46 (64.75s), render_golden_test 569/0, render_stress_scene_test PASS, mt_test_frames_test PASS, check_deps OK (14), check_flags OK (30 gcc), check_symbols OK (9/62 181 инстр.), check_mojibake OK (538 файлов)
+- files: src/render/rr_core.c; src/render/rr_shader.c/.h; shaders/src/{post_optics,world_lightmap,prop_vertexlit,alpha_test,sprite_gate,particle,decal}.glsl; shaders/variants.json; tools/shader_gen.py; tools/mt_test_frames.c; tests/unit/test_rr_{core,post_gl,shader}.c; tests/tooling/test_{shader_gen,test_frames}.py; docs/handoff/render_retro.md; docs/perf/render_retro.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 46/46 PASS (64.75s); render_golden_test 569/0; render_stress_scene_test PASS; mt_test_frames_test PASS; check_deps OK (14); check_flags OK (30 gcc); check_symbols OK (9/62181); check_mojibake OK (538 файлов); CI PR #77 7/7 PASS
+- decisions: T-083 принята (daf641d); motion blur в Pass 1 (4 тапа, до OSD), rolling shutter в VS 6 scene-программ (sky без shear), валидация полей, clamp [-1,1], NO_POST/нули бит-в-бит; MT_POSTF_FREEZE не реализован (PO не выбрал); mt_test_frames получил флаги motion/roll; все OSD/VTX/камера задачи Stage 4 T-080..T-083 закрыты
+- next: Массовая генерация тестовых кадров в output/test-frames (уровни, камеры, разрешения, профили, SNR/снег, OSD/readable, motion/roll); далее T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-075, T-076, AUDIT-009
+- refs: PR #77 merge daf641d; T-083; T-080; T-081; T-082; ADR-036; L-097
