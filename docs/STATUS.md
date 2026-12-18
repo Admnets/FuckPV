@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-095`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-096`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -487,7 +487,7 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 
 | ID | Задача | Зона | Статус |
 |---|---|---|---|
-| T-079 | **Исправление битой кодировки (mojibake) во всех файлах + тест-регресс:** пройтись по ВСЕМ текстовым файлам репозитория (исходники, инструменты, тесты, документация, конфиги; не трогать `research/` — архив и `third_party/` — submodule), найти и исправить всю кривую кодировку (например, `РЎРѕР·РґР°С‘С…` в `tools/gen_osd_font.py`). **Только кодировка:** запрещено менять исходный код, функционал, логику и прочее содержимое, кроме восстановления корректных символов; проверить, что дифф — только перекодировка, сборка/тесты не затронуты. **Обязательно:** добавить ctest-тест, который сканирует все текстовые файлы репозитория (кроме `research/`, `third_party/`, `.git/`, build/output) и падает при обнаружении битой кодировки/mojibake, чтобы ошибка не повторилась | Dev-G/Dev-H (весь репозиторий, кроме `research/`, `third_party/`) | in_progress (запущена субагенту; тест на mojibake во всех файлах) |
+| T-079 | **Исправление битой кодировки (mojibake) во всех файлах + тест-регресс:** исправлены 6 файлов (44 строки/225 сегментов: `tools/gen_osd_font.py`, `src/fc_sitl/fonts/fc_osd_font_data.c/.h`, `shaders/src/alpha_test.glsl`, `shaders/src/world_lightmap.glsl`, `src/render/rr_cpu_api.c`) — только символы комментариев/докстрингов, код/функционал не менялись; добавлены `scripts/check_mojibake.py` и ctest `encoding_hygiene_test` (скан всех текстовых файлов, самотест CP1251/Latin1 mojibake, без ложных срабатываний на типографику; узкое исключение — пример-цитата в строке T-079 `STATUS.md`); `test_shader_gen.py` нормализует mojibake архива `research/` при сравнении; документировано в `docs/handoff/ci_testing.md` | Dev-G/Dev-H (весь репозиторий, кроме `research/`, `third_party/`) | done: PR #73 (squash-merged `f476993`), ветка `task/T-079-mojibake-fix`; коммиты `b026895`, `9da1f3e`, `b72bf1e`; перегенерация `gen_osd_font.py` даёт `fc_osd_font_data.{c,h}` байт-в-байт; ctest 45/45, `check_mojibake` OK (534 файла), check_deps/flags/symbols OK; CI 7/7 PASS |
 
 ## Stage 4 — план задач (T-067+, старт 2026-12-17)
 

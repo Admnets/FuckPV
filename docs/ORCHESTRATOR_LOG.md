@@ -902,3 +902,12 @@
 - decisions: ADR-034 принят; ADR-035 принят (3 прохода, PO сознательно допускает >2 fullscreen); ADR-036 принят (append-only 4 float, v0.6); OQ-1 решён (пилот=спавн); FREEZE не реализуем; T-079 запускается параллельно с тестом на mojibake
 - next: Запустить T-079 (кодировки + тест), затем приёмка PR; далее T-080, T-081, T-082, T-083, T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-075, T-076, AUDIT-009
 - refs: ADR-034; ADR-035; ADR-036; T-079; T-080; T-081; T-082; T-083; L-094
+
+## L-096 — 2026-12-18 — T-079 принята: исправлена битая кодировка (mojibake) + ctest-гейт encoding_hygiene_test (PR #73)
+- actor: orchestrator (deepseek-v4.1-flash/high) + subagent T-079 (T1/medium)
+- task: Ревью PR #73, squash-merge f476993: исправлены 6 файлов (tools/gen_osd_font.py, src/fc_sitl/fonts/fc_osd_font_data.c/.h, shaders/src/alpha_test.glsl, shaders/src/world_lightmap.glsl, src/render/rr_cpu_api.c) — только кодировка комментариев/докстрингов, код не менялся; добавлены scripts/check_mojibake.py и tests/tooling/test_encoding_hygiene.py (ctest encoding_hygiene_test), test_shader_gen.py нормализует mojibake research/; документация ci_testing.md; локальные гейты оркестратора C:\Temp\fpv-build-osd: build PASS, ctest -LE slow -j4 45/45, check_mojibake OK (534 файла), check_deps/flags/symbols OK; CI PR #73 7/7 PASS
+- files: tools/gen_osd_font.py; src/fc_sitl/fonts/fc_osd_font_data.c/.h; shaders/src/alpha_test.glsl; shaders/src/world_lightmap.glsl; src/render/rr_cpu_api.c; scripts/check_mojibake.py; tests/tooling/test_encoding_hygiene.py; tests/tooling/test_shader_gen.py; CMakeLists.txt; docs/handoff/ci_testing.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 45/45 PASS (63.7s); encoding_hygiene_test PASS; python scripts/check_mojibake.py -> OK (534 файлов, 82 бинарных); check_deps OK (14); check_flags OK (29 gcc); check_symbols OK (8/59918); render_golden_test 569/0; CI PR #73 7/7 PASS
+- decisions: T-079 принята (f476993); только кодировка, функционал не менялся; гейт check_mojibake в default ctest; узкое исключение для цитаты-примера mojibake в STATUS T-079; research/ и third_party/ не тронуты; перегенерация шрифта байт-в-байт
+- next: По решениям PO оформлены ADR-034..036 и план T-080..T-083 (a61822d): T-080 шрифт OSD, T-081 3-прохода, T-082 радиотракт/VTX Stage 4, T-083 motion blur/rolling shutter; далее T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-075, T-076, AUDIT-009
+- refs: PR #73 merge f476993; T-079; ADR-034; ADR-035; ADR-036; T-080; T-081; T-082; T-083; L-095
