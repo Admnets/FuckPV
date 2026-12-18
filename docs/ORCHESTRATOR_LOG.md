@@ -830,3 +830,12 @@
 - decisions: Отчёт и макеты в статусе review; ДО T-074 требуется утверждение PO (какая концепция за основа; палитра, HUD-ленты, глифы ◄►/←→); T-068 done, T-074 помечен waiting PO approval
 - next: Показать PO concepts/index.html (docs/current_research/05_ui_design/concepts/index.html), получить выбор концепции; затем T-074; параллельно T-067 -> T-069
 - refs: PR #66 merge e77e402; T-068; T-074; L-085
+
+## L-088 — 2026-12-18 — T-069 принят: camera core и профили камер P1–P5 (+16:9)
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-069: реализован модуль camera (src/ui/camera/camera.c + camera_profiles.c/h): линзы equidistant/equisolid/stereographic/rectilinear, Brown-Conrady, STRETCH/LETTERBOX/CROP, DFOV-разворот >144°, mt_cam_build_view/vib, mt_link_eval/mt_analog_from_link/mt_analog_defaults, mt_post_feature_mask; профили P1–P5 по OQ-решениям PO (гибрид сенсоров, f из HFOV, k1/k2-оценки с k_source, P3/P4 16:9 CROP)
+- files: src/ui/camera/camera.c; src/ui/camera/camera_profiles.c; src/ui/camera/camera_profiles.h; tests/unit/test_camera.c; tests/unit/test_camera_profiles.c; docs/handoff/camera.md; CMakeLists.txt; scripts/check_flags.py; scripts/check_symbols.py; docs/STATUS.md
+- checks: camera_unit 319/0, camera_profiles_unit 340/0; default ctest 40/40 (43,0 с); stub сборка camera-тесты PASS; check_deps OK (14); check_flags OK (27); check_symbols OK (8 библиотек, 55 055 инстр., camera 4 835, нарушений 0); CI PR #67 7/7 PASS; WASM локально не гонялся (CI wasm-node PASS)
+- decisions: OQ-A гибрид (P3 — 1/2.8 5.37x4.04, остальные эталон 1/3 4.8x3.6); OQ-B f выводится из HFOV; 5 профилей P1–P5; k1/k2 оценки T-067 с k_source; 16:9 CROP для P3/P4; профили — модульный API камеры (include/mt_api/camera.h не изменён)
+- next: T-070 (render post + draw-list) — можно начинать; T-071 OSD после T-070; T-072 тестовые PNG после T-069/T-070/T-071; T-073 требует ADR по SDL3/HIDAPI; T-074 ждёт утверждения концепции UI PO
+- refs: PR #67 merge 64e4e3f; T-069; T-067; T-070; L-087
