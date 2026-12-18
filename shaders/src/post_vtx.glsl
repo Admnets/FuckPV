@@ -1,15 +1,14 @@
-// shaders/src/post_distort.glsl
-// rr_post_distort — fullscreen pass A of 2. FPV lens + chromatic aberration + vignette.
+// shaders/src/post_vtx.glsl
+// rr_post_vtx — fullscreen pass 2 of 3 (T-081 / ADR-035): analog VTX link.
+// Takes the optics RT (with the realistic OSD already burned in, FBO postA)
+// and writes the "video" RT (FBO postB). Applies only the analog channel from
+// rr_frame_desc.analog / MT_POSTF_*: sync jitter / tear / roll, chroma bleed,
+// ringing, deterministic noise, snow, ghost, analog vignette, dirt, saturation,
+// AGC, interlace. No lens distortion, CA, lens vignette or grade here.
 //
-// Reads the scene RT (RGBA8) and writes the "video" RT. 3 scene fetches +
-// 1 LUT fetch, no loops, no derivatives.
-//
-// The radial mapping is inverted through a 256x1 R8 LUT built once at rr_init
-// (Newton on r_d = r_u(1 + k1 r_u^2 + k2 r_u^4)). Doing the forward map in the
-// shader would produce pincushion instead of barrel — a classic mistake.
-//
+// Variants: RR_POST_VTX_CLEAN (neutral copy, analog == NULL or clean).
 // Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
-// Uniform budget: VS 0 vec4, FS 2 vec4 + 2 samplers. Varyings: 1.
+// Uniform budget: VS 0 vec4, FS 8 vec4 + 1 sampler. Varyings: 1.
 
 attribute vec2 a_pos;
 
@@ -32,9 +31,6 @@ precision mediump float;
 #endif
 
 uniform sampler2D u_scene;
-uniform sampler2D u_lens_lut;  // r_distorted -> r_undistorted, normalised 0..1
-uniform vec4 u_lens;    // x: chromatic offset, y: vignette, z: rmax, w: unused
-uniform vec4 u_aspect;  // x: aspect (w/h), y: unused, z: border softness, w: unused
 uniform vec4 u_sig;     // x: noise, y: snow, z: chroma_bleed, w: ringing
 uniform vec4 u_ghost;   // x: ghost, y: ghost_offset_px, z: sync_jitter, w: tear
 uniform vec4 u_look;    // x: saturation, y: vignette, z: ca_px, w: dirt
@@ -65,20 +61,13 @@ vec3 rr_yuv2rgb(vec3 y) {
 }
 
 void main() {
-    // Aspect-corrected, radius normalised so the screen corner is at r = 1.
-    vec2 p = (v_uv - 0.5) * vec2(u_aspect.x, 1.0);
-    float rmax = u_lens.z;
-    vec2 n = p / max(rmax, 0.0001);
-    float rd = length(n);
-
-    float ru = texture2D(u_lens_lut, vec2(rd, 0.5)).r;
-    vec2 dir = n / max(rd, 0.0001);
-    vec2 uv = 0.5 + (dir * ru) * rmax / vec2(u_aspect.x, 1.0);
-
+#ifdef RR_POST_VTX_CLEAN
+    gl_FragColor = vec4(texture2D(u_scene, v_uv).rgb, 1.0);
+#else
     float resx = max(u_anim.x, 1.0);
     float resy = max(u_anim.y, 1.0);
     vec2 texel = vec2(1.0 / resx, 1.0 / resy);
-    vec2 uv0 = uv;
+    vec2 uv0 = v_uv;
     if (u_feat2.z > 0.5) {
         float hash_frame = u_anim.w * 97.0;
         float line = floor(v_uv.y * resy);
@@ -93,16 +82,7 @@ void main() {
     }
     float seam = step(0.985, uv0.y);
 
-    // Scene fetch: radial CA (R outward, B inward) when enabled.
-    vec3 c0;
-#ifdef RR_NO_CA
-    c0 = texture2D(u_scene, uv0).rgb;
-#else
-    vec2 d = (uv0 - 0.5) * u_lens.x;
-    c0 = vec3(texture2D(u_scene, uv0 + d).r,
-              texture2D(u_scene, uv0).g,
-              texture2D(u_scene, uv0 - d).b);
-#endif
+    vec3 c0 = texture2D(u_scene, uv0).rgb;
 
     vec3 rgbv = c0;
     if (u_feat.x > 0.5 || u_feat.y > 0.5 || u_feat2.x > 0.5 ||
@@ -177,10 +157,6 @@ void main() {
         rgbv *= 1.0 - 0.06 * u_disp.w * abs(field - par);
     }
 
-    // Vignette + hard border falloff for pixels pushed outside the source.
-    vec2 e = abs(v_uv - 0.5) * 2.0;
-    float border = 1.0 - smoothstep(0.985, 1.0, max(e.x, e.y));
-    float v = (1.0 - u_lens.y * rd * rd) * border;
-
-    gl_FragColor = vec4(clamp(rgbv, 0.0, 1.0) * v, 1.0);
+    gl_FragColor = vec4(clamp(rgbv, 0.0, 1.0), 1.0);
+#endif
 }

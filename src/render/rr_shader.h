@@ -2,7 +2,7 @@
  * (T-023). Not part of the frozen include/mt_api/ surface.
  *
  * The generated catalog (shader_catalog.h/.c, tools/shader_gen.py) carries all
- * 25 variants x 2 dialects (50 NUL-terminated blobs) plus material bindings.
+ * 27 variants x 2 dialects (54 NUL-terminated blobs) plus material bindings.
  * Blobs contain the dialect prefix once, then the vertex body, then the
  * "//#stage fragment" marker line, then the fragment body. Compilation splits
  * the blob and applies the same prefix to the fragment stage.
@@ -83,7 +83,7 @@ typedef enum {
     RR_UNIFORM_LM_RECT,
     RR_UNIFORM_STATIC,
     RR_UNIFORM_HORIZON,
-    /* --- T-070 post_distort analog uniforms (append-only) --- */
+    /* --- T-070/T-081 post_vtx analog uniforms (append-only) --- */
     RR_UNIFORM_SIG,
     RR_UNIFORM_GHOST,
     RR_UNIFORM_LOOK,

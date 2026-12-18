@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """test_shader_gen.py - ctest driver for tools/shader_gen.py (T-020).
 
-Checks: 12 programs / 25 variants x 2 dialects = 50 headers, determinism of two runs,
+Checks: 13 programs / 27 variants x 2 dialects = 54 headers (post_distort split into post_optics + post_vtx in T-081), determinism of two runs,
 manifest consistency and hashes, preprocessor (#if/defined/#include/#pragma once),
 include path confinement, BOM/CRLF normalization, forbidden construct rejection,
 checked-in source sanity and optional glslangValidator compilation of GLSL 120.
@@ -200,7 +200,7 @@ def main() -> int:
         (shaders_dir / "variants.json").read_text(encoding="utf-8-sig")
     )
     programs = variants_doc["programs"]
-    check(len(programs) == 12, f"variants.json has 12 programs (got {len(programs)})")
+    check(len(programs) == 13, f"variants.json has 13 programs (got {len(programs)})")
     expected_variants = {}
     source_names = set()
     for program in programs:
@@ -210,11 +210,11 @@ def main() -> int:
             vname = f"{program['name']}_{variant['id']}"
             expected_variants[vname] = (program["name"], variant["id"],
                                         list(variant.get("defines", [])))
-    check(len(expected_variants) == 25,
-          f"variants.json has 25 variants (got {len(expected_variants)})")
+    check(len(expected_variants) == 27,
+          f"variants.json has 27 variants (got {len(expected_variants)})")
 
     src_files = sorted((shaders_dir / "src").glob("*.glsl"))
-    check(len(src_files) == 12, f"shaders/src has 12 .glsl files (got {len(src_files)})")
+    check(len(src_files) == 13, f"shaders/src has 13 .glsl files (got {len(src_files)})")
     check({p.name for p in src_files} == source_names,
           "shaders/src files match variants.json sources")
     for src in src_files:
@@ -227,14 +227,15 @@ def main() -> int:
             check(pattern.search(code) is None,
                   f"{src.name}: forbidden construct '{label}' in source")
 
-    # Four reference sources come from the research archive. world_lightmap and
+    # Reference sources come from the research archive. world_lightmap and
     # alpha_test carry the documented T-042 real-level parity additions
     # (tint/uv/lm_rect, normal transform, fragment-stage u_sun/u_sun_color
-    # declarations); post_distort carries the documented T-070 analog-channel
-    # additions (uniforms/helpers/sync-noise-ghost-snow-vignette-dirt-AGC-
-    # interlace branches); osd_glyph (T-071) keeps the research vertex stage
-    # and replaces the fragment decoder with the MAX7456 canon
-    # (0=bg, 1/3=transparent, 2=white; palette/invert/font options).
+    # declarations); osd_glyph (T-071) keeps the research vertex stage and
+    # replaces the fragment decoder with the MAX7456 canon (0=bg,
+    # 1/3=transparent, 2=white; palette/invert/font options). T-081 (ADR-035)
+    # splits the research post_distort into post_optics (fragment parity with
+    # the research fragment after the documented #ifdef RR_NO_CA / clamp edits)
+    # and post_vtx (the documented T-070 analog-channel additions, no lens).
     research_src = repo_root / "research" / "05_graphics_levels" / "shaders" / "src"
     if research_src.is_dir():
         _moji_re = re.compile(r"[^\x00-\x7f]+")
@@ -273,171 +274,86 @@ def main() -> int:
                        "discard", "u_opts.x", "u_fg.rgb", "u_bg.rgb"):
             check(needle in cur_fs,
                   f"osd_glyph.glsl: canon decoder has {needle!r}")
+        # T-081: post_distort split into post_optics + post_vtx.
+        cur_opt = _norm_ref(shaders_dir / "src" / "post_optics.glsl")
+        ref_dis = _norm_ref(research_src / "post_distort.glsl")
+        opt_vs_raw, opt_fs_raw = cur_opt.split(STAGE_MARKER, 1)
+        dis_vs_raw, dis_fs_raw = ref_dis.split(STAGE_MARKER, 1)
+        check(" ".join(strip_comments(opt_vs_raw).split()) ==
+              " ".join(strip_comments(dis_vs_raw).split()),
+              "post_optics.glsl: vertex stage matches research post_distort")
+        opt_fs = opt_fs_raw
+        opt_reverse = [
+            (
+                "    // Radial chromatic aberration: R outward, B inward.\n"
+                "#ifdef RR_NO_CA\n"
+                "    vec3 c0 = texture2D(u_scene, uv).rgb;\n"
+                "#else\n"
+                "    vec2 d = (uv - 0.5) * u_lens.x;\n"
+                "    vec3 c0 = vec3(texture2D(u_scene, uv + d).r,\n"
+                "                   texture2D(u_scene, uv).g,\n"
+                "                   texture2D(u_scene, uv - d).b);\n"
+                "#endif\n",
+                "    // Radial chromatic aberration: R outward, B inward.\n"
+                "    vec2 d = (uv - 0.5) * u_lens.x;\n"
+                "    float r = texture2D(u_scene, uv + d).r;\n"
+                "    float g = texture2D(u_scene, uv).g;\n"
+                "    float b = texture2D(u_scene, uv - d).b;\n",
+            ),
+            (
+                "    gl_FragColor = vec4(clamp(c0, 0.0, 1.0) * v, 1.0);\n",
+                "    gl_FragColor = vec4(vec3(r, g, b) * v, 1.0);\n",
+            ),
+        ]
+        for new, old in opt_reverse:
+            check(opt_fs.count(new) == 1,
+                  "post_optics.glsl: T-081 split edit present once")
+            opt_fs = opt_fs.replace(new, old)
+        check(opt_fs == dis_fs_raw,
+              "post_optics.glsl: fragment equals research post_distort "
+              "plus documented RR_NO_CA/clamp split edits")
+        optics_code = strip_comments(opt_fs_raw)
+        for bad in ("u_sig", "u_ghost", "u_look", "u_disp", "u_feat",
+                    "u_feat2", "u_feat3", "u_anim", "rr_hash21", "snow",
+                    "noise", "ghost", "interlace", "agc"):
+            check(bad not in optics_code,
+                  f"post_optics.glsl: no analog token {bad!r}")
+
+        cur_vtx = _norm_ref(shaders_dir / "src" / "post_vtx.glsl")
+        vtx_vs_raw, vtx_fs_raw = cur_vtx.split(STAGE_MARKER, 1)
+        check(" ".join(strip_comments(vtx_vs_raw).split()) ==
+              " ".join(strip_comments(dis_vs_raw).split()),
+              "post_vtx.glsl: vertex stage matches research post_distort")
+        vtx_code = strip_comments(vtx_fs_raw)
+        for needle in ("uniform vec4 u_sig;", "uniform vec4 u_ghost;",
+                       "uniform vec4 u_look;", "uniform vec4 u_disp;",
+                       "uniform vec4 u_feat;", "uniform vec4 u_feat2;",
+                       "uniform vec4 u_feat3;", "uniform vec4 u_anim;",
+                       "float rr_hash21(vec2 p)",
+                       "vec3 rr_rgb2yuv(vec3 c)",
+                       "vec3 rr_yuv2rgb(vec3 y)",
+                       "if (u_feat2.z > 0.5)",
+                       "if (u_feat2.x > 0.5)",
+                       "if (u_feat2.y > 0.5)",
+                       "if (u_feat.x > 0.5 || u_feat.y > 0.5 ||",
+                       "if (u_feat.z > 0.5)",
+                       "if (u_feat2.w > 0.5)",
+                       "if (u_feat3.x > 0.5)",
+                       "if (u_feat3.z > 0.5)",
+                       "if (u_feat3.y > 0.5)",
+                       "abs(u_look.x - 1.0) > 0.0001",
+                       "#ifdef RR_POST_VTX_CLEAN",
+                       "gl_FragColor = vec4(texture2D(u_scene, v_uv).rgb, 1.0);"):
+            check(needle in vtx_code,
+                  f"post_vtx.glsl: analog channel has {needle!r}")
+        for bad in ("u_lens_lut", "u_lens", "u_aspect",
+                    "smoothstep(0.985, 1.0"):
+            check(bad not in vtx_code,
+                  f"post_vtx.glsl: no optics token {bad!r}")
+        check(not (shaders_dir / "src" / "post_distort.glsl").exists(),
+              "post_distort.glsl removed after T-081 split")
+
         parity_edits = {
-            "post_distort.glsl": [
-                # T-070: analog channel uniforms/helpers + extended main; the
-                # documented additions replace back to the research fragment.
-                (
-                    "uniform vec4 u_sig;     // x: noise, y: snow, z: chroma_bleed, w: ringing\n"
-                    "uniform vec4 u_ghost;   // x: ghost, y: ghost_offset_px, z: sync_jitter, w: tear\n"
-                    "uniform vec4 u_look;    // x: saturation, y: vignette, z: ca_px, w: dirt\n"
-                    "uniform vec4 u_disp;    // x: roll_lines_s, y: agc_gain, z: unused, w: interlace\n"
-                    "uniform vec4 u_feat;    // x: CHROMA, y: RINGING, z: GHOST, w: CA\n"
-                    "uniform vec4 u_feat2;   // x: NOISE, y: SNOW, z: SYNC, w: VIGNETTE\n"
-                    "uniform vec4 u_feat3;   // x: DIRT, y: INTERLACE, z: AGC, w: unused\n"
-                    "uniform vec4 u_anim;    // x: width, y: height, z: time_s, w: noise_seed\n",
-                    "",
-                ),
-                (
-                    "varying vec2 v_uv;\n\n"
-                    "float rr_hash21(vec2 p) {\n"
-                    "    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n"
-                    "}\n\n"
-                    "vec3 rr_rgb2yuv(vec3 c) {\n"
-                    "    return vec3(dot(c, vec3(0.299, 0.587, 0.114)),\n"
-                    "                dot(c, vec3(-0.168736, -0.331264, 0.5)) + 0.5,\n"
-                    "                dot(c, vec3(0.5, -0.418688, -0.081312)) + 0.5);\n"
-                    "}\n\n"
-                    "vec3 rr_yuv2rgb(vec3 y) {\n"
-                    "    float yc_u = y.y - 0.5;\n"
-                    "    float yc_v = y.z - 0.5;\n"
-                    "    return vec3(y.x + 1.402 * yc_v,\n"
-                    "                y.x - 0.344136 * yc_u - 0.714136 * yc_v,\n"
-                    "                y.x + 1.772 * yc_u);\n"
-                    "}\n\n"
-                    "void main() {\n"
-                    "    // Aspect-corrected, radius normalised so the screen corner is at r = 1.\n"
-                    "    vec2 p = (v_uv - 0.5) * vec2(u_aspect.x, 1.0);\n"
-                    "    float rmax = u_lens.z;\n"
-                    "    vec2 n = p / max(rmax, 0.0001);\n"
-                    "    float rd = length(n);\n\n"
-                    "    float ru = texture2D(u_lens_lut, vec2(rd, 0.5)).r;\n"
-                    "    vec2 dir = n / max(rd, 0.0001);\n"
-                    "    vec2 uv = 0.5 + (dir * ru) * rmax / vec2(u_aspect.x, 1.0);\n\n"
-                    "    float resx = max(u_anim.x, 1.0);\n"
-                    "    float resy = max(u_anim.y, 1.0);\n"
-                    "    vec2 texel = vec2(1.0 / resx, 1.0 / resy);\n"
-                    "    vec2 uv0 = uv;\n"
-                    "    if (u_feat2.z > 0.5) {\n"
-                    "        float hash_frame = u_anim.w * 97.0;\n"
-                    "        float line = floor(v_uv.y * resy);\n"
-                    "        float h1 = rr_hash21(vec2(line, 0.123));\n"
-                    "        float h3 = rr_hash21(vec2(line + hash_frame, 3.333));\n"
-                    "        uv0.x += u_ghost.z * (h1 - 0.5) * 0.015;\n"
-                    "        float torn = step(h3, u_ghost.w);\n"
-                    "        uv0.x += torn * (h1 - 0.5) * 0.08;\n"
-                    "        float roll_ph = fract(u_disp.x * u_anim.z / resy);\n"
-                    "        uv0.y = fract(uv0.y + roll_ph * (h1 - 0.5));\n"
-                    "        uv0.x = fract(uv0.x);\n"
-                    "    }\n"
-                    "    float seam = step(0.985, uv0.y);\n\n"
-                    "    // Scene fetch: radial CA (R outward, B inward) when enabled.\n"
-                    "    vec3 c0;\n"
-                    "#ifdef RR_NO_CA\n"
-                    "    c0 = texture2D(u_scene, uv0).rgb;\n"
-                    "#else\n"
-                    "    vec2 d = (uv0 - 0.5) * u_lens.x;\n"
-                    "    c0 = vec3(texture2D(u_scene, uv0 + d).r,\n"
-                    "              texture2D(u_scene, uv0).g,\n"
-                    "              texture2D(u_scene, uv0 - d).b);\n"
-                    "#endif\n\n"
-                    "    vec3 rgbv = c0;\n"
-                    "    if (u_feat.x > 0.5 || u_feat.y > 0.5 || u_feat2.x > 0.5 ||\n"
-                    "        u_feat2.y > 0.5) {\n"
-                    "        vec3 c_blur = c0;\n"
-                    "        if (u_feat.x > 0.5 || u_feat.y > 0.5) {\n"
-                    "            vec2 dx = vec2(max(1.0, u_look.z + 1.0), 0.0) * texel;\n"
-                    "            vec3 cm = texture2D(u_scene, uv0 - dx).rgb;\n"
-                    "            vec3 cp = texture2D(u_scene, uv0 + dx).rgb;\n"
-                    "            c_blur = 0.25 * cm + 0.5 * c0 + 0.25 * cp;\n"
-                    "        }\n"
-                    "        vec3 yuv = rr_rgb2yuv(c0);\n"
-                    "        vec3 yuvb = rr_rgb2yuv(c_blur);\n"
-                    "        float bleed = u_sig.z * u_feat.x;\n"
-                    "        vec3 yc = vec3(yuv.x,\n"
-                    "                       mix(yuv.y, yuvb.y, bleed),\n"
-                    "                       mix(yuv.z, yuvb.z, bleed));\n"
-                    "        float ye = clamp(yuv.x + u_sig.w * u_feat.y * 1.5 *\n"
-                    "                         (yuv.x - yuvb.x), 0.0, 1.15);\n"
-                    "        vec2 px = floor(v_uv * vec2(resx, resy)) + vec2(0.5);\n"
-                    "        float seed = u_anim.w;\n"
-                    "        float tsec = u_anim.z;\n"
-                    "        if (u_feat2.x > 0.5) {\n"
-                    "            float n1 = rr_hash21(px + vec2(seed * 61.0 + tsec * 37.0, 0.0));\n"
-                    "            float n2 = rr_hash21(px + vec2(seed * 29.0, tsec * 53.0));\n"
-                    "            float ng = u_sig.x * (0.6 + 0.5 * n1);\n"
-                    "            ye += (n1 - 0.5) * ng;\n"
-                    "            yc.yz += (n2 - 0.5) * ng * 1.6;\n"
-                    "        }\n"
-                    "        rgbv = rr_yuv2rgb(vec3(ye, yc.yz));\n"
-                    "        if (u_feat2.y > 0.5) {\n"
-                    "            vec2 px2 = floor(v_uv * vec2(resx, resy)) + vec2(0.5);\n"
-                    "            float sn = rr_hash21(px2 + vec2(u_anim.w * 17.0 +\n"
-                    "                                            u_anim.z * 11.0, 3.0));\n"
-                    "            rgbv = mix(rgbv, vec3(0.35 + 0.6 * sn), u_sig.y);\n"
-                    "            rgbv = mix(rgbv, vec3(0.05), seam);\n"
-                    "        }\n"
-                    "    }\n\n"
-                    "    if (u_feat.z > 0.5) {\n"
-                    "        vec2 off = vec2(u_ghost.y / resx, 0.0);\n"
-                    "        vec3 gcol = texture2D(u_scene, fract(uv0 + off)).rgb;\n"
-                    "        rgbv = mix(rgbv, gcol, u_ghost.x * 0.6);\n"
-                    "    }\n\n"
-                    "    if (u_feat2.w > 0.5) {\n"
-                    "        vec2 vv = uv0 - 0.5;\n"
-                    "        rgbv *= 1.0 - u_look.y * dot(vv, vv) * 3.2;\n"
-                    "    }\n\n"
-                    "    if (u_feat3.x > 0.5) {\n"
-                    "        vec2 dcell = floor(uv0 * vec2(resx, resy) / 24.0);\n"
-                    "        float dn = rr_hash21(dcell + vec2(u_anim.w * 3.1, 1.7));\n"
-                    "        float spot = smoothstep(0.93, 0.995, dn);\n"
-                    "        rgbv = mix(rgbv, rgbv * 0.55 + vec3(0.06), spot * u_look.w * 0.7);\n"
-                    "    }\n\n"
-                    "    if (abs(u_look.x - 1.0) > 0.0001) {\n"
-                    "        vec3 luma = vec3(dot(rgbv, vec3(0.299, 0.587, 0.114)));\n"
-                    "        rgbv = clamp(mix(luma, rgbv, u_look.x), 0.0, 1.0);\n"
-                    "    }\n"
-                    "    if (u_feat3.z > 0.5) {\n"
-                    "        float gain = max(u_disp.y, 0.2);\n"
-                    "        rgbv = clamp(rgbv * gain, 0.0, 0.999);\n"
-                    "        rgbv = 1.0 - pow(1.0 - rgbv, vec3(1.0 / gain));\n"
-                    "        rgbv = clamp(rgbv, 0.0, 1.0);\n"
-                    "    }\n"
-                    "    if (u_feat3.y > 0.5) {\n"
-                    "        float out_line = floor(v_uv.y * resy);\n"
-                    "        float field = fract(floor(u_anim.z * 50.0) * 0.5);\n"
-                    "        float par = fract(out_line * 0.5);\n"
-                    "        rgbv *= 1.0 - 0.06 * u_disp.w * abs(field - par);\n"
-                    "    }\n\n"
-                    "    // Vignette + hard border falloff for pixels pushed outside the source.\n"
-                    "    vec2 e = abs(v_uv - 0.5) * 2.0;\n"
-                    "    float border = 1.0 - smoothstep(0.985, 1.0, max(e.x, e.y));\n"
-                    "    float v = (1.0 - u_lens.y * rd * rd) * border;\n\n"
-                    "    gl_FragColor = vec4(clamp(rgbv, 0.0, 1.0) * v, 1.0);\n"
-                    "}\n",
-                    "varying vec2 v_uv;\n\n"
-                    "void main() {\n"
-                    "    // Aspect-corrected, radius normalised so the screen corner is at r = 1.\n"
-                    "    vec2 p = (v_uv - 0.5) * vec2(u_aspect.x, 1.0);\n"
-                    "    float rmax = u_lens.z;\n"
-                    "    vec2 n = p / rmax;\n"
-                    "    float rd = length(n);\n\n"
-                    "    float ru = texture2D(u_lens_lut, vec2(rd, 0.5)).r;\n"
-                    "    vec2 dir = n / max(rd, 0.0001);\n"
-                    "    vec2 uv = 0.5 + (dir * ru) * rmax / vec2(u_aspect.x, 1.0);\n\n"
-                    "    // Radial chromatic aberration: R outward, B inward.\n"
-                    "    vec2 d = (uv - 0.5) * u_lens.x;\n"
-                    "    float r = texture2D(u_scene, uv + d).r;\n"
-                    "    float g = texture2D(u_scene, uv).g;\n"
-                    "    float b = texture2D(u_scene, uv - d).b;\n\n"
-                    "    // Vignette + hard border falloff for pixels pushed outside the source.\n"
-                    "    vec2 e = abs(v_uv - 0.5) * 2.0;\n"
-                    "    float border = 1.0 - smoothstep(0.985, 1.0, max(e.x, e.y));\n"
-                    "    float v = (1.0 - u_lens.y * rd * rd) * border;\n\n"
-                    "    gl_FragColor = vec4(vec3(r, g, b) * v, 1.0);\n"
-                    "}\n",
-                ),
-            ],
             "world_lightmap.glsl": [
                 ("uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n", ""),
                 ("    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;\n",
@@ -484,29 +400,29 @@ def main() -> int:
         out1 = tmp / "out1"
         out2 = tmp / "out2"
 
-        # ---- 2. full generation: 50 headers + manifest -------------------
+        # ---- 2. full generation: 54 headers + manifest -------------------
         r = run_tool(tool, ["--shaders", str(shaders_dir), "--out", str(out1)])
         check(r.returncode == 0, f"generator exit 0: {r.stderr}")
-        check("12 programs" in r.stdout and "25 variants" in r.stdout
-              and "50 files" in r.stdout,
-              f"CLI summary mentions 12/25/50: {r.stdout!r}")
+        check("13 programs" in r.stdout and "27 variants" in r.stdout
+              and "54 files" in r.stdout,
+              f"CLI summary mentions 13/27/54: {r.stdout!r}")
         header_re = re.compile(r".+\.(?:glsl120|es100)\.[0-9a-f]{16}\.h")
         headers = sorted(p for p in out1.iterdir() if header_re.fullmatch(p.name))
-        check(len(headers) == 50, f"50 headers generated (got {len(headers)})")
+        check(len(headers) == 54, f"54 headers generated (got {len(headers)})")
         catalog_h = out1 / "shader_catalog.h"
         catalog_c = out1 / "shader_catalog.c"
         check(catalog_h.is_file(), "shader_catalog.h generated")
         check(catalog_c.is_file(), "shader_catalog.c generated")
         if catalog_h.is_file():
             catalog_h_text = catalog_h.read_text(encoding="utf-8")
-            check("RR_SHADER_CATALOG_PROGRAM_COUNT 12u" in catalog_h_text,
-                  "catalog header declares 12 programs")
-            check("RR_SHADER_CATALOG_VARIANT_COUNT 25u" in catalog_h_text,
-                  "catalog header declares 25 variants")
+            check("RR_SHADER_CATALOG_PROGRAM_COUNT 13u" in catalog_h_text,
+                  "catalog header declares 13 programs")
+            check("RR_SHADER_CATALOG_VARIANT_COUNT 27u" in catalog_h_text,
+                  "catalog header declares 27 variants")
             check("RR_SHADER_CATALOG_DIALECT_COUNT 2u" in catalog_h_text,
                   "catalog header declares 2 dialects")
-            check("RR_SHADER_CATALOG_BLOB_COUNT 50u" in catalog_h_text,
-                  "catalog header declares 50 blobs")
+            check("RR_SHADER_CATALOG_BLOB_COUNT 54u" in catalog_h_text,
+                  "catalog header declares 54 blobs")
             check("RR_SHADER_CATALOG_BINDING_COUNT 18u" in catalog_h_text,
                   "catalog header declares 18 material bindings")
             for macro in ("RR_SHADER_MATF_TWO_SIDED", "RR_SHADER_MATF_EMISSIVE",
@@ -526,7 +442,7 @@ def main() -> int:
                     if f"{entry_name}.{dialect}." not in catalog_c_text:
                         missing_includes.append(f"{entry_name}/{dialect}")
             check(not missing_includes,
-                  f"catalog source includes all 50 blobs: {missing_includes[:3]}")
+                  f"catalog source includes all 54 blobs: {missing_includes[:3]}")
         manifest_path = out1 / "shader_manifest.json"
         check(manifest_path.is_file(), "shader_manifest.json written")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -536,7 +452,7 @@ def main() -> int:
               and "shader_gen" in manifest["generator"],
               f"manifest generator present: {manifest.get('generator')}")
         mvariants = manifest.get("variants", [])
-        check(len(mvariants) == 25, f"manifest lists 25 variants (got {len(mvariants)})")
+        check(len(mvariants) == 27, f"manifest lists 27 variants (got {len(mvariants)})")
         check({v.get("name") for v in mvariants} == set(expected_variants),
               "manifest variant names match variants.json")
 
@@ -585,7 +501,7 @@ def main() -> int:
                           f"{filename}: web prefix + precision block")
                 check(expected_hash(dialect, defines, text) == hash16,
                       f"{filename}: manifest hash matches payload")
-        check(len(seen_files) == 50, f"manifest references 50 unique files (got {len(seen_files)})")
+        check(len(seen_files) == 54, f"manifest references 54 unique files (got {len(seen_files)})")
         check({p.name for p in headers} == seen_files,
               "no unreferenced headers in output directory")
 
@@ -794,8 +710,8 @@ def main() -> int:
                     check(gr.returncode == 0,
                           f"glslangValidator {entry['name']} {stage}: {gr.stdout}{gr.stderr}")
                 checked += 1
-            check(checked == 25,
-                  f"glslangValidator checked 25 GLSL 120 variants (got {checked})")
+            check(checked == 27,
+                  f"glslangValidator checked 27 GLSL 120 variants (got {checked})")
         else:
             print(
                 "INFO: glslangValidator not found in PATH; GLSL compilation validation "

@@ -13,7 +13,7 @@
  *       [--noise-seed <0..1>]                 (override deterministic seed)
  *       [--frame-index <N>]                   (default 0; seed input)
  *       [--osd | --no-osd]                    (default: --osd)
- *       [--osd-readable]                      (OSD after post B; clean overlay)
+ *       [--osd-readable]                      (OSD after pass 3; clean overlay)
  *       [--camera-profile <P1..P5|P3_169|P4_169|none>] (default: P1)
  *       [--report <file.json>]                (optional deterministic manifest)
  *       [--list-cameras] [--help] [--force]
@@ -26,8 +26,9 @@
  * the default framebuffer is >= W x H for capture-after-post), rr_gl_api_load,
  * rr__core_bind_gl, rr_init (GLSL 120, MEDIUM, 100 % scale), rr_level_load,
  * rr_upload_level, rr_render_frame (RR_FLAG_CAPTURE [+ RR_FLAG_OSD
- * [+ RR_FLAG_OSD_READABLE]]; post A/B always on), rr_capture. The CPU rr_ref
- * reference renderer has no post/OSD path (T-070/T-071) and is not used here.
+ * [+ RR_FLAG_OSD_READABLE]]; 3 post passes optics/VTX/grade always on),
+ * rr_capture. The CPU rr_ref reference renderer has no post/OSD path
+ * (T-070/T-071) and is not used here.
  *
  * Analog parameters are built deterministically from SNR through camera.h:
  * mt_link_eval at the level spawn point (OQ-1: pilot position = spawn; the
@@ -312,8 +313,8 @@ static void usage(FILE* out) {
         "  --frame-index <N>                    frame index for the seed (default 0)\n"
         "  --osd                                draw OSD (default)\n"
         "  --no-osd                             do not load/upload/draw OSD\n"
-        "  --osd-readable                       OSD after post B (clean; default realistic\n"
-        "                                       burn-in after post A before post B)\n"
+        "  --osd-readable                       OSD after grade pass 3 (clean; default\n"
+        "                                       realistic burn-in after optics before VTX)\n"
         "  --camera-profile <id>                P1|P2|P3|P3_169|P4|P4_169|P5|none\n"
         "                                       lens k1/k2 residual (default: P1); camera\n"
         "                                       spec FOV is always kept from the fixture\n"

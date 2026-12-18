@@ -15,7 +15,9 @@ Covers:
       * SNR 40 (no SNR-driven effects), 18 (noise/chroma/ringing/sync) and
         -130 (full snow: snow=1, noise=1; not black, high contrast),
       * --noise-seed override changes noise pixels and is recorded,
-      * readable vs realistic OSD differ under post effects,
+      * readable vs realistic OSD differ under post effects (T-081 three-pass:
+        realistic OSD is burned before VTX and covered by full snow at -130,
+        readable stays a clean overlay with exact foreground pixels),
       * 1920x1080 renders; --level all renders both levels,
       * overwrite protection (exit 3 MT-E-IO-EXISTS) and --force.
   - GL availability: exit 2 from the tool => CTest SKIP (77), unless
@@ -241,6 +243,20 @@ def image_diff(a_info: dict, b_info: dict):
         "mean_abs": mean_abs,
         "bbox": (x0, y0, x1, y1),
     }
+
+
+def count_clean_fg(info: dict, tol: int = 4) -> int:
+    """Count pixels close to the clean OSD foreground (#F2F5FA)."""
+    rgb = info["rgb"]
+    w, h = info["width"], info["height"]
+    n = 0
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 3
+            if (abs(rgb[i] - 242) <= tol and abs(rgb[i + 1] - 245) <= tol
+                    and abs(rgb[i + 2] - 250) <= tol):
+                n += 1
+    return n
 
 
 FRAME_RE = re.compile(
@@ -778,6 +794,65 @@ def main() -> int:
                     check(d is not None and
                           box_inside_osd_area(d["bbox"], 640, 360),
                           f"readable/realistic diff in OSD area (bbox={d['bbox'] if d else None})")
+
+        # ---------------------------------------- T-081 OSD under VTX snow
+        # Realistic OSD is composited after optics and before VTX (ADR-035),
+        # so full snow at SNR -130 overwrites it completely; readable OSD is
+        # a clean overlay after grade and keeps exact foreground pixels.
+        snow_plain_dir = outdir / "snr130_noosd"
+        snow_plain_report = outdir / "snr130_noosd.json"
+        r = run_render(tool, ["--level", "race_ring", "--camera", "start_spawn",
+                              "--profile", "medium", "--snr", "-130",
+                              "--no-osd",
+                              "--out", str(snow_plain_dir), "--level-dir",
+                              str(repo_root), "--report", str(snow_plain_report)],
+                       outdir, "snr130 noosd")
+        snow_read_dir = outdir / "snr130_read"
+        snow_read_report = outdir / "snr130_read.json"
+        r = run_render(tool, ["--level", "race_ring", "--camera", "start_spawn",
+                              "--profile", "medium", "--snr", "-130", "--osd",
+                              "--osd-readable",
+                              "--out", str(snow_read_dir), "--level-dir",
+                              str(repo_root), "--report", str(snow_read_report)],
+                       outdir, "snr130 readable")
+        if r.returncode == 0 and snow_info is not None:
+            plain_file = snow_plain_dir / "race_ring__start_spawn__P1_medium_snr-130_noosd.png"
+            read_snow_file = snow_read_dir / "race_ring__start_spawn__P1_medium_snr-130_osd_readable.png"
+            check(plain_file.is_file(), "snr-130 noosd PNG exists")
+            check(read_snow_file.is_file(), "snr-130 readable PNG exists")
+            if plain_file.is_file() and read_snow_file.is_file():
+                plain_info = png_info(plain_file, 640, 360, "snr130/noosd")
+                rs_info = png_info(read_snow_file, 640, 360, "snr130/readable")
+                if plain_info and rs_info:
+                    # Full snow covers the realistic OSD completely.
+                    d = image_diff(snow_info, plain_info)
+                    check(d is not None and d["diff_pixels"] == 0,
+                          f"realistic OSD fully covered by SNR -130 snow (diff={d})")
+                    check(snow_info["bytes"] == plain_info["bytes"],
+                          "realistic OSD SNR -130 PNG equals no-OSD frame")
+                    # Readable OSD differs from no-OSD only inside the safe area.
+                    d = image_diff(rs_info, plain_info)
+                    check(d is not None and d["diff_pixels"] > 1000 and
+                          d["mean_abs"] > 20.0,
+                          f"readable OSD changes snow frame cleanly (diff={d})")
+                    check(d is not None and
+                          box_inside_osd_area(d["bbox"], 640, 360),
+                          f"readable OSD diff confined to safe area (bbox={d['bbox'] if d else None})")
+                    check(rs_info["bytes"] != snow_info["bytes"],
+                          "readable SNR -130 PNG differs from realistic")
+                    d = image_diff(snow_info, rs_info)
+                    check(d is not None and d["diff_pixels"] > 1000 and
+                          d["mean_abs"] > 20.0,
+                          f"readable vs realistic under snow differ strongly (diff={d})")
+                    check(d is not None and
+                          box_inside_osd_area(d["bbox"], 640, 360),
+                          f"readable/realistic snow diff in safe area (bbox={d['bbox'] if d else None})")
+                    clean_read = count_clean_fg(rs_info, 4)
+                    clean_real = count_clean_fg(snow_info, 4)
+                    check(clean_read > 3000,
+                          f"readable OSD keeps clean foreground pixels under snow (got {clean_read})")
+                    check(clean_real < 100,
+                          f"realistic OSD has no clean foreground pixels under snow (got {clean_real})")
 
         # ---------------------------------------------------- 1920x1080
         hd_dir = outdir / "hd1080"

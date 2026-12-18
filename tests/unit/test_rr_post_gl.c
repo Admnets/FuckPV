@@ -245,6 +245,52 @@ static int post_pixel_near(const unsigned char* pix, int x, int y, int r,
     return dr <= tol && dg <= tol && db <= tol;
 }
 
+/* Count pixels close to the OSD foreground colour in a rectangle and return
+ * their bounding box; used to compare the realistic/readable OSD layout. */
+static int post_fg_bbox(const unsigned char* pix, int x0, int y0, int x1,
+                        int y1, int tol, int bbox[4]) {
+    int x;
+    int y;
+    int n = 0;
+    bbox[0] = W;
+    bbox[1] = H;
+    bbox[2] = -1;
+    bbox[3] = -1;
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            if (post_pixel_near(pix, x, y, 0xF2, 0xF5, 0xFA, tol)) {
+                n++;
+                if (x < bbox[0]) bbox[0] = x;
+                if (y < bbox[1]) bbox[1] = y;
+                if (x > bbox[2]) bbox[2] = x;
+                if (y > bbox[3]) bbox[3] = y;
+            }
+        }
+    }
+    return n;
+}
+
+static int post_rect_mean_abs_diff_fg(const unsigned char* pix, int x0,
+                                      int y0, int x1, int y1) {
+    int x;
+    int y;
+    long sum = 0;
+    int n = 0;
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            int i = (y * W + x) * 4;
+            sum += (int)pix[i] - 0xF2 < 0 ? 0xF2 - (int)pix[i]
+                                          : (int)pix[i] - 0xF2;
+            sum += (int)pix[i + 1] - 0xF5 < 0 ? 0xF5 - (int)pix[i + 1]
+                                              : (int)pix[i + 1] - 0xF5;
+            sum += (int)pix[i + 2] - 0xFA < 0 ? 0xFA - (int)pix[i + 2]
+                                              : (int)pix[i + 2] - 0xFA;
+            n += 3;
+        }
+    }
+    return n > 0 ? (int)(sum / n) : 0;
+}
+
 int main(int argc, char** argv) {
     const char* level_path;
     unsigned char* bytes = NULL;
@@ -668,6 +714,91 @@ int main(int argc, char** argv) {
         CHECK(post_pixel_near(pix_a, 146, 90, 0xF2, 0xF5, 0xFA, 1),
               "readable OSD stays clean under analog noise");
         fd.analog = NULL;
+
+        /* 7b-bis. T-081 / ADR-035: three fullscreen passes (optics -> OSD ->
+         *        VTX -> grade); optics does not distort the realistic OSD,
+         *        VTX noise/snow covers the realistic OSD but not readable. */
+        {
+            rr_stats st_post;
+            uint64_t th_real, th_lens;
+            uint64_t th_snow_real, th_snow_read;
+            int bbox_real[4];
+            int bbox_read[4];
+            int n_real;
+            int n_read;
+            make_frame(&fd, &cam, id);
+            fd.osd = NULL;
+            fd.flags = RR_FLAG_CAPTURE;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &h_post0),
+                  "t081 post baseline");
+            memset(&st_post, 0, sizeof(st_post));
+            st_post.struct_size = (uint32_t)sizeof(st_post);
+            rr_get_stats(&st_post);
+            CHECK(st_post.draw_calls == 6u && st_post.triangles == 32u &&
+                      st_post.batches == 6u,
+                  "three fullscreen post passes counted (3 scene + 3 post)");
+
+            fd.osd = &ofr;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &th_real),
+                  "t081 realistic clean");
+            CHECK(h_real == th_real,
+                  "realistic clean frame unchanged by three-pass split");
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &h_read),
+                  "t081 readable clean");
+
+            /* Lens optics before OSD: the white glyph block keeps the exact
+             * same screen position/coverage under strong distortion. */
+            fd.cam.lens_k1 = 0.35f;
+            fd.cam.lens_k2 = 0.12f;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+            CHECK(render_capture(&fd, pix_c, pix_cap, &th_lens),
+                  "t081 realistic lens frame");
+            CHECK(th_lens != th_real, "lens changes scene behind OSD");
+            n_real = post_fg_bbox(pix_c, 130, 78, 166, 104, 8, bbox_real);
+            n_read = post_fg_bbox(pix_b, 130, 78, 166, 104, 8, bbox_read);
+            CHECK(n_real > 100 && n_real == n_read,
+                  "lens optics does not warp/shift realistic OSD coverage");
+            CHECK(bbox_real[0] == bbox_read[0] &&
+                      bbox_real[1] == bbox_read[1] &&
+                      bbox_real[2] == bbox_read[2] &&
+                      bbox_real[3] == bbox_read[3],
+                  "realistic OSD bbox equals clean readable OSD bbox");
+            fd.cam.lens_k1 = 0.0f;
+            fd.cam.lens_k2 = 0.0f;
+
+            /* Heavy VTX noise/snow (low SNR): realistic OSD is covered by
+             * the VTX pass, readable stays a clean overlay. */
+            fill_clean_analog(&analog);
+            analog.noise = 1.0f;
+            analog.snow = 1.0f;
+            analog.noise_seed = 0.25f;
+            analog.flags = MT_POSTF_NOISE | MT_POSTF_SNOW;
+            fd.analog = &analog;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &th_snow_real),
+                  "t081 realistic snow frame");
+            CHECK(th_snow_real != th_real,
+                  "VTX snow/noise changes realistic OSD frame");
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_snow_read),
+                  "t081 readable snow frame");
+            CHECK(th_snow_read != th_snow_real,
+                  "readable differs from realistic under snow");
+            n_real = post_fg_bbox(pix_a, 143, 87, 149, 93, 12, bbox_real);
+            n_read = post_fg_bbox(pix_b, 143, 87, 149, 93, 1, bbox_read);
+            CHECK(n_read == 36, "readable OSD white cell stays clean under snow");
+            CHECK(n_real < 10,
+                  "realistic OSD white cell is covered by VTX snow/noise");
+            CHECK(post_rect_mean_abs_diff_fg(pix_a, 143, 87, 149, 93) > 20,
+                  "realistic OSD region differs strongly from foreground (VTX)");
+            CHECK(post_rect_mean_abs_diff_fg(pix_b, 143, 87, 149, 93) <= 1,
+                  "readable OSD region stays exact foreground (clean overlay)");
+            fd.analog = NULL;
+            fd.osd = &ofr;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+        }
 
         /* 7c. RR_FLAG_OSD_READABLE without RR_FLAG_OSD is a no-op. */
         make_frame(&fd, &cam, id);

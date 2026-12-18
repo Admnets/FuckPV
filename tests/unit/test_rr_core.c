@@ -4676,21 +4676,30 @@ static void test_frame_post_analog_ui(void) {
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post clean frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
-          "post adds two fullscreen passes");
-    CHECK(st.state_changes == 12u, "post state_changes counts texture binds");
-    CHECK(mock_live_programs == 5 && mock_live_tex == 9,
-          "post lazily creates 2 programs + 3 textures");
-    CHECK(mock_calls[EV_GEN_TEXTURES] == 1 &&
-              mock_calls[EV_TEX_IMAGE2D] == 3,
-          "post resources created once");
-    CHECK(mock_draw_count == 5 && mock_draws[3].kind == 1 &&
+    CHECK(st.draw_calls == 6u && st.triangles == 32u && st.batches == 6u,
+          "post adds three fullscreen passes");
+    CHECK(st.state_changes == 13u,
+          "post state_changes counts three passes texture binds");
+    CHECK(mock_live_programs == 6 && mock_live_tex == 10,
+          "post lazily creates 3 programs (optics/vtx-clean/grade) + 4 textures");
+    CHECK(mock_calls[EV_GEN_TEXTURES] == 2 &&
+              mock_calls[EV_TEX_IMAGE2D] == 4,
+          "post resources + target B created once");
+    CHECK(mock_calls[EV_GEN_FRAMEBUFFERS] == 1 &&
+              mock_calls[EV_FRAMEBUFFER_TEXTURE2D] == 1,
+          "post target B FBO created once");
+    CHECK(mock_draw_count == 6 && mock_draws[3].kind == 1 &&
               mock_draws[3].count == 6 && mock_draws[4].kind == 1 &&
-              mock_draws[4].count == 6,
-          "two fullscreen quads drawn after scene");
+              mock_draws[4].count == 6 && mock_draws[5].kind == 1 &&
+              mock_draws[5].count == 6,
+          "three fullscreen quads drawn after scene");
+    CHECK(mock_draws[3].fbo != 0 && mock_draws[4].fbo != 0 &&
+              mock_draws[4].fbo != mock_draws[3].fbo &&
+              mock_draws[5].fbo == 0,
+          "passes target postA -> postB -> default framebuffer");
     CHECK(mock_vp_x == 0 && mock_vp_y == 0 && mock_vp_w == 320 &&
               mock_vp_h == 240 && mock_cur_fbo == 0,
-          "post pass B viewport on default framebuffer");
+          "post pass 3 viewport on default framebuffer");
     loc = mock_loc_of("u_anim");
     CHECK(mock_u4_seen[loc] == 1 && test_near_f(test_mock_u4(loc, 0), 320.0f) &&
               test_near_f(test_mock_u4(loc, 1), 240.0f) &&
@@ -4734,7 +4743,7 @@ static void test_frame_post_analog_ui(void) {
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post repeat 1");
     CHECK(mock_calls[EV_GEN_TEXTURES] == 0 &&
               mock_calls[EV_TEX_IMAGE2D] == 0 &&
-              mock_live_programs == 5 && mock_live_tex == 9,
+              mock_live_programs == 6 && mock_live_tex == 10,
           "post repeat reuses resources");
     test_snap_events(sk1, sa1, sb1, &sn1);
     reset_event_log();
@@ -4818,6 +4827,10 @@ static void test_frame_post_analog_ui(void) {
     loc = mock_loc_of("u_lens");
     CHECK(test_near_f(test_mock_u4(loc, 0), 2.0f / 320.0f),
           "u_lens CA scale from chroma_shift_px/width");
+    CHECK(mock_live_programs == 7,
+          "analog frame compiles post_vtx/base lazily");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post analog warmup");
     test_snap_events(sk1, sa1, sb1, &sn1);
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post analog repeat");
@@ -4846,6 +4859,21 @@ static void test_frame_post_analog_ui(void) {
     loc = mock_loc_of("u_look");
     CHECK(test_near_f(test_mock_u4(loc, 0), 1.0f),
           "clean analog saturation 1");
+    {
+        static int ck1[MOCK_MAX_EVENTS], ca1[MOCK_MAX_EVENTS],
+            cb1[MOCK_MAX_EVENTS];
+        static int ck2[MOCK_MAX_EVENTS], ca2[MOCK_MAX_EVENTS],
+            cb2[MOCK_MAX_EVENTS];
+        int cn1 = 0, cn2 = 0;
+        test_snap_events(ck1, ca1, cb1, &cn1);
+        fd.analog = NULL;
+        reset_event_log();
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "null analog frame");
+        test_snap_events(ck2, ca2, cb2, &cn2);
+        CHECK(test_events_equal(ck1, ca1, cb1, cn1, ck2, ca2, cb2, cn2),
+              "clean analog GL stream equals analog == NULL");
+        fd.analog = &an;
+    }
     fd.analog = NULL;
 
     /* UI flag without a list is a safe no-op (same GL stream/stats). */
@@ -4856,7 +4884,7 @@ static void test_frame_post_analog_ui(void) {
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI no list");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 5u && st.triangles == 30u,
+    CHECK(st.draw_calls == 6u && st.triangles == 32u,
           "UI flag with empty list does not draw");
     test_snap_events(sk2, sa2, sb2, &sn2);
     CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
@@ -4868,7 +4896,7 @@ static void test_frame_post_analog_ui(void) {
                   RR_TEX_FILTER_NEAREST | RR_TEX_WRAP_CLAMP, 1u);
     CHECK(rr_upload_texture(&td, &tex_id) == (mt_status)RR_OK,
           "upload UI texture");
-    CHECK(tex_id != 0u && mock_live_tex == 10, "UI texture live");
+    CHECK(tex_id != 0u && mock_live_tex == 11, "UI texture live");
 
     /* Build UI list: solid quad, textured quad, line, text, glyph. */
     {
@@ -4926,11 +4954,11 @@ static void test_frame_post_analog_ui(void) {
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 9u && st.triangles == 38u && st.batches == 9u,
+    CHECK(st.draw_calls == 10u && st.triangles == 40u && st.batches == 10u,
           "UI pass counted in draw_calls/triangles/batches");
-    CHECK(st.state_changes == 13u, "UI texture bind counted in state_changes");
+    CHECK(st.state_changes == 14u, "UI texture bind counted in state_changes");
     CHECK(mock_saw_lines_draw == 1, "UI LINE draws GL_LINES");
-    CHECK(mock_live_programs == 7 && mock_live_tex == 10,
+    CHECK(mock_live_programs == 9 && mock_live_tex == 11,
           "UI compiles solid/textured ui_quad");
     CHECK(rr__draw_list_ready(RR_PASS_UI) != 0,
           "UI list remains for repeat after frame");
@@ -4960,12 +4988,12 @@ static void test_frame_post_analog_ui(void) {
         reset_event_log();
         CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "frame with open list");
         fetch_stats(&st);
-        CHECK(st.draw_calls == 5u, "open list ignored by frame");
+        CHECK(st.draw_calls == 6u, "open list ignored by frame");
         rr_draw_list_end(dl);
         reset_event_log();
         CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "frame after end");
         fetch_stats(&st);
-        CHECK(st.draw_calls == 6u && st.triangles == 32u,
+        CHECK(st.draw_calls == 7u && st.triangles == 34u,
               "ended one-quad list drawn");
     }
 
@@ -4992,7 +5020,7 @@ static void test_frame_post_analog_ui(void) {
 
     /* Cleanup frees post resources, UI texture and programs. */
     rr_release_texture(tex_id);
-    CHECK(mock_live_tex == 9, "UI texture released");
+    CHECK(mock_live_tex == 10, "UI texture released");
     rr_shutdown();
     CHECK(mock_live_tex == 0 && mock_live_programs == 0 &&
               mock_live_fbo == 0,
@@ -6232,7 +6260,7 @@ static void test_frame_osd_composite(void) {
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post baseline no osd");
     fetch_stats(&st_base);
-    CHECK(st_base.draw_calls == 5u && st_base.triangles == 30u,
+    CHECK(st_base.draw_calls == 6u && st_base.triangles == 32u,
           "post baseline stats");
 
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
@@ -6240,21 +6268,25 @@ static void test_frame_osd_composite(void) {
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
           "osd realistic post frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 6u && st.triangles == 32u && st.batches == 6u,
-          "realistic OSD adds one draw between post A and B");
-    CHECK(mock_draw_count == 6, "realistic draw count");
-    if (mock_draw_count == 6) {
-        int post_fbo = mock_draws[3].fbo;
-        CHECK(post_fbo != 0 && mock_draws[3].vbo == 0 &&
+    CHECK(st.draw_calls == 7u && st.triangles == 34u && st.batches == 7u,
+          "realistic OSD adds one draw between optics and VTX");
+    CHECK(mock_draw_count == 7, "realistic draw count");
+    if (mock_draw_count == 7) {
+        int post_a_fbo = mock_draws[3].fbo;
+        int post_b_fbo = mock_draws[5].fbo;
+        CHECK(post_a_fbo != 0 && mock_draws[3].vbo == 0 &&
                   mock_draws[3].count == 6,
-              "post A draws fullscreen into FBO post");
+              "pass 1 optics draws fullscreen into FBO postA");
         CHECK(mock_draws[4].vbo == vbo_id && mock_draws[4].count == 6 &&
-                  mock_draws[4].fbo == post_fbo &&
+                  mock_draws[4].fbo == post_a_fbo &&
                   mock_draws[4].program == osd_prog,
-              "realistic OSD drawn into FBO post after pass A");
+              "realistic OSD drawn into postA after optics");
         CHECK(mock_draws[5].vbo == 0 && mock_draws[5].count == 6 &&
-                  mock_draws[5].fbo == 0,
-              "post B samples FBO post after OSD to default FBO");
+                  post_b_fbo != 0 && post_b_fbo != post_a_fbo,
+              "pass 2 VTX reads postA and writes postB after OSD");
+        CHECK(mock_draws[6].vbo == 0 && mock_draws[6].count == 6 &&
+                  mock_draws[6].fbo == 0,
+              "pass 3 grade draws postB to default FBO");
     }
 
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
@@ -6262,19 +6294,21 @@ static void test_frame_osd_composite(void) {
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
           "osd readable post frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 6u && st.triangles == 32u &&
-              st.batches == 6u,
-          "readable OSD adds one draw after post B");
-    CHECK(mock_draw_count == 6, "readable draw count");
-    if (mock_draw_count == 6) {
+    CHECK(st.draw_calls == 7u && st.triangles == 34u &&
+              st.batches == 7u,
+          "readable OSD adds one draw after grade");
+    CHECK(mock_draw_count == 7, "readable draw count");
+    if (mock_draw_count == 7) {
         CHECK(mock_draws[3].vbo == 0 && mock_draws[3].fbo != 0 &&
-                  mock_draws[4].vbo == 0 && mock_draws[4].fbo == 0,
-              "post A -> FBO post, post B -> default FBO");
-        CHECK(mock_draws[5].vbo == vbo_id && mock_draws[5].count == 6 &&
-                  mock_draws[5].fbo == 0 && mock_draws[5].vp_w == 320 &&
-                  mock_draws[5].vp_h == 240 &&
-                  mock_draws[5].program == osd_prog,
-              "readable OSD drawn after post B in default FBO");
+                  mock_draws[4].vbo == 0 && mock_draws[4].fbo != 0 &&
+                  mock_draws[4].fbo != mock_draws[3].fbo &&
+                  mock_draws[5].vbo == 0 && mock_draws[5].fbo == 0,
+              "passes optics -> postA, VTX -> postB, grade -> default FBO");
+        CHECK(mock_draws[6].vbo == vbo_id && mock_draws[6].count == 6 &&
+                  mock_draws[6].fbo == 0 && mock_draws[6].vp_w == 320 &&
+                  mock_draws[6].vp_h == 240 &&
+                  mock_draws[6].program == osd_prog,
+              "readable OSD drawn after pass 3 in default FBO");
     }
 
     /* RR_FLAG_OSD_READABLE without RR_FLAG_OSD is a no-op. */

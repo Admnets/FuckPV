@@ -2871,12 +2871,124 @@ mt_test_frames --out <dir> [--level race_ring|bando|all] [--camera <name|all>]
 - `--snr` в статичном кадре задаётся явно (OQ-1: позиция пилота = спавн);
   реальный расчёт SNR по дистанции/окклюзии — задача интеграции (T-075).
 
+## T-081: 3-проходный пайплайн оптика → OSD → VTX → грейд/display (Stage 4, Dev-D, ADR-035)
+
+**Ветка:** `task/T-081-osd-vtx-three-pass` (от `main` `318b459`, `RR_API_VERSION 0x0240` v0.6;
+`include/mt_api/*` не менялись).
+**Файлы:** `src/render/rr_core.c`, `src/render/rr_shader.h` (комментарии), `shaders/src/post_optics.glsl`
+(новый), `shaders/src/post_vtx.glsl` (новый), `shaders/src/post_distort.glsl` (удалён — разделён),
+`shaders/variants.json`, `shaders/README.md`, `tools/shader_gen.py` (define-бит
+`RR_POST_VTX_CLEAN = 1<<11`), `tools/mt_test_frames.c` (комментарии/help), `tests/unit/test_rr_core.c`,
+`tests/unit/test_rr_post_gl.c`, `tests/unit/test_rr_shader.c` (счётчики каталога 13/27/54),
+`tests/tooling/test_shader_gen.py`, `tests/tooling/test_test_frames.py`, `docs/handoff/render_retro.md`,
+`docs/perf/render_retro.md`. `research/`, `include/mt_api/`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`,
+зоны T-080/T-082 и `rr_ref` не менялись; motion blur/rolling shutter (T-083) не реализованы
+(`motion_x/motion_y/roll_shear/roll_shift_y` игнорируются, как и раньше).
+
+### 1. Три полноэкранных прохода (`rr_render_frame`, при сброшенном `RR_FLAG_NO_POST`)
+
+| Проход | Программа (вариант) | Чтение → запись | Что применяется |
+|---|---|---|---|
+| Pass 1 | `post_optics` (`base`/`no_ca` для LOW) | scene `color[0]` → FBO `post` (postA, `color[1]`) | радиальная дисторсия по LUT `lens_k1/lens_k2` (256×1), CA (`MT_POSTF_CA`/`chroma_shift_px`; `no_ca` для LOW), линзовая виньетка (`LOW 0`, `MEDIUM 0.20`, `HIGH 0.30`), border falloff |
+| OSD «реалистичный» | `osd_glyph` | в FBO postA после Pass 1 и до Pass 2 | не искажается оптикой; получает Pass 2 (VTX) и Pass 3 (grade/display) |
+| Pass 2 | `post_vtx` (`base`; `clean` при `analog == NULL`/clean) | postA `color[1]` → FBO postB (`g_post_tex_b`) | только аналоговый канал: `noise`, `snow`, `chroma_bleed`, `ringing`, `ghost`, `sync_jitter`, `tear`, `roll_lines_s`, `dirt`, `agc_gain`, `interlace`, `saturation`, аналоговая `vignette`. `clean` (`RR_POST_VTX_CLEAN`) — идентичная копия; снег/шум покрывают OSD вплоть до полного перекрытия при SNR −130 дБ |
+| Pass 3 | `post_grade` (`base` для HIGH, `no_scan` иначе) | postB `g_post_tex_b` → default framebuffer (presented rect) | lift/gamma/gain (нейтрально), скан-линии только HIGH, dither 8×8 Bayer; `u_osd_params=0` (OSD в grade не композитится) |
+| OSD «читаемый» | `osd_glyph` (`RR_FLAG_OSD_READABLE`) | после Pass 3 в default framebuffer (при `RR_FLAG_NO_POST` — в scene FBO) до `RR_PASS_UI` | чистый overlay: не получает ни оптику, ни VTX, ни grade/скан-линии |
+
+- **Ресурсы/FBO:** postA — существующий `g_rt.fbo.post`/`tex.color[1]`; postB — ленивый
+  `g_post_fbo_b`/`g_post_tex_b` (RGBA8 размера RT, LINEAR/CLAMP), создаётся при первом кадре с
+  постом в `post_ensure_target_b`, пересоздаётся при `rr_resize`/`rr_set_quality` (`replace_rt`
+  вызывает `destroy_post_target_b`), удаляется в `rr_shutdown` (`destroy_post_resources`).
+  LUT/dither/белая 1×1 — как T-070. Аллокаций в кадре нет.
+- **`RR_FLAG_NO_POST`:** все три прохода (и создание post-ресурсов/программ) обходятся
+  бит-в-бит как в T-070; OSD (оба режима) рисуется в scene FBO до UI; `render_golden_test`
+  569/0 и `render_stress_scene_test` 145/0 (strict 146/0) не менялись.
+- **Capture:** после post `rr_capture` читает default framebuffer (presented rect) как раньше,
+  при NO_POST — scene FBO; OSD попадает в capture по своему размещению.
+- **Статистика:** post-кадр = 3 fullscreen draw calls (6 draw calls/32 треугольника/6 batches
+  на synthetic-сцене против 3 scene), `state_changes` 13 (было 12: Pass 2 добавляет bind postA
+  на unit 0, Pass 3 — bind postB/white/dither); `gpu_ms_*`/`cpu_ms_*` остаются 0.0f
+  (детерминированный путь без timer queries/wall-clock). `vram_estimate_kb` по-прежнему
+  оценивает базовый RT (2×RGBA8+D16 = 10 Б/пиксель; ленивый postB +4 Б/пиксель в арифметическую
+  оценку не входит — это же значение зафиксировано golden stress-тестом; см. perf §25).
+- **Отличия от ADR-033/T-070:** раньше «реалистичный» OSD рисовался после единственного
+  прохода `post_distort` и получал только grade/display; по ADR-035 он перенесён в postA
+  между оптикой и VTX и получает шум/снег/синхру/chroma/ringing/ghost (но не дисторсию линзы).
+  `post_distort` (оптика+аналог в одном шейдере) разделён на `post_optics` и `post_vtx`;
+  `post_grade` сохранил роль прохода 3 и теперь сэмплит postB. «Читаемый» режим не изменился
+  по смыслу (после Pass 3, чистый overlay).
+
+### 2. Шейдеры и генератор
+
+- `shaders/src/post_optics.glsl`: vertex-стадия и fragment-оптика совпадают с research
+  `post_distort.glsl` после документированных T-081 правок (`#ifdef RR_NO_CA` и `clamp(c0)`
+  на выходе); аналоговых токенов нет. `shaders/src/post_vtx.glsl`: vertex-стадия та же,
+  fragment — документированный аналоговый канал T-070 (без LUT/линзы/CA/линзовой виньетки),
+  плюс вариант `clean` (`RR_POST_VTX_CLEAN` — нейтральная копия). `post_grade.glsl` не менялся.
+- `variants.json`/`shader_gen.py`: программ **13**, вариантов **27**, блобов/заголовков **54**
+  (было 12/25/50); material bindings — 18; добавлен define-бит `RR_POST_VTX_CLEAN` (1<<11).
+  `post_optics`: `base`/`no_ca`; `post_vtx`: `base`/`clean`; `used_by` — `RR_POST_1/2/3`.
+  Генератор детерминирован (два прогона байт-в-байт): 54 заголовка суммарно 765 992 Б,
+  `shader_manifest.json` 11 841 Б (SHA-256
+  `e24cd59be2411596fbbd3b81805bcb20573ff22c9eee5203330c966a425e53b5`), `shader_catalog.h/.c` —
+  3 688 / 17 595 Б.
+- `test_shader_gen.py` (**878/0**, было 780): честная parity-проверка T-081 — `post_optics`
+  фрагмент после обратной подстановки `RR_NO_CA`/`clamp` равен research-фрагменту
+  `post_distort` (T-079 нормализация mojibake сохранена), `post_vtx` проверяется по полному
+  набору аналоговых веток/токенов и отсутствию оптических; `osd_glyph`/`world_lightmap`/
+  `alpha_test` проверки не ослаблены; счётчики 13/27/54 обновлены.
+
+### 3. Тесты и гейты (локально Windows GCC 16.2.0 Release/Ninja, Radeon RX550/550 Series, GL 4.6.0)
+
+- `render_retro_core_unit` (mock-GL): **1477/0** (было 1461) — 3 fullscreen-прохода
+  (`draw_calls=6`, `triangles=32`, `batches=6`, `state_changes=13`), порядок и цели
+  `scene → postA → postB → default`, создание postB (gen_textures×2, tex_image2d×4,
+  gen_framebuffers×1, tex×10, programs×6: optics/base, vtx/clean, grade/no_scan),
+  NO_POST без пост-вызовов/ресурсов, «реалистичный» OSD в том же FBO, что оптика, между
+  Pass 1 и Pass 2, «читаемый» — после Pass 3 в default FBO, `analog == NULL` и clean analog
+  дают одинаковый GL-поток через `post_vtx/clean`, аналоговый кадр лениво компилирует
+  `post_vtx/base` (programs 7); `rr_shutdown` освобождает postB.
+- `render_retro_post_gl_test` (real GL, 320×240 synthetic): **133/0** (было 116) — 3 прохода
+  по stats, оптика не искажает «реалистичный» OSD (bbox/покрытие белого глифа совпадает с
+  чистым readable при `lens_k1=0.35,k2=0.12`), сильный VTX (`noise=1,snow=1`) покрывает
+  «реалистичный» OSD (0 чистых fg-пикселей, среднее отклонение >20), «читаемый» остаётся
+  чистым (36/36 fg-пикселей, mean ≤1), readable vs realistic различаются; NO_POST бит-в-бит
+  и прежние проверки сохранены.
+- `render_retro_shader_unit`: **1746/0** (каталог 13/27/54, варианты `post_optics/no_ca`,
+  `post_vtx/clean`).
+- `mt_test_frames_test`: **280/0** (было 259; strict 281/0): при SNR −130 «реалистичный» OSD
+  полностью перекрыт снегом (PNG совпадает с `--no-osd` побайтово), `--osd-readable` сохраняет
+  чистые fg-пиксели (>3000) и отличается от no-osd только в safe area, readable/realistic
+  различаются; прежние проверки OSD/SNR/порогов не ослаблены. `--osd-readable` vs `--osd`
+  различаются на всех режимах (clean/medium/18 дБ/−130 дБ).
+- `shader_gen_test` **878/0**; `render_golden_test` **569/0** (golden/SSIM/пороги не менялись);
+  `render_stress_scene_test` **145/0** (strict `--require-renderer Radeon` — **146/0**);
+  default `ctest -LE slow -j4` — **45/45 PASS** (71,6 с); `ctest -L slow -j2` — **2/2 PASS**
+  (49,3 с); `check_deps.py` OK (14 модулей), `check_flags.py` OK (29 файлов, gcc),
+  `check_symbols.py --platform windows` OK (8 библиотек, 60 004 инструкции, `render_retro`
+  24 664).
+
+### 4. Ограничения/открытые вопросы T-081
+
+- `MT_POSTF_MOTION_BLUR/ROLLING_SHUT/FREEZE` не реализованы (T-083/отдельное решение);
+  поля `motion_x/motion_y/roll_shear/roll_shift_y` в `rr_frame_desc` игнорируются.
+- CPU `rr_ref` пост/OSD не реализует (как T-070/T-071); NO_POST golden/SSIM сохранены.
+- `vram_estimate_kb` не включает ленивый full-res postB (+4 Б/пиксель: 900 КиБ при 640×360,
+  3 600 КиБ при 1280×720, 7,9 МиБ при 1920×1080); оценка оставлена прежней, чтобы не менять
+  golden stress-теста. При необходимости учесть — отдельным решением с обновлением golden.
+- На не-Windows headless pbuffer (1×1) capture-after-post по-прежнему не проверяется;
+  реальный GL-прогон — Windows/Radeon RX550.
+- Производительность 3 проходов измерена на RX550 (см. perf §25): 1280×720 clean 0,55 мс
+  (1815 FPS), analog 1,08 мс (927 FPS) на synthetic-сцене; целевой класс 8600 GT не измерялся,
+  полный бюджет игры — на T-075.
+
 ## Что отложено (следующие срезы)
 
 - POST A/B и UI draw-list каркас **закрыты в T-070**; OSD-композит (2 режима), `rr_osd_*`,
-  `RR_CMD_GLYPH`/`RR_CMD_TEXT` через атлас **закрыты в T-071** (см. разделы выше);
-  остаются debug-проводка, частицы/декали,
-  ветер/two-sided cull и флаги `DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-072+);
+  `RR_CMD_GLYPH`/`RR_CMD_TEXT` через атлас **закрыты в T-071**; 3-проходный пайплайн
+  оптика → OSD → VTX → грейд/display **закрыт в T-081** (ADR-035, см. раздел выше);
+  остаются debug-проводка, частицы/декали, motion blur/rolling shutter (T-083),
+  ветер/two-sided cull и флаги `DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-075+);
   `lightmap_rect`, `tint/uv_scale/uv_offset`
   и emissive для реальных уровней закрыты в T-042; интеграция
   `rr_shader_use_material/uniform_loc` доведена в T-031, алиасы `a_ca/a_uv/a_col` закрыты в
@@ -2913,8 +3025,9 @@ Stage 3 принят по рендеру реальных уровней (T-042)
 T-058 (`rr_level_raycast` convex/trimesh), T-059 (merge статики/state_changes),
 T-060 (паритет `horizon_color`/detail), T-063 (V-05..V-08, V-32, JSON Schema 2020-12) и
 T-064 (каталог `assets/props`) выполнены.
-Stage 4: T-069 (camera), T-070 (post A/B + draw-list каркас) и T-071 (OSD-композит/режимы,
-атлас и `rr_osd_*`) выполнены; следующий — T-072 (тестовые PNG) и T-075 (окно).
+Stage 4: T-069 (camera), T-070 (post A/B + draw-list каркас), T-071 (OSD-композит/режимы,
+атлас и `rr_osd_*`), T-072 (тестовые PNG) и T-081 (3-проходный пайплайн оптика→OSD→VTX→грейд,
+ADR-035) выполнены; следующий — T-083 (motion blur/rolling shutter) и T-075 (окно).
 Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (OSD/UI-шрифт/частицы) и
 perf-бюджет с постобработкой; ограничения канона COLL (per-collider convex-хвост >1
 коллайдера и ссылка на меш для trimesh отсутствуют в формате v1); BSP-лимит 256 листьев;

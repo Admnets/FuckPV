@@ -54,6 +54,7 @@ DEFINE_BITS = {
     "RR_UNLIT": 1 << 8,
     "RR_NO_CA": 1 << 9,
     "RR_NO_SCANLINES": 1 << 10,
+    "RR_POST_VTX_CLEAN": 1 << 11,
 }
 
 # Material flag bits shared with src/render/rr_shader.h / shaders/README.md §5.

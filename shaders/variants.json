@@ -1,8 +1,8 @@
 {
   "generator": "tools/shader_gen",
   "stage_split_marker": "//#stage fragment",
-  "note": "Four programs ship as complete reference sources in this folder: world_lightmap, alpha_test, osd_glyph, post_distort. The rest are specified here (uniform/instruction budget, variants, attribute set) and are written in stage 2 against the same skeleton; their 'source' path is the planned location, not an existing file.",
-  "implemented": ["world_lightmap", "alpha_test", "osd_glyph", "post_distort"],
+  "note": "Three programs ship as complete reference sources in this folder: world_lightmap, alpha_test, osd_glyph; post_distort was split in T-081 (ADR-035) into post_optics and post_vtx derived from the reference source. The rest are specified here (uniform/instruction budget, variants, attribute set) and were written against the same skeleton; their 'source' path is the planned location, not an existing file.",
+  "implemented": ["world_lightmap", "alpha_test", "osd_glyph", "post_optics", "post_vtx"],
   "attrib_bindings": {
     "a_pos": 0,
     "a_nrm": 1,
@@ -157,15 +157,15 @@
       ]
     },
     {
-      "name": "post_distort",
-      "source": "src/post_distort.glsl",
-      "used_by": "RR_POST_A",
+      "name": "post_optics",
+      "source": "src/post_optics.glsl",
+      "used_by": "RR_POST_1",
       "vs_uniform_vec4": 0,
-      "fs_uniform_vec4": 10,
+      "fs_uniform_vec4": 2,
       "fs_samplers": 2,
       "varyings": 1,
-      "fs_alu": 68,
-      "fs_tex": 7,
+      "fs_alu": 20,
+      "fs_tex": 4,
       "vs_alu": 3,
       "variants": [
         { "id": "base", "defines": [] },
@@ -173,9 +173,25 @@
       ]
     },
     {
+      "name": "post_vtx",
+      "source": "src/post_vtx.glsl",
+      "used_by": "RR_POST_2",
+      "vs_uniform_vec4": 0,
+      "fs_uniform_vec4": 8,
+      "fs_samplers": 1,
+      "varyings": 1,
+      "fs_alu": 64,
+      "fs_tex": 6,
+      "vs_alu": 3,
+      "variants": [
+        { "id": "base", "defines": [] },
+        { "id": "clean", "defines": ["RR_POST_VTX_CLEAN"] }
+      ]
+    },
+    {
       "name": "post_grade",
       "source": "src/post_grade.glsl",
-      "used_by": "RR_POST_B",
+      "used_by": "RR_POST_3",
       "vs_uniform_vec4": 1,
       "fs_uniform_vec4": 9,
       "fs_samplers": 3,

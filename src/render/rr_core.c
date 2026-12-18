@@ -76,7 +76,35 @@ static float g_post_lut_k2 = 0.0f;
 static uint8_t g_post_lut_data[256];
 static uint32_t g_draw_overflow_pending = 0u;
 
+/* T-081: second fullscreen post target (FBO postB, pass 2 -> pass 3). Lazily
+ * created at the first post frame and recreated after RT resize/quality change
+ * (outside the NO_POST path, so NO_POST allocates no post targets). */
+static int g_post_b_ready = 0;
+static rr_gl_uint g_post_tex_b = 0u;
+static rr_gl_uint g_post_fbo_b = 0u;
+static uint32_t g_post_b_w = 0u;
+static uint32_t g_post_b_h = 0u;
+
+static void destroy_post_target_b(void) {
+    if (g_gl_bound) {
+        if (g_post_fbo_b != 0u) {
+            rr_gl_uint id = g_post_fbo_b;
+            g_gl.delete_framebuffers(1, &id);
+        }
+        if (g_post_tex_b != 0u) {
+            rr_gl_uint id = g_post_tex_b;
+            g_gl.delete_textures(1, &id);
+        }
+    }
+    g_post_b_ready = 0;
+    g_post_tex_b = 0u;
+    g_post_fbo_b = 0u;
+    g_post_b_w = 0u;
+    g_post_b_h = 0u;
+}
+
 static void destroy_post_resources(void) {
+    destroy_post_target_b();
     if (g_post_res_ready && g_gl_bound) {
         rr_gl_uint ids[3];
         rr_gl_sizei n = 0;
@@ -2430,7 +2458,9 @@ static uint32_t scale_dim(uint32_t base, uint32_t pct) {
 }
 
 static uint32_t rt_vram_kb(uint32_t w, uint32_t h) {
-    uint64_t bytes = (uint64_t)w * (uint64_t)h * 10u; /* 2xRGBA8 + D16 */
+    /* Base RT estimate: scene + postA (2xRGBA8) + D16. The lazy full-res
+     * postB target of T-081 (+4 B/px) is not part of this arithmetic estimate. */
+    uint64_t bytes = (uint64_t)w * (uint64_t)h * 10u;
     return (uint32_t)((bytes + 1023u) / 1024u);
 }
 
@@ -2831,6 +2861,7 @@ static rr_status replace_rt(uint32_t bb_w, uint32_t bb_h, uint32_t scale,
     st = create_rt(rt_w, rt_h, &new_rt);
     if (st != RR_OK) return st;
     destroy_rt(&g_rt);
+    destroy_post_target_b();
     g_rt = new_rt;
     g_bb_w = bb_w;
     g_bb_h = bb_h;
@@ -5041,6 +5072,54 @@ static rr_status post_ensure_resources(const char* fn) {
     return RR_OK;
 }
 
+/* T-081: lazily create/recreate the pass 2 -> pass 3 target (FBO postB). */
+static rr_status post_ensure_target_b(const char* fn) {
+    rr_gl_uint tex = 0u;
+    rr_gl_uint fbo = 0u;
+    rr_gl_enum status;
+    if (g_post_b_ready && g_post_tex_b != 0u && g_post_fbo_b != 0u &&
+        g_post_b_w == g_rt.width && g_post_b_h == g_rt.height) {
+        return RR_OK;
+    }
+    destroy_post_target_b();
+    if (g_rt.width == 0u || g_rt.height == 0u) {
+        rr__set_error("%s: empty render target for post pass 2", fn);
+        return RR_ERR_STATE;
+    }
+    g_gl.gen_textures(1, &tex);
+    if (tex == 0u) {
+        rr__set_error("%s: post target B texture allocation failed", fn);
+        return RR_ERR_GL;
+    }
+    setup_color_texture(tex, g_rt.width, g_rt.height);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.gen_framebuffers(1, &fbo);
+    if (fbo == 0u) {
+        g_gl.delete_textures(1, &tex);
+        rr__set_error("%s: post target B framebuffer allocation failed", fn);
+        return RR_ERR_GL;
+    }
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, fbo);
+    g_gl.framebuffer_texture2d(RR_GL_FRAMEBUFFER, RR_GL_COLOR_ATTACHMENT0,
+                               RR_GL_TEXTURE_2D, tex, 0);
+    status = g_gl.check_framebuffer_status(RR_GL_FRAMEBUFFER);
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+    if (status != (rr_gl_enum)RR_GL_FRAMEBUFFER_COMPLETE) {
+        rr_gl_uint fid = fbo;
+        g_gl.delete_framebuffers(1, &fid);
+        g_gl.delete_textures(1, &tex);
+        rr__set_error("%s: post target B framebuffer incomplete (status 0x%04x)",
+                      fn, (unsigned)status);
+        return RR_ERR_GL;
+    }
+    g_post_tex_b = tex;
+    g_post_fbo_b = fbo;
+    g_post_b_w = g_rt.width;
+    g_post_b_h = g_rt.height;
+    g_post_b_ready = 1;
+    return RR_OK;
+}
+
 /* Newton inverse of r_d = r_u (1 + k1 r_u^2 + k2 r_u^4), 256x1 R8 LUT
  * (r_distorted -> r_undistorted normalized to the screen corner). */
 static rr_status post_update_lut(float k1, float k2) {
@@ -5107,8 +5186,10 @@ static int frame_analog_all_finite(const mt_analog_params* a) {
            core_f32_finite(a->noise_seed);
 }
 
-static rr_status frame_emit_post_a(rr_frame_ctx* ctx, const rr_frame_desc* f,
-                                   const rr_frame_env* env) {
+/* Pass 1 (ADR-035): sensor optics only — radial distortion LUT, CA, lens
+ * vignette. Scene color[0] -> FBO post (postA, color[1]). */
+static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
+                                        const rr_frame_desc* f) {
     rr_shader_program* prog = NULL;
     const mt_analog_params* a = f->analog;
     uint32_t af = a ? a->flags : 0u;
@@ -5120,6 +5201,64 @@ static rr_status frame_emit_post_a(rr_frame_ctx* ctx, const rr_frame_desc* f,
                          : ((g_quality == RR_QUALITY_MEDIUM) ? 0.20f : 0.30f);
     float rmax = 0.5f * merge_sqrtf(aspect * aspect + 1.0f);
     float ca_scale = 0.0f;
+    rr_status st;
+    const char* variant = (g_quality == RR_QUALITY_LOW) ? "no_ca" : "base";
+
+    if (a && (af & MT_POSTF_CA) && g_quality != RR_QUALITY_LOW &&
+        g_rt.width > 0u) {
+        float ca_px = frame_clampf(a->chroma_shift_px, 0.0f, 64.0f);
+        ca_scale = ca_px / (float)g_rt.width;
+    }
+
+    st = rr_shader_use_named("post_optics", variant, &prog);
+    if (st != RR_OK) return st;
+    ctx->prog = prog;
+    ctx->batches++;
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.post);
+    g_gl.viewport(0, 0, (rr_gl_int)g_rt.width, (rr_gl_int)g_rt.height);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.disable(RR_GL_BLEND);
+
+    frame_bind_tex(ctx, 0u, g_rt.tex.color[0]);
+    frame_bind_tex(ctx, 1u, g_post_lut_tex);
+    frame_u1i(prog, RR_UNIFORM_SCENE, 0);
+    frame_u1i(prog, RR_UNIFORM_LENS_LUT, 1);
+    frame_u4f(prog, RR_UNIFORM_LENS, ca_scale, lens_vig, rmax, 0.0f);
+    frame_u4f(prog, RR_UNIFORM_ASPECT, aspect, 0.0f, 0.0f, 0.0f);
+
+    frame_fullscreen_attribs(ctx, k_frame_sky_quad);
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
+    ctx->draw_calls++;
+    ctx->triangles += 2u;
+    return RR_OK;
+}
+
+/* True when the VTX (pass 2) would be a pure identity copy: no analog channel
+ * or analog clean with zero features and neutral saturation. */
+static int frame_post_vtx_is_clean(const mt_analog_params* a) {
+    uint32_t af;
+    if (!a) return 1;
+    af = a->flags;
+    if ((af & (MT_POSTF_CHROMA | MT_POSTF_RINGING | MT_POSTF_GHOST |
+               MT_POSTF_NOISE | MT_POSTF_SNOW | MT_POSTF_SYNC |
+               MT_POSTF_VIGNETTE | MT_POSTF_DIRT | MT_POSTF_INTERLACE |
+               MT_POSTF_AGC)) != 0u) {
+        return 0;
+    }
+    if (!(a->saturation > 0.9999f && a->saturation < 1.0001f)) return 0;
+    return 1;
+}
+
+/* Pass 2 (ADR-035): analog VTX channel. FBO postA (color[1], with the
+ * realistic OSD already burned in) -> FBO postB (g_post_tex_b). */
+static rr_status frame_emit_post_vtx(rr_frame_ctx* ctx,
+                                     const rr_frame_desc* f) {
+    rr_shader_program* prog = NULL;
+    const mt_analog_params* a = f->analog;
+    uint32_t af = a ? a->flags : 0u;
     float noise = 0.0f, snow = 0.0f, chroma = 0.0f, ringing = 0.0f;
     float ghost = 0.0f, ghost_px = 0.0f, sync_j = 0.0f, tear = 0.0f;
     float roll = 0.0f, saturation = 1.0f, vig = 0.0f, ca_px = 0.0f;
@@ -5127,8 +5266,8 @@ static rr_status frame_emit_post_a(rr_frame_ctx* ctx, const rr_frame_desc* f,
     float feat1[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float feat2[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float feat3[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    const char* variant;
     rr_status st;
-    const char* variant = (g_quality == RR_QUALITY_LOW) ? "no_ca" : "base";
 
     if (a) {
         noise = frame_clampf(a->noise, 0.0f, 1.0f);
@@ -5159,30 +5298,23 @@ static rr_status frame_emit_post_a(rr_frame_ctx* ctx, const rr_frame_desc* f,
         feat3[0] = (af & MT_POSTF_DIRT) ? 1.0f : 0.0f;
         feat3[1] = (af & MT_POSTF_INTERLACE) ? 1.0f : 0.0f;
         feat3[2] = (af & MT_POSTF_AGC) ? 1.0f : 0.0f;
-        if ((af & MT_POSTF_CA) && g_quality != RR_QUALITY_LOW &&
-            g_rt.width > 0u) {
-            ca_scale = ca_px / (float)g_rt.width;
-        }
     }
+    variant = frame_post_vtx_is_clean(a) ? "clean" : "base";
 
-    st = rr_shader_use_named("post_distort", variant, &prog);
+    st = rr_shader_use_named("post_vtx", variant, &prog);
     if (st != RR_OK) return st;
     ctx->prog = prog;
     ctx->batches++;
 
-    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_rt.fbo.post);
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, g_post_fbo_b);
     g_gl.viewport(0, 0, (rr_gl_int)g_rt.width, (rr_gl_int)g_rt.height);
     g_gl.disable(RR_GL_DEPTH_TEST);
     g_gl.depth_mask(RR_GL_FALSE);
     g_gl.disable(RR_GL_CULL_FACE);
     g_gl.disable(RR_GL_BLEND);
 
-    frame_bind_tex(ctx, 0u, g_rt.tex.color[0]);
-    frame_bind_tex(ctx, 1u, g_post_lut_tex);
+    frame_bind_tex(ctx, 0u, g_rt.tex.color[1]);
     frame_u1i(prog, RR_UNIFORM_SCENE, 0);
-    frame_u1i(prog, RR_UNIFORM_LENS_LUT, 1);
-    frame_u4f(prog, RR_UNIFORM_LENS, ca_scale, lens_vig, rmax, 0.0f);
-    frame_u4f(prog, RR_UNIFORM_ASPECT, aspect, 0.0f, 0.0f, 0.0f);
     frame_u4f(prog, RR_UNIFORM_SIG, noise, snow, chroma, ringing);
     frame_u4f(prog, RR_UNIFORM_GHOST, ghost, ghost_px, sync_j, tear);
     frame_u4f(prog, RR_UNIFORM_LOOK, saturation, vig, ca_px, dirt);
@@ -5200,13 +5332,15 @@ static rr_status frame_emit_post_a(rr_frame_ctx* ctx, const rr_frame_desc* f,
     g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
     ctx->draw_calls++;
     ctx->triangles += 2u;
-    (void)env;
     return RR_OK;
 }
 
-static rr_status frame_emit_post_b(rr_frame_ctx* ctx, const rr_frame_desc* f,
-                                   const uint32_t vp[4],
-                                   uint32_t out_present_vp[4]) {
+/* Pass 3 (ADR-035): grade/display — lift/gamma/gain, scanlines (HIGH only),
+ * 8x8 Bayer dither. FBO postB (g_post_tex_b) -> default framebuffer. */
+static rr_status frame_emit_post_grade(rr_frame_ctx* ctx,
+                                       const rr_frame_desc* f,
+                                       const uint32_t vp[4],
+                                       uint32_t out_present_vp[4]) {
     rr_shader_program* prog = NULL;
     const char* variant =
         (g_quality == RR_QUALITY_HIGH) ? "base" : "no_scan";
@@ -5214,8 +5348,8 @@ static rr_status frame_emit_post_b(rr_frame_ctx* ctx, const rr_frame_desc* f,
     rr_status st;
 
     if (g_rt.width == 0u || g_rt.height == 0u || g_bb_w == 0u ||
-        g_bb_h == 0u) {
-        rr__set_error("rr_render_frame: empty render target for post pass B");
+        g_bb_h == 0u || !g_post_b_ready) {
+        rr__set_error("rr_render_frame: empty render target for post pass 3");
         return RR_ERR_STATE;
     }
     bx = ((uint64_t)vp[0] * (uint64_t)g_bb_w) / (uint64_t)g_rt.width;
@@ -5244,7 +5378,7 @@ static rr_status frame_emit_post_b(rr_frame_ctx* ctx, const rr_frame_desc* f,
     g_gl.disable(RR_GL_CULL_FACE);
     g_gl.disable(RR_GL_BLEND);
 
-    frame_bind_tex(ctx, 0u, g_rt.tex.color[1]);
+    frame_bind_tex(ctx, 0u, g_post_tex_b);
     frame_bind_tex(ctx, 1u, g_post_white_tex);
     frame_bind_tex(ctx, 2u, g_post_dither_tex);
     frame_u1i(prog, RR_UNIFORM_SCENE, 0);
@@ -5982,6 +6116,8 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
     if (post_enabled) {
         st = post_ensure_resources("rr_render_frame");
         if (st != RR_OK) return (mt_status)st;
+        st = post_ensure_target_b("rr_render_frame");
+        if (st != RR_OK) return (mt_status)st;
         st = post_update_lut(f->cam.lens_k1, f->cam.lens_k2);
         if (st != RR_OK) return (mt_status)st;
     }
@@ -6106,17 +6242,22 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
         }
     }
 
-    /* T-070: two fullscreen post passes (A scene->FBO post, B FBO post->
-     * default framebuffer). RR_FLAG_NO_POST bypasses both bit-exactly. */
+    /* T-081 / ADR-035: three fullscreen post passes:
+     *   1) post_optics scene -> FBO postA (color[1]);
+     *   realistic OSD burned into postA after optics and before VTX;
+     *   2) post_vtx   postA -> FBO postB (g_post_tex_b);
+     *   3) post_grade postB -> default framebuffer (presented rect).
+     * RR_FLAG_NO_POST bypasses all three bit-exactly. */
     if (post_enabled) {
-        st = frame_emit_post_a(&ctx, f, env);
+        st = frame_emit_post_optics(&ctx, f);
         if (st != RR_OK) {
             frame_disable_all_attribs(&ctx);
             g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
             return (mt_status)st;
         }
-        /* T-071 / ADR-033: realistic (burn-in) OSD goes after post A into
-         * the FBO post target so pass B (grade/display) samples it. */
+        /* ADR-035: realistic (burn-in) OSD goes into postA after pass 1 and
+         * before pass 2, so it is not lens-warped but receives all VTX
+         * effects (pass 2) and grade/display (pass 3). */
         if (frame_osd_visible(f) && (f->flags & RR_FLAG_OSD_READABLE) == 0u) {
             st = frame_emit_osd(&ctx, g_rt.fbo.post, 0u, 0u, g_rt.width,
                                 g_rt.height);
@@ -6126,7 +6267,13 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
                 return (mt_status)st;
             }
         }
-        st = frame_emit_post_b(&ctx, f, vp, present_vp);
+        st = frame_emit_post_vtx(&ctx, f);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+        st = frame_emit_post_grade(&ctx, f, vp, present_vp);
         if (st != RR_OK) {
             frame_disable_all_attribs(&ctx);
             g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
