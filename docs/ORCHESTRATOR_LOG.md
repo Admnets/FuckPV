@@ -839,3 +839,12 @@
 - decisions: OQ-A гибрид (P3 — 1/2.8 5.37x4.04, остальные эталон 1/3 4.8x3.6); OQ-B f выводится из HFOV; 5 профилей P1–P5; k1/k2 оценки T-067 с k_source; 16:9 CROP для P3/P4; профили — модульный API камеры (include/mt_api/camera.h не изменён)
 - next: T-070 (render post + draw-list) — можно начинать; T-071 OSD после T-070; T-072 тестовые PNG после T-069/T-070/T-071; T-073 требует ADR по SDL3/HIDAPI; T-074 ждёт утверждения концепции UI PO
 - refs: PR #67 merge 64e4e3f; T-069; T-067; T-070; L-087
+
+## L-089 — 2026-12-18 — T-070 принят: post-проходы (analog/distort + grade), present и draw-list RR_PASS_UI
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-070 + ADR-032: render_retro v0.3 rr_frame_desc.analog (append-only); post A/B (post_distort с LUT lens_k1/k2, CA/vignette и analog-эффектами по mt_analog_params; post_grade в default framebuffer), RR_FLAG_NO_POST бит-в-бит, rr_capture после post, draw-list арена 4096/32768 (rr_draw.c), RR_PASS_UI (QUAD/LINE/GLYPH/TEXT, sort by layer, overflow), post_distort.glsl расширен
+- files: include/mt_api/render_retro.h; modules.json; docs/adr/ADR-032-render-retro-analog-params.md; src/render/rr_core.c/.h; src/render/rr_draw.c/.h; src/render/rr_cpu_api.c; src/render/rr_shader.c/.h; src/render/rr_gl.h; shaders/src/post_distort.glsl; shaders/variants.json; shaders/README.md; tests/unit/test_rr_core.c; tests/unit/test_rr_post_gl.c; tests/tooling/test_shader_gen.py; CMakeLists.txt; docs/handoff/render_retro.md; docs/perf/render_retro.md
+- checks: ctest 41/41 (43,5 с); render_golden_test 569/0 (NO_POST SSIM/золотые не менялись); render_stress_scene_test PASS; render_retro_core_unit 1325/0; render_retro_post_gl_test 42/0; shader_gen_test 769/0; check_deps OK (14); check_flags OK (28); check_symbols OK (8/57 612); CI PR #68 7/7 PASS (после фикса wasm-node ea0d5c9)
+- decisions: ADR-032: rr_frame_desc.analog (const mt_analog_params*) append-only, RR_API_VERSION 0x0210, render_retro deps += camera; analog=NULL/NO_POST = прежнее поведение; CPU rr_ref post не реализует (T-072 — GL-путь); OSD-композит/шрифт T-071
+- next: T-071 (OSD-композит 2 режима, атлас/шрифт RR_CMD_GLYPH/TEXT) после T-070; затем T-072 (тестовые PNG аналог+OSD+помехи) до T-075; T-073 — ADR по SDL3/HIDAPI; T-074 ждёт утверждения концепции UI PO
+- refs: PR #68 merge d40ed9e; ADR-032; T-070; T-071; T-072; L-088
