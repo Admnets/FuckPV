@@ -884,3 +884,12 @@
 - decisions: T-078 принята (dbbaec9); все OSD-задачи T-077/T-071/T-078 закрыты; отклонения: MAX7456 Betaflight меняет 0xFF на пробел (95 глифов логотипа в VRAM, 96 только MSP_DP), MSP_DP не поддерживает MSP_OSD_CHAR_WRITE (шрифт через fc_osd_upload_glyph), font_rev при MSP растёт только при фактическом изменении глифов; собственный логотип не добавлен (решение PO)
 - next: Stage 4 далее: T-072 (тестовые PNG аналог+OSD+помехи), ADR по SDL3/HIDAPI для T-073, T-074 ждёт выбора концепции UI PO, T-075/T-076; техдолг вне Stage 4: T-079 (кодировка)
 - refs: PR #71 merge dbbaec9; T-078; T-077; T-071; ADR-033; L-092
+
+## L-094 — 2026-12-18 — T-072 принята: генератор тестовых PNG аналог+SNR+OSD (PR #72)
+- actor: orchestrator (deepseek-v4.1-flash/high) + subagent T-072 (T2/high)
+- task: Ревью PR #72, CI 7/7, squash-merge ddb0834; локальные гейты оркестратора на merged main C:\Temp\fpv-build-osd: cmake build PASS, ctest -LE slow -j4 44/44 PASS (68.8s), check_deps OK (14), check_flags OK (29 gcc), check_symbols OK (8/59918); затем генерация демо-картинок в output (с OSD/без OSD, разные SNR, полный снег -130 дБ)
+- files: tools/mt_test_frames.c; tests/tooling/test_test_frames.py; CMakeLists.txt; docs/handoff/render_retro.md; docs/perf/render_retro.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 44/44 PASS (68.81s); mt_test_frames_test PASS; render_golden_test 569/0; render_stress_scene_test PASS; check_deps OK (14); check_flags OK (29 gcc); check_symbols OK (8/59918); CI PR #72 7/7 PASS (linux-x64, arm64, wasm-node, windows-msvc, llvmpipe-smoke, betaflight-desktop/windows)
+- decisions: T-072 принята (ddb0834); инструмент mt_test_frames — CLI реального GL-пути; --profile clean по умолчанию; --snr включает analog (profile medium); OSD default --osd, --osd-readable; пиксельные golden не хранятся; не-Windows headless capture не работает (SKIP 77 при exit 2)
+- next: Сгенерировать тестовые PNG в output/; далее T-075 (окно/mt_app) после T-072, T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-079 техдолг
+- refs: PR #72 merge ddb0834; T-072; T-075; L-093
