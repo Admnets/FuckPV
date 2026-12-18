@@ -237,9 +237,24 @@ def main() -> int:
     # (0=bg, 1/3=transparent, 2=white; palette/invert/font options).
     research_src = repo_root / "research" / "05_graphics_levels" / "shaders" / "src"
     if research_src.is_dir():
+        _moji_re = re.compile(r"[^\x00-\x7f]+")
+
+        def _repair_mojibake(text):
+            # T-079: архив research/ не редактируется и содержит mojibake в комментариях;
+            # shaders/src очищен — нормализуем обе стороны перед сравнением.
+            def _fix(m):
+                seg = m.group(0)
+                if len(seg) < 2:
+                    return seg
+                try:
+                    return seg.encode("cp1251").decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    return seg
+            return _moji_re.sub(_fix, text)
+
         def _norm_ref(p):
-            return (p.read_text(encoding="utf-8-sig")
-                    .replace("\r\n", "\n").replace("\r", "\n"))
+            return _repair_mojibake(p.read_text(encoding="utf-8-sig")
+                                    .replace("\r\n", "\n").replace("\r", "\n"))
         cur_osd = _norm_ref(shaders_dir / "src" / "osd_glyph.glsl")
         ref_osd = _norm_ref(research_src / "osd_glyph.glsl")
         cur_vs_raw, cur_fs_raw = cur_osd.split(STAGE_MARKER, 1)

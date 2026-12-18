@@ -1,11 +1,11 @@
 ﻿// shaders/src/alpha_test.glsl
-// rr_alpha_test вЂ” two-sided cut-out foliage and banners with cheap wind.
+// rr_alpha_test — two-sided cut-out foliage and banners with cheap wind.
 //
 // Variants: RR_WIND (vertex sway), RR_TWOSIDED, RR_FOG_EXP2.
 // Alpha test (not blend) keeps the surface in the opaque queue: no sorting,
 // depth writes on, and G84 still gets early-Z for the majority of pixels.
 //
-// Attributes: a_pos(0) a_nrm(1) a_uv0(2) a_color(4)  вЂ” 32-byte RR_VF_PROP stride.
+// Attributes: a_pos(0) a_nrm(1) a_uv0(2) a_color(4)  — 32-byte RR_VF_PROP stride.
 // Uniform budget: VS 8 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.
 
 #ifdef MT_WEBGL

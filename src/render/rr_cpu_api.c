@@ -1,4 +1,4 @@
-/* rr_cpu_api.c вЂ” non-GL part of render_retro: status/error and Stage-4 stubs.
+/* rr_cpu_api.c — non-GL part of render_retro: status/error and Stage-4 stubs.
  *
  * T-009 slice 1 implements the CPU .mtlvl loader/validator (rr_level.c).
  * T-024 moved lifecycle/caps/render-target/quality/stats state to rr_core.c.

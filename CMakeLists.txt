@@ -1003,6 +1003,12 @@ if(MT_BUILD_TESTS)
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_check_symbols.py"
             --script "${CMAKE_SOURCE_DIR}/scripts/check_symbols.py")
 
+  # T-079: гигиена кодировки — mojibake/UTF-8 во всех текстовых файлах репозитория.
+  add_test(NAME encoding_hygiene_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_encoding_hygiene.py"
+            --script "${CMAKE_SOURCE_DIR}/scripts/check_mojibake.py"
+            --root "${CMAKE_SOURCE_DIR}")
+
   add_test(NAME determinism_free_fall
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
             --sim "$<TARGET_FILE:mt_sim>"

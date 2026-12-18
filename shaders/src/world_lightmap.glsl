@@ -1,5 +1,5 @@
 ﻿// shaders/src/world_lightmap.glsl
-// rr_world_lightmap вЂ” opaque world surfaces: diffuse * (baked lightmap + ambient) * corner AO.
+// rr_world_lightmap — opaque world surfaces: diffuse * (baked lightmap + ambient) * corner AO.
 //
 // Build: tools/shader_gen injects "#version 120" or "#version 100" + precision block.
 // Variants (see variants.json): RR_DETAIL, RR_FOG_EXP2, RR_TWOSIDED.

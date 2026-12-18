@@ -308,3 +308,42 @@ PASS; `level_race_ring_test` 291/0, `level_bando_fast` 52/0; full double-run —
   `render_stress_scene_test` добавляет ~3 с к default-набору и укладывается в бюджет
   ≤60–90 с; slow-набор (`level_race_ring_test_slow`, `level_bando_test`) не менялся. Подробно
   о сцене/бюджетах — `docs/perf/render_retro.md` §19, `docs/handoff/render_retro.md`.
+
+## 10. T-079: гейт гигиены кодировки encoding_hygiene_test
+
+**Дата:** 2026-12-18. **Задача:** T-079 (внеплановый техдолг). **Зона:** текстовые файлы
+репозитория (кроме 
+esearch/, 	hird_party/, .git/, uild/, output/, .multitool/,
+.gigatool/), CMakeLists.txt, scripts/check_mojibake.py, 	ests/tooling/,
+docs/handoff/ci_testing.md.
+
+- **Исправлено:** mojibake (UTF-8, прочитанный как Windows-1251) в 6 файлах — только символы
+  комментариев/докстрингов, код и данные не менялись: 	ools/gen_osd_font.py (32 строки),
+  src/fc_sitl/fonts/fc_osd_font_data.c (4), src/fc_sitl/fonts/fc_osd_font_data.h (4),
+  shaders/src/alpha_test.glsl (2), shaders/src/world_lightmap.glsl (1),
+  src/render/rr_cpu_api.c (1). 	ools/gen_osd_font.py --out <tmp> воспроизводит
+  c_osd_font_data.{c,h} байт-в-байт; байты шрифта не изменены.
+- **Гейт:** scripts/check_mojibake.py (stdlib) сканирует отслеживаемые файлы
+  (git ls-files -z, фолбэк — обход дерева с теми же исключениями). Пропускает бинарные
+  расширения и файлы с NUL; текстовый файл с невалидным UTF-8 — ошибка. Детектирует:
+  CP1251-as-UTF8 (пары Р/С + символы cp1251 0x80..0xBF, трёхсимвольные последовательности
+  пунктуации, round-trip cp1251 -> UTF-8), Latin1/CP1252-as-UTF8 (Ð/Ñ/Ã + продолжение,
+  пунктуационные последовательности, round-trip latin1/cp1252 -> UTF-8), U+FEFF не в начале
+  файла и U+FFFD. Паттерн засчитывается только при полном покрытии не-ASCII-сегмента, поэтому
+  обычная кириллица и типографика («—», ««»», «°», «№», «ё», «µ», «±», «€», буквы «Р»/«С» в
+  кавычках) не дают ложных срабатываний. Узкое исключение: цитата-образец в строке T-079
+  docs/STATUS.md (файл ведёт оркестратор). Вывод — файл:строка: mojibake [тип] фрагмент;
+  код возврата 1 при находках, --json-out для отчёта.
+- **Тест:** 	ests/tooling/test_encoding_hygiene.py — самотест детектора (16 проверок:
+  образец T-079, CP1251/Latin1 mojibake, BOM в середине, U+FFFD, невалидный UTF-8; чистая
+  русская/английская речь и типографика) + полный скан репозитория. Зарегистрирован в
+  CMakeLists.txt как encoding_hygiene_test в default-наборе (без меток slow/level,
+  работает на всех платформах, включая WASM и ARM64).
+- **Совместимость теста шейдеров:** 	ests/tooling/test_shader_gen.py сравнивает
+  shaders/src/world_lightmap.glsl/lpha_test.glsl с архивом 
+esearch/; архив не
+  редактируется и содержит mojibake в комментариях, поэтому обе стороны нормализуются
+  (cp1251 -> UTF-8) перед сравнением. Логика проверок не менялась.
+- **Проверки:** python scripts/check_mojibake.py → OK (532 текстовых файла, 82 бинарных
+  пропущено); ctest -LE slow -j 4 → 45/45 PASS; check_deps.py/check_flags.py/
+  check_symbols.py → OK.
