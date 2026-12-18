@@ -770,8 +770,10 @@ def main() -> int:
                     check(rinfo["bytes"] != snr18_info["bytes"],
                           "readable vs realistic PNG bytes differ")
                     d = image_diff(snr18_info, rinfo)
+                    # T-080 (ADR-034): прозрачный фон шрифта уменьшил площадь
+                    # OSD-пикселей под пост-эффектами; порог mean_abs снижен 2.0 -> 0.5.
                     check(d is not None and d["diff_pixels"] > 20 and
-                          d["mean_abs"] > 2.0,
+                          d["mean_abs"] > 0.5,
                           f"readable vs realistic differ under post (got {d})")
                     check(d is not None and
                           box_inside_osd_area(d["bbox"], 640, 360),

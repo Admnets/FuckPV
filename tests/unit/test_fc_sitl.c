@@ -780,17 +780,12 @@ static void test_tick_resync(void) {
     fc_destroy(c);
 }
 
-static int osd_glyph_nonzero(const uint8_t* glyph, size_t len) {
-    for (size_t i = 0; i < len; i++) if (glyph[i] != 0u) return 1;
-    return 0;
-}
-
 static int osd_font_pixels_valid(const uint8_t* font, size_t len) {
     for (size_t i = 0; i < len; i++) {
         uint8_t b = font[i];
         for (int s = 0; s < 8; s += 2) {
             uint8_t code = (uint8_t)((b >> s) & 3u);
-            if (code != 0u && code != 2u) return 0;
+            if (code != 0u && code != 1u && code != 2u) return 0;
         }
     }
     return 1;
@@ -804,6 +799,16 @@ static int osd_glyph_has_code(const uint8_t* glyph, size_t len, uint8_t want) {
         }
     }
     return 0;
+}
+
+static int osd_glyph_all_code(const uint8_t* glyph, size_t len, uint8_t want) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = glyph[i];
+        for (int s = 0; s < 8; s += 2) {
+            if (((b >> s) & 3u) != want) return 0;
+        }
+    }
+    return 1;
 }
 
 static void test_osd_bb_msp(void) {
@@ -838,25 +843,33 @@ static void test_osd_bb_msp(void) {
         size_t fsz = 0u;
         const uint8_t* font = fc_osd_font(ce, &fsz);
         CHECK(font != NULL && fsz == (size_t)FC_OSD_FONT_BYTES, "osd_font size 13824");
-        CHECK(font != NULL && osd_glyph_nonzero(font, fsz), "osd_font builtin non-zero");
-        CHECK(font != NULL && !osd_glyph_nonzero(font + (size_t)' ' * FC_OSD_GLYPH_BYTES,
-                                                  FC_OSD_GLYPH_BYTES),
-              "osd_font space glyph blank");
+        CHECK(font != NULL && osd_glyph_has_code(font, fsz, 2u),
+              "osd_font builtin has white strokes (code 2)");
+        CHECK(font != NULL && osd_glyph_all_code(font + (size_t)' ' * FC_OSD_GLYPH_BYTES,
+                                                 FC_OSD_GLYPH_BYTES, 1u),
+              "osd_font space glyph fully transparent (code 1)");
         CHECK(font != NULL &&
-              osd_glyph_nonzero(font + (size_t)'0' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-              osd_glyph_nonzero(font + (size_t)'9' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-              osd_glyph_nonzero(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-              osd_glyph_nonzero(font + (size_t)'z' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-              osd_glyph_nonzero(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES),
-              "osd_font ASCII/digit/letter/OSD glyphs non-zero");
+              osd_glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + (size_t)'9' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + (size_t)'z' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u),
+              "osd_font ASCII/digit/letter/OSD glyphs have white strokes (code 2)");
         CHECK(font != NULL && osd_font_pixels_valid(font, fsz),
-              "osd_font MAX7456 pixel codes 0/2 only (no 1/3)");
+              "osd_font MAX7456 pixel codes 0/1/2 only (no 3)");
         CHECK(font != NULL &&
-              osd_glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES,
-                                 FC_OSD_GLYPH_BYTES, 2u) &&
-              osd_glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
-                                 FC_OSD_GLYPH_BYTES, 2u),
-              "osd_font 'A'/'0' glyphs contain white code 2");
+              osd_glyph_has_code(font, fsz, 1u) &&
+              osd_glyph_has_code(font, fsz, 0u) &&
+              osd_glyph_has_code(font, fsz, 2u),
+              "osd_font has transparent (1), outline (0) and white (2) pixels");
+        CHECK(font != NULL &&
+              osd_glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 0u) &&
+              osd_glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 1u) &&
+              osd_glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 0u) &&
+              osd_glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 1u),
+              "osd_font 'A'/'0' glyphs contain white 2, outline 0, transparent 1");
         CHECK(font != NULL &&
               memcmp(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
                      font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) != 0,
@@ -921,7 +934,8 @@ static void test_osd_bb_msp(void) {
             CHECK(blank, "cleanroom msp dp blank canvas (0x20/attr 0)");
             size_t fsz = 0u;
             const uint8_t* font = fc_osd_font(cdp, &fsz);
-            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES && osd_glyph_nonzero(font, fsz),
+            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES &&
+                  osd_glyph_has_code(font, fsz, 2u) && osd_font_pixels_valid(font, fsz),
                   "cleanroom msp dp font valid");
             uint64_t t = 0u;
             fc_outputs o;

@@ -134,7 +134,7 @@ static int font_pixels_valid(const uint8_t* font, size_t len) {
         uint8_t b = font[i];
         for (int s = 0; s < 8; s += 2) {
             uint8_t code = (uint8_t)((b >> s) & 3u);
-            if (code != 0u && code != 2u) return 0;
+            if (code != 0u && code != 1u && code != 2u) return 0;
         }
     }
     return 1;
@@ -148,6 +148,16 @@ static int glyph_has_code(const uint8_t* glyph, size_t len, uint8_t want) {
         }
     }
     return 0;
+}
+
+static int glyph_all_code(const uint8_t* glyph, size_t len, uint8_t want) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = glyph[i];
+        for (int s = 0; s < 8; s += 2) {
+            if (((b >> s) & 3u) != want) return 0;
+        }
+    }
+    return 1;
 }
 
 static int frame_has_string(const fc_osd_frame* f, uint8_t row, int col, const char* s) {
@@ -237,29 +247,43 @@ static void test_osd_max7456_basic(void) {
     const uint8_t* font = fc_osd_font(c, &fsz);
     CHECK(font != NULL, "osd max7456: font non-null");
     CHECK(fsz == FC_OSD_FONT_BYTES && fsz == 13824u, "osd max7456: font 13824 bytes");
-    CHECK(font != NULL && glyph_nonzero(font, fsz), "osd max7456: builtin font non-zero");
-    CHECK(font != NULL && !glyph_nonzero(font + (size_t)' ' * FC_OSD_GLYPH_BYTES,
-                                         FC_OSD_GLYPH_BYTES),
-          "osd max7456: space glyph blank");
-    CHECK(font != NULL && glyph_nonzero(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
-                                        FC_OSD_GLYPH_BYTES) &&
-          glyph_nonzero(font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-          glyph_nonzero(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-          glyph_nonzero(font + (size_t)'a' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) &&
-          glyph_nonzero(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES),
-          "osd max7456: digits/letters/OSD symbol glyphs non-zero");
+    CHECK(font != NULL && glyph_has_code(font, fsz, 2u),
+          "osd max7456: builtin font has white strokes (code 2)");
+    CHECK(font != NULL && glyph_all_code(font + (size_t)' ' * FC_OSD_GLYPH_BYTES,
+                                         FC_OSD_GLYPH_BYTES, 1u),
+          "osd max7456: space glyph fully transparent (code 1)");
+    CHECK(font != NULL && glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                                         FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + (size_t)'a' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES, 2u),
+          "osd max7456: digits/letters/OSD symbol glyphs have white strokes (code 2)");
     CHECK(font != NULL &&
           memcmp(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
                  font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) != 0,
           "osd max7456: font glyphs distinct (0 vs 1)");
     CHECK(font != NULL && font_pixels_valid(font, fsz),
-          "osd max7456: glyph MAX7456 pixel codes 0/2 only (no 1/3)");
+          "osd max7456: glyph MAX7456 pixel codes 0/1/2 only (no 3)");
+    CHECK(font != NULL &&
+          glyph_has_code(font, fsz, 1u) &&
+          glyph_has_code(font, fsz, 0u) &&
+          glyph_has_code(font, fsz, 2u),
+          "osd max7456: font has transparent (1), outline (0) and white (2) pixels");
     CHECK(font != NULL &&
           glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES,
                          FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES,
+                         FC_OSD_GLYPH_BYTES, 0u) &&
+          glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES,
+                         FC_OSD_GLYPH_BYTES, 1u) &&
           glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
-                         FC_OSD_GLYPH_BYTES, 2u),
-          "osd max7456: 'A'/'0' glyphs contain white code 2");
+                         FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                         FC_OSD_GLYPH_BYTES, 0u) &&
+          glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                         FC_OSD_GLYPH_BYTES, 1u),
+          "osd max7456: 'A'/'0' glyphs contain white 2, outline 0, transparent 1");
     size_t fsz2 = 0u;
     const uint8_t* font2 = fc_osd_font(c, &fsz2);
     CHECK(font != NULL && font2 == font && fsz2 == fsz, "osd max7456: font pointer/size deterministic");
@@ -407,8 +431,9 @@ static void test_osd_flags_ntsc_and_mspdp(void) {
             CHECK(info.dp_bad_frames == 0u, "msp dp: no malformed MSP frames");
             size_t fsz = 0u;
             const uint8_t* font = fc_osd_font(c, &fsz);
-            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES && glyph_nonzero(font, fsz),
-                  "msp dp: font 13824 non-zero");
+            CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES &&
+                  glyph_has_code(font, fsz, 2u) && font_pixels_valid(font, fsz),
+                  "msp dp: font 13824 valid (codes 0/1/2, white present)");
 
             CHECK(arm_sequence(c, &t, &out), "msp dp: armed");
             rc = make_rc(1600u, 2000u);
@@ -548,7 +573,8 @@ static void test_osd_mode_switch(void) {
     CHECK(info.dp_active == 0u, "switch: MSP_DP capture cleared");
     size_t fsz = 0u;
     const uint8_t* font = fc_osd_font(c, &fsz);
-    CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES && glyph_nonzero(font, fsz),
+    CHECK(font != NULL && fsz == FC_OSD_FONT_BYTES &&
+          glyph_has_code(font, fsz, 2u) && font_pixels_valid(font, fsz),
           "switch: builtin font intact");
     fc_destroy(c);
 }

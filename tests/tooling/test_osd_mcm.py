@@ -200,6 +200,28 @@ def main() -> int:
     check(codes_back.is_file() and codes_back.read_bytes() == all_codes,
           "2-bit pixel codes 0..3 preserved byte-for-byte")
 
+    # ---- 8. Коды 0/1/2 (встроенный шрифт ADR-034) сохраняются и round-trip --
+    code012 = bytes((0x00, 0x55, 0xAA, 0x99, 0x66, 0x56, 0xA9, 0x9A)[i % 8]
+                    for i in range(COMPACT_BYTES))
+    check(all(((b >> s) & 3) != 3 for b in code012 for s in (0, 2, 4, 6)),
+          "source pattern uses only pixel codes 0/1/2")
+    c012_path = work / "codes012.compact"
+    m012_path = work / "codes012.mcm"
+    c012_back = work / "codes012.back.compact"
+    c012_path.write_bytes(code012)
+    r1 = run_tool(tool, ["compact-to-mcm", c012_path, m012_path])
+    r2 = run_tool(tool, ["mcm-to-compact", m012_path, c012_back])
+    check(r1.returncode == 0 and r2.returncode == 0,
+          "codes 0/1/2 conversion exit 0")
+    check(c012_back.is_file() and c012_back.read_bytes() == code012,
+          "codes 0/1/2 compact->mcm->compact byte-identical")
+    m012 = m012_path.read_bytes() if m012_path.is_file() else b""
+    check(len(m012) == MCM_BYTES and all(
+        m012[g * MCM_GLYPH_BYTES:g * MCM_GLYPH_BYTES + GLYPH_DATA_BYTES] ==
+        code012[g * GLYPH_DATA_BYTES:(g + 1) * GLYPH_DATA_BYTES]
+        for g in range(GLYPHS)),
+        "codes 0/1/2 placed verbatim in .mcm data blocks")
+
     print(f"checks={CHECKS} fails={FAILS}")
     return 0 if FAILS == 0 else 1
 

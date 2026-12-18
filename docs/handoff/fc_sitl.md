@@ -1710,3 +1710,53 @@ python tools/upload_osd_font.py font.mcm [--host 127.0.0.1] [--port 5761]
 - Локальная betaflight-reference сборка на Windows выполнена на временной копии
   CMake с разрешением `windows-gcc` (в репозиторий не входит); штатная поддержка
   Windows — clang-cl + lld-link (T-017).
+
+---
+
+## T-080 — прозрачный фон OSD-глифов и чёрная обводка (ADR-034)
+
+**Состояние:** встроенный OSD-шрифт (`tools/gen_osd_font.py` → `src/fc_sitl/fonts/fc_osd_font_data.c`)
+переведён на канон MAX7456 с прозрачным фоном и чёрной обводкой; размер/формат (256×54 = 13 824 Б),
+`fc_osd_font()`, `fc_osd_upload_glyph()`, `fc_state_hash` и API не изменились. Рендерер
+(`src/render/rr_core.c`, `shaders/src/osd_glyph.glsl`) правок не потребовал: код `0` → `u_bg`
+(`#0B0E14`, α 0.9 — фактически чёрная обводка), `2` → `u_fg`, `1/3` → `discard`.
+
+### Кодировка пикселей и генерация
+- 2 бита/пиксель, MSB-first, 18 строк × 3 байта = 54 Б на глиф: `00` (0) — чёрная обводка,
+  `01` (1) — прозрачный фон, `10` (2) — белый штрих; `11` (3) не генерируется и отвергается
+  `to_bytes()` (`ValueError`).
+- Буфер каждого глифа инициализируется кодом `1`; ASCII 5×7 и пиктограммы рисуются белым (`2`);
+  после отрисовки `to_bytes()` добавляет чёрную обводку 1 px кодом `0` — 8-соседняя дилатация
+  белых пикселей (не-белый сосед белого становится `0`, белый остаётся `2`, выход за 12×18
+  отсекается); пустые/пробельные глифы остаются полностью прозрачными (`1`, байты `0x55`).
+- Генерация: `python tools/gen_osd_font.py --out src/fc_sitl/fonts`; два последовательных запуска
+  дают SHA-256 `fc_osd_font_data.c` = `A3973FE617E10FAA1BCADF2767D70341D075E58C82F21C74744772B68357FA2A`;
+  `fc_osd_font_data.h` не изменился (`47843BC3…DE61A2A4`). В шрифте: 8 798 пикселей `0` (обводка),
+  40 283 `1` (прозрачный), 6 215 `2` (белый); у `'A'`/`'0'` есть все коды `0/1/2`; пробел — только `1`.
+
+### Тесты
+- `tests/unit/test_fc_sitl.c` (`fc_sitl_unit`, 319 проверок, cleanroom) и
+  `tests/unit/test_fc_sitl_bf_osd_bb.c` (`fc_sitl_bf_osd_bb`, 236 проверок, betaflight):
+  вместо «только 0/2» проверяются разрешённые коды `0/1/2` (код `3` запрещён), наличие в шрифте
+  прозрачных пикселей `1`, обводки `0` и белых `2`, у `'A'`/`'0'` — все три кода, пробел —
+  полностью прозрачный (`1`, не белый); сохранены проверки размера/различимости/указателя шрифта/
+  `fc_osd_upload_glyph`/`font_rev`/`fc_state_hash`.
+- `tests/tooling/test_osd_mcm.py`: добавлена секция 8 — компактный шрифт только из кодов `0/1/2`
+  (`compact→mcm→compact` и размещение в `.mcm` байт-в-байт); полный диапазон `0..3` и round-trip
+  по-прежнему проверяются (56 проверок).
+- `tests/tooling/test_test_frames.py` (T-072): в проверке «readable vs realistic differ under post»
+  порог `mean_abs` снижен `2.0 → 0.5` (факт: `diff_pixels=549`, `mean_abs=0.715`, bbox в safe area) —
+  прозрачный фон убрал тёмные плашки глифов, и пост-эффекты меняют меньше OSD-пикселей; проверка
+  различимости и bbox сохранены. `tools/mt_test_frames.c` не менялся.
+
+### Проверки (Windows GCC 16.2.0, default cleanroom, `C:\Temp\fpv-t080-build`)
+- `ctest -LE slow -j4` → **45/45 PASS** (включая `mt_test_frames_test`, `mtool_osd_mcm_test`);
+  `render_golden_test` → **569/0**; `render_stress_scene_test` → PASS; `det_hover_fc` PASS (golden не
+  изменился); `fc_sitl_unit` 319/0; `mtool_osd_mcm_test` 56/0.
+- `check_deps.py` OK (14 модулей); `check_flags.py` OK (29 файлов, gcc); `check_symbols.py --platform
+  windows` OK (8 библиотек, 59 918 инструкций).
+- Betaflight reference (локально, MinGW windows-gcc копия): `fc_sitl_bf_osd_bb` **236/0 PASS**;
+  `fc_sitl` (stub-проверки) 4/0 PASS. Штатные CI `betaflight-desktop`/`betaflight-windows` — на PR.
+- Визуальная проверка `mt_test_frames --level race_ring --camera start_spawn --width 640 --height 360
+  --profile clean --osd`: фон OSD-глифов прозрачный (видео видно вокруг/внутри глифов), белые
+  штрихи с чёрной обводкой, тёмных плашек 12×18 нет; OSD on/off различаются (проверка теста).

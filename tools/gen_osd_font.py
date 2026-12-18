@@ -14,7 +14,9 @@ drivers/osd_symbols.h). Лицензия — MIT (как у собственны
 Формат MAX7456: 54 байта на глиф = 18 строк x 3 байта. В строке 12 пикселей
 по 2 бита: пиксель 0 — старшие 2 бита первого байта (биты 7:6), пиксель 1 —
 биты 5:4, ... пиксели 0..3 в байте 0, 4..7 в байте 1, 8..11 в байте 2.
-Значения пикселей: 0 = фон/чёрный, 1 = белый (2 = прозрачный не используется).
+Кодировка пикселей (ADR-034): 0 = чёрная обводка, 1 = прозрачный фон,
+2 = белый штрих (3 не используется). Фон глифа прозрачный (1), вокруг белых
+штрихов — чёрная обводка 1 px (0, 8-соседняя дилатация белых пикселей).
 
 Запуск (из корня репозитория):
     python tools/gen_osd_font.py --out src/fc_sitl/fonts
@@ -28,10 +30,12 @@ ROWS = 18
 GLYPHS = 256
 GLYPH_BYTES = 54
 
-# Кодировка пикселей MAX7456 (2 бита): 00 = чёрный/фон, 10 = белый (2),
-# 01 и 11 = прозрачный (1/3). Аппаратно-совместимый шрифт использует только 0 и 2.
+# Кодировка пикселей MAX7456 (2 бита, ADR-034): 00 = чёрный (обводка),
+# 01 = прозрачный, 10 = белый, 11 = прозрачный (не генерируется).
 PIXEL_BLACK = 0
+PIXEL_TRANSPARENT = 1
 PIXEL_WHITE = 2
+ALLOWED_PIXELS = (PIXEL_BLACK, PIXEL_TRANSPARENT, PIXEL_WHITE)
 
 # Оригинальная 5x7 матрица ASCII 0x20..0x7E (7 строк по 5 столбцов).
 FONT_5X7 = {
@@ -139,7 +143,7 @@ assert set(FONT_5X7) == {chr(c) for c in range(0x20, 0x7F)}
 
 class Glyph:
     def __init__(self):
-        self.px = [[0] * COLS for _ in range(ROWS)]
+        self.px = [[PIXEL_TRANSPARENT] * COLS for _ in range(ROWS)]
 
     def set(self, x, y, v=PIXEL_WHITE):
         if 0 <= x < COLS and 0 <= y < ROWS:
@@ -185,12 +189,37 @@ class Glyph:
                 y0 += sy
 
     def to_bytes(self):
+        for row in self.px:
+            for v in row:
+                if v not in ALLOWED_PIXELS:
+                    raise ValueError("unsupported MAX7456 pixel code: %d" % v)
+        # Чёрная обводка 1 px (ADR-034): 8-соседняя дилатация белых пикселей.
+        # Не-белый сосед белого становится 0; белый остаётся 2; границы отсекаются.
+        outlined = [row[:] for row in self.px]
+        for y in range(ROWS):
+            for x in range(COLS):
+                if self.px[y][x] == PIXEL_WHITE:
+                    continue
+                found = False
+                for dy in (-1, 0, 1):
+                    ny = y + dy
+                    if ny < 0 or ny >= ROWS:
+                        continue
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx = x + dx
+                        if 0 <= nx < COLS and self.px[ny][nx] == PIXEL_WHITE:
+                            found = True
+                            break
+                    if found:
+                        break
+                if found:
+                    outlined[y][x] = PIXEL_BLACK
         out = bytearray(GLYPH_BYTES)
         for y in range(ROWS):
             for x in range(COLS):
-                v = self.px[y][x]
-                if v not in (PIXEL_BLACK, PIXEL_WHITE):
-                    raise ValueError("unsupported MAX7456 pixel code: %d" % v)
+                v = outlined[y][x]
                 if v:
                     out[y * 3 + (x // 4)] |= v << (6 - 2 * (x % 4))
         return bytes(out)
@@ -356,7 +385,7 @@ def build_symbols():
                 g2 = Glyph()
                 for y in range(ROWS):
                     for x in range(COLS):
-                        if g.px[y][x]:
+                        if g.px[y][x] == PIXEL_WHITE:
                             g2.set(x, y)
                 g = g2
             sym[0x60 + i] = g
@@ -483,7 +512,7 @@ def build_symbols():
 
 
 def build_font():
-    font = [bytes(GLYPH_BYTES) for _ in range(GLYPHS)]
+    font = [Glyph().to_bytes() for _ in range(GLYPHS)]
     for c in range(0x20, 0x7F):
         font[c] = ascii_glyph(chr(c)).to_bytes()
     for code, g in build_symbols().items():
@@ -525,10 +554,11 @@ extern const uint8_t fc_osd_font_builtin[FC_OSD_FONT_DATA_BYTES];
     c = """/* SPDX-License-Identifier: MIT */
 /* fc_osd_font_data.c — T-018: встроенный OSD-шрифт MAX7456 .mcm (256 x 54 Б).
  * Сгенерирован tools/gen_osd_font.py; не редактировать вручную.
- * Формат: 18 строк x 3 байта на глиф, 12 пикселей по 2 бита (MSB first),
- * значение 0 = фон, 1 = белый. Лицензия MIT (оригинальная работа проекта). */
-/* T-077: кодировка MAX7456: 00 = чёрный/фон (0), 10 = белый (2), 01/11 = прозрачный (1/3).
- * Встроенный шрифт использует только 0 и 2 (аппаратно-совместимый). */
+ * Формат: 18 строк x 3 байта на глиф, 12 пикселей по 2 бита (MSB first).
+ * Лицензия MIT (оригинальная работа проекта). */
+/* T-077/T-080 (ADR-034): кодировка MAX7456: 00 = чёрная обводка (0),
+ * 01 = прозрачный фон (1), 10 = белый штрих (2); 11 (3) не используется.
+ * Встроенный шрифт: прозрачный фон (1), белые штрихи (2), чёрная обводка 1 px (0). */
 #include "fc_osd_font_data.h"
 
 const uint8_t fc_osd_font_builtin[FC_OSD_FONT_DATA_BYTES] = {
@@ -548,9 +578,9 @@ def main():
     args = ap.parse_args()
     font = build_font()
     h_path, c_path = write_outputs(args.out, font)
-    nonzero = sum(1 for g in font if any(g))
-    print("gen_osd_font: %d bytes/font, %d nonzero glyphs -> %s, %s" %
-          (len(font) * GLYPH_BYTES, nonzero, h_path, c_path))
+    nonblank = sum(1 for g in font if any(b != 0x55 for b in g))
+    print("gen_osd_font: %d bytes/font, %d non-blank glyphs -> %s, %s" %
+          (len(font) * GLYPH_BYTES, nonblank, h_path, c_path))
     return 0
 
 
