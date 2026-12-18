@@ -1055,3 +1055,12 @@
 - decisions: T-075 принята (D-42: UI/HID/сценарий отложены в T-076; cleanroom OSD пустой; автотест resize/focus/close не добавлен; CI workflow для SDL submodule/Xvfb не менялся); ветки task/T-073, T-074, T-075 удаляются
 - next: T-076 (сценарий Stage 4: меню → пресет → уровень → полёт → пауза, ввод → FC/RC, UI/OSD, настройки, e2e-smoke) после отдельного указания PO; затем AUDIT-009
 - refs: PR #81 merge 2a3435d; PR #80 d997790; PR #79 2198715; T-073; T-074; T-075; T-076; L-111
+
+## L-113 — 2026-12-19 — Старт T-076: сценарий Stage 4 в mt_app + тестовые картинки в output
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запущена T-076 (Dev-I): интеграция T-073 platform_hid и T-074 ui_layer в mt_app — сценарий «меню → пресет → уровень → полёт → пауза», ввод → FC/RC, UI/OSD, настройки, e2e-smoke; по завершении — несколько тестовых PNG в output/
+- files: src/app/**; src/platform/** (окно/ввод без hid); src/ui/** (чтение); tests/**; CMakeLists.txt; docs/handoff/mt_app.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs/planning; код/тесты — в T-076
+- decisions: T-076 запускается на main 3c212a3 (T-073/T-074/T-075 слиты); тестовые картинки в output/ (не коммитить)
+- next: Принять T-076, сгенерировать тестовые PNG в output/, затем AUDIT-009 по отдельному указанию PO
+- refs: T-076; T-073; T-074; T-075; L-112
