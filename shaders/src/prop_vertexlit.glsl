@@ -3,7 +3,7 @@
 //
 // Variants: RR_EMISSIVE (unlit overbright), RR_FOG_EXP2 (exponential squared fog).
 // Attributes: a_pos(0) a_nrm(1) a_uv0(2) a_color(4) -- 32-byte RR_VF_PROP stride.
-// Uniform budget: VS 9 vec4, FS 5 vec4 + sampler. Varyings: 4.
+// Uniform budget: VS 10 vec4, FS 5 vec4 + sampler. Varyings: 4.
 
 attribute vec3 a_pos;
 attribute vec3 a_nrm;
@@ -13,6 +13,7 @@ attribute vec4 a_color;   // rgb: baked vertex light, a: AO
 uniform mat4 u_mvp;
 uniform mat3 u_normal;
 uniform vec4 u_fog;       // x: start, y: end, z: density, w: mode 0=none 1=linear 2=exp2
+uniform vec4 u_roll;      // xy: rolling-shutter shear/shift (T-083; 0 = off)
 
 varying vec2  v_uv;
 varying vec3  v_nrm;
@@ -20,7 +21,10 @@ varying vec4  v_color;
 varying float v_fog;
 
 void main() {
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    vec4 clip = u_mvp * vec4(a_pos, 1.0);
+    clip.x += u_roll.x * clip.y;
+    clip.y += u_roll.y * clip.w;
+    gl_Position = clip;
 
     float dist = gl_Position.w;
     float f = 0.0;

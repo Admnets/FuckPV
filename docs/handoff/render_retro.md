@@ -2982,13 +2982,138 @@ mt_test_frames --out <dir> [--level race_ring|bando|all] [--camera <name|all>]
   (1815 FPS), analog 1,08 мс (927 FPS) на synthetic-сцене; целевой класс 8600 GT не измерялся,
   полный бюджет игры — на T-075.
 
+## T-083: motion blur и rolling shutter (Stage 4, Module Owner render_retro, ADR-036)
+
+**Ветка:** `task/T-083-motion-blur-rolling-shutter` (от `main` `ed6f531`, `RR_API_VERSION 0x0240` v0.6;
+`include/mt_api/*` не менялись — поля `motion_x/motion_y/roll_shear/roll_shift_y` уже в конце
+`rr_frame_desc`).
+**Файлы:** `src/render/rr_core.c`, `src/render/rr_shader.h`, `src/render/rr_shader.c`,
+`shaders/src/world_lightmap.glsl`, `shaders/src/prop_vertexlit.glsl`, `shaders/src/alpha_test.glsl`,
+`shaders/src/sprite_gate.glsl`, `shaders/src/particle.glsl`, `shaders/src/decal.glsl`,
+`shaders/src/post_optics.glsl`, `shaders/variants.json`, `shaders/README.md`,
+`tools/shader_gen.py` (define-бит `RR_MOTION = 1<<12`), `tools/mt_test_frames.c`,
+`tests/unit/test_rr_core.c`, `tests/unit/test_rr_post_gl.c`, `tests/unit/test_rr_shader.c`,
+`tests/tooling/test_shader_gen.py`, `tests/tooling/test_test_frames.py`,
+`docs/handoff/render_retro.md`, `docs/perf/render_retro.md`. `research/`, `include/mt_api/`,
+`docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`, `src/app/`, `src/fc_sitl/`, `presets/` и
+`src/render/ref/` не менялись; `MT_POSTF_FREEZE` не реализовывался (PO не выбрал).
+
+### 1. Контракт и валидация
+
+- Поля `rr_frame_desc.motion_x/motion_y/roll_shear/roll_shift_y` (append-only v0.6, ADR-036)
+  читаются `rr_render_frame`; `struct_size`/раскладка не меняются.
+- `frame_validate`: все четыре поля проверяются на конечность (`core_f32_finite`) всегда
+  (независимо от флагов/`analog`/`NO_POST`); NaN/Inf → `RR_ERR_INVALID` с текстом
+  `motion/rolling shutter parameters are non-finite` до любых GL-вызовов.
+- При формировании uniform значения мягко клампятся в `[-1, 1]` (`frame_clamp_unit`):
+  NDC-вектор motion и коэффициенты roll. Нулевые поля, `analog == NULL`, сброшенные флаги
+  и `RR_FLAG_NO_POST` не меняют GL-поток и пиксели относительно T-081 (golden/SSIM не менялись).
+
+### 2. Rolling shutter (`MT_POSTF_ROLLING_SHUT`, бит 12)
+
+- Активен при `analog != NULL`, установленном флаге, ненулевом `(roll_shear, roll_shift_y)` и
+  сброшенном `RR_FLAG_NO_POST`.
+- Применяется **в вершинных шейдерах сцены** (`world_lightmap`, `prop_vertexlit`, `alpha_test`,
+  `sprite_gate`, `particle`, `decal` — все проходы геометрии/пропсов/прозрачных) до Pass 1:
+  `clip.x += u_roll.x * clip.y; clip.y += u_roll.y * clip.w;` — алгебраически то же, что
+  `ndc.x += roll_shear * ndc.y; ndc.y += roll_shift_y` (CLIP-эквивалент без деления на `w`,
+  2 multiply-add на вершину; канон `camera_shaders.md` §6). Uniform `u_roll = (shear, shift, 0, 0)`
+  (1 vec4 в VS этих 6 программ; бюджет VS +1 vec4).
+- **OSD** (рисуется в screen-space после Pass 1) и **UI** (`ui_quad`/`osd_glyph`/`debug_line`)
+  не искажаются; **sky** (fullscreen-квад фона, `sky.glsl`) не шерится — фон на бесконечности,
+  промах фона не влияет на геометрию уровня/пропсов.
+- Upload-кэш `g_roll_cache` (до 16 программ в `rr_core.c`, сбрасывается в `rr_init`/`rr_shutdown`):
+  при неактивном roll `u_roll` не загружается вообще, если ранее не был ненулевым; после
+  активного кадра один раз загружается `(0,0,0,0)` (в т.ч. на первом NO_POST-кадре), чтобы не
+  осталось «залипшего» shear. Поэтому серия кадров с нулями даёт прежний event stream, а
+  переход active → inactive корректен и детерминирован.
+
+### 3. Motion blur (`MT_POSTF_MOTION_BLUR`, бит 11)
+
+- Активен при `analog != NULL`, установленном флаге, ненулевом `(motion_x, motion_y)` и
+  сброшенном `RR_FLAG_NO_POST`; применяется **в Pass 1 `post_optics`** до вжигания OSD.
+- В `post_optics` добавлены варианты `motion` (`RR_MOTION`) для MEDIUM/HIGH и
+  `no_ca_motion` (`RR_NO_CA`+`RR_MOTION`) для LOW; неактивный путь использует прежние
+  `base`/`no_ca` без uniform-вызова `u_motion` (GL-поток T-081 бит-в-бит).
+- Шейдер: `uniform vec4 u_motion` (xy — NDC-вектор за экспозицию); константный цикл 4 тапа
+  `t = i/3.0 - 0.5` (`-0.5, -1/6, 1/6, 0.5`), смещение сэмпла
+  `muv = u_motion.xy * 0.5` (NDC [-1,1] → UV [0,1] по обеим осям; `+Y NDC` соответствует
+  `+V` scene-FBO), `acc += texture2D(u_scene, uv + muv * t).rgb`, без `textureLod`;
+  `c0 = mix(c0, acc * 0.25, clamp(length(u_motion.xy) * 80.0, 0.0, 0.7))` (канон §6).
+  Тапы идут после линзовой дисторсии/CA и до виньетки; OSD вжигается после Pass 1 и остаётся
+  резким. Стоимость: +4 чтения scene-текстуры на пиксель (FS tex 4→8 у motion-варианта с CA;
+  для `no_ca_motion` 2→6), 1 дополнительный vec4 uniform (FS vec4 2→3), ALU ~+16.
+- Тест real-GL подтверждает направленность: motion по X сильнее снижает горизонтальные
+  перепады, по Y — вертикальные; OSD bbox/белый глиф не меняются под motion+roll.
+
+### 4. `mt_test_frames`
+
+- CLI: `--motion-x <N>`, `--motion-y <N>`, `--roll-shear <N>`, `--roll-shift-y <N>` —
+  конечные числа в `[-1, 1]` (иначе `MT-E-ARG`); значения пишутся в `rr_frame_desc`, при
+  ненулевых значениях в `analog.flags` добавляются соответствующие `MT_POSTF_MOTION_BLUR`/
+  `MT_POSTF_ROLLING_SHUT` (в т.ч. для `--profile clean`/LOW/MEDIUM). `--help` обновлён.
+- Имя файла при заданных/ненулевых параметрах получает суффиксы `_mx<N>_my<N>` и/или
+  `_rs<N>_ry<N>` (точка → `p`, напр. `_mx0p2_my0`); отчёт `--report` содержит
+  `motion_x/motion_y/roll_shear/roll_shift_y` (6 знаков), `analog.flags` — фактические биты.
+  Без новых флагов имена/отчёт/пиксели прежние.
+
+### 5. Шейдеры и генератор
+
+- `variants.json`/`shader_gen.py`/`shaders/README.md`: `post_optics` имеет 4 варианта
+  (`base`, `no_ca`, `motion`, `no_ca_motion`); программ **13**, вариантов **29**, блобов/заголовков
+  **58** (было 13/27/54); material bindings 18; добавлен define-бит `RR_MOTION = 1<<12`;
+  `fs_tex`/`fs_alu`/`fs_uniform_vec4` обновлены; у 6 scene-программ `vs_uniform_vec4` +1
+  (`u_roll`) и `vs_alu` +2. Генератор детерминирован: 58 заголовков 878 474 Б,
+  `shader_manifest.json` 12 787 Б (SHA-256
+  `dc5ef3e7247992f04cf3d904aceda939be7347005efe5c2346de132489808015`), `shader_catalog.h/.c` —
+  3 729 / 18 802 Б.
+- `test_shader_gen.py`: parity-правки T-083 для `post_optics` (обратная подстановка
+  `#ifdef RR_MOTION`/4 тапа), `world_lightmap`/`alpha_test` (обратная подстановка `u_roll`/
+  clip-преобразования и строк бюджета); проверки наличия `u_roll`/clip в 6 scene-исходниках
+  и отсутствия в sky/osd/ui/debug; счётчики 13/29/58 обновлены — **966/0**.
+
+### 6. Тесты и гейты (Windows GCC 16.2.0 Release/Ninja, Radeon RX550/550 Series, GL 4.6.0)
+
+- `render_retro_core_unit`: **1549/0** (было 1477) — валидация NaN/Inf `motion_x/motion_y/
+  roll_shear/roll_shift_y` без GL-вызовов; нули/`analog == NULL`/флаг 0/нулевой вектор → прежний
+  event stream/stats; motion-вариант компилируется лениво (7 программ), shader source содержит
+  4 тапа (`muv = u_motion`), `u_motion` clamp `[-1,1]`; `u_roll` уходит в scene-шейдеры,
+  clamp `[-1,1]`, не переотправляется при том же значении, очищается нулём при deactivate;
+  NO_POST игнорирует оба эффекта (event stream/статистика 3/26/3/7 совпадают).
+- `render_retro_post_gl_test`: **173/0** (было 133) — motion X/Y меняют пиксели и снижают
+  перепады вдоль/поперёк (направленность), детерминизм; rolling shear/vertical shift меняют
+  геометрию; OSD (realistic поверх Pass 1) сохраняет bbox/белый глиф/регион под motion+roll;
+  флаги с нулями, `analog == NULL`, флаг 0 и NO_POST — бит-в-бит как раньше.
+- `render_retro_shader_unit`: **1856/0** (каталог 13/29/58, варианты `post_optics/motion`,
+  `post_optics/no_ca_motion`, имена `u_roll`/`u_motion`).
+- `mt_test_frames_test`: **325/0** (было 280; strict с `--require-renderer Radeon` — 326/0) —
+  motion/roll меняют `rr_hash`/PNG, имена файлов и отчёт отражают параметры/flags, нули не
+  меняют кадр, детерминизм PNG/отчёта между двумя прогонами, негативные кейсы диапазона/NaN.
+- `shader_gen_test` **966/0**; `render_golden_test` **569/0**; `render_stress_scene_test`
+  **145/0** (strict 146/0); default `ctest -LE slow -j4` — **46/46 PASS**; `ctest -L slow -j2`
+  — **2/2 PASS**; `check_deps.py` OK (14 модулей); `check_flags.py` OK (30 файлов, gcc);
+  `check_symbols.py --platform windows` OK (9 библиотек, 62 181 инструкция, `render_retro`
+  24 981); `python scripts/check_mojibake.py` OK (538 файлов).
+
+### 7. Ограничения и открытые вопросы T-083
+
+- `MT_POSTF_FREEZE` не реализуется (вне объёма, решение PO); бит игнорируется.
+- CPU `rr_ref` motion blur/rolling shutter не реализует (NO_POST-паритет/golden сохранены).
+- Motion blur — глобальный экранный сдвиг без velocity buffer/параллакса (осознанное упрощение
+  канона §6); порог/сила смаза — формула `clamp(length(u_motion)*80, 0, 0.7)` без калибровки
+  по реальным угловым скоростям (передаёт камера/интеграция; ADR-036 открытый вопрос).
+- Rolling shutter — VS-shear без построчного времени считывания (канон §6); sky-фон не
+  искажается; OSD/UI не затрагиваются.
+- Целевой класс 8600 GT не измерялся; замеры стоимости — perf §26 (RX 550, synthetic).
+
 ## Что отложено (следующие срезы)
 
 - POST A/B и UI draw-list каркас **закрыты в T-070**; OSD-композит (2 режима), `rr_osd_*`,
   `RR_CMD_GLYPH`/`RR_CMD_TEXT` через атлас **закрыты в T-071**; 3-проходный пайплайн
   оптика → OSD → VTX → грейд/display **закрыт в T-081** (ADR-035, см. раздел выше);
-  остаются debug-проводка, частицы/декали, motion blur/rolling shutter (T-083),
-  ветер/two-sided cull и флаги `DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-075+);
+  motion blur/rolling shutter **закрыты в T-083** (ADR-036, см. раздел выше);
+  остаются debug-проводка, частицы/декали, ветер/two-sided cull и флаги
+  `DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-075+);
   `lightmap_rect`, `tint/uv_scale/uv_offset`
   и emissive для реальных уровней закрыты в T-042; интеграция
   `rr_shader_use_material/uniform_loc` доведена в T-031, алиасы `a_ca/a_uv/a_col` закрыты в
@@ -3026,8 +3151,8 @@ T-058 (`rr_level_raycast` convex/trimesh), T-059 (merge статики/state_cha
 T-060 (паритет `horizon_color`/detail), T-063 (V-05..V-08, V-32, JSON Schema 2020-12) и
 T-064 (каталог `assets/props`) выполнены.
 Stage 4: T-069 (camera), T-070 (post A/B + draw-list каркас), T-071 (OSD-композит/режимы,
-атлас и `rr_osd_*`), T-072 (тестовые PNG) и T-081 (3-проходный пайплайн оптика→OSD→VTX→грейд,
-ADR-035) выполнены; следующий — T-083 (motion blur/rolling shutter) и T-075 (окно).
+атлас и `rr_osd_*`), T-072 (тестовые PNG), T-081 (3-проходный пайплайн оптика→OSD→VTX→грейд,
+ADR-035) и T-083 (motion blur/rolling shutter, ADR-036) выполнены; следующий — T-075 (окно).
 Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (OSD/UI-шрифт/частицы) и
 perf-бюджет с постобработкой; ограничения канона COLL (per-collider convex-хвост >1
 коллайдера и ссылка на меш для trimesh отсутствуют в формате v1); BSP-лимит 256 листьев;

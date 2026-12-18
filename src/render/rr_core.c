@@ -548,6 +548,19 @@ typedef struct {
 
 static rr_merge_state g_merge;
 
+/* T-083: last rolling-shutter uniform uploaded per scene program. Keeps the
+ * zero-roll GL stream identical to pre-T-083 (no uniform call at all unless a
+ * nonzero shear was uploaded at least once). */
+#define RR_FRAME_ROLL_CACHE 32
+typedef struct {
+    rr_shader_program* prog;
+    float x;
+    float y;
+    uint8_t used;
+} rr_frame_roll_slot;
+
+static rr_frame_roll_slot g_roll_cache[RR_FRAME_ROLL_CACHE];
+
 static rr_status merge_build_level(const rr_level_gpu* lv, const char* fn,
                                    uint64_t* out_bytes);
 static void merge_release_level(void);
@@ -2764,6 +2777,7 @@ static rr_status create_rt(uint32_t w, uint32_t h, rr_rt* out) {
 }
 
 static void reset_state(uint32_t w, uint32_t h) {
+    memset(g_roll_cache, 0, sizeof(g_roll_cache));
     g_gl.viewport(0, 0, (rr_gl_int)w, (rr_gl_int)h);
     g_gl.enable(RR_GL_DEPTH_TEST);
     g_gl.depth_func(RR_GL_LEQUAL);
@@ -3002,6 +3016,7 @@ void rr_shutdown(void) {
     g_frame_vp[3] = 0u;
     memset(&g_stats, 0, sizeof(g_stats));
     g_stats.struct_size = (uint32_t)sizeof(rr_stats);
+    memset(g_roll_cache, 0, sizeof(g_roll_cache));
     osd_reset_state();
     rr__clear_error();
 }
@@ -3225,6 +3240,14 @@ static const float k_frame_sky_quad[12] = {
 
 static float frame_absf(float x) {
     return x < 0.0f ? -x : x;
+}
+
+/* T-083: soft clamp for motion/rolling-shutter uniforms (finite values are
+ * validated by frame_validate; this bounds the shader math to [-1, 1] NDC). */
+static float frame_clamp_unit(float v) {
+    if (v < -1.0f) return -1.0f;
+    if (v > 1.0f) return 1.0f;
+    return v;
 }
 
 static void frame_mat4_mul(const float a[16], const float b[16],
@@ -4426,6 +4449,44 @@ static void frame_u4f(rr_shader_program* prog, rr_shader_uniform which,
     if (loc >= 0) g_gl.uniform4f((rr_gl_int)loc, x, y, z, w);
 }
 
+/* T-083: upload u_roll only when a nonzero shear/shift is active, or once to
+ * clear a previously uploaded value back to zero. Zero-roll frames therefore
+ * keep the exact pre-T-083 GL event stream (no getUniformLocation/uniform4f). */
+static void frame_upload_roll(rr_shader_program* prog, int active, float shear,
+                              float shift) {
+    rr_frame_roll_slot* slot = NULL;
+    uint32_t i;
+    for (i = 0u; i < RR_FRAME_ROLL_CACHE; i++) {
+        if (g_roll_cache[i].used && g_roll_cache[i].prog == prog) {
+            slot = &g_roll_cache[i];
+            break;
+        }
+    }
+    if (active) {
+        if (!slot) {
+            for (i = 0u; i < RR_FRAME_ROLL_CACHE; i++) {
+                if (!g_roll_cache[i].used) {
+                    slot = &g_roll_cache[i];
+                    slot->used = 1u;
+                    slot->prog = prog;
+                    slot->x = 0.0f;
+                    slot->y = 0.0f;
+                    break;
+                }
+            }
+            if (!slot) return;
+        }
+        if (slot->x == shear && slot->y == shift) return;
+        frame_u4f(prog, RR_UNIFORM_ROLL, shear, shift, 0.0f, 0.0f);
+        slot->x = shear;
+        slot->y = shift;
+    } else if (slot && (slot->x != 0.0f || slot->y != 0.0f)) {
+        frame_u4f(prog, RR_UNIFORM_ROLL, 0.0f, 0.0f, 0.0f, 0.0f);
+        slot->x = 0.0f;
+        slot->y = 0.0f;
+    }
+}
+
 static rr_frame_mat_cache* frame_mat_cache_slot(rr_frame_ctx* ctx,
                                                  rr_shader_program* prog) {
     uint32_t slot;
@@ -4595,9 +4656,13 @@ static float frame_fog_mode(const rr_frame_env* env) {
 
 static void frame_set_batch_uniforms(rr_shader_program* prog,
                                      const rr_frame_item* first,
-                                     const rr_frame_env* env, float time_s) {
+                                     const rr_frame_env* env, float time_s,
+                                     const rr_frame_desc* f, int post_enabled) {
     uint32_t cls = first->material_class;
     float fog_mode = frame_fog_mode(env);
+    int roll_active = 0;
+    float roll_shear = 0.0f;
+    float roll_shift = 0.0f;
     if (cls == 0u) {
         float overbright = 1.0f;
         float rx = 0.0f;
@@ -4689,6 +4754,16 @@ static void frame_set_batch_uniforms(rr_shader_program* prog,
         frame_u4f(prog, RR_UNIFORM_TINT, 1.0f, 1.0f, 1.0f, 1.0f);
         frame_u4f(prog, RR_UNIFORM_PARAMS, 1.0f, 0.01f, 0.0f, 0.0f);
     }
+    /* T-083 / ADR-036: rolling-shutter shear in the scene vertex shaders
+     * (world/props/alpha/transparent scene geometry; sky quad is exempt).
+     * NO_POST, analog == NULL, flag 0 or zero coefficients leave u_roll off. */
+    if (cls != 4u && f && post_enabled && f->analog &&
+        (f->analog->flags & MT_POSTF_ROLLING_SHUT) != 0u) {
+        roll_shear = frame_clamp_unit(f->roll_shear);
+        roll_shift = frame_clamp_unit(f->roll_shift_y);
+        if (roll_shear != 0.0f || roll_shift != 0.0f) roll_active = 1;
+    }
+    frame_upload_roll(prog, roll_active, roll_shear, roll_shift);
 }
 
 static rr_status frame_emit_merged_chunk(rr_frame_ctx* ctx,
@@ -4824,7 +4899,8 @@ static rr_status frame_emit_batch(rr_frame_ctx* ctx, const rr_frame_build* fb,
             frame_bind_tex(ctx, 2u, det_gl);
         }
     }
-    frame_set_batch_uniforms(prog, first, env, f->time_s);
+    frame_set_batch_uniforms(prog, first, env, f->time_s, f,
+                             (f->flags & RR_FLAG_NO_POST) == 0u);
 
     i = start;
     while (i < end) {
@@ -5201,13 +5277,29 @@ static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
                          : ((g_quality == RR_QUALITY_MEDIUM) ? 0.20f : 0.30f);
     float rmax = 0.5f * merge_sqrtf(aspect * aspect + 1.0f);
     float ca_scale = 0.0f;
+    int motion_active = 0;
+    float motion_x = 0.0f;
+    float motion_y = 0.0f;
     rr_status st;
-    const char* variant = (g_quality == RR_QUALITY_LOW) ? "no_ca" : "base";
+    const char* variant;
 
     if (a && (af & MT_POSTF_CA) && g_quality != RR_QUALITY_LOW &&
         g_rt.width > 0u) {
         float ca_px = frame_clampf(a->chroma_shift_px, 0.0f, 64.0f);
         ca_scale = ca_px / (float)g_rt.width;
+    }
+    /* T-083 / ADR-036: motion blur only when analog != NULL, the flag is set
+     * and the NDC motion vector is non-zero; otherwise the exact T-081 variant
+     * and uniform stream are used. */
+    if (a && (af & MT_POSTF_MOTION_BLUR) != 0u) {
+        motion_x = frame_clamp_unit(f->motion_x);
+        motion_y = frame_clamp_unit(f->motion_y);
+        if (motion_x != 0.0f || motion_y != 0.0f) motion_active = 1;
+    }
+    if (motion_active) {
+        variant = (g_quality == RR_QUALITY_LOW) ? "no_ca_motion" : "motion";
+    } else {
+        variant = (g_quality == RR_QUALITY_LOW) ? "no_ca" : "base";
     }
 
     st = rr_shader_use_named("post_optics", variant, &prog);
@@ -5228,6 +5320,9 @@ static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
     frame_u1i(prog, RR_UNIFORM_LENS_LUT, 1);
     frame_u4f(prog, RR_UNIFORM_LENS, ca_scale, lens_vig, rmax, 0.0f);
     frame_u4f(prog, RR_UNIFORM_ASPECT, aspect, 0.0f, 0.0f, 0.0f);
+    if (motion_active) {
+        frame_u4f(prog, RR_UNIFORM_MOTION, motion_x, motion_y, 0.0f, 0.0f);
+    }
 
     frame_fullscreen_attribs(ctx, k_frame_sky_quad);
     g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
@@ -6065,6 +6160,14 @@ static rr_status frame_validate(const rr_frame_desc* f, uint32_t* out_vp) {
     }
     if (!frame_analog_all_finite(f->analog)) {
         rr__set_error("rr_render_frame: analog parameters are non-finite");
+        return RR_ERR_INVALID;
+    }
+    if (!core_f32_finite(f->motion_x) || !core_f32_finite(f->motion_y) ||
+        !core_f32_finite(f->roll_shear) ||
+        !core_f32_finite(f->roll_shift_y)) {
+        rr__set_error(
+            "rr_render_frame: motion/rolling shutter parameters are "
+            "non-finite");
         return RR_ERR_INVALID;
     }
     if (f->viewport[0] == 0u && f->viewport[1] == 0u &&

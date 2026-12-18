@@ -291,6 +291,59 @@ static int post_rect_mean_abs_diff_fg(const unsigned char* pix, int x0,
     return n > 0 ? (int)(sum / n) : 0;
 }
 
+static long long post_edge_energy_x(const unsigned char* pix) {
+    long long e = 0;
+    int x;
+    int y;
+    for (y = 0; y < H; y++) {
+        for (x = 0; x + 1 < W; x++) {
+            int i = (y * W + x) * 4;
+            int j = (y * W + x + 1) * 4;
+            e += abs((int)pix[i] - (int)pix[j]) +
+                 abs((int)pix[i + 1] - (int)pix[j + 1]) +
+                 abs((int)pix[i + 2] - (int)pix[j + 2]);
+        }
+    }
+    return e;
+}
+
+static long long post_edge_energy_y(const unsigned char* pix) {
+    long long e = 0;
+    int x;
+    int y;
+    for (y = 0; y + 1 < H; y++) {
+        for (x = 0; x < W; x++) {
+            int i = (y * W + x) * 4;
+            int j = ((y + 1) * W + x) * 4;
+            e += abs((int)pix[i] - (int)pix[j]) +
+                 abs((int)pix[i + 1] - (int)pix[j + 1]) +
+                 abs((int)pix[i + 2] - (int)pix[j + 2]);
+        }
+    }
+    return e;
+}
+
+static void post_image_diff(const unsigned char* a, const unsigned char* b,
+                            long long* out_changed, long long* out_sum) {
+    long long changed = 0;
+    long long sum = 0;
+    int x;
+    int y;
+    for (y = 0; y < H; y++) {
+        for (x = 0; x < W; x++) {
+            int i = (y * W + x) * 4;
+            if (memcmp(&a[i], &b[i], 3u) != 0) {
+                changed++;
+                sum += abs((int)a[i] - (int)b[i]) +
+                       abs((int)a[i + 1] - (int)b[i + 1]) +
+                       abs((int)a[i + 2] - (int)b[i + 2]);
+            }
+        }
+    }
+    *out_changed = changed;
+    *out_sum = sum;
+}
+
 int main(int argc, char** argv) {
     const char* level_path;
     unsigned char* bytes = NULL;
@@ -971,6 +1024,206 @@ int main(int argc, char** argv) {
               "OSD batch/triangle stats counted");
         CHECK(st_osd.gpu_ms_osd == 0.0f && st_osd.cpu_ms_osd == 0.0f,
               "deterministic OSD timing fields are zero");
+
+        /* 8. T-083 / ADR-036: motion blur and rolling shutter. */
+        {
+            uint64_t th_base, th_zero, th_x, th_y, th_rep, th_flag0, th_null;
+            uint64_t th_np_base, th_np_fx, th_roll_s, th_roll_y, th_roll0;
+            uint64_t th_roll_rep, th_osd_ref, th_osd_fx, th_osd_roll;
+            long long ex_base, ey_base, ex_x, ey_x, ex_y, ey_y;
+            long long changed, sum;
+            int bbox_real[4];
+            int bbox_read[4];
+            int n_real;
+            int n_read;
+
+            make_frame(&fd, &cam, id);
+            fd.osd = NULL;
+            fd.flags = RR_FLAG_CAPTURE;
+            fd.analog = NULL;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &th_base),
+                  "t083 motion base render");
+            ex_base = post_edge_energy_x(pix_a);
+            ey_base = post_edge_energy_y(pix_a);
+
+            /* Clean analog, flag + zero vector: identical to base. */
+            fill_clean_analog(&analog);
+            analog.flags = MT_POSTF_MOTION_BLUR | MT_POSTF_ROLLING_SHUT;
+            fd.analog = &analog;
+            fd.motion_x = 0.0f;
+            fd.motion_y = 0.0f;
+            fd.roll_shear = 0.0f;
+            fd.roll_shift_y = 0.0f;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_zero),
+                  "t083 zero vector render");
+            CHECK(th_zero == th_base && memcmp(pix_a, pix_b, pix_cap) == 0,
+                  "flags with zero motion/roll are bit-exact base");
+
+            /* Flag with zero vector and analog NULL ignore vector. */
+            fd.motion_x = 0.2f;
+            fd.roll_shear = 0.2f;
+            analog.flags = 0u;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_flag0),
+                  "t083 flag0 nonzero render");
+            CHECK(th_flag0 == th_base && memcmp(pix_a, pix_b, pix_cap) == 0,
+                  "flag 0 ignores nonzero motion/roll vector");
+            fd.analog = NULL;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_null),
+                  "t083 analog NULL nonzero render");
+            CHECK(th_null == th_base && memcmp(pix_a, pix_b, pix_cap) == 0,
+                  "analog NULL ignores nonzero motion/roll vector");
+
+            /* Motion blur along X and Y. */
+            fill_clean_analog(&analog);
+            analog.flags = MT_POSTF_MOTION_BLUR;
+            fd.analog = &analog;
+            fd.motion_x = 0.2f;
+            fd.motion_y = 0.0f;
+            fd.roll_shear = 0.0f;
+            fd.roll_shift_y = 0.0f;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_x),
+                  "t083 motion x render");
+            CHECK(th_x != th_base, "motion blur changes pixels");
+            ex_x = post_edge_energy_x(pix_b);
+            ey_x = post_edge_energy_y(pix_b);
+            {
+                long long ch, sm;
+                post_image_diff(pix_a, pix_b, &ch, &sm);
+                changed = ch;
+                sum = sm;
+            }
+            CHECK(changed > 100 && sum > changed * 3,
+                  "motion blur x changes a meaningful pixel area");
+            CHECK(ex_x < ex_base && ey_x > (ey_base / 4),
+                  "motion x blurs horizontally (edges along x reduced)");
+            CHECK((ex_base - ex_x) * ey_base >
+                      (ey_base - ey_x) * ex_base,
+                  "motion x reduces horizontal edges more than vertical");
+            CHECK(render_capture(&fd, pix_c, pix_cap, &th_rep),
+                  "t083 motion x repeat");
+            CHECK(th_rep == th_x && memcmp(pix_b, pix_c, pix_cap) == 0,
+                  "motion blur deterministic");
+
+            fd.motion_x = 0.0f;
+            fd.motion_y = 0.2f;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_y),
+                  "t083 motion y render");
+            CHECK(th_y != th_base && th_y != th_x,
+                  "motion y differs from base and motion x");
+            ex_y = post_edge_energy_x(pix_b);
+            ey_y = post_edge_energy_y(pix_b);
+            CHECK(ey_y < ey_base && ex_y > (ex_base / 4),
+                  "motion y blurs vertically (edges along y reduced)");
+            CHECK((ey_base - ey_y) * ex_base >
+                      (ex_base - ex_y) * ey_base,
+                  "motion y reduces vertical edges more than horizontal");
+
+            /* NO_POST ignores motion/roll effects bit-exactly. */
+            make_frame(&fd, &cam, id);
+            fd.osd = NULL;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+            fd.analog = NULL;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &th_np_base),
+                  "t083 NO_POST base");
+            fill_clean_analog(&analog);
+            analog.flags = MT_POSTF_MOTION_BLUR | MT_POSTF_ROLLING_SHUT;
+            fd.analog = &analog;
+            fd.motion_x = 0.2f;
+            fd.motion_y = 0.1f;
+            fd.roll_shear = 0.2f;
+            fd.roll_shift_y = 0.1f;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_np_fx),
+                  "t083 NO_POST effects");
+            CHECK(th_np_fx == th_np_base && memcmp(pix_a, pix_b, pix_cap) == 0,
+                  "NO_POST ignores motion/roll bit-exactly");
+
+            /* Rolling shutter: shear/shift changes geometry. */
+            make_frame(&fd, &cam, id);
+            fd.osd = NULL;
+            fd.flags = RR_FLAG_CAPTURE;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &th_base),
+                  "t083 roll base");
+            fill_clean_analog(&analog);
+            analog.flags = MT_POSTF_ROLLING_SHUT;
+            fd.analog = &analog;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_roll0),
+                  "t083 roll zero render");
+            CHECK(th_roll0 == th_base && memcmp(pix_a, pix_b, pix_cap) == 0,
+                  "rolling shutter zero coefficients bit-exact base");
+            fd.roll_shear = 0.25f;
+            fd.roll_shift_y = 0.0f;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_roll_s),
+                  "t083 roll shear render");
+            CHECK(th_roll_s != th_base, "rolling shear changes geometry");
+            post_image_diff(pix_a, pix_b, &changed, &sum);
+            CHECK(changed > 1000 && sum > changed * 2,
+                  "rolling shear shifts a meaningful pixel area");
+            CHECK(render_capture(&fd, pix_c, pix_cap, &th_roll_rep),
+                  "t083 roll shear repeat");
+            CHECK(th_roll_rep == th_roll_s && memcmp(pix_b, pix_c, pix_cap) == 0,
+                  "rolling shutter deterministic");
+            fd.roll_shear = 0.0f;
+            fd.roll_shift_y = 0.2f;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_roll_y),
+                  "t083 roll shift render");
+            CHECK(th_roll_y != th_base && th_roll_y != th_roll_s,
+                  "rolling vertical shift changes geometry differently");
+
+            /* OSD stays sharp and unshifted under motion blur + roll. */
+            make_frame(&fd, &cam, id);
+            fd.osd = NULL;
+            fd.flags = RR_FLAG_CAPTURE;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &th_osd_ref),
+                  "t083 osd ref base");
+            make_frame(&fd, &cam, id);
+            fd.osd = &ofr;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+            fill_clean_analog(&analog);
+            analog.flags = 0u;
+            fd.analog = &analog;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &th_osd_fx),
+                  "t083 osd readable ref");
+            n_read = post_fg_bbox(pix_b, 130, 78, 166, 104, 8, bbox_read);
+            CHECK(n_read > 100, "t083 readable OSD white cell visible");
+
+            make_frame(&fd, &cam, id);
+            fd.osd = &ofr;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+            fill_clean_analog(&analog);
+            analog.flags = MT_POSTF_MOTION_BLUR | MT_POSTF_ROLLING_SHUT;
+            fd.analog = &analog;
+            fd.motion_x = 0.2f;
+            fd.motion_y = 0.0f;
+            fd.roll_shear = 0.25f;
+            fd.roll_shift_y = 0.1f;
+            CHECK(render_capture(&fd, pix_c, pix_cap, &th_osd_roll),
+                  "t083 osd realistic with motion+roll");
+            CHECK(th_osd_roll != th_osd_ref,
+                  "motion+roll changes scene behind OSD");
+            n_real = post_fg_bbox(pix_c, 130, 78, 166, 104, 8, bbox_real);
+            CHECK(n_real > 100 && n_real == n_read,
+                  "OSD coverage unchanged by motion blur/rolling shutter");
+            CHECK(bbox_real[0] == bbox_read[0] &&
+                      bbox_real[1] == bbox_read[1] &&
+                      bbox_real[2] == bbox_read[2] &&
+                      bbox_real[3] == bbox_read[3],
+                  "OSD bbox unshifted and unblurred under motion+roll");
+            CHECK(post_pixel_near(pix_c, 146, 90, 0xF2, 0xF5, 0xFA, 3),
+                  "OSD white cell stays sharp under motion+roll");
+            CHECK(post_rect_mean_abs_diff_fg(pix_c, 143, 87, 149, 93) <= 3,
+                  "OSD cell region stays foreground under motion+roll");
+
+            /* Don't leave stale state for any later checks. */
+            fd.analog = NULL;
+            fd.osd = NULL;
+            fd.flags = RR_FLAG_CAPTURE;
+            fd.motion_x = 0.0f;
+            fd.motion_y = 0.0f;
+            fd.roll_shear = 0.0f;
+            fd.roll_shift_y = 0.0f;
+            (void)th_rep;
+            (void)th_roll_rep;
+        }
     }
     mt_gl_swap(glctx);
     CHECK(1, "mt_gl_swap present");

@@ -347,7 +347,9 @@ def main() -> int:
         r = run_tool(tool, ["--help"])
         check(r.returncode == 0, f"--help exit 0 (got {r.returncode})")
         for flag in ("--list-cameras", "--snr", "--profile", "--osd-readable",
-                     "--camera-profile", "--no-osd", "--report", "--force"):
+                     "--camera-profile", "--no-osd", "--report", "--force",
+                     "--motion-x", "--motion-y", "--roll-shear",
+                     "--roll-shift-y"):
             check(flag in r.stdout, f"--help documents {flag}")
 
         r = run_tool(tool, ["--list-cameras"])
@@ -390,6 +392,18 @@ def main() -> int:
              1, "MT-E-ARG"),
             ("readable_noosd", ["--out", str(bad_out), "--osd-readable",
                                 "--no-osd"], 1, "MT-E-ARG"),
+            ("bad_motion_x_alpha", ["--out", str(bad_out), "--motion-x", "abc"],
+             1, "MT-E-ARG"),
+            ("bad_motion_x_range", ["--out", str(bad_out), "--motion-x", "2"],
+             1, "MT-E-ARG"),
+            ("bad_motion_y_nan", ["--out", str(bad_out), "--motion-y", "nan"],
+             1, "MT-E-ARG"),
+            ("bad_roll_shear_range", ["--out", str(bad_out), "--roll-shear",
+                                      "-2"], 1, "MT-E-ARG"),
+            ("bad_roll_shift_inf", ["--out", str(bad_out), "--roll-shift-y",
+                                    "inf"], 1, "MT-E-ARG"),
+            ("motion_missing", ["--out", str(bad_out), "--motion-x"], 1,
+             "MT-E-ARG"),
             ("missing_level_file", ["--out", str(bad_out), "--level",
                                     "race_ring", "--level-dir",
                                     str(outdir / "no_such_root")], 3,
@@ -530,6 +544,133 @@ def main() -> int:
             check(frames and frames2 and
                   frames[0]["rr_hash"] == frames2[0]["rr_hash"],
                   "base rr_hash stable across runs")
+
+        # -------------------------------------- T-083 motion/rolling shutter
+        t083_args = ["--level", "race_ring", "--camera", "start_spawn",
+                     "--width", "320", "--height", "180",
+                     "--profile", "clean", "--no-osd"]
+        t083_base_dir = outdir / "t083_base"
+        t083_base_rep = outdir / "t083_base.json"
+        r = run_render(tool, t083_args + ["--out", str(t083_base_dir),
+                                          "--level-dir", str(repo_root),
+                                          "--report", str(t083_base_rep)],
+                       outdir, "t083 base")
+        if r.returncode == 0:
+            t083_base_file = t083_base_dir / "race_ring__start_spawn__P1_clean_noosd.png"
+            t083_bf = parse_frames(r.stdout)
+            check(t083_base_file.is_file() and len(t083_bf) == 1,
+                  "t083 base PNG exists and FRAME parsed")
+            t083_base_hash = t083_bf[0]["rr_hash"] if t083_bf else None
+            t083_base_bytes = (t083_base_file.read_bytes()
+                               if t083_base_file.is_file() else b"")
+            trep0 = json.loads(t083_base_rep.read_text(encoding="utf-8"))
+            check(trep0.get("motion_x") == 0.0 and
+                  trep0.get("motion_y") == 0.0 and
+                  trep0.get("roll_shear") == 0.0 and
+                  trep0.get("roll_shift_y") == 0.0,
+                  f"t083 base report motion/roll zeros: "
+                  f"{ {k: trep0.get(k) for k in ('motion_x','motion_y','roll_shear','roll_shift_y')} }")
+
+            # Motion blur changes the frame; filename/report reflect params.
+            mr_dir = outdir / "t083_motion"
+            mr_rep = outdir / "t083_motion.json"
+            motion_args = t083_args + ["--motion-x", "0.2",
+                                       "--out", str(mr_dir),
+                                       "--level-dir", str(repo_root),
+                                       "--report", str(mr_rep)]
+            r = run_render(tool, motion_args, outdir, "t083 motion")
+            if r.returncode == 0:
+                mf = parse_frames(r.stdout)
+                check(len(mf) == 1 and
+                      mf[0]["file"] ==
+                      "race_ring__start_spawn__P1_clean_noosd_mx0p2_my0.png",
+                      f"t083 motion filename reflects params (got {mf[:1]})")
+                mfile = mr_dir / "race_ring__start_spawn__P1_clean_noosd_mx0p2_my0.png"
+                check(mfile.is_file(), "t083 motion PNG exists")
+                check(mf and mf[0]["rr_hash"] != t083_base_hash,
+                      "motion blur changes rr_hash")
+                if mfile.is_file():
+                    check(mfile.read_bytes() != t083_base_bytes,
+                          "motion blur changes PNG bytes")
+                mrep = json.loads(mr_rep.read_text(encoding="utf-8"))
+                check(abs(mrep.get("motion_x", 0.0) - 0.2) < 1e-6 and
+                      mrep.get("motion_y") == 0.0 and
+                      mrep.get("roll_shear") == 0.0 and
+                      mrep.get("roll_shift_y") == 0.0,
+                      "t083 motion report records parameters")
+                mflags = int(mrep["frames"][0]["analog"]["flags"])
+                check((mflags & MT_POSTF_MOTION_BLUR) != 0 and
+                      (mflags & MT_POSTF_ROLLING_SHUT) == 0,
+                      f"t083 motion report sets MOTION_BLUR flag (0x{mflags:x})")
+
+                # Determinism: second run byte-identical PNG + report.
+                mr2_dir = outdir / "t083_motion2"
+                mr2_rep = outdir / "t083_motion2.json"
+                r2 = run_render(tool, t083_args + ["--motion-x", "0.2",
+                                                   "--out", str(mr2_dir),
+                                                   "--level-dir", str(repo_root),
+                                                   "--report", str(mr2_rep)],
+                                outdir, "t083 motion repeat")
+                if r2.returncode == 0 and mfile.is_file():
+                    m2file = mr2_dir / mfile.name
+                    check(m2file.is_file() and
+                          m2file.read_bytes() == mfile.read_bytes(),
+                          "t083 motion PNG deterministic across runs")
+                    check(mr2_rep.read_bytes() == mr_rep.read_bytes(),
+                          "t083 motion report deterministic across runs")
+
+            # Rolling shutter changes the frame; flags/report reflect params.
+            rr_dir = outdir / "t083_roll"
+            rr_rep = outdir / "t083_roll.json"
+            r = run_render(tool, t083_args + ["--roll-shear", "0.25",
+                                              "--roll-shift-y", "-0.1",
+                                              "--out", str(rr_dir),
+                                              "--level-dir", str(repo_root),
+                                              "--report", str(rr_rep)],
+                           outdir, "t083 roll")
+            if r.returncode == 0:
+                rf = parse_frames(r.stdout)
+                check(len(rf) == 1 and
+                      rf[0]["file"] ==
+                      "race_ring__start_spawn__P1_clean_noosd_rs0p25_ry-0p1.png",
+                      f"t083 roll filename reflects params (got {rf[:1]})")
+                rfile = rr_dir / "race_ring__start_spawn__P1_clean_noosd_rs0p25_ry-0p1.png"
+                check(rfile.is_file(), "t083 roll PNG exists")
+                check(rf and rf[0]["rr_hash"] != t083_base_hash,
+                      "rolling shutter changes rr_hash")
+                if rfile.is_file():
+                    check(rfile.read_bytes() != t083_base_bytes,
+                          "rolling shutter changes PNG bytes")
+                rrep = json.loads(rr_rep.read_text(encoding="utf-8"))
+                check(abs(rrep.get("roll_shear", 0.0) - 0.25) < 1e-6 and
+                      abs(rrep.get("roll_shift_y", 0.0) + 0.1) < 1e-6 and
+                      rrep.get("motion_x") == 0.0 and
+                      rrep.get("motion_y") == 0.0,
+                      "t083 roll report records parameters")
+                rflags = int(rrep["frames"][0]["analog"]["flags"])
+                check((rflags & MT_POSTF_ROLLING_SHUT) != 0 and
+                      (rflags & MT_POSTF_MOTION_BLUR) == 0,
+                      f"t083 roll report sets ROLLING_SHUT flag (0x{rflags:x})")
+
+            # Zero values leave the frame unchanged.
+            z_dir = outdir / "t083_zero"
+            z_rep = outdir / "t083_zero.json"
+            r = run_render(tool, t083_args + ["--motion-x", "0",
+                                              "--motion-y", "0",
+                                              "--roll-shear", "0",
+                                              "--roll-shift-y", "0",
+                                              "--out", str(z_dir),
+                                              "--level-dir", str(repo_root),
+                                              "--report", str(z_rep)],
+                           outdir, "t083 zero")
+            if r.returncode == 0:
+                zf = parse_frames(r.stdout)
+                check(len(zf) == 1 and zf[0]["rr_hash"] == t083_base_hash,
+                      "t083 zero motion/roll rr_hash equals base")
+                zfile = z_dir / zf[0]["file"] if zf else None
+                check(zfile is not None and zfile.is_file() and
+                      zfile.read_bytes() == t083_base_bytes,
+                      "t083 zero motion/roll PNG equals base")
 
         # ---------------------------------------------------- OSD on/off
         nosd_dir = outdir / "noosd"

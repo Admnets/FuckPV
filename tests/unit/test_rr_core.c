@@ -202,6 +202,8 @@ static int mock_live_buf;
 static int mock_live_shaders;
 static int mock_live_programs;
 static int mock_saw_detail_shader;
+static int mock_saw_motion_shader;
+static int mock_saw_roll_shader;
 static int mock_cur_tex;
 static int mock_cur_fbo;
 static int mock_cur_buf;
@@ -301,6 +303,8 @@ static void reset_mock(void) {
     mock_live_shaders = 0;
     mock_live_programs = 0;
     mock_saw_detail_shader = 0;
+    mock_saw_motion_shader = 0;
+    mock_saw_roll_shader = 0;
     mock_cur_tex = 0;
     mock_cur_fbo = 0;
     mock_cur_buf = 0;
@@ -428,6 +432,14 @@ static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
         if (string[i] && length[i] > 0 &&
             mock_src_has(string[i], length[i], "u_detail")) {
             mock_saw_detail_shader = 1;
+        }
+        if (string[i] && length[i] > 0 &&
+            mock_src_has(string[i], length[i], "muv = u_motion")) {
+            mock_saw_motion_shader = 1;
+        }
+        if (string[i] && length[i] > 0 &&
+            mock_src_has(string[i], length[i], "u_roll")) {
+            mock_saw_roll_shader = 1;
         }
     }
 }
@@ -598,6 +610,8 @@ static void mock_delete_program(rr_gl_uint program) {
 static int mock_loc_of(const char* name) {
     const unsigned char* p = (const unsigned char*)name;
     int h = 17;
+    /* T-083: keep u_motion distinct from u_feat2 (both hash to 75). */
+    if (name && strcmp(name, "u_motion") == 0) return 250;
     while (*p) {
         h = (h * 31 + (int)*p) % 251;
         p++;
@@ -1437,6 +1451,8 @@ static void reset_event_log(void) {
     memset(mock_u4_by_loc, 0, sizeof(mock_u4_by_loc));
     memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
     mock_saw_lines_draw = 0;
+    mock_saw_motion_shader = 0;
+    mock_saw_roll_shader = 0;
 }
 #endif
 
@@ -4351,6 +4367,18 @@ static void test_frame_validation_errors(void) {
     bad.viewport[2] = 10u;
     bad.viewport[3] = 240u;
     expect_frame_error(&bad, RR_ERR_INVALID, "frame viewport y+h over RT");
+    bad = fd;
+    bad.motion_x = test_nan_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame NaN motion_x");
+    bad = fd;
+    bad.motion_y = test_inf_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame Inf motion_y");
+    bad = fd;
+    bad.roll_shear = test_nan_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame NaN roll_shear");
+    bad = fd;
+    bad.roll_shift_y = test_inf_f32();
+    expect_frame_error(&bad, RR_ERR_INVALID, "frame Inf roll_shift_y");
     CHECK(mock_event_count == 0, "frame validation errors make no GL calls");
 
     rr_shutdown();
@@ -6505,6 +6533,272 @@ static void test_frame_osd_composite(void) {
     CHECK(rr__core_unbind_gl() == RR_OK, "osd unbind");
     rr_level_free(lvl);
 }
+
+/* T-083 / ADR-036: motion blur and rolling shutter (mock-GL). */
+static void test_frame_motion_roll(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    rr_stats st2;
+    mt_analog_params an;
+    static int k1[MOCK_MAX_EVENTS], a1[MOCK_MAX_EVENTS], b1[MOCK_MAX_EVENTS];
+    static int k2[MOCK_MAX_EVENTS], a2[MOCK_MAX_EVENTS], b2[MOCK_MAX_EVENTS];
+    int n1 = 0;
+    int n2 = 0;
+    int loc;
+
+    ensure_clean();
+    rr_reset_stats();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "motion bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "motion init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "motion synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "motion upload");
+    id = rr_level_id();
+
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.analog = NULL;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion baseline frame");
+    CHECK(mock_saw_roll_shader == 1,
+          "scene shader sources carry u_roll uniform (T-083)");
+    CHECK(mock_saw_motion_shader == 0,
+          "base post_optics has no motion taps");
+    CHECK(mock_live_programs == 6 && mock_live_tex == 10,
+          "baseline post programs/resources unchanged");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion baseline snap");
+    test_snap_events(k1, a1, b1, &n1);
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.triangles == 32u && st.batches == 6u &&
+              st.state_changes == 13u,
+          "motion baseline stats");
+    CHECK(mock_u4_seen[mock_loc_of("u_motion")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "zero fields upload no motion/roll uniforms");
+
+    /* Nonzero fields with analog == NULL are ignored (same GL stream). */
+    fd.motion_x = 0.4f;
+    fd.motion_y = -0.2f;
+    fd.roll_shear = 0.3f;
+    fd.roll_shift_y = -0.1f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion analog NULL frame");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "analog == NULL ignores motion/roll (identical GL stream)");
+    fetch_stats(&st2);
+    CHECK(st2.draw_calls == st.draw_calls && st2.triangles == st.triangles &&
+              st2.batches == st.batches &&
+              st2.state_changes == st.state_changes,
+          "analog == NULL motion/roll stats unchanged");
+    CHECK(mock_u4_seen[mock_loc_of("u_motion")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "analog == NULL uploads no motion/roll uniforms");
+
+    /* analog clean, flag 0, nonzero fields: still ignored. */
+    memset(&an, 0, sizeof(an));
+    an.saturation = 1.0f;
+    an.agc_gain = 1.0f;
+    an.flags = 0u;
+    fd.analog = &an;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion flag0 frame");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "flag 0 ignores motion/roll (identical GL stream)");
+    CHECK(mock_saw_motion_shader == 0 &&
+              mock_u4_seen[mock_loc_of("u_motion")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "flag 0 keeps base optics and no motion/roll uniforms");
+
+    /* Motion flag set, zero vector: identical to T-081 base path. */
+    fd.motion_x = 0.0f;
+    fd.motion_y = 0.0f;
+    fd.roll_shear = 0.0f;
+    fd.roll_shift_y = 0.0f;
+    an.flags = MT_POSTF_MOTION_BLUR | MT_POSTF_ROLLING_SHUT;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion zero vector frame");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "flags with zero vector/shear keep T-081 GL stream");
+    CHECK(mock_saw_motion_shader == 0 &&
+              mock_u4_seen[mock_loc_of("u_motion")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "zero vector ignores motion blur taps and roll uniform");
+
+    /* Active motion blur: motion variant, 4 taps, u_motion values. */
+    an.flags = MT_POSTF_MOTION_BLUR;
+    fd.motion_x = 0.25f;
+    fd.motion_y = -0.1f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion active frame");
+    fetch_stats(&st2);
+    CHECK(st2.draw_calls == 6u && st2.triangles == 32u && st2.batches == 6u,
+          "motion blur adds no extra passes/draw calls");
+    CHECK(mock_saw_motion_shader == 1,
+          "motion frame compiles post_optics motion variant with taps");
+    CHECK(mock_live_programs == 7 && mock_live_tex == 10,
+          "motion variant compiles lazily (7 programs, same textures)");
+    loc = mock_loc_of("u_motion");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.25f) &&
+              test_near_f(test_mock_u4(loc, 1), -0.1f) &&
+              test_mock_u4(loc, 2) == 0.0f &&
+              test_mock_u4(loc, 3) == 0.0f,
+          "u_motion carries NDC motion vector");
+    CHECK(mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "motion-only frame does not upload u_roll");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion repeat 1");
+    test_snap_events(k1, a1, b1, &n1);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion repeat 2");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "motion repeat GL stream identical");
+
+    /* Soft clamp at uniform formation. */
+    fd.motion_x = 5.0f;
+    fd.motion_y = -5.0f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion clamp frame");
+    loc = mock_loc_of("u_motion");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.0f) &&
+              test_near_f(test_mock_u4(loc, 1), -1.0f),
+          "motion vector soft-clamped to [-1,1]");
+    fd.motion_x = 0.0f;
+    fd.motion_y = 0.0f;
+
+    /* Active rolling shutter: u_roll on scene shader programs. */
+    an.flags = MT_POSTF_ROLLING_SHUT;
+    fd.roll_shear = 0.4f;
+    fd.roll_shift_y = -0.25f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "roll active frame");
+    fetch_stats(&st2);
+    CHECK(st2.draw_calls == 6u && st2.triangles == 32u && st2.batches == 6u &&
+              st2.state_changes == 13u,
+          "rolling shutter does not change pass stats");
+    loc = mock_loc_of("u_roll");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.4f) &&
+              test_near_f(test_mock_u4(loc, 1), -0.25f) &&
+              test_mock_u4(loc, 2) == 0.0f &&
+              test_mock_u4(loc, 3) == 0.0f,
+          "u_roll carries shear/shift to scene shaders");
+    CHECK(mock_u4_seen[mock_loc_of("u_motion")] == 0 &&
+              mock_saw_motion_shader == 0,
+          "roll-only frame does not touch motion blur");
+    CHECK(mock_live_programs == 7,
+          "rolling shutter reuses cached scene programs");
+
+    /* Same roll next frame: cached uniform not re-uploaded. */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "roll repeat frame");
+    CHECK(mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "unchanged u_roll is not re-uploaded");
+
+    /* Deactivate: u_roll is cleared to zero once, then stream matches base. */
+    an.flags = 0u;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "roll clear frame");
+    loc = mock_loc_of("u_roll");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_mock_u4(loc, 0) == 0.0f &&
+              test_mock_u4(loc, 1) == 0.0f,
+          "inactive roll clears previous u_roll to zero");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "roll cleared steady 1");
+    test_snap_events(k1, a1, b1, &n1);
+    CHECK(mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "cleared u_roll not re-uploaded");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "roll cleared steady 2");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "steady inactive stream after u_roll clear identical");
+
+    /* Roll soft clamp. */
+    an.flags = MT_POSTF_ROLLING_SHUT;
+    fd.roll_shear = 2.5f;
+    fd.roll_shift_y = -2.5f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "roll clamp frame");
+    loc = mock_loc_of("u_roll");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.0f) &&
+              test_near_f(test_mock_u4(loc, 1), -1.0f),
+          "roll shear/shift soft-clamped to [-1,1]");
+    fd.roll_shear = 0.0f;
+    fd.roll_shift_y = 0.0f;
+    an.flags = MT_POSTF_MOTION_BLUR | MT_POSTF_ROLLING_SHUT;
+
+    /* Both active together. */
+    fd.motion_x = 0.3f;
+    fd.motion_y = 0.2f;
+    fd.roll_shear = 0.1f;
+    fd.roll_shift_y = -0.2f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "motion+roll frame");
+    CHECK(mock_u4_seen[mock_loc_of("u_motion")] == 1 &&
+              mock_u4_seen[mock_loc_of("u_roll")] == 1,
+          "motion blur and rolling shutter combine");
+    CHECK(test_near_f(test_mock_u4(mock_loc_of("u_motion"), 0), 0.3f) &&
+              test_near_f(test_mock_u4(mock_loc_of("u_motion"), 1), 0.2f),
+          "combined frame motion uniform");
+    CHECK(test_near_f(test_mock_u4(mock_loc_of("u_roll"), 0), 0.1f) &&
+              test_near_f(test_mock_u4(mock_loc_of("u_roll"), 1), -0.2f),
+          "combined frame roll uniform");
+
+    /* NO_POST ignores both effects (bit-exact stream/stats). */
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+    fd.analog = NULL;
+    fd.motion_x = 0.0f;
+    fd.motion_y = 0.0f;
+    fd.roll_shear = 0.0f;
+    fd.roll_shift_y = 0.0f;
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "NO_POST clear warmup");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "NO_POST base frame");
+    test_snap_events(k1, a1, b1, &n1);
+    fd.analog = &an;
+    fd.motion_x = 0.5f;
+    fd.motion_y = -0.5f;
+    fd.roll_shear = 0.5f;
+    fd.roll_shift_y = 0.5f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "NO_POST effects frame");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "NO_POST ignores motion/roll (identical GL stream)");
+    fetch_stats(&st2);
+    CHECK(st2.draw_calls == 3u && st2.triangles == 26u && st2.batches == 3u &&
+              st2.state_changes == 7u,
+          "NO_POST motion/roll stats unchanged");
+    CHECK(mock_u4_seen[mock_loc_of("u_motion")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_roll")] == 0,
+          "NO_POST uploads no motion/roll uniforms");
+
+    rr_shutdown();
+    CHECK(mock_live_tex == 0 && mock_live_programs == 0 &&
+              mock_live_fbo == 0,
+          "motion/roll shutdown frees resources");
+    CHECK(mock_protocol_errors == 0, "motion/roll protocol errors");
+    rr_level_free(lvl);
+    CHECK(rr__core_unbind_gl() == RR_OK, "motion unbind");
+}
+
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -6537,6 +6831,7 @@ int main(void) {
     test_frame_detail_variant();
     test_frame_post_analog_ui();
     test_frame_osd_composite();
+    test_frame_motion_roll();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif
@@ -6548,6 +6843,8 @@ int main(void) {
      * Emscripten they are still set by mocks but not read by a test. */
     (void)mock_read_pixels_fbo;
     (void)mock_saw_lines_draw;
+    (void)mock_saw_motion_shader;
+    (void)mock_saw_roll_shader;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }

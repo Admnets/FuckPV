@@ -92,6 +92,9 @@ typedef enum {
     RR_UNIFORM_FEAT2,
     RR_UNIFORM_FEAT3,
     RR_UNIFORM_ANIM,
+    /* --- T-083 motion blur / rolling shutter uniforms (append-only) --- */
+    RR_UNIFORM_ROLL,
+    RR_UNIFORM_MOTION,
     RR_UNIFORM_COUNT
 } rr_shader_uniform;
 

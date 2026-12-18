@@ -10,8 +10,10 @@
 // (Newton on r_d = r_u(1 + k1 r_u^2 + k2 r_u^4)). Doing the forward map in the
 // shader would produce pincushion instead of barrel — a classic mistake.
 //
+// T-083 / ADR-036: variant RR_MOTION adds 4 scene taps along the NDC motion
+// vector (u_motion) before OSD burn-in; base/no_ca stay identical to T-081.
 // Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
-// Uniform budget: VS 0 vec4, FS 2 vec4 + 2 samplers. Varyings: 1.
+// Uniform budget: VS 0 vec4, FS 3 vec4 (motion variant) + 2 samplers. Varyings: 1.
 
 attribute vec2 a_pos;
 
@@ -37,6 +39,9 @@ uniform sampler2D u_scene;
 uniform sampler2D u_lens_lut;  // r_distorted -> r_undistorted, normalised 0..1
 uniform vec4 u_lens;    // x: chromatic offset, y: vignette, z: rmax, w: unused
 uniform vec4 u_aspect;  // x: aspect (w/h), y: unused, z: border softness, w: unused
+#ifdef RR_MOTION
+uniform vec4 u_motion;  // xy: NDC motion vector over one exposure (T-083)
+#endif
 
 varying vec2 v_uv;
 
@@ -59,6 +64,20 @@ void main() {
     vec3 c0 = vec3(texture2D(u_scene, uv + d).r,
                    texture2D(u_scene, uv).g,
                    texture2D(u_scene, uv - d).b);
+#endif
+
+#ifdef RR_MOTION
+    // 4-tap motion blur along the NDC exposure vector (T-083 / ADR-036).
+    // NDC [-1,1] -> UV [0,1] is *0.5; +Y NDC maps to +V in the scene FBO.
+    {
+        vec2 muv = u_motion.xy * 0.5;
+        vec3 acc = vec3(0.0);
+        for (int i = 0; i < 4; i++) {
+            float t = float(i) / 3.0 - 0.5;
+            acc += texture2D(u_scene, uv + muv * t).rgb;
+        }
+        c0 = mix(c0, acc * 0.25, clamp(length(u_motion.xy) * 80.0, 0.0, 0.7));
+    }
 #endif
 
     // Vignette + hard border falloff for pixels pushed outside the source.

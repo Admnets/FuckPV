@@ -3,20 +3,24 @@
 //
 // Variants: RR_CUTOUT (alpha predicate from the mask, no soft edge).
 // Drawn after opaque with polygon offset and blend SRC_ALPHA / ONE_MINUS_SRC_ALPHA.
-// Uniform budget: VS 5 vec4, FS 2 vec4 + 1 sampler. Varyings: 3.
+// Uniform budget: VS 6 vec4, FS 2 vec4 + 1 sampler. Varyings: 3.
 
 attribute vec3 a_pos;
 attribute vec2 a_uv0;
 
 uniform mat4 u_mvp;
 uniform vec4 u_decal;     // x: strength, y: fade start_m, z: fade end_m, w unused
+uniform vec4 u_roll;      // xy: rolling-shutter shear/shift (T-083; 0 = off)
 
 varying vec2  v_uv;
 varying float v_strength;
 varying float v_fade;
 
 void main() {
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    vec4 clip = u_mvp * vec4(a_pos, 1.0);
+    clip.x += u_roll.x * clip.y;
+    clip.y += u_roll.y * clip.w;
+    gl_Position = clip;
     float dist = gl_Position.w;
     v_uv = a_uv0;
     v_strength = u_decal.x;

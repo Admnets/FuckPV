@@ -13,21 +13,21 @@
 
 | # | Программа | Проход | Назначение | VS vec4 | FS vec4 | FS tex | FS ALU | Статус |
 |---|---|---|---|---:|---:|---:|---:|---|
-| 1 | `world_lightmap` | WORLD | BSP/сетка, diffuse × (lightmap + ambient) × CAO | 6 | 4 | 3 | 26 | исходник (референс) |
-| 2 | `prop_vertexlit` | PROPS | статические/динамические пропы, vertex light + 1 направленный | 9 | 5 | 1 | 18 | исходник |
-| 3 | `alpha_test` | ALPHA_TEST | листва, баннеры, сетки: discard, две стороны, ветер | 8 | 5 | 1 | 24 | исходник (референс) |
+| 1 | `world_lightmap` | WORLD | BSP/сетка, diffuse × (lightmap + ambient) × CAO; `u_roll` (T-083) | 7 | 4 | 3 | 26 | исходник (референс) |
+| 2 | `prop_vertexlit` | PROPS | статические/динамические пропы, vertex light + 1 направленный; `u_roll` (T-083) | 10 | 5 | 1 | 18 | исходник |
+| 3 | `alpha_test` | ALPHA_TEST | листва, баннеры, сетки: discard, две стороны, ветер; `u_roll` (T-083) | 9 | 5 | 1 | 24 | исходник (референс) |
 | 4 | `sky` | SKY | fullscreen-квад: градиент zenith→horizon (INFO), солнце, процедурные облака | 1 | 9 | 2 | 48 | исходник |
-| 5 | `sprite_gate` | TRANSPARENT | билборды: номера ворот, маркеры КП, диски пропеллеров | 6 | 4 | 1 | 14 | исходник |
-| 6 | `particle` | TRANSPARENT | конфетти, пыль, брызги (CPU-симуляция, 4 верт/частицу) | 4 | 3 | 1 | 10 | исходник |
-| 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот | 3 | 3 | 1 | 12 | исходник |
+| 5 | `sprite_gate` | TRANSPARENT | билборды: номера ворот, маркеры КП, диски пропеллеров; `u_roll` (T-083) | 7 | 4 | 1 | 14 | исходник |
+| 6 | `particle` | TRANSPARENT | конфетти, пыль, брызги (CPU-симуляция, 4 верт/частицу); `u_roll` (T-083) | 5 | 3 | 1 | 10 | исходник |
+| 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот; `u_roll` (T-083) | 4 | 3 | 1 | 12 | исходник |
 | 8 | `osd_glyph` | OSD | глифы 12×18 из атласа 256×512 (`GL_ALPHA`/R8), канон MAX7456 (0=bg, 1/3=transparent, 2=fg), палитра/инверсия/bold | 1 | 4 | 1 | 9 | расширен T-071 (parity-правка референса) |
 | 9 | `ui_quad` | UI | меню/гараж: текст и панели через `rr_draw_list` | 1 | 3 | 1 | 6 | исходник |
-| 10 | `post_optics` | POST 1 (оптика) | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация (`RR_NO_CA` для LOW), линзовая виньетка и border falloff; сцена → FBO postA | 0 | 2 | 2 | 20 | выделен в T-081 (ADR-035) из `post_distort` (parity с research) |
+| 10 | `post_optics` | POST 1 (оптика) | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация (`RR_NO_CA` для LOW), motion blur 4 тапа (`RR_MOTION`, T-083/ADR-036), линзовая виньетка и border falloff; сцена → FBO postA | 0 | 3 | 2 | 36 | выделен в T-081 (ADR-035) из `post_distort` (parity с research); motion-варианты в T-083 |
 | 11 | `post_vtx` | POST 2 (VTX) | аналоговый канал T-070/T-081 (sync/tear/roll, chroma/ringing, шум, ghost, снег, виньетка, грязь, насыщенность, AGC, interlace); вариант `clean` (`RR_POST_VTX_CLEAN`) — нейтральная копия при `analog == NULL`; postA (с вожжённым OSD) → FBO postB | 0 | 8 | 1 | 64 | выделен в T-081 (ADR-035) из `post_distort` |
 | 12 | `post_grade` | POST 3 (грейд) | lift/gamma/gain, насыщенность, dither 16 бит, скан-линии (HIGH), композит OSD (зарезервировано); postB → default framebuffer | 1 | 9 | 3 | 34 | исходник |
 | 13 | `debug_line` | DEBUG | линии/боксы коллайдеров и коридоров ворот | 1 | 1 | 0 | 3 | исходник |
 
-Всего 27 линкуемых программ (13 базовых × варианты), ×2 диалекта = 54 `char[]`-блоба.
+Всего 29 линкуемых программ (13 базовых × варианты), ×2 диалекта = 58 `char[]`-блоба.
 Три референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`, `osd_glyph.glsl`)
 перенесены из `research/05_graphics_levels/shaders/src/`; `post_distort.glsl` в T-070 был
 расширен аналоговыми правками, а в T-081 (ADR-035) разделён на `post_optics.glsl` (оптика;
@@ -43,9 +43,10 @@ research (см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro
 `u_opts.x` (инверсия `0↔2`) и `u_opts.y` (font 1 bold = 1-texel dilation).
 `variants.json` — копия канона из research; в T-060 у `sky` поднят `fs_uniform_vec4` до 9
 (добавлен `u_horizon` из `INFO.horizon_color`), в T-070 у `post_distort` — до 10; в T-081
-`post_optics` — 2 vec4 + 2 сэмплера, `post_vtx` — 8 vec4 + 1 сэмплер (оба в пределах 16 vec4
+`post_optics` — 3 vec4 + 2 сэмплера (motion-вариант; base/no_ca — 2 vec4), `post_vtx` — 8 vec4 + 1 сэмплер (оба в пределах 16 vec4
 минимума WebGL1), `post_grade` — 7 vec4 + 3 сэмплера. Число программ/вариантов изменилось
-в T-081: 13/27/54 (было 12/25/50).
+в T-081: 13/27/54 (было 12/25/50); в T-083 добавлены motion-варианты `post_optics`
+и `u_roll` в VS сцены: **13/29/58**.
 
 Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
 `MAX_VARYING_VECTORS = 8`, `MAX_VERTEX_ATTRIBS = 8`, `MAX_TEXTURE_IMAGE_UNITS = 8`.
@@ -106,7 +107,7 @@ research (см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro
 | `MAX_FRAGMENT_UNIFORM_VECTORS = 16` | максимум 8 vec4 (`post_vtx`, +1 сэмплер = 9/16), `post_optics` 2 vec4 + 2 сэмплера = 4/16, `post_grade` 7 vec4 + 3 сэмплера = 10/16; остальное — константы и атрибуты |
 | Нет `precision` в GLSL 1.20 | блок `precision` только в web-ветке префикса (и в референсных web-блоках) |
 | `sin/exp` в шейдере | разрешены (детерминизм кадра не требуется) |
-| Динамические циклы запрещены в ES | циклов в шейдерах нет вообще |
+| Динамические циклы запрещены в ES | циклов нет; в `post_optics` motion-варианта (`RR_MOTION`) — только константный цикл 4 тапа (допустим в GLSL ES 1.00) |
 
 ## 5. Материалы → программы
 
@@ -133,7 +134,13 @@ research (см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro
 | `particle` | `a_pos`, `a_uv0`, `a_color` | `u_mvp` | `u_particle`, `u_tint`, `u_params` | `alpha`, `RR_ADDITIVE` |
 | `decal` | `a_pos`, `a_uv0` | `u_mvp`, `u_decal` | `u_mask`, `u_color`, `u_params` | `blob`, `RR_CUTOUT` |
 | `ui_quad` | `a_pos`, `a_uv0`, `a_color` | `u_ortho` | `u_tex` (кроме `RR_UNLIT`), `u_tint`, `u_params` | `RR_UNLIT` (solid), `textured` |
-| `post_optics` | `a_pos` (vec2) | — | `u_scene`, `u_lens_lut`, `u_lens`, `u_aspect` | `base`, `RR_NO_CA` |
+| `world_lightmap` | `a_pos`, `a_nrm`, `a_uv0`, `a_uv1`, `a_ca` | `u_mvp`, `u_fog`, `u_ambient`, `u_uv`, `u_roll` | `u_diffuse`, `u_lightmap`, `u_detail` (`RR_DETAIL`), `u_lm`, `u_fog_color`, `u_tint`, `u_lm_rect` | `base`, `RR_DETAIL`, `RR_FOG_EXP2` |
+| `prop_vertexlit` | `a_pos`, `a_nrm`, `a_uv0`, `a_color` | `u_mvp`, `u_normal`, `u_fog`, `u_roll` | `u_albedo`, `u_sun`, `u_sun_color`, `u_ambient`, `u_emissive` (`RR_EMISSIVE`), `u_fog_color`, `u_tint`, `u_static` | `base`, `RR_EMISSIVE`, `RR_FOG_EXP2` |
+| `alpha_test` | `a_pos`, `a_nrm`, `a_uv0`, `a_color` | `u_mvp`, `u_normal`, `u_wind`, `u_time`, `u_fog`, `u_sun`, `u_sun_color`, `u_roll` | `u_albedo`, `u_alpha`, `u_fog_color`, `u_ambient`, `u_sun`, `u_sun_color`, `u_tint` | `base`, `RR_WIND`, `RR_WIND`+`RR_FOG_EXP2` |
+| `sprite_gate` | `a_pos`, `a_uv0` | `u_mvp`, `u_color`, `u_fade`, `u_roll` | `u_atlas`, `u_tint`, `u_params` | `base`, `RR_ADDITIVE` |
+| `particle` | `a_pos`, `a_uv0`, `a_color` | `u_mvp`, `u_roll` | `u_particle`, `u_tint`, `u_params` | `alpha`, `RR_ADDITIVE` |
+| `decal` | `a_pos`, `a_uv0` | `u_mvp`, `u_decal`, `u_roll` | `u_mask`, `u_color`, `u_params` | `blob`, `RR_CUTOUT` |
+| `post_optics` | `a_pos` (vec2) | — | `u_scene`, `u_lens_lut`, `u_lens`, `u_aspect`, `u_motion` (`RR_MOTION`) | `base`, `RR_NO_CA`, `motion` (`RR_MOTION`), `no_ca_motion` (`RR_NO_CA`+`RR_MOTION`) |
 | `post_vtx` | `a_pos` (vec2) | — | `u_scene`, `u_sig`, `u_ghost`, `u_look`, `u_disp`, `u_feat`, `u_feat2`, `u_feat3`, `u_anim` | `base`, `RR_POST_VTX_CLEAN` |
 | `post_grade` | `a_pos` (vec2) | — | `u_scene`, `u_osd`, `u_dither`, `u_lift`, `u_gamma`, `u_gain`, `u_scan`, `u_osd_params`, `u_dither_params` | `base`, `RR_NO_SCANLINES` |
 | `debug_line` | `a_pos`, `a_color` | `u_view_proj` | `u_color` | `base` |
@@ -184,12 +191,13 @@ python tools/shader_gen.py [--shaders shaders] [--out build/gen/shaders]
    `dialects.glsl120|es100` → `{file, hash}`. Файлы и JSON детерминированы (два прогона
    байт-в-байт); сгенерированные заголовки — артефакт сборки, в репозиторий не коммитятся.
 8. `build/gen/shaders/shader_catalog.h` + `shader_catalog.c` (T-023): метаданные 13 программ,
-   27 вариантов × 2 диалекта (54 блоба с длиной, hash/hash64 и NUL-terminated `source`),
+   29 вариантов × 2 диалекта (58 блобов с длиной, hash/hash64 и NUL-terminated `source`),
    префиксы диалектов (`prefix`, `prefix_length`) и таблица material bindings (18 правил:
    `material_class` 0…7 → вариант по `flags_mask/flags_value`; биты 0…5 — канонические
    `MATL.flags`, биты 8…12 — внутренние селекторы `detail`, `wind`, `no_clouds`, `cutout`,
-   `fog_exp2`). `shader_catalog.c` включает все 54 заголовка; рантайм `src/render/rr_shader.c`
+   `fog_exp2`). `shader_catalog.c` включает все 58 заголовков; рантайм `src/render/rr_shader.c`
    делит блоб по `//#stage fragment` и компилирует стадии через таблицу GL-функций.
+   В T-083 добавлен define-бит `RR_MOTION` (`1<<12`), число блобов — 58 (13 программ/29 вариантов).
 
 Запрещённые конструкции (проверяются по коду без комментариев, ошибка с файлом/строкой):
 `in`/`out`, `texture(`, `textureLod(`, `texture2DLod(`, `textureCubeLod(`, `layout(`,

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """test_shader_gen.py - ctest driver for tools/shader_gen.py (T-020).
 
-Checks: 13 programs / 27 variants x 2 dialects = 54 headers (post_distort split into post_optics + post_vtx in T-081), determinism of two runs,
+Checks: 13 programs / 29 variants x 2 dialects = 58 headers (post_distort split into post_optics + post_vtx in T-081; motion variants in T-083), determinism of two runs,
 manifest consistency and hashes, preprocessor (#if/defined/#include/#pragma once),
 include path confinement, BOM/CRLF normalization, forbidden construct rejection,
 checked-in source sanity and optional glslangValidator compilation of GLSL 120.
@@ -210,8 +210,8 @@ def main() -> int:
             vname = f"{program['name']}_{variant['id']}"
             expected_variants[vname] = (program["name"], variant["id"],
                                         list(variant.get("defines", [])))
-    check(len(expected_variants) == 27,
-          f"variants.json has 27 variants (got {len(expected_variants)})")
+    check(len(expected_variants) == 29,
+          f"variants.json has 29 variants (got {len(expected_variants)})")
 
     src_files = sorted((shaders_dir / "src").glob("*.glsl"))
     check(len(src_files) == 13, f"shaders/src has 13 .glsl files (got {len(src_files)})")
@@ -226,6 +226,22 @@ def main() -> int:
         for pattern, label in FORBIDDEN_RAW:
             check(pattern.search(code) is None,
                   f"{src.name}: forbidden construct '{label}' in source")
+        # T-083 / ADR-036: rolling-shutter u_roll in every scene VS.
+        scene_roll = {
+            "world_lightmap.glsl", "prop_vertexlit.glsl", "alpha_test.glsl",
+            "sprite_gate.glsl", "particle.glsl", "decal.glsl",
+        }
+        if src.name in scene_roll:
+            for needle in ("uniform vec4 u_roll;",
+                           "clip.x += u_roll.x * clip.y;",
+                           "clip.y += u_roll.y * clip.w;",
+                           "gl_Position = clip;"):
+                check(needle in code,
+                      f"{src.name}: T-083 rolling-shutter has {needle!r}")
+        elif src.name in ("sky.glsl", "osd_glyph.glsl", "ui_quad.glsl",
+                          "debug_line.glsl"):
+            check("u_roll" not in code,
+                  f"{src.name}: screen-space/background pass has no u_roll")
 
     # Reference sources come from the research archive. world_lightmap and
     # alpha_test carry the documented T-042 real-level parity additions
@@ -285,6 +301,29 @@ def main() -> int:
         opt_fs = opt_fs_raw
         opt_reverse = [
             (
+                "#ifdef RR_MOTION\n"
+                "uniform vec4 u_motion;  // xy: NDC motion vector over one exposure (T-083)\n"
+                "#endif\n",
+                "",
+            ),
+            (
+                "#ifdef RR_MOTION\n"
+                "    // 4-tap motion blur along the NDC exposure vector (T-083 / ADR-036).\n"
+                "    // NDC [-1,1] -> UV [0,1] is *0.5; +Y NDC maps to +V in the scene FBO.\n"
+                "    {\n"
+                "        vec2 muv = u_motion.xy * 0.5;\n"
+                "        vec3 acc = vec3(0.0);\n"
+                "        for (int i = 0; i < 4; i++) {\n"
+                "            float t = float(i) / 3.0 - 0.5;\n"
+                "            acc += texture2D(u_scene, uv + muv * t).rgb;\n"
+                "        }\n"
+                "        c0 = mix(c0, acc * 0.25, clamp(length(u_motion.xy) * 80.0, 0.0, 0.7));\n"
+                "    }\n"
+                "#endif\n"
+                "\n",
+                "",
+            ),
+            (
                 "    // Radial chromatic aberration: R outward, B inward.\n"
                 "#ifdef RR_NO_CA\n"
                 "    vec3 c0 = texture2D(u_scene, uv).rgb;\n"
@@ -313,6 +352,13 @@ def main() -> int:
               "post_optics.glsl: fragment equals research post_distort "
               "plus documented RR_NO_CA/clamp split edits")
         optics_code = strip_comments(opt_fs_raw)
+        for needle in ("#ifdef RR_MOTION", "uniform vec4 u_motion;",
+                       "vec2 muv = u_motion.xy * 0.5;",
+                       "for (int i = 0; i < 4; i++)",
+                       "acc += texture2D(u_scene, uv + muv * t).rgb;",
+                       "c0 = mix(c0, acc * 0.25, clamp(length(u_motion.xy) * 80.0, 0.0, 0.7));"):
+            check(needle in optics_code,
+                  f"post_optics.glsl: T-083 motion blur has {needle!r}")
         for bad in ("u_sig", "u_ghost", "u_look", "u_disp", "u_feat",
                     "u_feat2", "u_feat3", "u_anim", "rr_hash21", "snow",
                     "noise", "ghost", "interlace", "agc"):
@@ -355,7 +401,17 @@ def main() -> int:
 
         parity_edits = {
             "world_lightmap.glsl": [
+                ("// Uniform budget: VS 7 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.\n",
+                 "// Uniform budget: VS 6 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.\n"),
+                ("uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n"
+                 "uniform vec4 u_roll;     // xy: rolling-shutter shear/shift (T-083; 0 = off)\n",
+                 "uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n"),
                 ("uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n", ""),
+                ("    vec4 clip = u_mvp * vec4(a_pos, 1.0);\n"
+                 "    clip.x += u_roll.x * clip.y;\n"
+                 "    clip.y += u_roll.y * clip.w;\n"
+                 "    gl_Position = clip;\n",
+                 "    gl_Position = u_mvp * vec4(a_pos, 1.0);\n"),
                 ("    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;\n",
                  "    v_uv0 = a_uv0;\n"),
                 ("uniform vec4 u_tint;       // rgb: material tint\n"
@@ -372,8 +428,20 @@ def main() -> int:
                  "    vec3 lm = texture2D(u_lightmap, v_uv1).rgb * u_lm.x;\n"),
             ],
             "alpha_test.glsl": [
+                ("// Uniform budget: VS 9 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.\n",
+                 "// Uniform budget: VS 8 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.\n"),
                 ("uniform mat4 u_mvp;\nuniform mat3 u_normal;\n",
                  "uniform mat4 u_mvp;\n"),
+                ("uniform vec4 u_sun;       // xyz: direction to sun, w: intensity\n"
+                 "uniform vec4 u_sun_color; // rgb\n"
+                 "uniform vec4 u_roll;      // xy: rolling-shutter shear/shift (T-083; 0 = off)\n",
+                 "uniform vec4 u_sun;       // xyz: direction to sun, w: intensity\n"
+                 "uniform vec4 u_sun_color; // rgb\n"),
+                ("    vec4 clip = u_mvp * vec4(p, 1.0);\n"
+                 "    clip.x += u_roll.x * clip.y;\n"
+                 "    clip.y += u_roll.y * clip.w;\n"
+                 "    gl_Position = clip;\n",
+                 "    gl_Position = u_mvp * vec4(p, 1.0);\n"),
                 ("    v_nrm = u_normal * a_nrm;\n", "    v_nrm = a_nrm;\n"),
                 ("uniform vec4 u_sun;        // xyz: direction to sun, w: intensity\n"
                  "uniform vec4 u_sun_color;  // rgb\n"
@@ -403,12 +471,12 @@ def main() -> int:
         # ---- 2. full generation: 54 headers + manifest -------------------
         r = run_tool(tool, ["--shaders", str(shaders_dir), "--out", str(out1)])
         check(r.returncode == 0, f"generator exit 0: {r.stderr}")
-        check("13 programs" in r.stdout and "27 variants" in r.stdout
-              and "54 files" in r.stdout,
-              f"CLI summary mentions 13/27/54: {r.stdout!r}")
+        check("13 programs" in r.stdout and "29 variants" in r.stdout
+              and "58 files" in r.stdout,
+              f"CLI summary mentions 13/29/58: {r.stdout!r}")
         header_re = re.compile(r".+\.(?:glsl120|es100)\.[0-9a-f]{16}\.h")
         headers = sorted(p for p in out1.iterdir() if header_re.fullmatch(p.name))
-        check(len(headers) == 54, f"54 headers generated (got {len(headers)})")
+        check(len(headers) == 58, f"58 headers generated (got {len(headers)})")
         catalog_h = out1 / "shader_catalog.h"
         catalog_c = out1 / "shader_catalog.c"
         check(catalog_h.is_file(), "shader_catalog.h generated")
@@ -417,12 +485,12 @@ def main() -> int:
             catalog_h_text = catalog_h.read_text(encoding="utf-8")
             check("RR_SHADER_CATALOG_PROGRAM_COUNT 13u" in catalog_h_text,
                   "catalog header declares 13 programs")
-            check("RR_SHADER_CATALOG_VARIANT_COUNT 27u" in catalog_h_text,
-                  "catalog header declares 27 variants")
+            check("RR_SHADER_CATALOG_VARIANT_COUNT 29u" in catalog_h_text,
+                  "catalog header declares 29 variants")
             check("RR_SHADER_CATALOG_DIALECT_COUNT 2u" in catalog_h_text,
                   "catalog header declares 2 dialects")
-            check("RR_SHADER_CATALOG_BLOB_COUNT 54u" in catalog_h_text,
-                  "catalog header declares 54 blobs")
+            check("RR_SHADER_CATALOG_BLOB_COUNT 58u" in catalog_h_text,
+                  "catalog header declares 58 blobs")
             check("RR_SHADER_CATALOG_BINDING_COUNT 18u" in catalog_h_text,
                   "catalog header declares 18 material bindings")
             for macro in ("RR_SHADER_MATF_TWO_SIDED", "RR_SHADER_MATF_EMISSIVE",
@@ -442,7 +510,7 @@ def main() -> int:
                     if f"{entry_name}.{dialect}." not in catalog_c_text:
                         missing_includes.append(f"{entry_name}/{dialect}")
             check(not missing_includes,
-                  f"catalog source includes all 54 blobs: {missing_includes[:3]}")
+                  f"catalog source includes all 58 blobs: {missing_includes[:3]}")
         manifest_path = out1 / "shader_manifest.json"
         check(manifest_path.is_file(), "shader_manifest.json written")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -452,7 +520,7 @@ def main() -> int:
               and "shader_gen" in manifest["generator"],
               f"manifest generator present: {manifest.get('generator')}")
         mvariants = manifest.get("variants", [])
-        check(len(mvariants) == 27, f"manifest lists 27 variants (got {len(mvariants)})")
+        check(len(mvariants) == 29, f"manifest lists 29 variants (got {len(mvariants)})")
         check({v.get("name") for v in mvariants} == set(expected_variants),
               "manifest variant names match variants.json")
 
@@ -501,7 +569,7 @@ def main() -> int:
                           f"{filename}: web prefix + precision block")
                 check(expected_hash(dialect, defines, text) == hash16,
                       f"{filename}: manifest hash matches payload")
-        check(len(seen_files) == 54, f"manifest references 54 unique files (got {len(seen_files)})")
+        check(len(seen_files) == 58, f"manifest references 58 unique files (got {len(seen_files)})")
         check({p.name for p in headers} == seen_files,
               "no unreferenced headers in output directory")
 
@@ -710,8 +778,8 @@ def main() -> int:
                     check(gr.returncode == 0,
                           f"glslangValidator {entry['name']} {stage}: {gr.stdout}{gr.stderr}")
                 checked += 1
-            check(checked == 27,
-                  f"glslangValidator checked 27 GLSL 120 variants (got {checked})")
+            check(checked == 29,
+                  f"glslangValidator checked 29 GLSL 120 variants (got {checked})")
         else:
             print(
                 "INFO: glslangValidator not found in PATH; GLSL compilation validation "

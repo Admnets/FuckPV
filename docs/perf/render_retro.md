@@ -1321,3 +1321,55 @@ ghost/sync/vignette/dirt/interlace/AGC/saturation).
   `render_retro` 24 664). Генератор: 13 программ/27 вариантов/54 заголовка,
   детерминизм двух прогонов подтверждён; manifest 11 841 Б, SHA-256
   `e24cd59be2411596fbbd3b81805bcb20573ff22c9eee5203330c966a425e53b5`.
+
+## 26. T-083: стоимость motion blur (4 тапа в Pass 1) и rolling shutter (VS-shear)
+
+**Статус:** T-083 (ADR-036). Реальный GL, Windows 10 x64, Intel Core i5-7500,
+GCC 16.2.0 (w64devkit), Release/Ninja, `GL_RENDERER=Radeon RX550/550 Series`,
+GL 4.6.0 Compatibility (`GLSL=4.60`). Стенд — временная копия `mt_gl_smoke --bench`
+(scratch, в репозиторий не коммитилась): скрытое окно WGL, `rr_init` (GLSL 120,
+MEDIUM, 100 % scale), вход `tests/fixtures/rr_ref/synthetic_assets.mtlvl`
+(2 меша, 26 треугольников), камера `preview`, `N=600`, warmup 3, `glFinish`
+до/после цикла, 3 прогона на конфигурацию, 1280×720; захват/PNG вне замера.
+Режимы: `no_post` (`RR_FLAG_NO_POST`), `clean` (3 прохода, `analog == NULL`),
+`motion` (3 прохода, `analog.flags = MT_POSTF_MOTION_BLUR`, `motion_x = 0.2`,
+вариант `post_optics/motion`), `roll` (3 прохода, `analog.flags =
+MT_POSTF_ROLLING_SHUT`, `roll_shear = 0.25`, `u_roll` в VS сцены).
+
+| Режим | ms/кадр (3 прогона) | Медиана, ms | FPS (медиана) | draw_calls | state_changes | rr_hash |
+|---|---|---:|---:|---:|---:|---|
+| `no_post` | 0,2802 / 0,2366 / 0,2542 | 0,2542 | 3 934 | 3 | 7 | `0xb43c7bc30f6848c9` |
+| `clean` | 0,5468 / 0,5696 / 0,5622 | 0,5622 | 1 779 | 6 | 13 | `0xec93521608374566` |
+| `motion` | 0,6957 / 0,7051 / 0,7057 | 0,7051 | 1 418 | 6 | 13 | `0xf251c3e881b1a9ca` |
+| `roll` | 0,6136 / 0,5988 / 0,5809 | 0,5988 | 1 670 | 6 | 13 | `0x57bcbb8be86c5cb2` |
+
+- **Motion blur (Pass 1, `post_optics/motion`):** +0,143 мс к `clean` на 1280×720
+  (+25,4 %) — 4 константных тапа `texture2D(u_scene, uv + muv*t)` (доп. 4
+  scene-выборки на пиксель в motion-варианте; FS tex 4→8 у `motion`, 2→6 у
+  `no_ca_motion`), 1 доп. vec4 uniform (FS vec4 2→3), ~+16 ALU FS; бюджет
+  WebGL1 `MAX_FRAGMENT_UNIFORM_VECTORS=16` не нарушен. На 8600 GT не измерялось;
+  по канону §6 это ~3–4 доп. текстурных чтения на пиксель (оценка не измерялась).
+- **Rolling shutter (VS сцены):** +0,037 мс к `clean` (+6,5 %) на synthetic-сцене
+  (26 треугольников) — вклад в основном шум/стоимость uniform-загрузки; сам shear —
+  2 multiply-add на вершину (`clip.x += u_roll.x*clip.y`, `clip.y += u_roll.y*clip.w`)
+  в 6 VS; на стресс-сцене (131 270 треугольников) это ~786 тыс. ALU-операций/кадр
+  (2 ALU × 3 вершины × ~131k), что при 12 GALU/s класса 8600 GT <0,1 мс/кадр
+  (оценка, не замер). `draw_calls`/`state_changes` не меняются (6/13); при
+  нулевых полях/флагах uniform `u_roll` не загружается вовсе (GL-поток T-081).
+- **Хеши:** каждый режим детерминирован между 3 прогонами; `motion` и `roll`
+  меняют кадр относительно `clean` (разные `rr_hash`). Время `no_post` на
+  этой машине немного выше §25 (0,25 против 0,21 мс) — разброс стенда/машины;
+  сравнение `motion`/`roll` корректно относительно `clean` того же прогона.
+- **Генератор/бюджеты T-083:** 13 программ / 29 вариантов / 58 заголовков,
+  детерминизм двух прогонов подтверждён; 58 заголовков 878 474 Б,
+  `shader_manifest.json` 12 787 Б (SHA-256
+  `dc5ef3e7247992f04cf3d904aceda939be7347005efe5c2346de132489808015`),
+  `shader_catalog.h/.c` — 3 729 / 18 802 Б; define-бит `RR_MOTION = 1<<12`.
+- **Тесты T-083 (эта машина):** `render_retro_core_unit` 1549/0,
+  `render_retro_post_gl_test` 173/0, `render_retro_shader_unit` 1856/0,
+  `shader_gen_test` 966/0, `mt_test_frames_test` 325/0 (strict 326/0),
+  `render_golden_test` 569/0, `render_stress_scene_test` 145/0 (strict 146/0);
+  default `ctest -LE slow -j4` 46/46 PASS; `ctest -L slow -j2` 2/2 PASS;
+  `check_deps.py` OK (14), `check_flags.py` OK (30 файлов, gcc),
+  `check_symbols.py --platform windows` OK (9 библиотек, 62 181 инструкция,
+  `render_retro` 24 981), `python scripts/check_mojibake.py` OK (538 файлов).

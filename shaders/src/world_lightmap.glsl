@@ -10,7 +10,7 @@
 //   2 a_uv0  vec2    8 B  (diffuse, tiled; may exceed 1.0)
 //   3 a_uv1  vec2    8 B  (lightmap atlas, 0..1, already page-normalised)
 //   4 a_ca   float   1 B  (baked corner occlusion, 0..1 -> normalized byte)
-// Uniform budget: VS 6 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.
+// Uniform budget: VS 7 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.
 
 #ifdef MT_WEBGL
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -30,6 +30,7 @@ uniform mat4 u_mvp;
 uniform vec4 u_fog;      // x: start_m, y: end_m, z: density, w: mode 0=none 1=linear 2=exp2
 uniform vec4 u_ambient;  // rgb: global ambient (linear), a: ambient intensity
 uniform vec4 u_uv;       // xy: uv scale, zw: uv offset
+uniform vec4 u_roll;     // xy: rolling-shutter shear/shift (T-083; 0 = off)
 
 varying vec2  v_uv0;
 varying vec2  v_uv1;
@@ -37,7 +38,10 @@ varying float v_fog;
 varying vec4  v_light;   // rgb: ambient*ca, a: ca
 
 void main() {
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    vec4 clip = u_mvp * vec4(a_pos, 1.0);
+    clip.x += u_roll.x * clip.y;
+    clip.y += u_roll.y * clip.w;
+    gl_Position = clip;
 
     // For a standard GL perspective matrix clip.w == -z_view, so this is the
     // view-space distance without a second matrix multiply.

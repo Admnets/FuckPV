@@ -15,6 +15,8 @@
  *       [--osd | --no-osd]                    (default: --osd)
  *       [--osd-readable]                      (OSD after pass 3; clean overlay)
  *       [--camera-profile <P1..P5|P3_169|P4_169|none>] (default: P1)
+ *       [--motion-x <N>] [--motion-y <N>]     (-1..1 NDC; MT_POSTF_MOTION_BLUR)
+ *       [--roll-shear <N>] [--roll-shift-y <N>] (-1..1; MT_POSTF_ROLLING_SHUT)
  *       [--report <file.json>]                (optional deterministic manifest)
  *       [--list-cameras] [--help] [--force]
  *
@@ -227,6 +229,12 @@ typedef struct {
     int osd;
     int osd_readable;
     int cam_profile_id; /* -1 = none */
+    float motion_x;
+    float motion_y;
+    float roll_shear;
+    float roll_shift_y;
+    int motion_set;
+    int roll_set;
     int force;
     int list_cameras;
     int help;
@@ -318,6 +326,12 @@ static void usage(FILE* out) {
         "  --camera-profile <id>                P1|P2|P3|P3_169|P4|P4_169|P5|none\n"
         "                                       lens k1/k2 residual (default: P1); camera\n"
         "                                       spec FOV is always kept from the fixture\n"
+        "  --motion-x <N> --motion-y <N>        NDC motion vector over one exposure,\n"
+        "                                       finite -1..1 (MT_POSTF_MOTION_BLUR;\n"
+        "                                       added to analog.flags when non-zero)\n"
+        "  --roll-shear <N> --roll-shift-y <N>  rolling-shutter shear/shift, finite -1..1\n"
+        "                                       (MT_POSTF_ROLLING_SHUT; added to analog.flags\n"
+        "                                       when non-zero)\n"
         "  --report <file.json>                 write deterministic manifest JSON\n"
         "  --list-cameras                       print built-in camera table and exit\n"
         "  --force                              overwrite existing outputs\n"
@@ -812,6 +826,10 @@ static int build_analog_params(const tf_opts* o, const char* level_name,
     if (o->profile == TF_PROF_CLEAN) {
         mt_analog_clean(out);
         out->noise_seed = seed;
+        if (o->motion_x != 0.0f || o->motion_y != 0.0f)
+            out->flags |= MT_POSTF_MOTION_BLUR;
+        if (o->roll_shear != 0.0f || o->roll_shift_y != 0.0f)
+            out->flags |= MT_POSTF_ROLLING_SHUT;
         return 1;
     }
     {
@@ -868,6 +886,12 @@ static int build_analog_params(const tf_opts* o, const char* level_name,
                                                ? MT_POST_MEDIUM
                                                : MT_POST_HIGH));
         out->flags &= mask;
+        /* T-083: explicit CLI motion/roll parameters enable their flags even
+         * when the selected profile mask (LOW/MEDIUM) omits them. */
+        if (o->motion_x != 0.0f || o->motion_y != 0.0f)
+            out->flags |= MT_POSTF_MOTION_BLUR;
+        if (o->roll_shear != 0.0f || o->roll_shift_y != 0.0f)
+            out->flags |= MT_POSTF_ROLLING_SHUT;
         out->noise_seed = seed;
         return 1;
     }
@@ -955,16 +979,28 @@ typedef struct {
     mt_analog_params analog;
 } tf_result;
 
+static void fmt_part_num(double v, char* out, size_t cap) {
+    size_t i;
+    fmt_num(v, out, cap);
+    for (i = 0; out[i] != '\0'; i++) {
+        if (out[i] == '.') out[i] = 'p';
+    }
+}
+
 static int build_filename(char* out, size_t cap, const tf_opts* o,
                           const tf_level* lvl, const tf_camera* cam) {
     char snr_s[32];
     char snr_part[48];
     char frame_part[32];
     char seed_part[48];
+    char motion_part[96];
+    char roll_part[96];
     const char* osd_part;
     snr_part[0] = '\0';
     frame_part[0] = '\0';
     seed_part[0] = '\0';
+    motion_part[0] = '\0';
+    roll_part[0] = '\0';
     if (o->profile != TF_PROF_CLEAN) {
         fmt_num((double)o->snr_db, snr_s, sizeof(snr_s));
         snprintf(snr_part, sizeof(snr_part), "_snr%s", snr_s);
@@ -985,11 +1021,25 @@ static int build_filename(char* out, size_t cap, const tf_opts* o,
         }
         snprintf(seed_part, sizeof(seed_part), "_ns%s", seed_s);
     }
+    if (o->motion_set || o->motion_x != 0.0f || o->motion_y != 0.0f) {
+        char xs[32];
+        char ys[32];
+        fmt_part_num((double)o->motion_x, xs, sizeof(xs));
+        fmt_part_num((double)o->motion_y, ys, sizeof(ys));
+        snprintf(motion_part, sizeof(motion_part), "_mx%s_my%s", xs, ys);
+    }
+    if (o->roll_set || o->roll_shear != 0.0f || o->roll_shift_y != 0.0f) {
+        char ss[32];
+        char ys[32];
+        fmt_part_num((double)o->roll_shear, ss, sizeof(ss));
+        fmt_part_num((double)o->roll_shift_y, ys, sizeof(ys));
+        snprintf(roll_part, sizeof(roll_part), "_rs%s_ry%s", ss, ys);
+    }
     {
-        int n = snprintf(out, cap, "%s__%s__%s_%s%s%s%s%s.png",
+        int n = snprintf(out, cap, "%s__%s__%s_%s%s%s%s%s%s%s.png",
                          lvl->name, cam->name, cam_profile_code(o->cam_profile_id),
                          profile_name(o->profile), snr_part, osd_part,
-                         frame_part, seed_part);
+                         frame_part, seed_part, motion_part, roll_part);
         if (n <= 0 || (size_t)n >= cap) return 0;
     }
     return 1;
@@ -1021,6 +1071,10 @@ static int write_report(const char* path, const tf_opts* o,
     fprintf(f, "  \"camera_profiles\": \"lens k1/k2 only; FOV from camera spec\",\n");
     fprintf(f, "  \"frame_index\": %d,\n", o->frame_index);
     fprintf(f, "  \"time_s\": %.6f,\n", 1.0);
+    fprintf(f, "  \"motion_x\": %.6f,\n", (double)o->motion_x);
+    fprintf(f, "  \"motion_y\": %.6f,\n", (double)o->motion_y);
+    fprintf(f, "  \"roll_shear\": %.6f,\n", (double)o->roll_shear);
+    fprintf(f, "  \"roll_shift_y\": %.6f,\n", (double)o->roll_shift_y);
     fprintf(f, "  \"analog_source\": \"%s\",\n",
             o->profile == TF_PROF_CLEAN
                 ? "mt_analog_clean"
@@ -1207,6 +1261,34 @@ int main(int argc, char** argv) {
                         v);
                 return 1;
             }
+        } else if (strcmp(a, "--motion-x") == 0 && i + 1 < argc) {
+            if (!parse_float_range(argv[++i], -1.0f, 1.0f, &o.motion_x)) {
+                err_msg("MT-E-ARG",
+                        "--motion-x expects a finite number -1..1");
+                return 1;
+            }
+            o.motion_set = 1;
+        } else if (strcmp(a, "--motion-y") == 0 && i + 1 < argc) {
+            if (!parse_float_range(argv[++i], -1.0f, 1.0f, &o.motion_y)) {
+                err_msg("MT-E-ARG",
+                        "--motion-y expects a finite number -1..1");
+                return 1;
+            }
+            o.motion_set = 1;
+        } else if (strcmp(a, "--roll-shear") == 0 && i + 1 < argc) {
+            if (!parse_float_range(argv[++i], -1.0f, 1.0f, &o.roll_shear)) {
+                err_msg("MT-E-ARG",
+                        "--roll-shear expects a finite number -1..1");
+                return 1;
+            }
+            o.roll_set = 1;
+        } else if (strcmp(a, "--roll-shift-y") == 0 && i + 1 < argc) {
+            if (!parse_float_range(argv[++i], -1.0f, 1.0f, &o.roll_shift_y)) {
+                err_msg("MT-E-ARG",
+                        "--roll-shift-y expects a finite number -1..1");
+                return 1;
+            }
+            o.roll_set = 1;
         } else {
             err_msg("MT-E-ARG", "unknown or incomplete argument: %s", a);
             return 1;
@@ -1565,6 +1647,10 @@ int main(int argc, char** argv) {
             fd.viewport[2] = 0u;
             fd.viewport[3] = 0u;
             fd.analog = &analog;
+            fd.motion_x = o.motion_x;
+            fd.motion_y = o.motion_y;
+            fd.roll_shear = o.roll_shear;
+            fd.roll_shift_y = o.roll_shift_y;
 
             if (o.osd) {
                 osd_seq++;

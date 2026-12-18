@@ -56,7 +56,7 @@ static const char* const k_uniform_names[RR_UNIFORM_COUNT] = {
     "u_osd_params", "u_dither_params", "u_view_proj",
     "u_uv", "u_lm_rect", "u_static", "u_horizon",
     "u_sig", "u_ghost", "u_look", "u_disp", "u_feat", "u_feat2",
-    "u_feat3", "u_anim"
+    "u_feat3", "u_anim", "u_roll", "u_motion"
 };
 
 _Static_assert(sizeof(k_uniform_names) / sizeof(k_uniform_names[0]) ==

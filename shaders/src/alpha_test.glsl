@@ -6,7 +6,7 @@
 // depth writes on, and G84 still gets early-Z for the majority of pixels.
 //
 // Attributes: a_pos(0) a_nrm(1) a_uv0(2) a_color(4)  — 32-byte RR_VF_PROP stride.
-// Uniform budget: VS 8 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.
+// Uniform budget: VS 9 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.
 
 #ifdef MT_WEBGL
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -28,6 +28,7 @@ uniform vec4 u_time;      // x: seconds, y: frequency, z: alpharef, w: alpha tes
 uniform vec4 u_fog;       // x: start, y: end, z: density, w: mode
 uniform vec4 u_sun;       // xyz: direction to sun, w: intensity
 uniform vec4 u_sun_color; // rgb
+uniform vec4 u_roll;      // xy: rolling-shutter shear/shift (T-083; 0 = off)
 
 varying vec2  v_uv;
 varying vec3  v_nrm;
@@ -44,7 +45,10 @@ void main() {
     p += u_wind.xyz * (s * 0.5 + 0.5) * u_wind.w * a_uv0.y;
 #endif
 
-    gl_Position = u_mvp * vec4(p, 1.0);
+    vec4 clip = u_mvp * vec4(p, 1.0);
+    clip.x += u_roll.x * clip.y;
+    clip.y += u_roll.y * clip.w;
+    gl_Position = clip;
 
     float dist = gl_Position.w;
     float f = 0.0;
