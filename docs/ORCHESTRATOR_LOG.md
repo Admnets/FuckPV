@@ -1037,3 +1037,12 @@
 - decisions: ADR-037 (SDL3 submodule), ADR-038 (append-only UI v2); T-073 Dev-F, T-074 Dev-E запускаются параллельно, T-075 после SDL3
 - next: Запустить субагентов T-073 (task/T-073-platform-hid) и T-074 (task/T-074-ui-layer); после приёмки T-073 запустить T-075
 - refs: ADR-037; ADR-038; T-073; T-074; T-075; L-109
+
+## L-111 — 2026-12-19 — T-073 и T-074 приняты и слиты; старт T-075
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Приняты и squash-merged PR #80 (T-073 platform_hid на SDL3 3.4.22 + HIDAPI, submodule third_party/SDL, d997790) и PR #79 (T-074 ui_layer v2 по ресёрчу 06: экраны/калибровка/биндинги/стики/тултипы/9 страйков assets/ui, 2198715); ветка T-074 синхронизирована с main после T-073; T-075 переведена в in_progress (SDL3 теперь в main)
+- files: src/platform/hid/**; src/ui/**; assets/ui/**; CMakeLists.txt; presets/input_profile_elrs.json; tests/unit/test_platform_hid*.c; tests/unit/test_ui_layer.c; docs/handoff/{platform_hid,ui_layer}.md; docs/perf/{platform_hid,ui_layer}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: T-073: ctest 49/49, virtual-only 2/2, check_deps/flags/symbols/mojibake/format PASS; T-074: ctest 5/5 (ui_layer_unit 348/0, platform_hid*, headers), virtual HID 2/2, check_* /format PASS; оба PR MERGED
+- decisions: T-073 принята (D-40: C7 p99 на реальном пульте PENDING, Linux/Emscripten не локально, CI submodules нужно обновить отдельно); T-074 принята (D-41: не pixel-perfect по PO, deadzone_permille uint8 50..255, switch_mask uint8 наружу, GARAGE/PID дизайн-уровень); T-075 запускается
+- next: Запустить и принять T-075 (Dev-I): окно SDL3, цикл 8 кГц + рендер, пресет/.mtlvl, камера, present, font_rev; затем T-076 и AUDIT-009
+- refs: PR #80 merge d997790; PR #79 merge 2198715; T-073; T-074; T-075; ADR-037; ADR-038; L-110
