@@ -150,6 +150,23 @@ else()
   target_compile_definitions(platform_hid PRIVATE MT_HID_VIRTUAL_ONLY=1)
 endif()
 
+# T-074: UI layer (ui_layer.h v2, ADR-038) — night-crt-osd / Phosphor screens,
+# 9 IBM Plex Sans R8 strike metrics; draws only via rr_draw_list_* (RR_PASS_UI).
+mt_add_deterministic_module(ui_layer DEPS core_math render_retro core_physics fc_sitl platform_hid SOURCES
+  src/ui/ui_hash.c
+  src/ui/ui_text.c
+  src/ui/ui_font_data.c
+  src/ui/ui_core.c
+  src/ui/ui_garage.c
+  src/ui/ui_calib.c
+  src/ui/ui_input.c
+  src/ui/ui_keys.c
+  src/ui/ui_draw_core.c
+  src/ui/ui_draw_screens.c
+  src/ui/ui_draw_screens2.c
+  src/ui/ui_render.c)
+target_include_directories(ui_layer PRIVATE src/ui)
+
 # render_retro: T-009 slice 1 — CPU .mtlvl loader/validator + GL stubs (no GL/glad/SDL).
 # T-023 adds the shader runtime + generated catalog (no GL libraries linked).
 # T-024 adds the GL core slice 1 (lifecycle/caps/RT/FBO/quality, no GL libraries).
@@ -775,6 +792,17 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME camera_profiles_unit COMMAND test_camera_profiles)
 
+  # T-074: ui_layer unit/contract/golden tests (mock rr_draw_list + platform_hid stubs, no GL).
+  add_executable(test_ui_layer tests/unit/test_ui_layer.c)
+  target_include_directories(test_ui_layer PRIVATE src/ui)
+  target_link_libraries(test_ui_layer PRIVATE ui_layer core_math)
+  set_target_properties(test_ui_layer PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_ui_layer PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME ui_layer_unit COMMAND test_ui_layer)
   # T-073: platform_hid unit test (виртуальный/инъекционный бэкенд; публичный контракт).
   add_executable(test_platform_hid tests/unit/test_platform_hid.c)
   target_include_directories(test_platform_hid PRIVATE src/platform/hid)

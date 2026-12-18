@@ -1,0 +1,157 @@
+# handoff: ui_layer (T-074)
+
+**Дата:** 2026-12-18. **Задача:** T-074 — реализация `ui_layer` (C17, `include/mt_api/ui_layer.h`
+v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-osd» / «Фосфор» (IBM Plex Sans,
+9 страйков R8 8–48 px, RGBA `ui_icons`, палитра «Фосфор»). **Зона:** `src/ui/` (кроме
+`src/ui/camera/`), `assets/ui/`, `tests/unit/test_ui_layer.c`, CMake-цель `ui_layer` и тест
+`test_ui_layer`, `docs/handoff/ui_layer.md`, `docs/perf/ui_layer.md`.
+`include/mt_api/*`, `src/platform/*`, `src/render/*` не изменялись.
+
+## 1. Что реализовано
+
+- **Полный контракт `ui_layer.h` v2 (56 объявлений, все символы присутствуют):**
+  - контекст: `ui_create/destroy`, `ui_theme_set`, `ui_config_defaults/validate`,
+    `ui_theme_defaults`;
+  - состояние: `ui_state_init/validate/hash` (канонический streaming xxHash64, включая
+    append-only поля ADR-038), `ui_set_lang/ui_get_lang`, `ui_tr_static/ui_tr`,
+    `ui_fmt_int/fixed/time/speed/mass/cells` (без libm/snprintf);
+  - события: `ui_emit_event`/`ui_poll_events` (кольцо `UI_MAX_EVENTS=32`), `UI_EVT_*` включая
+    `UI_EVT_TIP_*`, `UI_EVT_STICK_*`, `UI_EVT_CALIBRATION_*`, `UI_EVT_MODAL_*`,
+    `UI_EVT_REQUEST`; запросы `UI_REQ_*` включая `UI_REQ_CALIBRATION_*` (1<<16..18) и
+    `UI_REQ_SAVE_HID_PROFILE` (1<<19);
+  - ввод: `ui_update`, `ui_input_key`, `ui_input_nav`, `ui_input_reset`, `ui_go`,
+    `ui_open_modal`, `ui_close_modal`;
+  - кадр: `ui_build`, `ui_emit`, `ui_render_frame`, `ui_build_stats_get` (команды/квады/текст/
+    строки/байты текста/dropped/xxHash64 буфера), `ui_map_to_virtual`, `ui_ui_scale`,
+    `ui_test_pressure`, `ui_test_pending_cmds`;
+  - baseline-фасад: `ui_init`, `ui_shutdown`, `ui_facade_tick`, `ui_input`, `ui_render`,
+    `ui_facade_ctx` (единственный модульный экземпляр);
+  - настройки: `ui_settings_defaults/clamp/apply/export` (JSON `settings_ui.json`, поля v2
+    `stick_mode`, `show_stick_indicators`);
+  - гараж/пресеты: `ui_garage_resolve/from_preset/eval/to_cp_desc`,
+    `ui_preset_parse_json/write_json` (минимальный парсер/сериализатор схемы
+    `drone_preset.schema.json` v1 без аллокаций).
+- **Экраны (макет «Фосфор», виртуальный холст 1280×720, масштаб `min(w/1280,h/720)≥0.5`,
+  safe area 64×36, `RR_PASS_UI`):** `MAIN`, `LEVELS`, `GARAGE` (дизайн-уровень/post-MVP),
+  `FLIGHT` (HUD, рамка OSD, индикаторы стиков 84×84 в нижних углах, ARM/DISARM, Mode 1/2/3/4,
+  FM-разбивка), `PAUSE`, `OSD_MENU` (read-only буфер 30×16), `RESULTS` (Обзор/Круги/График,
+  действия Повторить/Дальше/В меню), `RECORDS`, `SETTINGS` (6 вкладок UI/GFX/INPUT/DRONE/A11Y/SYS,
+  `--set-row-h 44`, TEXT BOX лицензий со скроллом), `CALIBRATION` (мастер 6 шагов, 3 панели
+  340/500/280, live-стики, полосы каналов, прогресс, таймаут 20 с), `BINDINGS` (8 функций,
+  таблица, автоопределение тумблера: захват 0.3 с, ожидание 10 с, конфликт → подтверждение).
+  `BOOT` — внутренний оверлей при входе в `FLIGHT` из `LEVELS`/рестарта/результатов
+  (`UI_BOOT_TICKS=400 мс`, пропуск любым ключом; отдельного `ui_screen` в ADR-038 нет).
+- **Общие компоненты:** 9-slice панели (`theme.panel_texture`, иначе процедурные квады+кант),
+  9-slice `ui_panels` (4 ячейки 32×32), `ui_icons` (RGBA4444 128×128, сетка 8×8, 60 иконок,
+  включая `★☆◄►` и `●○■□◆◇`), плашки/кнопки/строки настроек/меню, единая типографическая
+  шкала (`--plate-tag-h 20`, `--plate-btn-h 42/38`), скроллбары (трек 16, ползунок ≥24,
+  стрелки 16×16, колесо/PgUp/PgDn/↑↓, скрыт без переполнения), ellipsis без уменьшения кегля
+  (обрезка по advance-метрикам, `…` U+2026 из атласа, пунктир, полный текст в тултипе),
+  тултип 0 мс (ховер следует за мышью 1:1, фокус без следования, Esc закрывает, клампинг в
+  safe area 64×36, перенос 360 px), tip «?» 22×22/18×18 (пунктирная обводка, цвет текста).
+  Выбор страйка по `ui_ui_scale`: ≤0.75 → 8 px, ≤1.25 → 16/12, ≤1.75 → 24/18, ≤2.5 → 32/24,
+  иначе 48/36; текст 1:1 физическими пикселями без transform-скейла.
+- **ADR-038:** `ui_state.hover_id/tip_id/tip_visible/tip_reason/stick_mode/
+  show_stick_indicators/modal_text_lines` обновляются в `ui_update`/`ui_build`; enum-значения
+  `UI_SCREEN_CALIBRATION=9`, `UI_SCREEN_BINDINGS=10`, `UI_SCREEN_COUNT=11`; тема использует 9
+  `font_atlas_*` как material `RR_CMD_TEXT` (0 → fallback `font_texture`/0).
+- **Калибровка/биндинги** используют существующий `platform_hid.h` без его изменения:
+  `hid_poll_raw`, `hid_calibration_begin/update/capture_center/finish`, `hid_get_profile`,
+  `hid_eval_switches`; при отсутствии сырых сэмплов биндинги используют
+  `mt_input_sample.switches` (fallback). В тестах — локальные заглушки, от реализации T-073
+  тест не зависит; CMake подключает `platform_hid`, только если цель уже существует.
+- **Ассеты `assets/ui/` (25 файлов, 3 374 908 Б):** 9 `.r8` + 9 `.png` (кан. `atlas/`),
+  `metrics.json`, `manifest.json` (id/размеры/страйки/уровни/хеши SHA-256/бюджет VRAM/палитра),
+  `OFL-IBM-Plex.txt`, `ui_panels.{png,rgba}`, `ui_icons.{png,rgba}`. TTF не коммитились.
+  VRAM: страйки 2 981 888 Б (2.84 МиБ; уникально 2 719 744 Б = 2.59 МиБ, `small_2x`=`lg`),
+  панели 8 КиБ, иконки 32 КиБ; итого **3 022 848 Б = 2.88 МиБ = 4.50 % от 64 МиБ**.
+  Компактные метрики для рантайма сгенерированы в `src/ui/ui_font_data.c/.h` (191 глиф ×
+  9 страйков: advance/col/row, размеры/ячейки/кернинг-spacing).
+- **Палитра «Фосфор»:** bg `#050a0c`, bg2 `#081215`, panel `#0c1b1f`, panel2 `#0f2e2c`,
+  line `#16363c`, line2 `#2b6a6e`, hi `#d8f4ec`, dim `#6e9a94`, ok `#35e29a`, amber `#ffc24d`,
+  cyan `#4be0ff`, err `#ff5a36`, warn `#ffd23f`; фокус — плашка amber / тёмный текст.
+
+## 2. Файлы
+
+- `src/ui/ui_internal.h`, `src/ui/ui_draw_priv.h`
+- `src/ui/ui_hash.c`, `ui_text.c`, `ui_font_data.c/.h`, `ui_core.c`, `ui_garage.c`, `ui_calib.c`,
+  `ui_input.c`, `ui_keys.c`, `ui_draw_core.c`, `ui_draw_screens.c`, `ui_draw_screens2.c`,
+  `ui_render.c`
+- `assets/ui/` (см. выше)
+- `tests/unit/test_ui_layer.c` (348 проверок, mock `rr_draw_list` и заглушки `platform_hid`,
+  без GL; golden `ui_build_hash` для MAIN 1280/640, SETTINGS_INPUT, FLIGHT, CALIBRATION,
+  BINDINGS, MODAL)
+- `CMakeLists.txt`: цель `ui_layer` (`mt_add_deterministic_module`), тест `ui_layer_unit`
+- `docs/handoff/ui_layer.md`, `docs/perf/ui_layer.md`
+
+## 3. Осознанные упрощения / отложено
+
+- **Не pixel-perfect** (решение PO): раскладка повторяет макет по блокам/цветам/типографике,
+  но координаты и часть второстепенных элементов (иконки меню, декор, часть правых колонок)
+  упрощены; в SETTINGS все строки вынесены в левую колонку (7 видимых, скроллбар), правая —
+  заметки/блок привязок/TEXT BOX лицензий.
+- **Рендер текста:** в текущем `render_retro.h` нет `rr_ui_set_font`/мультистрайкового
+  `RR_CMD_TEXT`; `ui_layer` эмитит одну `RR_CMD_TEXT` на строку с `rect[3]` = line-height
+  страйка и `material` = id выбранного `font_atlas_*` (иначе `font_texture`/0), метрики для
+  обрезки/переноса берёт из встроенных метрик. Подключение 9 страйков к GL — на стороне
+  `render_retro`/`mt_app` (вне зоны T-074).
+- **ICONS/PANELS:** если `theme.icon_texture`/`panel_texture` = 0 — процедурный fallback
+  (символы/квады); 9-slice `ui_panels`/`ui_icons` UV-раскладка зафиксирована в `manifest.json`.
+- **GARAGE** — дизайн-уровень (по решению задачи): строки деталей — демо-выборка от пресета,
+  без загрузки каталога из `assets/garage` (API `ui_layer.h` не передаёт каталог в кадр);
+  `PID_RATES` отдельного экрана в `ui_screen` нет — показан как post-MVP пункт в DRONE.
+  В `ui_garage_eval`: `I_peak_m = P_in/V_full + i0` (совпадает с эталоном
+  `garage_model.md` §3: AUW 534.7 г, T/W 11.3, Σ130 А, 8.8/3.0 мин); проверка напряжения
+  мотора использует загруженные обороты `kv·V_full·k_load` (иначе эталон 5" 6S 1750KV давал
+  ложный ERROR 44 100 > 30 000 при `can_fly=1` в отчёте). Поля `cp_desc`, не выводимые из
+  каталога (ESC/мотор/батарея/проп-полиномы), берутся из типовых значений `mt_default_desc`
+  (обозначено в коде как грубая модель для превью).
+- **SETTINGS GFX/DRONE:** часть строк — статические значения MVP; интерактивны: язык,
+  единицы, HUD scale, OSD opacity, подсказки, FPS, анимации, stick mode (Mode 2 → 1 → 3 → 4),
+  deadzone ±5 ‰ (50..255), repeat delay/rate, invert Y, пресет дрона, A11Y-переключатели,
+  stick indicators, сброс, лицензии (скролл), выход.
+- **RESULTS/RECORDS:** используются доступные поля `ui_flight_result`/`ui_record`; круги —
+  таблица до 12 видимых + скроллбар, график — столбики по `history`; рекорд — один уровень.
+- **BOOT:** рисуется как оверлей 400 мс при старте полёта; отдельного `ui_screen` нет.
+
+## 4. Отклонения / открытые вопросы
+
+1. **`ui_settings.deadzone_permille` — `uint8_t`**, поэтому диапазон 50..400 из
+   research (`0.40`) в тип не помещается (макс. 255). Реализовано 50..255 (0.05–0.255),
+   шаг 5 ‰; для 0.40 нужен append-only ADR (например, `deadzone_permille16`) и T-076.
+2. **`ui_stick_state.switch_mask` — `uint8_t`** (2 бита × 16 свитчей не помещаются). Внутри
+   ctx хранится полный 32-битный снимок; наружу в `switch_mask` публикуются младшие 8 бит
+   (свитчи 0..3). Подтверждение/назад меню привязаны к свитчам 4/5 (не AUX1 ARM) и читаются из
+   полного снимка; при необходимости расширения — append-only поле в `ui_stick_state`.
+3. **Подтверждение/назад стиками** в fallback-режиме сопоставляют индекс свитча с AUX
+   4+idx (AUX5/AUX6 для индексов 4/5), чтобы не трогать ARM (AUX1); точное сопоставление
+   каналов — из `hid_profile.switches[].aux_channel` при наличии профиля.
+4. **Калибровка:** `hid_calibration_finish` вызывается с `hid_profile.layout` из
+   `hid_get_profile()`; если профиль ещё не загружен, ядро T-073 вернёт ошибку и мастер
+   покажет статус error (запросы `UI_REQ_CALIBRATION_SAVE`/`UI_REQ_SAVE_HID_PROFILE` — зона
+   T-076). Таймаут шага 20 с, захват краёв/газа — по нормализованным каналам `mt_input_sample`.
+5. **Текстовые глифы:** `…`, `≤`, `×`, `°`, `←→`, стрелки и кириллица входят в атлас;
+   при отсутствии глифа используется advance = cell_w/2 и fallback `...` для ellipsis.
+6. **Стики в CALIBRATION/BINDINGS** не управляют фокусом (используются для live/захвата);
+   навигация — клавиатурой/кнопками; свитчи/стики меню работают на остальных экранах.
+
+## 5. Проверки (выполнены)
+
+- `cmake -S . -B <scratch> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc` → PASS
+- `cmake --build <scratch> --parallel 4` → PASS (все цели, C17, `-Wall -Wextra -Werror`)
+- `ctest --test-dir <scratch> -R "ui_layer_unit|headers_compile|api_version_contract"` → PASS
+  (`test_ui_layer: OK (348 checks)`, 0.01 c)
+- `python scripts/check_deps.py --root . --modules modules.json` → PASS (14 модулей, ui_layer
+  только разрешённые зависимости; WARN по отсутствующим `src/audio`, `src/platform/hid`,
+  `src/platform/fs` — параллельные/будущие зоны)
+- `python scripts/check_flags.py --compile-commands <scratch>/compile_commands.json` → PASS
+  (30 детерминированных файлов; `src/ui` не входит в DET_PATTERNS скрипта, но цель собрана
+  через `mt_deterministic` — strict-FP флаги применяются)
+- `python scripts/check_symbols.py --build-dir <scratch> --platform windows` → PASS
+  (6 библиотек, 49904 инструкций; `ui_layer` пока не входит в список проверяемых библиотек
+  скрипта)
+- `python scripts/check_mojibake.py --root .` → PASS (581 файл, бинарные пропущены: 117)
+- `clang-format --dry-run --Werror --style=file` по всем новым `.c/.h` → PASS (exit 0)
+- Тест: 0 аллокаций в `ui_update/ui_input_key/ui_build/ui_emit/ui_test_pressure`
+  (счётчик `mt_alloc`), детерминизм `ui_build_hash` ×2, лимит `UI_MAX_CMDS` drop/strict,
+  golden-хеши зафиксированы в тесте.

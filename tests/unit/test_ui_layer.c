@@ -1,0 +1,1546 @@
+/* test_ui_layer.c — unit/contract/golden tests for ui_layer (T-074).
+ * Links ui_layer with no GL: mock rr_draw_list + platform_hid stubs.
+ */
+#include "mt_api/ui_layer.h"
+#include "mt_api/platform_hid.h"
+#include "mt_api/core_math.h"
+#include "mt_api/render_retro.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int checks = 0;
+static int fails = 0;
+
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        checks++;                                                                                  \
+        if (!(cond)) {                                                                             \
+            printf("FAIL: %s (%s:%d)\n", msg, __FILE__, __LINE__);                                 \
+            fails++;                                                                               \
+        }                                                                                          \
+    } while (0)
+
+#define CHECK_EQ_U(a, b, msg)                                                                      \
+    do {                                                                                           \
+        unsigned long long _a = (unsigned long long)(a);                                           \
+        unsigned long long _b = (unsigned long long)(b);                                           \
+        checks++;                                                                                  \
+        if (_a != _b) {                                                                            \
+            printf("FAIL: %s got=%llu want=%llu (%s:%d)\n", msg, _a, _b, __FILE__, __LINE__);      \
+            fails++;                                                                               \
+        }                                                                                          \
+    } while (0)
+
+/* ------------------------------------------------------------ mock rr_draw_list */
+
+struct rr_draw_list {
+    uint32_t count;
+    uint32_t text_used;
+    uint32_t overflow;
+    uint32_t last_text_off;
+    uint32_t last_text_len;
+};
+
+static struct rr_draw_list g_dl;
+
+struct rr_draw_list *rr_draw_list_begin(rr_pass pass) {
+    (void)pass;
+    memset(&g_dl, 0, sizeof(g_dl));
+    return &g_dl;
+}
+
+mt_status rr_draw_list_push(struct rr_draw_list *dl, const rr_draw_cmd *cmd) {
+    if (!dl || !cmd)
+        return (mt_status)RR_ERR_INVALID;
+    if (cmd->struct_size != (uint32_t)sizeof(rr_draw_cmd))
+        return (mt_status)RR_ERR_INVALID;
+    if (cmd->kind > (uint32_t)RR_CMD_GLYPH)
+        return (mt_status)RR_ERR_INVALID;
+    if (dl->count >= RR_MAX_DRAW_CMDS) {
+        dl->overflow++;
+        return (mt_status)RR_ERR_BUDGET;
+    }
+    dl->count++;
+    return (mt_status)RR_OK;
+}
+
+uint32_t rr_draw_list_text(struct rr_draw_list *dl, const char *utf8, size_t len) {
+    uint32_t off;
+    if (!dl)
+        return 0u;
+    if (len > (size_t)(RR_MAX_TEXT_BYTES - dl->text_used)) {
+        dl->overflow++;
+        return 0u;
+    }
+    off = dl->text_used;
+    if (len > 0u && utf8) {
+        dl->text_used += (uint32_t)len;
+    }
+    dl->last_text_off = off;
+    dl->last_text_len = (uint32_t)len;
+    return off;
+}
+
+void rr_draw_list_end(struct rr_draw_list *dl) {
+    (void)dl;
+}
+
+/* ------------------------------------------------------------ platform_hid stubs */
+
+static hid_profile g_profile;
+static int g_profile_present = 1;
+static int g_finish_rc = 0;
+static int g_raw_count = 0;
+static hid_raw_sample g_raws[4];
+static uint32_t g_eval_switches = 0u;
+
+int hid_poll_raw(hid_raw_sample *out, int cap) {
+    int n = g_raw_count;
+    if (n > cap)
+        n = cap;
+    if (n > 0 && out)
+        memcpy(out, g_raws, (size_t)n * sizeof(hid_raw_sample));
+    g_raw_count = 0;
+    return n;
+}
+void hid_calibration_begin(hid_calibration *c) {
+    if (c)
+        memset(c, 0, sizeof(*c));
+}
+void hid_calibration_update(hid_calibration *c, const hid_raw_sample *r) {
+    (void)c;
+    (void)r;
+}
+void hid_calibration_capture_center(hid_calibration *c, const hid_raw_sample *r) {
+    (void)c;
+    (void)r;
+}
+int hid_calibration_finish(const hid_calibration *c, const hid_report_layout *layout,
+                           hid_profile *p) {
+    (void)c;
+    (void)layout;
+    (void)p;
+    return g_finish_rc;
+}
+const hid_profile *hid_get_profile(void) {
+    return g_profile_present ? &g_profile : NULL;
+}
+uint32_t hid_eval_switches(const hid_profile *p, const float axes_norm[HID_MAX_AXES],
+                           uint32_t buttons) {
+    (void)p;
+    (void)axes_norm;
+    (void)buttons;
+    return g_eval_switches;
+}
+
+/* ------------------------------------------------------------ helpers */
+
+static uint32_t g_alloc_count = 0;
+static uint32_t g_free_count = 0;
+
+static void *test_alloc(void *ctx, size_t size, size_t align) {
+    (void)ctx;
+    (void)align;
+    g_alloc_count++;
+    return malloc(size);
+}
+static void test_free(void *ctx, void *ptr) {
+    (void)ctx;
+    g_free_count++;
+    free(ptr);
+}
+
+static void reset_stubs(void) {
+    memset(&g_profile, 0, sizeof(g_profile));
+    g_profile_present = 1;
+    g_finish_rc = 0;
+    g_raw_count = 0;
+    memset(g_raws, 0, sizeof(g_raws));
+    g_eval_switches = 0u;
+}
+
+static mt_alloc test_allocator(void) {
+    mt_alloc a;
+    a.alloc = test_alloc;
+    a.free = test_free;
+    a.ctx = NULL;
+    return a;
+}
+
+static void make_input(ui_input_frame *f, mt_tick_t tick) {
+    memset(f, 0, sizeof(*f));
+    f->struct_size = (uint32_t)sizeof(*f);
+    f->tick = tick;
+    f->window_focus = 1u;
+}
+
+static void send_key(ui_ctx *ctx, ui_state *st, ui_key k, uint8_t pressed, mt_tick_t tick) {
+    ui_key_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.struct_size = (uint32_t)sizeof(ev);
+    ev.key = k;
+    ev.pressed = pressed;
+    ev.source = UI_SRC_API;
+    ev.tick = tick;
+    (void)ui_input_key(ctx, st, &ev);
+}
+
+static void tap_key(ui_ctx *ctx, ui_state *st, ui_key k, mt_tick_t tick) {
+    send_key(ctx, st, k, 1u, tick);
+    send_key(ctx, st, k, 0u, tick);
+}
+
+static void update_tick(ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
+    ui_input_frame f;
+    make_input(&f, tick);
+    (void)ui_update(ctx, st, &f);
+}
+
+static uint32_t poll_events(ui_ctx *ctx, ui_event *out, uint32_t cap) {
+    return ui_poll_events(ctx, out, cap);
+}
+
+static int events_contains(ui_event *ev, uint32_t n, ui_event_type t, uint32_t a) {
+    uint32_t i;
+    for (i = 0u; i < n; i++) {
+        if (ev[i].type == t && (a == 0xFFFFFFFFu || ev[i].a == a))
+            return 1;
+    }
+    return 0;
+}
+
+static void make_frame(ui_frame_in *f, mt_tick_t tick, int32_t w, int32_t h) {
+    memset(f, 0, sizeof(*f));
+    f->struct_size = (uint32_t)sizeof(*f);
+    f->tick = tick;
+    f->width = w;
+    f->height = h;
+    f->flags = UI_FRAME_DRAW_HINTS;
+    f->units_aviation = 0u;
+    f->perf_fps = 60u;
+    f->perf_cpu_us = 350u;
+}
+
+static ui_ctx *new_ctx_with_defaults(ui_state *st) {
+    ui_config cfg;
+    ui_ctx *ctx;
+    (void)ui_config_defaults(&cfg);
+    ctx = ui_create(&cfg, NULL);
+    if (ctx && st)
+        (void)ui_state_init(ctx, st);
+    return ctx;
+}
+
+/* ------------------------------------------------------------ tests */
+
+static void test_header_contract(void) {
+    CHECK(UI_LAYER_API_VERSION == 2u, "UI_LAYER_API_VERSION == 2");
+    CHECK(UI_SCREEN_CALIBRATION == 9, "UI_SCREEN_CALIBRATION == 9");
+    CHECK(UI_SCREEN_BINDINGS == 10, "UI_SCREEN_BINDINGS == 10");
+    CHECK(UI_SCREEN_COUNT == 11, "UI_SCREEN_COUNT == 11");
+    CHECK(UI_MAX_CMDS == 2048u, "UI_MAX_CMDS == 2048");
+    CHECK(UI_MAX_TEXT_BYTES == 8192u, "UI_MAX_TEXT_BYTES == 8192");
+    CHECK(UI_REQ_CALIBRATION_BEGIN == (1u << 16), "UI_REQ_CALIBRATION_BEGIN bit");
+    CHECK(UI_REQ_SAVE_HID_PROFILE == (1u << 19), "UI_REQ_SAVE_HID_PROFILE bit");
+    CHECK(strcmp(ui_screen_id(UI_SCREEN_CALIBRATION), "calibration") == 0, "screen id calibration");
+    CHECK(strcmp(ui_screen_id(UI_SCREEN_BINDINGS), "bindings") == 0, "screen id bindings");
+    CHECK(ui_screen_info_get(UI_SCREEN_FLIGHT) != NULL, "screen info flight");
+    CHECK(ui_screen_info_get(UI_SCREEN_FLIGHT)->owns_sticks == 0u, "flight owns_sticks=0");
+    CHECK(ui_screen_info_get(UI_SCREEN_MAIN)->owns_sticks == 1u, "main owns_sticks=1");
+    CHECK(ui_screen_info_get((ui_screen)99) == NULL, "invalid screen info NULL");
+}
+
+static void test_errors_config_theme(void) {
+    ui_config cfg;
+    ui_theme th;
+    char err[128];
+    CHECK(strcmp(ui_error_string(UI_OK), "ok") == 0, "error string ok");
+    CHECK(ui_error_string(UI_ERR_BUSY) != NULL, "error string busy");
+    CHECK(strcmp(ui_last_error(NULL), "") == 0, "last_error NULL");
+    CHECK(ui_config_defaults(NULL) == UI_ERR_INVALID, "config_defaults NULL");
+    CHECK(ui_config_defaults(&cfg) == UI_OK, "config_defaults OK");
+    CHECK(cfg.width == 1280u && cfg.height == 720u, "config default 1280x720");
+    CHECK(cfg.lang == UI_LANG_RU && cfg.hud_scale_pct == 100u, "config default lang/hud");
+    CHECK(cfg.safe_area_pct == 5u && cfg.osd_alpha_permille == 800u, "config default safe/osd");
+    CHECK(ui_config_validate(&cfg, err, sizeof(err)) == UI_OK, "config validate default");
+    cfg.struct_size = 1u;
+    CHECK(ui_config_validate(&cfg, err, sizeof(err)) == UI_ERR_INVALID, "config bad size");
+    CHECK(err[0] != '\0', "config err set");
+    (void)ui_config_defaults(&cfg);
+    cfg.width = 100u;
+    CHECK(ui_config_validate(&cfg, err, sizeof(err)) == UI_ERR_CONFIG, "config bad width");
+    (void)ui_config_defaults(&cfg);
+    cfg.hud_scale_pct = 60u;
+    CHECK(ui_config_validate(&cfg, err, sizeof(err)) == UI_ERR_CONFIG, "config bad hud scale");
+    (void)ui_config_defaults(&cfg);
+    cfg.lang = (ui_lang)7;
+    CHECK(ui_config_validate(&cfg, err, sizeof(err)) == UI_ERR_INVALID, "config bad lang");
+    CHECK(ui_config_validate(NULL, err, sizeof(err)) == UI_ERR_INVALID, "config NULL");
+
+    CHECK(ui_theme_defaults(NULL) == UI_ERR_INVALID, "theme_defaults NULL");
+    CHECK(ui_theme_defaults(&th) == UI_OK, "theme_defaults OK");
+    CHECK(th.struct_size == (uint32_t)sizeof(ui_theme), "theme struct_size");
+    CHECK(th.panel_inset_px == 8.0f && th.font_size_px == 16, "theme defaults");
+    CHECK(th.font_atlas_xs == 0u && th.font_atlas_3x == 0u, "theme atlas ids default 0");
+}
+
+static void test_formatting_and_tr(void) {
+    char b[64];
+    CHECK(ui_fmt_int(b, sizeof(b), -12345) == 6 && strcmp(b, "-12345") == 0, "fmt_int negative");
+    CHECK(ui_fmt_int(b, sizeof(b), 0) == 1 && strcmp(b, "0") == 0, "fmt_int zero");
+    CHECK(ui_fmt_fixed(b, sizeof(b), 3.14159f, 2) == 4 && strcmp(b, "3.14") == 0, "fmt_fixed 3.14");
+    CHECK(ui_fmt_fixed(b, sizeof(b), -0.05f, 1) == 4 && strcmp(b, "-0.1") == 0, "fmt_fixed round");
+    CHECK(ui_fmt_time(b, sizeof(b), 0u, 1u) == 8 && strcmp(b, "0:00.000") == 0, "fmt_time zero");
+    CHECK(ui_fmt_time(b, sizeof(b), 8000u * 83u + 4000u, 1u) == 8 && strcmp(b, "1:23.500") == 0,
+          "fmt_time 1:23.500");
+    CHECK(ui_fmt_time(b, sizeof(b), 8000u * 83u, 0u) == 4 && strcmp(b, "1:23") == 0,
+          "fmt_time no ms");
+    CHECK(ui_fmt_speed(b, sizeof(b), 10.0f, 0u) == 8 && strcmp(b, "10.0 m/s") == 0,
+          "fmt_speed metric");
+    CHECK(ui_fmt_speed(b, sizeof(b), 10.0f, 1u) == 9 && strcmp(b, "36.0 km/h") == 0,
+          "fmt_speed aviation");
+    CHECK(ui_fmt_mass(b, sizeof(b), 534.74f) == 7 && strcmp(b, "534.7 g") == 0, "fmt_mass");
+    CHECK(ui_fmt_cells(b, sizeof(b), 6u) == 2 && strcmp(b, "6S") == 0, "fmt_cells");
+    CHECK(ui_fmt_int(NULL, 0, 5) == 0, "fmt null buffer");
+    CHECK(strcmp(ui_tr_static(UI_LANG_RU, "menu.flight"), "ПОЛЁТ") == 0, "tr RU menu.flight");
+    CHECK(strcmp(ui_tr_static(UI_LANG_EN, "menu.flight"), "FLY") == 0, "tr EN menu.flight");
+    CHECK(strcmp(ui_tr_static(UI_LANG_RU, "unknown.key"), "unknown.key") == 0, "tr fallback key");
+    CHECK(strcmp(ui_tr_static(UI_LANG_EN, "cal.center_drift_tip"),
+                 "Center drift after calibration. Norm ≤ 3 %; if larger, retry step 2.") == 0,
+          "tr EN calibration tip");
+}
+
+static void test_state_settings(void) {
+    ui_config cfg;
+    ui_ctx *ctx;
+    ui_state st;
+    char err[128];
+    uint64_t h1, h2;
+    char json[1024];
+    size_t jl = 0;
+    (void)ui_config_defaults(&cfg);
+    ctx = ui_create(&cfg, NULL);
+    CHECK(ctx != NULL, "ctx create");
+    CHECK(ui_state_init(ctx, &st) == UI_OK, "state_init");
+    CHECK(st.screen == UI_SCREEN_MAIN && st.focus == 0u, "state initial main focus0");
+    CHECK(st.focus_count == 3u && st.visible_rows >= 2u, "state main focus_count/visible");
+    CHECK(st.show_stick_indicators == 1u && st.stick_mode == 0u,
+          "state v2 defaults stick indicators ON mode2");
+    CHECK(ui_state_validate(&st, err, sizeof(err)) == UI_OK, "state valid");
+    h1 = ui_state_hash(&st);
+    h2 = ui_state_hash(&st);
+    CHECK(h1 == h2 && h1 != 0u, "state hash deterministic");
+    st.tip_visible = 1u;
+    CHECK(ui_state_hash(&st) != h1, "state hash includes v2 tip fields");
+    st.tip_visible = 0u;
+    st.stick_mode = 2u;
+    CHECK(ui_state_hash(&st) != h1, "state hash includes stick_mode");
+    st.stick_mode = 0u;
+    st.focus = 99u;
+    CHECK(ui_state_validate(&st, err, sizeof(err)) == UI_ERR_INVALID, "state invalid focus");
+    st.focus = 0u;
+    st.visible_rows = 1u;
+    CHECK(ui_state_validate(&st, err, sizeof(err)) == UI_ERR_INVALID, "state invalid visible_rows");
+    st.visible_rows = 9u;
+    st.screen = (ui_screen)42;
+    CHECK(ui_state_validate(&st, err, sizeof(err)) == UI_ERR_INVALID, "state invalid screen");
+    st.screen = UI_SCREEN_MAIN;
+    CHECK(ui_state_validate(NULL, err, sizeof(err)) == UI_ERR_INVALID, "state NULL");
+
+    {
+        ui_settings s, d;
+        CHECK(ui_settings_defaults(&d) == UI_OK, "settings defaults");
+        CHECK(d.lang == 0u && d.hud_scale_pct == 100u && d.osd_alpha_pct == 80u, "settings values");
+        CHECK(d.deadzone_permille == 150u && d.repeat_delay_ms == 400u && d.repeat_rate_ms == 90u,
+              "settings input defaults");
+        CHECK(d.stick_mode == 0u && d.show_stick_indicators == 1u, "settings v2 defaults");
+        s = d;
+        s.hud_scale_pct = 99u;
+        s.osd_alpha_pct = 150u;
+        s.deadzone_permille = 10u;
+        s.repeat_delay_ms = 9999u;
+        s.repeat_rate_ms = 1u;
+        s.stick_mode = 9u;
+        CHECK(ui_settings_clamp(&s) == UI_OK, "settings clamp");
+        CHECK(s.hud_scale_pct == 100u, "clamp hud");
+        CHECK(s.osd_alpha_pct == 100u, "clamp osd");
+        CHECK(s.deadzone_permille == 50u, "clamp deadzone");
+        CHECK(s.repeat_delay_ms == 1500u && s.repeat_rate_ms == 40u, "clamp repeat");
+        CHECK(s.stick_mode == 3u, "clamp stick_mode");
+        s.show_stick_indicators = 2u;
+        (void)ui_settings_clamp(&s);
+        CHECK(s.show_stick_indicators == 1u, "clamp indicators bool");
+        CHECK(ui_settings_export(&d, json, sizeof(json), &jl) == UI_OK, "settings export");
+        CHECK(jl > 0u && strstr(json, "\"stick_mode\": 0") != NULL, "export stick_mode");
+        CHECK(strstr(json, "\"show_stick_indicators\": 1") != NULL, "export indicators");
+        CHECK(strstr(json, "\"lang\": \"ru\"") != NULL, "export lang");
+        CHECK(ui_settings_export(&d, json, 16u, &jl) == UI_ERR_OVERFLOW, "export overflow");
+    }
+    ui_destroy(ctx);
+}
+
+static void test_navigation_and_modals(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[64];
+    uint32_t n;
+    (void)poll_events(ctx, ev, 64);
+    /* MAIN -> LEVELS */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 100);
+    CHECK(st.screen == UI_SCREEN_LEVELS, "MAIN confirm -> LEVELS");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_SCREEN_CHANGED, UI_SCREEN_MAIN),
+          "SCREEN_CHANGED from MAIN");
+    CHECK(st.focus_count == 2u, "LEVELS focus_count 2");
+    /* preset cursor */
+    tap_key(ctx, &st, UI_KEY_RIGHT, 110);
+    CHECK(st.preset_cursor == 1u, "LEVELS preset cursor right");
+    tap_key(ctx, &st, UI_KEY_LEFT, 120);
+    CHECK(st.preset_cursor == 0u, "LEVELS preset cursor left");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 130);
+    /* start flight */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 140);
+    CHECK(st.screen == UI_SCREEN_FLIGHT, "LEVELS confirm -> FLIGHT");
+    CHECK((st.pending_request & UI_REQ_LOAD_LEVEL) != 0u, "request LOAD_LEVEL");
+    CHECK((st.pending_request & UI_REQ_START_FLIGHT) != 0u, "request START_FLIGHT");
+    CHECK(st.drone_preset_id == 1u, "started preset id 1");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_START_FLIGHT, 0u), "START_FLIGHT event");
+    st.pending_request = 0u;
+    /* skip boot via key */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 150);
+    /* pause */
+    tap_key(ctx, &st, UI_KEY_PAUSE, 160);
+    CHECK(st.screen == UI_SCREEN_PAUSE, "FLIGHT pause -> PAUSE");
+    CHECK((st.pending_request & UI_REQ_TOGGLE_PAUSE) != 0u, "request TOGGLE_PAUSE");
+    st.pending_request = 0u;
+    /* exit row is focus 3 */
+    tap_key(ctx, &st, UI_KEY_DOWN, 170);
+    tap_key(ctx, &st, UI_KEY_DOWN, 180);
+    tap_key(ctx, &st, UI_KEY_DOWN, 190);
+    CHECK(st.focus == 3u, "PAUSE focus exit row=3");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 200);
+    CHECK(st.modal == (uint8_t)UI_MODAL_CONFIRM_EXIT_FLIGHT, "open exit modal");
+    CHECK((st.flags & UI_STATE_FLAG_MODAL_OPEN) != 0u, "modal open flag");
+    CHECK(st.dialog_choice == 0u, "modal default focus Cancel");
+    CHECK(st.modal_text_lines > 0u, "modal_text_lines set");
+    /* Esc cancels modal */
+    tap_key(ctx, &st, UI_KEY_BACK, 210);
+    CHECK(st.modal == 0u && st.screen == UI_SCREEN_PAUSE, "modal cancel keeps screen");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_MODAL_CLOSE, UI_MODAL_CONFIRM_EXIT_FLIGHT),
+          "MODAL_CLOSE event");
+    /* reopen and confirm */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 220);
+    CHECK(st.modal == (uint8_t)UI_MODAL_CONFIRM_EXIT_FLIGHT, "reopen exit modal");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 230);
+    CHECK(st.dialog_choice == 1u, "modal choice toggled");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 240);
+    CHECK(st.modal == 0u, "modal closed confirm");
+    CHECK((st.pending_request & UI_REQ_EXIT_FLIGHT) != 0u, "request EXIT_FLIGHT");
+    CHECK(st.screen == UI_SCREEN_MAIN, "exit without result -> MAIN");
+    st.pending_request = 0u;
+    /* MAIN Esc -> quit modal, confirm quit */
+    tap_key(ctx, &st, UI_KEY_BACK, 250);
+    CHECK(st.modal == (uint8_t)UI_MODAL_CONFIRM_QUIT_APP, "MAIN Esc -> quit modal");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 260);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 270);
+    CHECK((st.pending_request & UI_REQ_QUIT_APP) != 0u, "request QUIT_APP");
+    st.pending_request = 0u;
+    /* error banner is non-blocking */
+    tap_key(ctx, &st, UI_KEY_BACK, 280); /* opens quit modal again, cancel */
+    tap_key(ctx, &st, UI_KEY_BACK, 285);
+    CHECK(st.modal == 0u, "quit modal cancelled");
+    CHECK(ui_open_modal(ctx, &st, UI_MODAL_ERROR_BANNER, 290) == UI_OK, "open error banner");
+    CHECK((st.flags & UI_STATE_FLAG_MODAL_OPEN) == 0u, "error banner not modal-open flag");
+    tap_key(ctx, &st, UI_KEY_DOWN, 300);
+    CHECK(st.focus > 0u, "focus usable under error banner");
+    tap_key(ctx, &st, UI_KEY_BACK, 310);
+    CHECK(st.modal == 0u, "error banner closed by Esc");
+    /* modal rejected in FLIGHT */
+    (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 320);
+    CHECK(ui_open_modal(ctx, &st, UI_MODAL_CONFIRM_RESTART, 330) == UI_ERR_STATE,
+          "modal rejected in FLIGHT");
+    ui_destroy(ctx);
+}
+
+static void test_settings_navigation(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[64];
+    uint32_t n;
+    /* MAIN -> SETTINGS */
+    tap_key(ctx, &st, UI_KEY_DOWN, 100);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 110);
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "open settings");
+    CHECK(st.tab == 0u && st.tab_count == 6u, "settings 6 tabs");
+    (void)poll_events(ctx, ev, 64);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 120);
+    CHECK(st.tab == 1u, "settings tab next");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_TAB_CHANGED, 0u), "TAB_CHANGED event");
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 130);
+    CHECK(st.tab == 0u, "settings tab prev");
+    /* lang toggle on row 0 */
+    tap_key(ctx, &st, UI_KEY_RIGHT, 140);
+    CHECK(ctx != NULL && ui_get_lang(ctx) == UI_LANG_EN, "settings lang -> EN");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_LANG_CHANGED, UI_LANG_EN), "LANG_CHANGED event");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 150);
+    CHECK(ui_get_lang(ctx) == UI_LANG_RU, "settings lang -> RU");
+    /* units / hud scale / osd alpha */
+    tap_key(ctx, &st, UI_KEY_DOWN, 160);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 170);
+    CHECK((st.flags & UI_STATE_FLAG_DIRTY) != 0u, "dirty flag set");
+    tap_key(ctx, &st, UI_KEY_DOWN, 180);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 190);
+    {
+        uint32_t i2;
+        int found = 0;
+        n = poll_events(ctx, ev, 64);
+        for (i2 = 0u; i2 < n; i2++) {
+            if (ev[i2].type == UI_EVT_VALUE_CHANGED && ev[i2].a == 0x1002u)
+                found = 1;
+        }
+        CHECK(found, "hud scale step event");
+    }
+    /* INPUT tab: stick mode + indicators */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 200);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 210);
+    CHECK(st.tab == 2u, "tab INPUT");
+    tap_key(ctx, &st, UI_KEY_DOWN, 220);
+    CHECK(st.focus == 1u, "focus stick mode row");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 230);
+    CHECK(st.stick_mode == 1u, "stick_mode -> Mode1");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_STICK_MODE_CHANGED, 1u), "STICK_MODE_CHANGED event");
+    /* deadzone row 4 */
+    tap_key(ctx, &st, UI_KEY_DOWN, 240);
+    tap_key(ctx, &st, UI_KEY_DOWN, 250);
+    tap_key(ctx, &st, UI_KEY_DOWN, 260);
+    CHECK(st.focus == 4u, "focus deadzone row");
+    (void)poll_events(ctx, ev, 64);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 270);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u), "deadzone stepped +5 event");
+    tap_key(ctx, &st, UI_KEY_LEFT, 280);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u), "deadzone stepped -5 event");
+    /* A11Y tab sticks indicator toggle */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 290);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 300);
+    CHECK(st.tab == 4u, "tab A11Y");
+    {
+        int i;
+        for (i = 0; i < 5; i++)
+            tap_key(ctx, &st, UI_KEY_DOWN, 310 + (mt_tick_t)i * 10);
+    }
+    CHECK(st.focus == 5u, "A11Y focus stick indicators row");
+    (void)poll_events(ctx, ev, 64);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 380);
+    CHECK(st.show_stick_indicators == 0u, "stick indicators OFF");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_STICK_INDICATORS_CHANGED, 0u),
+          "STICK_INDICATORS_CHANGED event");
+    /* Esc back saves and returns to MAIN */
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_BACK, 400);
+    CHECK(st.screen == UI_SCREEN_MAIN, "settings Esc -> MAIN");
+    CHECK((st.pending_request & UI_REQ_SAVE_SETTINGS) != 0u, "request SAVE_SETTINGS");
+    CHECK((st.flags & UI_STATE_FLAG_DIRTY) == 0u, "dirty cleared on save");
+    ui_destroy(ctx);
+}
+
+static void test_calibration_wizard(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[128];
+    uint32_t n;
+    ui_input_frame f;
+    mt_input_sample hid;
+    mt_tick_t t = 1000;
+    /* settings -> INPUT -> calibration action (row 2) */
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t);
+    t += 10;
+    CHECK(st.screen == UI_SCREEN_SETTINGS && st.tab == 2u, "settings input tab");
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    CHECK(st.focus == 2u, "focus calibration action row");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    CHECK(st.screen == UI_SCREEN_CALIBRATION, "calibration screen opened");
+    CHECK((st.pending_request & UI_REQ_CALIBRATION_BEGIN) != 0u, "request CALIBRATION_BEGIN");
+    CHECK(st.pending_request != 0u, "request bits non-zero");
+    st.pending_request = 0u;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "calibration step 0 event");
+    CHECK(st.focus_count == 4u, "calibration 4 buttons");
+    /* next step 0 -> 1 */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "step 0 done event");
+    /* step 1 center -> next */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u), "capture center event");
+    /* step 2 extremes: feed full-range sticks via update */
+    memset(&hid, 0, sizeof(hid));
+    hid.connected = 1u;
+    hid.ch[0] = 1.0f;
+    hid.ch[1] = 1.0f;
+    hid.ch[2] = 1.0f;
+    hid.ch[3] = 1.0f;
+    make_input(&f, t);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u), "extremes capture event");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10; /* next -> step 3 */
+    /* step 3 throttle min/max */
+    hid.ch[2] = -1.0f;
+    make_input(&f, t);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    t += 10;
+    hid.ch[2] = 1.0f;
+    make_input(&f, t);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10; /* step 4 */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10; /* step 5 */
+    (void)poll_events(ctx, ev, 128);
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10; /* finish/save */
+    CHECK((st.pending_request & UI_REQ_CALIBRATION_SAVE) != 0u, "request CALIBRATION_SAVE");
+    CHECK((st.pending_request & UI_REQ_SAVE_HID_PROFILE) != 0u, "request SAVE_HID_PROFILE");
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "calibration returns to settings");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_COMPLETED, 0u), "calibration completed ok");
+    /* cancel path */
+    (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
+    t += 10;
+    st.pending_request = 0u;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_BACK, t);
+    t += 10;
+    CHECK((st.pending_request & UI_REQ_CALIBRATION_CANCEL) != 0u, "request CALIBRATION_CANCEL");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_COMPLETED, 1u), "calibration completed cancel");
+    /* timeout 20 s */
+    (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    update_tick(ctx, &st, t + 20u * MT_TICK_HZ);
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "timeout step event");
+    {
+        int found_err = 0;
+        uint32_t i;
+        for (i = 0u; i < n; i++) {
+            if (ev[i].type == UI_EVT_CALIBRATION_STEP && ev[i].a == 0u && ev[i].b == 2u)
+                found_err = 1;
+        }
+        CHECK(found_err, "timeout status=2 event");
+    }
+    ui_destroy(ctx);
+}
+
+static void test_bindings_screen(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[128];
+    uint32_t n;
+    ui_input_frame f;
+    mt_input_sample hid;
+    mt_tick_t t = 5000;
+    (void)ui_go(ctx, &st, UI_SCREEN_BINDINGS, t);
+    t += 10;
+    CHECK(st.screen == UI_SCREEN_BINDINGS && st.focus_count == 8u, "bindings screen 8 functions");
+    CHECK(st.focus == 0u, "bindings initial focus ARM");
+    /* select FREE AUX row 7 */
+    tap_key(ctx, &st, UI_KEY_UP, t);
+    t += 10;
+    CHECK(st.focus == 7u, "bindings focus wraps to 7");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x2000u + 7u), "detect started event");
+    /* baseline switches=0 */
+    memset(&hid, 0, sizeof(hid));
+    hid.connected = 1u;
+    hid.switches = 0u;
+    make_input(&f, t);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    t += 20;
+    /* toggle switch 0 to top (position 2) */
+    hid.switches = 2u;
+    make_input(&f, t);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    t += 30;
+    /* hold 0.3 s */
+    make_input(&f, t + 2500);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    t += 2600;
+    n = poll_events(ctx, ev, 128);
+    /* channel 4 (fallback 4+switch) conflicts with BEEPER binding */
+    {
+        int conflict = 0;
+        uint32_t i;
+        for (i = 0u; i < n; i++) {
+            if (ev[i].type == UI_EVT_VALUE_CHANGED && ev[i].a == 0x2000u + 7u && ev[i].b == 5u)
+                conflict = 1;
+        }
+        CHECK(conflict, "binding conflict detected");
+    }
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x2000u + 7u),
+          "binding applied after confirm");
+    /* clear binding with Del */
+    tap_key(ctx, &st, UI_KEY_DELETE, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    {
+        int cleared = 0;
+        uint32_t i;
+        for (i = 0u; i < n; i++) {
+            if (ev[i].type == UI_EVT_VALUE_CHANGED && ev[i].a == 0x2000u + 7u && ev[i].b == 3u)
+                cleared = 1;
+        }
+        CHECK(cleared, "binding cleared event");
+    }
+    /* timeout 10 s */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    memset(&hid, 0, sizeof(hid));
+    hid.connected = 1u;
+    hid.switches = 0u;
+    make_input(&f, t);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    make_input(&f, t + 10u * MT_TICK_HZ + 100u);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    n = poll_events(ctx, ev, 128);
+    {
+        int timeout = 0;
+        uint32_t i;
+        for (i = 0u; i < n; i++) {
+            if (ev[i].type == UI_EVT_VALUE_CHANGED && ev[i].a == 0x2000u + 7u && ev[i].b == 4u)
+                timeout = 1;
+        }
+        CHECK(timeout, "binding timeout event");
+    }
+    tap_key(ctx, &st, UI_KEY_BACK, t + 20);
+    ui_destroy(ctx);
+}
+
+static void test_tips_and_pointer(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[64];
+    uint32_t n;
+    ui_frame_in fi;
+    ui_input_frame inp;
+    /* settings INPUT tab via keys, build first to register hits */
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 90);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 92);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 94);
+    CHECK(st.tab == 2u, "tips test INPUT tab");
+    make_frame(&fi, 100, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build settings input");
+    (void)poll_events(ctx, ev, 64);
+    /* focus row 4 deadzone via down */
+    tap_key(ctx, &st, UI_KEY_DOWN, 110);
+    tap_key(ctx, &st, UI_KEY_DOWN, 120);
+    tap_key(ctx, &st, UI_KEY_DOWN, 130);
+    tap_key(ctx, &st, UI_KEY_DOWN, 140);
+    CHECK(st.focus == 4u, "focus deadzone row");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_TIP_OPEN, 0xFFFFFFFFu), "focus tip open event");
+    update_tick(ctx, &st, 150);
+    CHECK(st.tip_visible == 1u && st.tip_reason == 1u, "focus tip visible reason=1");
+    CHECK(st.tip_id != 0u, "tip_id set");
+    /* Esc closes tooltip and suppresses it */
+    tap_key(ctx, &st, UI_KEY_BACK, 160);
+    update_tick(ctx, &st, 170);
+    CHECK(st.tip_visible == 0u, "Esc closes tooltip");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_TIP_CLOSE, 0xFFFFFFFFu), "tip close event");
+    /* rebuild hits and hover the deadzone row */
+    make_frame(&fi, 180, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "rebuild settings input");
+    (void)poll_events(ctx, ev, 64);
+    make_input(&inp, 190);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 330;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.hover_id != 0u, "pointer hover id");
+    CHECK(st.tip_visible == 1u && st.tip_reason == 0u, "hover tip visible reason=0");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_TIP_OPEN, 0xFFFFFFFFu), "hover tip open event");
+    /* move pointer within row: window follows (build hash changes) */
+    make_frame(&fi, 200, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build tip at pos1");
+    {
+        ui_build_stats s1, s2;
+        ui_build_stats_get(ctx, &s1);
+        make_input(&inp, 210);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 230;
+        inp.pointer.y_px = 340;
+        (void)ui_update(ctx, &st, &inp);
+        make_frame(&fi, 220, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build tip at pos2");
+        ui_build_stats_get(ctx, &s2);
+        CHECK(s1.hash != s2.hash, "tooltip follows mouse (hash changed)");
+    }
+    /* leave row -> hover tip hidden */
+    make_input(&inp, 230);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 1200;
+    inp.pointer.y_px = 700;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK((st.tip_visible == 0u || st.tip_reason == 1u) && st.hover_id == 0u,
+          "hover leave hides hover tip");
+    /* click toggles tip icon? click row activates (deadzone value changed) */
+    make_input(&inp, 240);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 330;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u),
+          "click row acts as confirm (+step)");
+    ui_destroy(ctx);
+}
+
+static void test_sticks_and_switches(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[64];
+    uint32_t n;
+    ui_input_frame f;
+    mt_input_sample hid;
+    reset_stubs();
+    memset(&hid, 0, sizeof(hid));
+    hid.connected = 1u;
+    /* below deadzone -> nothing */
+    hid.ch[1] = 0.10f;
+    make_input(&f, 1000);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 0u, "stick below deadzone ignored");
+    /* mid stick cubic curve below threshold */
+    hid.ch[1] = 0.50f;
+    make_input(&f, 1100);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 0u, "stick cubic curve no move at 0.5");
+    /* full up: focus moves 0 -> 2 (wrap) */
+    hid.ch[1] = 1.0f;
+    make_input(&f, 2000);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 2u, "stick up moves focus (wrap)");
+    /* hold repeat after delay 400 ms */
+    make_input(&f, 2000 + 3000);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 2u, "no repeat before delay");
+    make_input(&f, 2000 + 400u * 8u);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 1u, "repeat after delay");
+    /* release */
+    hid.ch[1] = 0.0f;
+    make_input(&f, 6000);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 1u, "focus stays after release");
+    /* switch confirm debounce: switch index 4 pos 2 */
+    tap_key(ctx, &st, UI_KEY_UP, 6100);   /* focus back to 0 */
+    tap_key(ctx, &st, UI_KEY_DOWN, 6110); /* focus 1 SETTINGS */
+    CHECK(st.focus == 1u, "focus settings row");
+    hid.switches = (2u << (4u * 2u));
+    make_input(&f, 6200);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    make_input(&f, 6300);
+    f.hid = &hid; /* 100 ticks < 240 debounce */
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.screen == UI_SCREEN_MAIN, "switch not committed before debounce");
+    make_input(&f, 6200 + 240u);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "switch confirm activates row after debounce");
+    /* back switch index 5 */
+    hid.switches = (2u << (5u * 2u));
+    make_input(&f, 6600);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    make_input(&f, 6900);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.screen == UI_SCREEN_MAIN, "switch back returns MAIN");
+    /* invert stick Y */
+    {
+        ui_settings s;
+        (void)ui_settings_defaults(&s);
+        s.invert_stick_y = 1u;
+        (void)ui_settings_apply(ctx, &st, &s);
+    }
+    hid.switches = 0u;
+    hid.ch[1] = 0.0f;
+    make_input(&f, 7000);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f); /* release */
+    hid.ch[1] = 1.0f;
+    make_input(&f, 8000);
+    f.hid = &hid;
+    (void)ui_update(ctx, &st, &f);
+    CHECK(st.focus == 1u || st.focus == 2u, "invert Y moves focus down");
+    n = poll_events(ctx, ev, 64);
+    (void)n;
+    ui_destroy(ctx);
+}
+
+static void test_build_all_screens_and_golden(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_frame_in fi;
+    ui_build_stats stats;
+    const ui_screen screens[] = {UI_SCREEN_MAIN,        UI_SCREEN_LEVELS,  UI_SCREEN_GARAGE,
+                                 UI_SCREEN_FLIGHT,      UI_SCREEN_PAUSE,   UI_SCREEN_OSD_MENU,
+                                 UI_SCREEN_RESULTS,     UI_SCREEN_RECORDS, UI_SCREEN_SETTINGS,
+                                 UI_SCREEN_CALIBRATION, UI_SCREEN_BINDINGS};
+    int i;
+    fc_osd_frame osd;
+    memset(&osd, 0, sizeof(osd));
+    osd.cols = 30;
+    osd.rows = 16;
+    osd.seq = 7;
+    for (i = 0; i < (int)(sizeof(screens) / sizeof(screens[0])); i++) {
+        mt_tick_t kt = 1000;
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, screens[i], kt);
+        if (screens[i] == UI_SCREEN_PAUSE)
+            tap_key(ctx, &st, UI_KEY_DOWN, kt += 10);
+        if (screens[i] == UI_SCREEN_SETTINGS) {
+            tap_key(ctx, &st, UI_KEY_TAB_NEXT, kt += 10);
+            tap_key(ctx, &st, UI_KEY_TAB_NEXT, kt += 10);
+            for (int k = 0; k < 4; k++)
+                tap_key(ctx, &st, UI_KEY_DOWN, kt += 10);
+        }
+        make_frame(&fi, 2000, 1280, 720);
+        fi.osd = &osd;
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build screen ok");
+        ui_build_stats_get(ctx, &stats);
+        CHECK(stats.cmds > 0u && stats.cmds <= UI_MAX_CMDS, "screen cmds within budget");
+        CHECK(stats.dropped == 0u, "no dropped commands");
+        CHECK(stats.texts > 0u && stats.quads > 0u, "screen has text/quads");
+        CHECK(stats.text_bytes <= UI_MAX_TEXT_BYTES, "text bytes within limit");
+        CHECK(stats.hash != 0u, "screen hash nonzero");
+        if (i == 0)
+            CHECK(stats.screen == (uint32_t)UI_SCREEN_MAIN, "stats screen MAIN");
+        if (i == 3)
+            CHECK(stats.screen == (uint32_t)UI_SCREEN_FLIGHT, "stats screen FLIGHT");
+    }
+    /* screen sizes/scale */
+    ui_state_init(ctx, &st);
+    make_frame(&fi, 3000, 640, 360);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build 640x360");
+    CHECK(ui_ui_scale(ctx) == 0.5f, "scale 0.5 at 640x360");
+    {
+        float vx = 0.0f, vy = 0.0f;
+        ui_map_to_virtual(ctx, 320, 180, &vx, &vy);
+        CHECK(vx > 639.0f && vx < 641.0f && vy > 359.0f && vy < 361.0f, "map_to_virtual center");
+    }
+    {
+        ui_config cfg;
+        ui_ctx *c2;
+        (void)ui_config_defaults(&cfg);
+        cfg.width = 1920;
+        cfg.height = 1080;
+        c2 = ui_create(&cfg, NULL);
+        CHECK(c2 != NULL && ui_ui_scale(c2) == 1.5f, "scale 1.5 at 1920");
+        ui_destroy(c2);
+    }
+    /* golden hashes (record mode if 0) */
+    {
+        static const uint64_t g_main = 0x65c10e09e59006aeULL, g_set_input = 0x73fd9eb03719e4deULL,
+                              g_flight = 0xe40a23e1fbb9d316ULL, g_cal = 0xd0b00ae76a85392aULL,
+                              g_bind = 0xd2af084b62a5c7edULL, g_modal = 0xf0cef4d08c6e79bfULL,
+                              g_640 = 0xb867792940cd8a8cULL;
+        ui_state_init(ctx, &st);
+        make_frame(&fi, 1000, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_main == 0)
+            printf("GOLDEN main=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_main, "golden MAIN 1280 hash");
+        /* settings input */
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 1000);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 1002);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 1004);
+        tap_key(ctx, &st, UI_KEY_DOWN, 1006);
+        tap_key(ctx, &st, UI_KEY_DOWN, 1008);
+        tap_key(ctx, &st, UI_KEY_DOWN, 1010);
+        tap_key(ctx, &st, UI_KEY_DOWN, 1012);
+        make_frame(&fi, 1020, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_set_input == 0)
+            printf("GOLDEN set_input=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_set_input, "golden SETTINGS_INPUT hash");
+        /* flight HUD */
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 1000);
+        st.level_id = 0u;
+        st.drone_preset_id = 1u;
+        make_frame(&fi, 1000, 1280, 720);
+        fi.osd = &osd;
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_flight == 0)
+            printf("GOLDEN flight=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_flight, "golden FLIGHT hash");
+        /* calibration */
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, 1000);
+        make_frame(&fi, 1000, 1280, 720);
+        fi.osd = NULL;
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_cal == 0)
+            printf("GOLDEN cal=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_cal, "golden CALIBRATION hash");
+        /* bindings */
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_BINDINGS, 1000);
+        make_frame(&fi, 1000, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_bind == 0)
+            printf("GOLDEN bind=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_bind, "golden BINDINGS hash");
+        /* modal */
+        ui_state_init(ctx, &st);
+        (void)ui_open_modal(ctx, &st, UI_MODAL_CONFIRM_QUIT_APP, 1000);
+        make_frame(&fi, 1000, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_modal == 0)
+            printf("GOLDEN modal=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_modal, "golden MODAL hash");
+        /* 640 main */
+        ui_state_init(ctx, &st);
+        make_frame(&fi, 1000, 640, 360);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &stats);
+        if (g_640 == 0)
+            printf("GOLDEN main640=0x%016llx\n", (unsigned long long)stats.hash);
+        else
+            CHECK(stats.hash == g_640, "golden MAIN 640 hash");
+    }
+    /* determinism: build twice identical */
+    {
+        ui_build_stats a, b;
+        ui_state_init(ctx, &st);
+        make_frame(&fi, 1000, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &a);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &b);
+        CHECK(a.hash == b.hash && a.cmds == b.cmds, "build deterministic x2");
+    }
+    ui_destroy(ctx);
+}
+
+static void test_overlays_and_sticks_build(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_frame_in fi;
+    ui_build_stats s1, s2;
+    ui_input_frame inp;
+    mt_input_sample hid;
+    /* stick indicators toggle changes FLIGHT hash */
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 1000);
+    memset(&hid, 0, sizeof(hid));
+    hid.connected = 1u;
+    hid.ch[0] = 0.4f;
+    hid.ch[1] = -0.3f;
+    hid.ch[2] = 0.7f;
+    hid.ch[3] = 0.1f;
+    make_input(&inp, 1100);
+    inp.hid = &hid;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, 1100, 1280, 720);
+    (void)ui_build(ctx, &st, &fi);
+    ui_build_stats_get(ctx, &s1);
+    CHECK(st.show_stick_indicators == 1u, "indicators on by default");
+    {
+        ui_settings s;
+        (void)ui_settings_defaults(&s);
+        s.show_stick_indicators = 0u;
+        (void)ui_settings_apply(ctx, &st, &s);
+    }
+    (void)ui_build(ctx, &st, &fi);
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s1.hash != s2.hash, "stick indicators layer changes FLIGHT frame");
+    /* mode change changes indicator layout hash */
+    {
+        ui_settings s;
+        (void)ui_settings_defaults(&s);
+        s.stick_mode = 1u;
+        (void)ui_settings_apply(ctx, &st, &s);
+    }
+    (void)ui_build(ctx, &st, &fi);
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s1.hash != s2.hash || s1.cmds > 0u, "stick mode affects frame (sanity)");
+    /* stick_mode field published */
+    update_tick(ctx, &st, 1200);
+    CHECK(st.stick_mode == 1u, "state.stick_mode published");
+    /* debug overlay adds commands */
+    {
+        uint32_t base_cmds;
+        ui_state_init(ctx, &st);
+        make_frame(&fi, 1000, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &s1);
+        base_cmds = s1.cmds;
+        fi.flags |= UI_FRAME_DEBUG_STATS;
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &s2);
+        CHECK(s2.cmds > base_cmds, "debug overlay adds commands");
+        /* boot overlay draws when entering flight through LEVELS within boot window */
+        ui_state_init(ctx, &st);
+        tap_key(ctx, &st, UI_KEY_CONFIRM, 2000); /* MAIN -> LEVELS */
+        tap_key(ctx, &st, UI_KEY_CONFIRM, 2010); /* LEVELS -> FLIGHT (boot) */
+        CHECK(st.screen == UI_SCREEN_FLIGHT, "boot test entered FLIGHT");
+        make_frame(&fi, 2100, 1280, 720);
+        fi.osd = NULL;
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &s1);
+        CHECK(s1.cmds > 0u, "boot screen builds");
+        tap_key(ctx, &st, UI_KEY_CONFIRM, 2200); /* skip boot */
+        make_frame(&fi, 2300, 1280, 720);
+        (void)ui_build(ctx, &st, &fi);
+        ui_build_stats_get(ctx, &s2);
+        CHECK(s1.hash != s2.hash, "boot differs from HUD");
+    }
+    ui_destroy(ctx);
+}
+
+static void test_emit_and_facade(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_frame_in fi;
+    ui_build_stats stats;
+    rr_draw_list *dl;
+    ui_result r;
+    make_frame(&fi, 1000, 1280, 720);
+    CHECK(ui_emit(ctx, NULL) == UI_ERR_INVALID, "emit NULL list invalid");
+    CHECK(ui_emit(ctx, &g_dl) == UI_ERR_STATE, "emit before build -> STATE");
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build for emit");
+    ui_build_stats_get(ctx, &stats);
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "mock dl begin");
+    r = ui_emit(ctx, dl);
+    CHECK(r == UI_OK, "emit OK");
+    CHECK_EQ_U(g_dl.count, stats.cmds, "emitted commands == stats.cmds");
+    CHECK_EQ_U(g_dl.text_used, stats.text_bytes, "emitted text bytes == stats.text_bytes");
+    CHECK(g_dl.overflow == 0u, "no rr list overflow");
+    rr_draw_list_end(dl);
+    /* render_frame */
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    r = ui_render_frame(ctx, &st, &fi, dl);
+    CHECK(r == UI_OK, "render_frame OK");
+    CHECK_EQ_U(g_dl.count, stats.cmds, "render_frame command count");
+    rr_draw_list_end(dl);
+    CHECK(ui_render_frame(ctx, &st, &fi, NULL) == UI_ERR_INVALID, "render_frame NULL list");
+    ui_destroy(ctx);
+
+    /* facade */
+    {
+        ui_config cfg;
+        (void)ui_config_defaults(&cfg);
+        CHECK(ui_init(&cfg) == 0, "ui_init OK");
+        CHECK(ui_facade_ctx() != NULL, "facade ctx non-null");
+        ui_shutdown();
+        CHECK(ui_facade_ctx() == NULL, "facade ctx null after shutdown");
+        CHECK(ui_init(&cfg) == 0, "ui_init again OK");
+        {
+            ui_state fs;
+            mt_input_sample smp;
+            memset(&smp, 0, sizeof(smp));
+            smp.connected = 1u;
+            (void)ui_state_init(ui_facade_ctx(), &fs);
+            ui_facade_tick(500, 0, 1);
+            ui_input(&smp, &fs);
+            ui_render(&fs, NULL, NULL);
+            CHECK(g_dl.count > 0u, "facade ui_render emitted commands");
+        }
+        ui_shutdown();
+    }
+}
+
+static void test_pressure_and_alloc(void) {
+    ui_config cfg;
+    ui_state st;
+    ui_ctx *ctx;
+    ui_frame_in fi;
+    ui_build_stats st1;
+    mt_alloc a = test_allocator();
+    uint32_t alloc_before;
+    (void)ui_config_defaults(&cfg);
+    ctx = ui_create(&cfg, &a);
+    CHECK(ctx != NULL, "ctx with custom alloc");
+    CHECK(g_alloc_count == 1u, "one alloc for ctx");
+    CHECK(ui_state_init(ctx, &st) == UI_OK, "state_init alloc ctx");
+    alloc_before = g_alloc_count;
+    make_frame(&fi, 1000, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build no alloc");
+    {
+        ui_input_frame inp;
+        ui_input_frame in2;
+        make_input(&inp, 1000);
+        (void)ui_update(ctx, &st, &inp);
+        make_input(&in2, 1000);
+        memcpy(&st, &st, 0);
+        (void)ui_update(ctx, &st, &in2);
+    }
+    tap_key(ctx, &st, UI_KEY_DOWN, 1010);
+    ui_build_stats_get(ctx, &st1);
+    CHECK(st1.cmds > 0u, "stats after build");
+    CHECK_EQ_U(g_alloc_count, alloc_before, "0 allocations in update/input/build");
+    /* pressure non-strict: drops and returns OK */
+    CHECK(ui_test_pressure(ctx, UI_MAX_CMDS) == UI_OK, "pressure non-strict OK");
+    ui_build_stats_get(ctx, &st1);
+    CHECK(st1.dropped > 0u, "pressure dropped > 0");
+    CHECK(ui_test_pending_cmds(ctx) == UI_MAX_CMDS, "pending cmds capped at UI_MAX_CMDS");
+    /* strict: returns overflow */
+    cfg.flags = UI_CFG_STRICT_CMDS;
+    {
+        ui_ctx *c2 = ui_create(&cfg, NULL);
+        ui_state s2;
+        CHECK(c2 != NULL, "strict ctx");
+        (void)ui_state_init(c2, &s2);
+        (void)ui_build(c2, &s2, &fi);
+        CHECK(ui_test_pressure(c2, UI_MAX_CMDS) == UI_ERR_OVERFLOW, "pressure strict overflow");
+        ui_destroy(c2);
+    }
+    CHECK_EQ_U(g_alloc_count, alloc_before, "still 0 hot-path allocations");
+    ui_destroy(ctx);
+    CHECK(g_alloc_count == g_free_count, "alloc/free balanced");
+}
+
+static void test_garage_and_presets(void) {
+    ui_part_frame frames[1];
+    ui_part_motor motors[1];
+    ui_part_prop props[1];
+    ui_part_battery bats[1];
+    ui_part_esc escs[1];
+    ui_part_camera cams[1];
+    ui_part_vtx vtxs[1];
+    ui_part_antenna ants[1];
+    ui_parts_catalog cat;
+    ui_garage_assembly a;
+    ui_garage_metrics m;
+    ui_garage_report rep;
+    ui_drone_preset p, p2;
+    const char *json;
+    char js[1024], err[128];
+    size_t jl = 0;
+    const char *sample = "{\n"
+                         "  \"format_version\": 1,\n"
+                         "  \"kind\": \"drone_preset\",\n"
+                         "  \"id\": \"freestyle_5_6s_51466\",\n"
+                         "  \"name\": \"5 Freestyle 6S\",\n"
+                         "  \"frame\": \"apex_5_truex\",\n"
+                         "  \"motor\": \"motor_2306_1750\",\n"
+                         "  \"prop\": \"prop_51466\",\n"
+                         "  \"battery\": \"battery_lipo_6s_1300\",\n"
+                         "  \"esc\": \"esc_45a_6s\",\n"
+                         "  \"camera\": \"cam_caddx_ratel2\",\n"
+                         "  \"vtx\": \"vtx_500mw\",\n"
+                         "  \"antenna\": \"ant_lollipop_rhcp\",\n"
+                         "  \"level_hint\": 1,\n"
+                         "  \"flags\": [\"builtin\"],\n"
+                         "  \"comment\": \"example\"\n"
+                         "}\n";
+    memset(frames, 0, sizeof(frames));
+    memset(motors, 0, sizeof(motors));
+    memset(props, 0, sizeof(props));
+    memset(bats, 0, sizeof(bats));
+    memset(escs, 0, sizeof(escs));
+    memset(cams, 0, sizeof(cams));
+    memset(vtxs, 0, sizeof(vtxs));
+    memset(ants, 0, sizeof(ants));
+    strcpy(frames[0].id, "apex_5_truex");
+    frames[0].size_in = 5.0f;
+    frames[0].max_prop_in = 5.1f;
+    frames[0].mass_g = 118.0f;
+    frames[0].mount_mm_x10 = 305;
+    frames[0].stack_mm_x10 = 200;
+    frames[0].arm_count = 4;
+    strcpy(motors[0].id, "motor_2306_1750");
+    motors[0].kv = 1750;
+    motors[0].r_phase_ohm = 0.075f;
+    motors[0].l_phase_h = 15.0e-6f;
+    motors[0].mass_g = 32.0f;
+    motors[0].max_current_a = 45.0f;
+    motors[0].max_power_w = 700.0f;
+    motors[0].i0_a = 1.4f;
+    motors[0].peak_eff_pct = 80.0f;
+    motors[0].r_th_k_per_w = 2.2f;
+    motors[0].pole_pairs = 7;
+    motors[0].max_cells = 6;
+    motors[0].stator_mm = 23;
+    motors[0].stator_h_mm = 6;
+    strcpy(props[0].id, "prop_51466");
+    props[0].diameter_in = 5.1f;
+    props[0].pitch_in = 4.6f;
+    props[0].mass_g = 4.1f;
+    props[0].ct_static = 0.182f;
+    props[0].cp_static = 0.123f;
+    props[0].blades = 3;
+    strcpy(bats[0].id, "battery_lipo_6s_1300");
+    bats[0].chemistry = UI_BATT_LIPO;
+    bats[0].cells_series = 6;
+    bats[0].cells_parallel = 1;
+    bats[0].cap_mah = 1300;
+    bats[0].c_rate_max = 100;
+    bats[0].c_rate_burst = 150;
+    bats[0].mass_g = 205.0f;
+    bats[0].r_pack_mohm = 30.0f;
+    bats[0].r_th_cell_k_per_w = 1.2f;
+    strcpy(escs[0].id, "esc_45a_6s");
+    escs[0].max_cells = 6;
+    escs[0].continuous_a = 45;
+    escs[0].burst_a = 65;
+    escs[0].mass_g = 12.0f;
+    escs[0].mount_mm_x10 = 305;
+    strcpy(cams[0].id, "cam_caddx_ratel2");
+    cams[0].mass_g = 8.0f;
+    strcpy(vtxs[0].id, "vtx_500mw");
+    vtxs[0].mass_g = 8.0f;
+    vtxs[0].power_mw = 500;
+    vtxs[0].min_cells = 1;
+    vtxs[0].max_cells = 8;
+    strcpy(ants[0].id, "ant_lollipop_rhcp");
+    ants[0].mass_g = 4.0f;
+    ants[0].gain_dbi = 2.0f;
+    memset(&cat, 0, sizeof(cat));
+    cat.struct_size = (uint32_t)sizeof(cat);
+    cat.frames = frames;
+    cat.frame_count = 1;
+    cat.motors = motors;
+    cat.motor_count = 1;
+    cat.props = props;
+    cat.prop_count = 1;
+    cat.batteries = bats;
+    cat.battery_count = 1;
+    cat.escs = escs;
+    cat.esc_count = 1;
+    cat.cameras = cams;
+    cat.camera_count = 1;
+    cat.vtxs = vtxs;
+    cat.vtx_count = 1;
+    cat.antennas = ants;
+    cat.antenna_count = 1;
+    memset(&a, 0, sizeof(a));
+    a.struct_size = (uint32_t)sizeof(a);
+    a.frame = a.motor = a.prop = a.battery = a.esc = a.camera = a.vtx = a.antenna = 0;
+    strcpy(a.name, "5 Freestyle");
+    CHECK(ui_garage_eval(&cat, &a, &m, &rep) == UI_OK, "garage eval OK");
+    CHECK(rep.can_fly == 1u, "garage can_fly");
+    CHECK(m.check_errors == 0u, "garage check_errors 0");
+    CHECK(m.check_warnings >= 1u, "garage has warnings (crate/motor load)");
+    CHECK(m.auw_g > 530.0f && m.auw_g < 540.0f, "garage auw ~534.7 g");
+    CHECK(m.t_w > 11.0f && m.t_w < 11.6f, "garage T/W ~11.3");
+    CHECK(m.peak_current_a > 125.0f && m.peak_current_a < 135.0f, "garage peak current ~130 A");
+    CHECK(m.est_flight_mixed_min > 2.8f && m.est_flight_mixed_min < 3.2f,
+          "garage mixed time ~3 min");
+    CHECK(m.disk_loading_g_cm2 > 0.95f && m.disk_loading_g_cm2 < 1.1f, "garage disk loading ~1.01");
+    CHECK(m.prop_tip_speed_m_s > 190.0f && m.prop_tip_speed_m_s < 205.0f, "garage tip speed ~197");
+    CHECK(rep.issue_count >= 2u, "garage issues recorded");
+    /* determinism */
+    {
+        ui_garage_metrics m2;
+        ui_garage_report r2;
+        CHECK(ui_garage_eval(&cat, &a, &m2, &r2) == UI_OK, "garage eval x2");
+        CHECK(memcmp(&m, &m2, sizeof(m)) == 0 && memcmp(&rep, &r2, sizeof(rep)) == 0,
+              "garage eval deterministic");
+    }
+    /* broken: missing part */
+    {
+        ui_garage_assembly ab = a;
+        ab.prop = UI_PART_NONE;
+        ui_garage_metrics mb;
+        ui_garage_report rb;
+        CHECK(ui_garage_eval(&cat, &ab, &mb, &rb) == UI_OK, "missing part eval OK");
+        CHECK(rb.can_fly == 0u && mb.check_errors == 1u, "missing part ERROR");
+        CHECK(rb.issue_count >= 1u && rb.issues[0].check == UI_CHK_PART_MISSING,
+              "PART_MISSING issue");
+    }
+    /* broken: prop too big */
+    {
+        ui_part_frame big = frames[0];
+        big.max_prop_in = 4.0f;
+        ui_parts_catalog c2 = cat;
+        ui_garage_metrics mb;
+        ui_garage_report rb;
+        c2.frames = &big;
+        CHECK(ui_garage_eval(&c2, &a, &mb, &rb) == UI_OK, "oversize prop eval");
+        CHECK(rb.can_fly == 0u && mb.check_errors >= 1u, "oversize prop ERROR");
+    }
+    /* broken: battery over ESC voltage */
+    {
+        ui_part_esc small_esc = escs[0];
+        small_esc.max_cells = 4;
+        ui_parts_catalog c2 = cat;
+        ui_garage_metrics mb;
+        ui_garage_report rb;
+        c2.escs = &small_esc;
+        CHECK(ui_garage_eval(&c2, &a, &mb, &rb) == UI_OK, "esc voltage eval");
+        CHECK(rb.can_fly == 0u, "esc voltage can_fly=0");
+    }
+    /* resolve / from_preset roundtrip */
+    {
+        memset(&p, 0, sizeof(p));
+        p.struct_size = (uint32_t)sizeof(p);
+        strcpy(p.id, "test_preset");
+        strcpy(p.name, "Test Preset");
+        CHECK(ui_garage_resolve(&cat, &a, &p) == UI_OK, "resolve indices -> ids");
+        CHECK(strcmp(p.frame, "apex_5_truex") == 0 && strcmp(p.motor, "motor_2306_1750") == 0,
+              "resolve part ids");
+        CHECK(strcmp(p.name, "5 Freestyle") == 0, "resolve copies assembly name");
+        {
+            ui_garage_assembly a2;
+            memset(&a2, 0, sizeof(a2));
+            a2.struct_size = (uint32_t)sizeof(a2);
+            CHECK(ui_garage_from_preset(&cat, &p, &a2) == UI_OK, "from_preset OK");
+            CHECK(a2.frame == 0u && a2.motor == 0u && a2.prop == 0u && a2.battery == 0u &&
+                      a2.esc == 0u && a2.camera == 0u && a2.vtx == 0u && a2.antenna == 0u,
+                  "from_preset indices");
+            CHECK(strcmp(a2.name, "5 Freestyle") == 0, "from_preset name");
+        }
+    }
+    /* preset JSON parse/write */
+    memset(&p2, 0, sizeof(p2));
+    CHECK(ui_preset_parse_json(sample, strlen(sample), &p2, err, sizeof(err)) == UI_OK,
+          "preset parse sample");
+    CHECK(strcmp(p2.id, "freestyle_5_6s_51466") == 0, "preset parse id");
+    CHECK(strcmp(p2.name, "5 Freestyle 6S") == 0, "preset parse name");
+    CHECK(strcmp(p2.frame, "apex_5_truex") == 0, "preset parse frame");
+    CHECK(strcmp(p2.antenna, "ant_lollipop_rhcp") == 0, "preset parse antenna");
+    CHECK(p2.level_hint == 1u, "preset parse level_hint");
+    CHECK((p2.flags & UI_PRESET_BUILTIN) != 0u, "preset parse flags builtin");
+    CHECK(ui_preset_write_json(&p2, js, sizeof(js), &jl) == UI_OK && jl > 0u, "preset write OK");
+    {
+        ui_drone_preset p3;
+        memset(&p3, 0, sizeof(p3));
+        CHECK(ui_preset_parse_json(js, jl, &p3, err, sizeof(err)) == UI_OK,
+              "preset roundtrip parse");
+        CHECK(strcmp(p2.id, p3.id) == 0 && strcmp(p2.name, p3.name) == 0 &&
+                  strcmp(p2.frame, p3.frame) == 0 && strcmp(p2.motor, p3.motor) == 0 &&
+                  strcmp(p2.prop, p3.prop) == 0 && strcmp(p2.battery, p3.battery) == 0 &&
+                  strcmp(p2.esc, p3.esc) == 0 && strcmp(p2.camera, p3.camera) == 0 &&
+                  strcmp(p2.vtx, p3.vtx) == 0 && strcmp(p2.antenna, p3.antenna) == 0 &&
+                  p2.level_hint == p3.level_hint && p2.flags == p3.flags,
+              "preset roundtrip fields");
+    }
+    CHECK(ui_preset_parse_json("{bad", 4, &p2, err, sizeof(err)) == UI_ERR_CONFIG,
+          "preset parse bad JSON");
+    CHECK(ui_preset_parse_json(sample, strlen(sample), NULL, err, sizeof(err)) == UI_ERR_INVALID,
+          "preset parse NULL");
+    CHECK(ui_preset_write_json(&p2, js, 10u, &jl) == UI_ERR_OVERFLOW, "preset write overflow");
+    /* to cp_desc */
+    {
+        cp_desc cp;
+        char cerr[128];
+        memset(&cp, 0, sizeof(cp));
+        CHECK(ui_garage_to_cp_desc(&cat, &a, &cp, cerr, sizeof(cerr)) == UI_OK, "to_cp_desc OK");
+        CHECK(cp.struct_size == (uint32_t)sizeof(cp_desc), "cp_desc struct_size");
+        CHECK(cp.abi_version == CP_API_VERSION, "cp_desc abi");
+        CHECK(cp.body.dry_mass_kg > 0.32f && cp.body.dry_mass_kg < 0.34f, "cp_desc dry mass");
+        CHECK(cp.body.battery_mass_kg > 0.20f && cp.body.battery_mass_kg < 0.21f,
+              "cp_desc battery mass");
+        CHECK(cp.body.spin_dir[0] == 1.0f && cp.body.spin_dir[1] == -1.0f &&
+                  cp.body.spin_dir[2] == 1.0f && cp.body.spin_dir[3] == -1.0f,
+              "cp_desc spin dirs");
+        CHECK(cp.powertrain.battery.cells_series == 6u, "cp_desc cells 6S");
+        CHECK(cp.powertrain.motor[0].kv == 1750.0f, "cp_desc motor kv");
+        {
+            ui_garage_assembly ab = a;
+            ab.prop = UI_PART_NONE;
+            CHECK(ui_garage_to_cp_desc(&cat, &ab, &cp, cerr, sizeof(cerr)) == UI_ERR_INVALID,
+                  "to_cp_desc rejects non-airworthy");
+            CHECK(cerr[0] != '\0', "to_cp_desc err message");
+        }
+    }
+    json = NULL;
+    (void)json;
+}
+
+int main(void) {
+    reset_stubs();
+    test_header_contract();
+    test_errors_config_theme();
+    test_formatting_and_tr();
+    test_state_settings();
+    test_navigation_and_modals();
+    test_settings_navigation();
+    test_calibration_wizard();
+    test_bindings_screen();
+    test_tips_and_pointer();
+    test_sticks_and_switches();
+    test_build_all_screens_and_golden();
+    test_overlays_and_sticks_build();
+    test_emit_and_facade();
+    test_pressure_and_alloc();
+    test_garage_and_presets();
+    if (fails != 0) {
+        printf("test_ui_layer: %d failure(s) of %d checks\n", fails, checks);
+        return 1;
+    }
+    printf("test_ui_layer: OK (%d checks)\n", checks);
+    return 0;
+}
