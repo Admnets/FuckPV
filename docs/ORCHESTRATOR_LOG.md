@@ -1010,3 +1010,12 @@
 - decisions: T-053 → FR-03 (post-MVP, требует ресерча; сначала отчёт-ресерч, затем ADR/решение PO); исторические записи журнала L-075 и audit не переписывались (append-only)
 - next: Ожидание отдельного указания PO на старт задач Stage 4; FR-03 остаётся в post-MVP бэклоге
 - refs: FR-03; T-053; L-075
+
+## L-108 — 2026-12-18 — Правило PO: формат вывода будущих задач и скрытие post-MVP в период MVP
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: В AGENTS.md добавлено правило 14: будущие задачи показывать таблицей с номером, пояснением, зоной, зависимостями и статусом; не показывать post-MVP задачи и будущие ресёрчи во время разработки MVP без явного запроса
+- files: AGENTS.md; docs/ORCHESTRATOR_LOG.md; docs/STATUS.md
+- checks: docs-only; check_mojibake -> PASS
+- decisions: Правило PO зафиксировано в AGENTS.md п.14 и в памяти
+- next: Следовать правилу при последующих ответах о будущих задачах
+- refs: AGENTS.md; L-107
