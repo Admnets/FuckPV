@@ -947,3 +947,12 @@
 - decisions: Research 06 — WIP/paused, продолжение на другой машине; PR #78 draft не сливать до завершения/приёмки; T-074 не начинать без отдельного указания PO; 7 TODO-пунктов PO зафиксированы только как TODO (не выполнялись)
 - next: Возобновить research/06-ui-design-night-crt по PROGRESS.md §3 (ветка/PR #78): выполнить 7 TODO-пунктов, дописать report.md по TEMPLATE, прогнать coverage/contrast/shots на 640x360/1280x720/1920x1080, обновить PR; затем приёмка оркестратором; T-074 не начинать без указания PO
 - refs: PR #78; research/06-ui-design-night-crt; a1824c6; c86a086; T-074; T-068; L-099
+
+## L-101 — 2026-12-18 — Research 06 UI night-crt-osd: оставлен только дизайн «Фосфор» (amber/cyan удалены)
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: По указанию PO в WIP-ресёрче 06 удалены дизайны amber и cyan «как будто их никогда не было»: удалены `variants/v2-amber/` и `variants/v3-cyan/`; `variants/v1-fosfor/` переименован в `variants/fosfor/` (id, title, body class); из `tools/build_mockups.py` убраны два варианта и палитры, в `index.html` удалена группа выбора варианта, `shared/viewer.js` фиксирует `fosfor`; `tools/shot_matrix.py` по умолчанию снимает только `fosfor`; `colors/contrast.py` считает только палитру «Фосфор»; `atlas/verify_coverage.py` обходит все папки в `variants/`; перегенерированы макеты и отчёты coverage/contrast; обновлены README/PROGRESS/report/docs/current_research/README. Коммит `5951285` в ветке, PR #78 обновлён (draft, не сливать), голова ветки `5951285`.
+- files: docs/current_research/06_ui_design_night_crt/**; docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: python tools/build_mockups.py — built fosfor; python atlas/verify_coverage.py — PASS (3 HTML, 3 CSS, 168/191, 0 ошибок); python colors/contrast.py — fosfor pass all true; python scripts/check_mojibake.py --root . — OK (567 файлов); код/тесты не менялись (docs-only ветка)
+- decisions: В ресёрче 06 остаётся только дизайн «Фосфор» (night-crt-osd); amber и cyan удалены полностью, ссылок на них нет; акцентные цвета `amber`/`cyan` внутри палитры «Фосфор» сохранены; PR #78 остаётся draft и не сливается; T-074 по-прежнему blocked
+- next: Возобновить research/06-ui-design-night-crt по PROGRESS.md §3 (ветка/PR #78): 7 TODO-пунктов PO, полный report.md по TEMPLATE, проверки разрешений; затем приёмка; T-074 не начинать без отдельного указания PO
+- refs: PR #78; research/06-ui-design-night-crt; 5951285; T-074; L-100

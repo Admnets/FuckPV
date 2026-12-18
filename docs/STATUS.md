@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-100`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-101`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -551,14 +551,17 @@ Dev-D (`src/render/`, `shaders/`, `tools/`), Dev-F (`src/platform/hid/`), Dev-I 
   старт T-074 — только по отдельному указанию PO после приёмки.
 
 **Статус ресёрча `06_ui_design_night_crt` (2026-12-18): WIP / PAUSED.**
-- Ветка `research/06-ui-design-night-crt` (от `29d5e77`), коммиты `a1824c6`, `c86a086`;
-  PR **#78** (draft, docs-only, **не сливать**): https://github.com/kotik-1337/FuckPV/pull/78
-- Готово в ветке: 3 варианта HTML/CSS-макетов night-crt-osd (`v1-fosfor`, `v2-amber`,
-  `v3-cyan`), просмотрщик `index.html` (экраны MAIN/LEVELS/FLIGHT/PAUSE/MODALS/SETTINGS×6/
-  PID_RATES/GARAGE/BOOT/COMPONENTS, RU/EN, 640×360/1280×720/1920×1080), компонентные листы;
-  реальный растровый атлас IBM Plex Sans Regular 16 px и 12 px (256×256 R8, 191 глиф),
-  `metrics.json/.js`, `atlas/SOURCE.md`, OFL-лицензия, генераторы; `verify_coverage.py` PASS
-  (0 ошибок, 168/191 глифов использовано); WCAG-отчёт `colors/contrast_report.*`.
+- Ветка `research/06-ui-design-night-crt` (от `29d5e77`), коммиты `a1824c6`, `c86a086`,
+  `5951285`; PR **#78** (draft, docs-only, **не сливать**):
+  https://github.com/kotik-1337/FuckPV/pull/78
+- Готово в ветке: единственный дизайн HTML/CSS-макетов night-crt-osd — **«Фосфор»**
+  (`variants/fosfor/`; дизайны amber и cyan и все ссылки на них удалены коммитом `5951285`,
+  `v1-fosfor` переименован в `fosfor`), просмотрщик `index.html` (экраны MAIN/LEVELS/FLIGHT/
+  PAUSE/MODALS/SETTINGS×6/PID_RATES/GARAGE/BOOT/COMPONENTS, RU/EN, 640×360/1280×720/1920×1080),
+  компонентные листы; реальный растровый атлас IBM Plex Sans Regular 16 px и 12 px
+  (256×256 R8, 191 глиф), `metrics.json/.js`, `atlas/SOURCE.md`, OFL-лицензия, генераторы;
+  `verify_coverage.py` PASS (3 HTML, 0 ошибок, 168/191 глифов использовано); WCAG-отчёт
+  `colors/contrast_report.*` по палитре «Фосфор».
 - Не готово: полный `report.md` (сейчас заглушка WIP), `previews/`, финальная проверка
   разрешений после TODO-правок, ревью/приёмка. **Весь контекст, пробелы, инструкция
   продолжения на другой машине и 7 TODO-пунктов PO — в
