@@ -57,6 +57,11 @@ mt_add_deterministic_module(core_powertrain SOURCES
 mt_add_deterministic_module(core_physics DEPS core_math core_body core_powertrain
   SOURCES src/core/physics/cp_world.c)
 
+# T-069: camera core (lens/optics, view/vibration, video link, analog params).
+mt_add_deterministic_module(camera DEPS core_math SOURCES
+  src/ui/camera/camera.c
+  src/ui/camera/camera_profiles.c)
+
 # T-023: generated shader catalog (12 programs / 25 variants / 2 dialects)
 # lives in the build tree; artifacts are never committed.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -656,6 +661,30 @@ if(MT_BUILD_TESTS)
   target_include_directories(test_headers PRIVATE include)
   add_test(NAME headers_compile COMMAND test_headers)
 
+  # T-069: camera core unit test (lens/view/vib/link/analog/post mask).
+  add_executable(test_camera tests/unit/test_camera.c)
+  target_include_directories(test_camera PRIVATE src/ui/camera)
+  target_link_libraries(test_camera PRIVATE camera core_math)
+  set_target_properties(test_camera PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_camera PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME camera_unit COMMAND test_camera)
+
+  # T-069: camera profiles P1-P5 (+16:9 variants) golden test.
+  add_executable(test_camera_profiles tests/unit/test_camera_profiles.c)
+  target_include_directories(test_camera_profiles PRIVATE src/ui/camera)
+  target_link_libraries(test_camera_profiles PRIVATE camera core_math)
+  set_target_properties(test_camera_profiles PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_camera_profiles PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME camera_profiles_unit COMMAND test_camera_profiles)
+
   # T-066 (ADR-030 §6): контракт версии mt_api — строка "1.1" и макросы.
   add_executable(test_api_version tests/unit/test_api_version.c)
   target_link_libraries(test_api_version PRIVATE mt_api)
@@ -968,7 +997,7 @@ if(EMSCRIPTEN)
       -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
   endforeach()
   foreach(tgt test_detmath test_core_math_extra test_headers test_api_version
-          test_rr_shader test_rr_core)
+          test_rr_shader test_rr_core test_camera test_camera_profiles)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
   endforeach()
   foreach(tgt test_core_body test_core_powertrain test_core_physics test_core_physics_refs)

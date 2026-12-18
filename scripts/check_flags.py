@@ -29,7 +29,8 @@ FORBIDDEN_RE = re.compile(
     r"|-msimd128|-mrelaxed-simd|/fp:fast|-flto(?:=\S+)?|/GL)(?=\s|$)")
 OPT_RE = re.compile(r"(?<!\S)(-O[0-3sz]|/O[12dx])(?=\s|$)")
 DET_PATTERNS = ("/src/core/", "\\src\\core\\", "/src/fc_sitl/", "\\src\\fc_sitl\\",
-                "/src/render/", "\\src\\render\\", "/bf-src/", "\\bf-src\\")
+                "/src/render/", "\\src\\render\\", "/src/ui/camera/", "\\src\\ui\\camera\\",
+                "/bf-src/", "\\bf-src\\")
 
 
 def _utf8_stdio() -> None:
