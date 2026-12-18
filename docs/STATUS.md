@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-106`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-107`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -461,12 +461,11 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 | T-050 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-004):** сцена C / стресс-сцена ближе к бюджетным лимитам (сейчас стресс-ракурс 110 DC / 13 186 tris ≈ 9 % лимита 150k) | Dev-D/Dev-G | done | PR #54 (squash-merged `1a996d0`); ветка `task/T-050-stress-scene`; `tests/fixtures/stress/` (генератор `make_stress_scene.py`, `stress_scene.mtlvl` 216 312 Б, golden) + ctest `render_stress_scene_test` (145/0 в обычном режиме; +1 strict при `--require-renderer`/`MT_GL_REQUIRE_RENDERER`): 207 пропов + 2 SURF + sky = **210 DC** (84 % лимита ≤250), **131 270 tris** (87,5 % лимита ≤150k), 7 batches, 12 culled, `state_changes=425`; RX 550 NO_POST 1280×720 median 3 027,87 FPS (запас >50×), VRAM 8,96 МиБ; SSIM CPU vs GL 0,999485; default ctest 35/35 (62,45 с); CI 7/7 PASS; check_* PASS |
 | T-051 | **Вторая очередь (ожидает подтверждения PO; AUDIT-007a A-005/A-010, AUDIT-007b A-005/A-008, часть A-006):** исправление опечатки L-068 (`a957f1` → `fa957f1`) новой записью журнала (append-only); устаревший «Следующий приоритет»; пометка о разбросе FPS; `.gitignore` для `output/`/`example-level-*.png`; приложить CI-логи при закрытии гейта | Оркестратор/Dev-G | done | исправление L-068 новой записью L-072 (верный merge-хеш `fa957f1`, append-only, L-068 не редактировалась); устаревший блок «Следующий приоритет» актуализирован; в `docs/perf/render_retro.md` добавлена оговорка о разбросе FPS (AUDIT-007a A-010); `.gitignore` дополнен `output/` и `example-level-*.png` (AUDIT-007b A-005); в STATUS добавлены ссылки на CI-раны PR #50/#51/#52 (AUDIT-007b A-008) |
 | T-052 | **Третья очередь (ожидает подтверждения PO; противоречие AUDIT-007a A-006 ↔ AUDIT-007b):** уточнить формулировки режимов `mtool validate` для `bando` (без сгенерированных ассетов — 9 warnings V-37/V-23/V-24/V-26/V-27/V-28/V-29/V-41/V-32; с `--asset-dir` и сгенерированными .mtmesh/.mttex — только V-37/V-32, `test_level_bando.py:476`); устранить противоречие в документации/журнале | Оркестратор (docs) | done | уточнены формулировки в STATUS (T-041, D-38): без сгенерированных ассетов — 9 warnings, с `--asset-dir` на сгенерированные `.mtmesh/.mttex` — только V-37/V-32 (`test_level_bando.py:476`); противоречие AUDIT-007a A-006 ↔ AUDIT-007b разрешено в пользу 007a; зафиксировано в журнале L-076 |
-| T-053 | **Post-MVP (требует ресерча):** реальная эмуляция прошивки Bluejay (BLHeli_S rev 16.7): проверить осуществимость запуска реальной прошивки (эмулятор CIP-51/EFM8BB1/BB2 + периферия АЦП/компаратор BEMF/PCA/таймеры/flash/EEPROM) в контуре симулятора с детерминизмом R1–R15/M8 и бюджетами; учесть GPL-3.0; при положительном решении — реализовать исполнение реальной прошивки Bluejay, регулирующей виртуальные моторы, с возможностью подключения ESC Configurator (BLHeli/Bluejay configurator: настройка/прошивка через виртуальный интерфейс); при отрицательном — обоснованный отказ/ограничение | Dev-B/Dev-C/Dev-H (`src/core/powertrain/`, `src/fc_sitl/`, `tools/`, `docs/current_research/`) + Deep Researcher (ресерч) | planned — post-MVP, требует ресерча (сначала отчёт-ресерч, затем ADR/решение PO) | — |
 | T-054 | Фикс дефекта, найденного в ручном e2e A-001: падение `fc_e2e_bridge.exe` на CLI `get` без аргумента (APPCRASH `0xc0000005`: host-сборка не линкует опциональные PG, `cliGet` перебирал весь `valueTable` и разыменовывал `NULL`) | Dev-C/Dev-I (`src/fc_sitl/patches/`, `tests/unit/test_fc_sitl_bf_bridge.c`) | done | PR #55 (squash-merged `b9ea82b`); ветка `task/T-054-e2e-bridge-cli-get-crash`; `src/fc_sitl/patches/0022-host-hal-cli-optional-pg.patch`, регрессионный TCP-тест (CLI `get`/`diff all`/`save`); CI `betaflight` run 50022886222 (`betaflight-desktop` 40/40, `betaflight-windows` 40/40 PASS), `ci` run 50022886401 (5/5 PASS) |
 
 ## Техдолг перед Stage 4 (старт 2026-12-17, решение PO — закрыть весь MVP-долг)
 
-**Закрыто (2026-12-17):** T-055/T-056 (ADR-030/031, `include/mt_api/` 1.0→1.1, `FC_SITL_ABI_VERSION` 2→3), T-057…T-064, T-066 — все слиты в `main` (`6a13ea5`), CI зелёный; T-065 docs-уборка выполнена. Открытого MVP-техдолга перед Stage 4 нет. Пост-MVP-пункты (T-053, WebGL1/Stage 5, звук/гараж/гонка, спектральные стенды, физический DShot bit-bang, FIFO BMI270, MSP_DATAFLASH_READ) в техдолг MVP не входят.
+**Закрыто (2026-12-17):** T-055/T-056 (ADR-030/031, `include/mt_api/` 1.0→1.1, `FC_SITL_ABI_VERSION` 2→3), T-057…T-064, T-066 — все слиты в `main` (`6a13ea5`), CI зелёный; T-065 docs-уборка выполнена. Открытого MVP-техдолга перед Stage 4 нет. Пост-MVP-пункты (FR-03 — ранее T-053, WebGL1/Stage 5, звук/гараж/гонка, спектральные стенды, физический DShot bit-bang, FIFO BMI270, MSP_DATAFLASH_READ) в техдолг MVP не входят.
 
 | ID | Задача | Зона | Статус | Ветка / PR |
 |---|---|---|---|---|
@@ -495,6 +494,7 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 |---|---|---|---|
 | FR-01 | Отдельный экран `rates` как в Betaflight: кривые газа (throttle), кривые рейтов (rates) и вращаемая мини-модель квадрокоптера | post-MVP, UI/дизайн + `ui_layer` | Заказ PO 2026-12-18; в research-06 сознательно не реализуется; нужен отдельный Deep-Researcher перед реализацией |
 | FR-02 | Мини-модель квадрокоптера в мастере калибровки пульта для проверки стиков (вращение модели при движении стиков) | post-MVP, UI/дизайн + `ui_layer`/HID | Заказ PO 2026-12-18; в research-06 сознательно не реализуется; связана с FR-01 (общая 3D-модель/вращение) |
+| FR-03 | **Реальная эмуляция прошивки Bluejay** (BLHeli_S rev 16.7): проверить осуществимость запуска реальной прошивки (эмулятор CIP-51/EFM8BB1/BB2 + периферия АЦП/компаратор BEMF/PCA/таймеры/flash/EEPROM) в контуре симулятора с детерминизмом R1–R15/M8 и бюджетами; учесть GPL-3.0; при положительном решении — реализовать исполнение реальной прошивки Bluejay, регулирующей виртуальные моторы, с возможностью подключения ESC Configurator (BLHeli/Bluejay configurator: настройка/прошивка через виртуальный интерфейс); при отрицательном — обоснованный отказ/ограничение | post-MVP, Dev-B/Dev-C/Dev-H (`src/core/powertrain/`, `src/fc_sitl/`, `tools/`, `docs/current_research/`) + Deep Researcher (ресерч) | Ранее T-053 (переименовано по указанию PO 2026-12-18); требует ресерча (сначала отчёт-ресерч, затем ADR/решение PO); planned — post-MVP |
 
 ## Stage 4 — план задач (T-067+, старт 2026-12-17)
 
@@ -1448,8 +1448,8 @@ sim`) с последующим переподключением (вручную
   ≤150k tris, `rr_ref` SSIM ≥0,98, llvmpipe smoke, 60 FPS с waiver PO). Задачи Stage 3
   T-038…T-042, T-045/T-046, T-047…T-052 выполнены и слиты; RESEARCH-01 закрыт, ADR-029.
   AUDIT-008: A-001 fixed-verified; открытые MINOR A-006 и INFO A-014/A-015 исправлены
-  docs-коммитом закрытия (145+1 strict; L-077). Post-MVP задача T-053 (реальная эмуляция Bluejay)
-  — planned, требует ресерча. Остатки Stage 4/5/пост-MVP и carry-over: WebGL1 (Stage 5), проверки
+  docs-коммитом закрытия (145+1 strict; L-077). Post-MVP задача FR-03 (ранее T-053; реальная
+  эмуляция Bluejay) — planned, требует ресерча. Остатки Stage 4/5/пост-MVP и carry-over: WebGL1 (Stage 5), проверки
   валидатора с ассетами (V-05/08, V-23/V-24/V-27/V-28/V-29, V-32), `SURF→GRID` для >512 ячеек и
   исправление привязки SURF→GRID (консервативный PVS), полный движок JSON Schema 2020-12,
   `rr_level_raycast` для convex/trimesh, `state_changes`/merge статики, наполнение `assets/props`,

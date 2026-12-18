@@ -1001,3 +1001,12 @@
 - decisions: Ресёрч 06 принят PO и слит; реализация T-074 — не pixel-perfect, добиться максимальной схожести «на глаз»; T-074 не начинать без отдельного указания PO; новые задачи не запускались
 - next: Ближайшие задачи Stage 4 (не запускать без указания PO): ADR SDL3/HIDAPI + T-073, T-074 (UI layer), T-075 (первая картинка в окне), T-076 (сценарий Stage 4), AUDIT-009
 - refs: PR #78 merge d40bceb; research 06; T-074; L-105
+
+## L-107 — 2026-12-18 — T-053 переименована в FR-03 (Bluejay emulation research)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO post-MVP задача T-053 (реальная эмуляция прошивки Bluejay, требует ресерча) переименована в FR-03 и перенесена в бэклог будущих ресёрчей docs/STATUS.md; ссылки в STATUS актуализированы
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; check_mojibake -> PASS
+- decisions: T-053 → FR-03 (post-MVP, требует ресерча; сначала отчёт-ресерч, затем ADR/решение PO); исторические записи журнала L-075 и audit не переписывались (append-only)
+- next: Ожидание отдельного указания PO на старт задач Stage 4; FR-03 остаётся в post-MVP бэклоге
+- refs: FR-03; T-053; L-075
