@@ -893,3 +893,12 @@
 - decisions: T-072 принята (ddb0834); инструмент mt_test_frames — CLI реального GL-пути; --profile clean по умолчанию; --snr включает analog (profile medium); OSD default --osd, --osd-readable; пиксельные golden не хранятся; не-Windows headless capture не работает (SKIP 77 при exit 2)
 - next: Сгенерировать тестовые PNG в output/; далее T-075 (окно/mt_app) после T-072, T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-079 техдолг
 - refs: PR #72 merge ddb0834; T-072; T-075; L-093
+
+## L-095 — 2026-12-18 — ADR-034..036: OSD-шрифт, 3-проходный OSD/VTX пайплайн, motion blur/rolling shutter; план T-080..T-083
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: По решениям PO (2026-12-18): ADR-034 (прозрачный фон шрифта + обводка), ADR-035 (render_retro v0.5, RR_API_VERSION 0x0230: 3 прохода оптика -> OSD -> VTX -> грейд/display, readable чистый, NO_POST неизменен), ADR-036 (render_retro v0.6, RR_API_VERSION 0x0240: append-only поля motion_x/motion_y/roll_shear/roll_shift_y в rr_frame_desc; MT_POSTF_MOTION_BLUR/ROLLING_SHUT, FREEZE не выбран). Обновлены include/mt_api/render_retro.h, docs/adr/README.md, docs/STATUS.md: задачи T-080 (шрифт), T-081 (3-прохода), T-082 (радиотракт/VTX Stage 4: динамический SNR, дом пилота=спавн, VTX/антенны из пресета), T-083 (motion blur/rolling shutter), T-079 -> in_progress.
+- files: docs/adr/ADR-034-osd-font-transparent-outline.md; docs/adr/ADR-035-render-retro-osd-vtx-three-pass.md; docs/adr/ADR-036-render-retro-motion-blur-rolling-shutter.md; docs/adr/README.md; include/mt_api/render_retro.h; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs/api only; сборка/тесты будут после T-079/merge (ADR + append-only поля; NO_POST golden не затронуты)
+- decisions: ADR-034 принят; ADR-035 принят (3 прохода, PO сознательно допускает >2 fullscreen); ADR-036 принят (append-only 4 float, v0.6); OQ-1 решён (пилот=спавн); FREEZE не реализуем; T-079 запускается параллельно с тестом на mojibake
+- next: Запустить T-079 (кодировки + тест), затем приёмка PR; далее T-080, T-081, T-082, T-083, T-073 (ADR SDL3/HIDAPI), T-074 (ждёт PO), T-075, T-076, AUDIT-009
+- refs: ADR-034; ADR-035; ADR-036; T-079; T-080; T-081; T-082; T-083; L-094

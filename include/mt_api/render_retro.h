@@ -1,4 +1,4 @@
-/* mt_api/render_retro.h — retro graphics core, v0.4 (Agent 05; ADR-032: analog params; ADR-033: OSD readable flag)
+/* mt_api/render_retro.h — retro graphics core, v0.6 (Agent 05; ADR-032: analog params; ADR-033: OSD readable flag; ADR-035: three-pass OSD/VTX pipeline; ADR-036: motion blur / rolling shutter)
  *
  * Target: OpenGL 2.1 / GLSL 1.20 on desktop (GeForce 8600 GT class) and WebGL 1.0 /
  * GLSL ES 1.00 in the browser, from ONE shader source. The renderer never mutates
@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-#define RR_API_VERSION      0x0220u  /* 0.4 (ADR-032: rr_frame_desc.analog; ADR-033: RR_FLAG_OSD_READABLE) */
+#define RR_API_VERSION      0x0240u  /* 0.6 (ADR-032 analog; ADR-033 readable flag; ADR-035 three-pass; ADR-036 motion/rolling) */
 #define RR_LEVEL_MAGIC      0x4C56544Du /* 'MTVL' little-endian tag */
 #define RR_LEVEL_VERSION    1u
 #define RR_MAX_DRAW_CMDS    4096u
@@ -114,11 +114,11 @@ typedef enum {
 #define RR_FLAG_OSD          (1u << 1)  /* draw fc_osd_frame if non-NULL */
 #define RR_FLAG_UI           (1u << 2)  /* consume the UI draw list */
 #define RR_FLAG_DEBUG        (1u << 3)  /* debug lines + stats overlay hook */
-#define RR_FLAG_NO_POST      (1u << 4)  /* bypass both fullscreen passes (CI/compare) */
+#define RR_FLAG_NO_POST      (1u << 4)  /* bypass all three fullscreen passes (CI/compare) */
 #define RR_FLAG_WIREFRAME    (1u << 5)
 #define RR_FLAG_CAPTURE      (1u << 6)  /* keep the frame in the capture FBO */
 /* --- append-only flags (v0.4, ADR-033) --- */
-#define RR_FLAG_OSD_READABLE (1u << 7)  /* OSD after post B (clean overlay); clear => OSD after post A (burn-in) */
+#define RR_FLAG_OSD_READABLE (1u << 7)  /* OSD clean after pass 3; clear => OSD after pass 1 before pass 2 (burn-in, ADR-035) */
 
 typedef struct {
     uint32_t struct_size;
@@ -266,14 +266,18 @@ typedef struct {
     uint32_t viewport[4];         /* x,y,w,h in pixels; all zero => full backbuffer */
     /* --- append-only (v0.3, ADR-032) --- */
     const mt_analog_params* analog; /* optional; NULL => clean/прежнее поведение; borrowed на вызов */
+    /* --- append-only (v0.6, ADR-036) --- */
+    float motion_x, motion_y; /* NDC motion vector over one exposure (MT_POSTF_MOTION_BLUR); 0 = off */
+    float roll_shear;         /* ndc.x += roll_shear * ndc.y (MT_POSTF_ROLLING_SHUT); 0 = off */
+    float roll_shift_y;       /* ndc.y += roll_shift_y (MT_POSTF_ROLLING_SHUT); 0 = off */
 } rr_frame_desc;
 
 /* One call = one complete frame:
  *   clear -> PVS/frustum cull -> world (lightmap) -> props -> alpha-test -> sky
- *   -> transparent -> particles -> [post A: lens] -> OSD -> [post B: grade]
- *   -> UI draw list -> debug lines -> present.
- * Exactly two fullscreen passes. No depth pre-pass (see report 5.1).
- * ADR-033: with RR_FLAG_OSD_READABLE the OSD pass moves after post B (before UI). */
+ *   -> transparent -> particles -> [pass 1: optics] -> OSD -> [pass 2: VTX]
+ *   -> [pass 3: grade/display] -> UI draw list -> debug lines -> present.
+ * Three fullscreen passes (ADR-035, PO 2026-12-18). No depth pre-pass (see report 5.1).
+ * ADR-033/035: with RR_FLAG_OSD_READABLE the OSD pass moves after pass 3 (clean overlay). */
 mt_status rr_render_frame(const rr_frame_desc* f);
 // thread: main/render
 // alloc: 0

@@ -7,3 +7,6 @@
 - [ADR-029 — Уровни Stage 3: схема 1.1 и каталог props, привязка материалов, draw calls/detail props, границы](ADR-029-stage3-levels-schema-props-materials-bounds.md)
 - [ADR-032 — render_retro v0.3: параметры аналогового тракта в rr_frame_desc (append-only)](ADR-032-render-retro-analog-params.md)
 - [ADR-033 — render_retro v0.4: флаг RR_FLAG_OSD_READABLE для режима OSD «читаемый» (append-only)](ADR-033-render-retro-osd-readable-flag.md)
+- [ADR-034 — OSD-шрифт: прозрачный фон и чёрная обводка (канон MAX7456)](ADR-034-osd-font-transparent-outline.md)
+- [ADR-035 — render_retro v0.5: три прохода «оптика → OSD → VTX → грейд/display»](ADR-035-render-retro-osd-vtx-three-pass.md)
+- [ADR-036 — render_retro v0.6: motion blur и rolling shutter (append-only поля кадра)](ADR-036-render-retro-motion-blur-rolling-shutter.md)
