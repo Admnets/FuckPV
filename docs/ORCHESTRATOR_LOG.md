@@ -875,3 +875,12 @@
 - decisions: T-077 принята (db0cd96); T-071 принята (9c15df1) с отклонениями: realistic OSD рисуется в FBO post color[1] после pass A до pass B; gpu_ms_osd/cpu_ms_osd=0 в детерминированном пути; HD 53x20 пустые ячейки вне 30x16; rr_ref OSD не композитит (NO_POST паритет); T-078 запускается; ADR-033 реализован
 - next: T-078: загрузка стартовых картинок/логотипов и шрифтов через Betaflight Configurator; затем T-072, T-073 (ADR SDL3/HIDAPI), T-074 ждёт PO
 - refs: PR #69 merge db0cd96; PR #70 merge 9c15df1; T-077; T-071; T-078; ADR-033; L-091
+
+## L-093 — 2026-12-18 — T-078 принята: загрузка OSD-шрифтов/стартовых картинок через Betaflight Configurator (PR #71)
+- actor: orchestrator (deepseek-v4.1-flash/high) + subagent T-078 (T2/high)
+- task: Ревью PR #71 и приёмка: патч 0023 (NVM generation + bf_host_osd_font_init + fontIsLoading reset), синхронизация fc_osd_font/font_rev после MSP_OSD_CHAR_WRITE (вне fc_state_hash), стартовая картинка 0xA0..0xFF в fc_osd_frame, tools/upload_osd_font.py (.mcm 16384 -> osd_mcm -> MSP_OSD_CHAR_WRITE по TCP 127.0.0.1:5761), fc_msp_bridge_osd_frame/osd_font, тесты betaflight/cleanroom/tooling/render, документация; squash-merge dbbaec9
+- files: src/fc_sitl/patches/0023-host-hal-max7456-nvm-font-sync.patch; src/fc_sitl/fc_betaflight.c; src/fc_sitl/bf_host/bf_host.h; src/app/fc_msp_bridge.c/.h; tools/upload_osd_font.py; tests/unit/test_fc_sitl_bf_osd_upload.c; tests/unit/test_fc_sitl_bf_bridge.c; tests/tooling/test_upload_osd_font.py; CMakeLists.txt; docs/handoff/{fc_sitl,render_retro}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: оркестратор на merged main C:\Temp\fpv-build-osd: cmake build PASS; ctest -LE slow -j4 43/43 PASS (78.8s); render_golden_test 569/0; render_stress_scene_test PASS; check_deps OK (14); check_flags OK (28 gcc); check_symbols OK (8/59918); CI PR #71 7/7 PASS (вкл. betaflight-desktop/windows, wasm-node, llvmpipe)
+- decisions: T-078 принята (dbbaec9); все OSD-задачи T-077/T-071/T-078 закрыты; отклонения: MAX7456 Betaflight меняет 0xFF на пробел (95 глифов логотипа в VRAM, 96 только MSP_DP), MSP_DP не поддерживает MSP_OSD_CHAR_WRITE (шрифт через fc_osd_upload_glyph), font_rev при MSP растёт только при фактическом изменении глифов; собственный логотип не добавлен (решение PO)
+- next: Stage 4 далее: T-072 (тестовые PNG аналог+OSD+помехи), ADR по SDL3/HIDAPI для T-073, T-074 ждёт выбора концепции UI PO, T-075/T-076; техдолг вне Stage 4: T-079 (кодировка)
+- refs: PR #71 merge dbbaec9; T-078; T-077; T-071; ADR-033; L-092
