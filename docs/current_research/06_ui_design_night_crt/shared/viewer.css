@@ -1,0 +1,32 @@
+/* viewer.css — оболочка галереи/просмотрщика. Текст — только атлас IBM Plex Sans. */
+:root {
+  --bg: #050a0c; --bg2: #081215; --panel: #0c1b1f; --panel2: #0f2e2c;
+  --line: #16363c; --line2: #2b6a6e; --hi: #d8f4ec; --dim: #6e9a94;
+  --ok: #35e29a; --amber: #ffc24d; --cyan: #4be0ff; --err: #ff5a36; --warn: #ffd23f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--hi); }
+.viewer { display: flex; min-height: 100vh; align-items: stretch; }
+.side { width: 372px; flex: none; border-right: 1px solid var(--line2); background: var(--panel); padding: 14px 14px 20px; }
+.side h1 { margin: 0 0 6px; }
+.side .sub { color: var(--dim); margin-bottom: 12px; }
+.group { margin-bottom: 12px; }
+.group .g-title { color: var(--cyan); margin-bottom: 6px; }
+.btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.vbtn { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 8px;
+  border: 1px solid var(--line2); background: var(--bg2); color: var(--hi); cursor: pointer; }
+.vbtn.on { background: var(--amber); color: var(--bg); border-color: var(--amber); }
+.vbtn.sm { height: 24px; padding: 0 6px; }
+.scr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.scr-grid .vbtn { justify-content: flex-start; height: 26px; padding: 0 6px; }
+.legend { border-top: 1px solid var(--line); padding-top: 10px; color: var(--dim); }
+.legend .row { margin-bottom: 4px; }
+.main { flex: 1; min-width: 0; padding: 14px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.main-head { width: 100%; display: flex; align-items: center; gap: 10px; color: var(--dim); }
+.main-head .sp { flex: 1; }
+.frame-box { display: flex; align-items: center; justify-content: center; width: 100%; flex: 1; min-height: 360px;
+  border: 1px solid var(--line); background: var(--bg2); padding: 10px; overflow: auto; }
+.frame-wrap { position: relative; overflow: hidden; background: #000; border: 1px solid var(--line2); flex: none; }
+.frame-wrap iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: top left; background: #000; }
+.variant-link { color: var(--cyan); text-decoration: underline; cursor: pointer; }
+.foot-note { width: 100%; color: var(--dim); border-top: 1px solid var(--line); padding-top: 8px; }

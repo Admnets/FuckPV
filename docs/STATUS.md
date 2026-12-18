@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-101`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-105`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -489,6 +489,13 @@ PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновл
 |---|---|---|---|
 | T-079 | **Исправление битой кодировки (mojibake) во всех файлах + тест-регресс:** исправлены 6 файлов (44 строки/225 сегментов: `tools/gen_osd_font.py`, `src/fc_sitl/fonts/fc_osd_font_data.c/.h`, `shaders/src/alpha_test.glsl`, `shaders/src/world_lightmap.glsl`, `src/render/rr_cpu_api.c`) — только символы комментариев/докстрингов, код/функционал не менялись; добавлены `scripts/check_mojibake.py` и ctest `encoding_hygiene_test` (скан всех текстовых файлов, самотест CP1251/Latin1 mojibake, без ложных срабатываний на типографику; узкое исключение — пример-цитата в строке T-079 `STATUS.md`); `test_shader_gen.py` нормализует mojibake архива `research/` при сравнении; документировано в `docs/handoff/ci_testing.md` | Dev-G/Dev-H (весь репозиторий, кроме `research/`, `third_party/`) | done: PR #73 (squash-merged `f476993`), ветка `task/T-079-mojibake-fix`; коммиты `b026895`, `9da1f3e`, `b72bf1e`; перегенерация `gen_osd_font.py` даёт `fc_osd_font_data.{c,h}` байт-в-байт; ctest 45/45, `check_mojibake` OK (534 файла), check_deps/flags/symbols OK; CI 7/7 PASS |
 
+## Бэклог будущих ресёрчей (post-MVP; НЕ реализовывать в research-06)
+
+| # | Тема будущего ресёрча | Область | Заметки |
+|---|---|---|---|
+| FR-01 | Отдельный экран `rates` как в Betaflight: кривые газа (throttle), кривые рейтов (rates) и вращаемая мини-модель квадрокоптера | post-MVP, UI/дизайн + `ui_layer` | Заказ PO 2026-12-18; в research-06 сознательно не реализуется; нужен отдельный Deep-Researcher перед реализацией |
+| FR-02 | Мини-модель квадрокоптера в мастере калибровки пульта для проверки стиков (вращение модели при движении стиков) | post-MVP, UI/дизайн + `ui_layer`/HID | Заказ PO 2026-12-18; в research-06 сознательно не реализуется; связана с FR-01 (общая 3D-модель/вращение) |
+
 ## Stage 4 — план задач (T-067+, старт 2026-12-17)
 
 **Цель Stage 4 (ORCHESTRATOR §5):** камера, аналоговый тракт/постобработка, OSD (2 режима), UI,
@@ -549,24 +556,21 @@ Dev-D (`src/render/`, `shaders/`, `tools/`), Dev-F (`src/platform/hid/`), Dev-I 
   отменяет их.
 - **T-074 пока не начинать:** остановиться после приёмки ресёрча `06_ui_design_night_crt`;
   старт T-074 — только по отдельному указанию PO после приёмки.
-
-**Статус ресёрча `06_ui_design_night_crt` (2026-12-18): WIP / PAUSED.**
-- Ветка `research/06-ui-design-night-crt` (от `29d5e77`), коммиты `a1824c6`, `c86a086`,
-  `5951285`; PR **#78** (draft, docs-only, **не сливать**):
-  https://github.com/kotik-1337/FuckPV/pull/78
-- Готово в ветке: единственный дизайн HTML/CSS-макетов night-crt-osd — **«Фосфор»**
-  (`variants/fosfor/`; дизайны amber и cyan и все ссылки на них удалены коммитом `5951285`,
-  `v1-fosfor` переименован в `fosfor`), просмотрщик `index.html` (экраны MAIN/LEVELS/FLIGHT/
-  PAUSE/MODALS/SETTINGS×6/PID_RATES/GARAGE/BOOT/COMPONENTS, RU/EN, 640×360/1280×720/1920×1080),
-  компонентные листы; реальный растровый атлас IBM Plex Sans Regular 16 px и 12 px
-  (256×256 R8, 191 глиф), `metrics.json/.js`, `atlas/SOURCE.md`, OFL-лицензия, генераторы;
-  `verify_coverage.py` PASS (3 HTML, 0 ошибок, 168/191 глифов использовано); WCAG-отчёт
-  `colors/contrast_report.*` по палитре «Фосфор».
-- Не готово: полный `report.md` (сейчас заглушка WIP), `previews/`, финальная проверка
-  разрешений после TODO-правок, ревью/приёмка. **Весь контекст, пробелы, инструкция
-  продолжения на другой машине и 7 TODO-пунктов PO — в
-  `docs/current_research/06_ui_design_night_crt/PROGRESS.md`**.
-- T-074 остаётся **blocked**; после возобновления и приёмки ресёрча — остановиться снова.
+- **Статус ресёрча 06 (2026-12-18): ПРИНЯТ PO и слит в `main` (PR #78, ветка
+  `research/06-ui-design-night-crt`, отчёт `report.md` — `final`).** Закрыты TODO 1–3 (мастер
+  калибровки/биндинги, индикаторы стиков, скроллбары), `previews/` (26 PNG), исправлена
+  PID-таблица (левая сетка + пунктирные границы ячеек); учтено ревью UI PO: ellipsis +
+  тултип полной строки (пунктир), tip «?» (пунктирная обводка), модалки по высоте контента +
+  TEXT BOX со скроллом; раунд 2 ревью UI: ellipsis без уменьшения кегля, tip «?» по высоте
+  строки с тонкой пунктирной обводкой и цветом текста, тултип 0 мс с движением за мышью,
+  исправлен масштаб шрифта на 1920×1080/4K (CSS zoom вместо transform + 9 страйков 8–48 px,
+  2.84 МиБ VRAM), единые плашки; финальный полный прогон оркестратором — 210 снимков
+  (`bad=0`, `empty=0`, `audit_layout with_issues=0`), проверки PASS; см.
+  `docs/current_research/06_ui_design_night_crt/report.md`.
+- **Пометка PO для реализации T-074:** pixel-perfect **НЕ требуется** — в макете могут
+  встречаться мелкие косяки; цель — максимальная схожесть с макетом «на глаз».
+- T-074 разблокирована по ресёрчу; старт — только по отдельному указанию PO (новые задачи
+  без указания не начинать).
 
 | ID | Задача | Зона | Зависимости | Статус |
 |---|---|---|---|---|
@@ -583,7 +587,7 @@ Dev-D (`src/render/`, `shaders/`, `tools/`), Dev-F (`src/platform/hid/`), Dev-I 
 | T-082 | **Радиотракт/VTX в Stage 4:** новый модуль `src/app/video_link.c/.h`: динамический SNR каждый кадр через `mt_link_eval` (позиция/ориентация дрона из `cp_state`, пилот/дом = точка спавна уровня, дистанция, бинарная окклюзия 0/1 по `rr_level_raycast` + Френель ≤5 лучей/кадр, поляризация, multipath/fade), `mt_analog_from_link` с детерминированными AGC/freeze-state; VTX/антенны в `presets/*.json` + парсер `mt_preset` (3" 23 дБм, 5" 27 дБм, 7" 30 дБм; RHCP 2 dBi, cable 0.5 дБ — оценки классов); helper `mt_vl_home_from_mtlvl` (SPWN); тесты | Dev-I/Dev-E/Dev-H (`src/app/`, `presets/`, `tests/unit/test_video_link.c`, `docs/handoff/`) | T-081 (для интеграции в рендер — T-075/T-076) | done: PR #75 (squash-merged `500fd56`), ветка `task/T-082-radio-link-vtx`; коммиты `07d9022`, `e63c7e4`; `video_link_unit` 229/0, ctest 46/46, `render_golden_test` 569/0, check_* OK; CI 7/7 PASS; ограничения: окклюзия бинарная 0/1 (отрезок укорочен на 0.02 м), vel/ang_vel в модели не участвуют, VTX/антенны — оценки, интеграция в окно/цикл — T-075/T-076 |
 | T-083 | **Камера-эффекты Stage 4: motion blur и rolling shutter (ADR-036, `render_retro` v0.6, `RR_API_VERSION 0x0240`):** motion blur — варианты `post_optics/motion` и `no_ca_motion` (4 тапа без `textureLod`, NDC→UV `*0.5`, `mix(c0, acc*0.25, clamp(len*80,0,0.7))` в Pass 1 до OSD); rolling shutter — `u_roll` в VS 6 scene-программ (`clip.x += roll_shear*clip.y; clip.y += roll_shift_y*clip.w`), OSD/UI/sky не искажаются; валидация конечности полей (NaN/Inf→`RR_ERR_INVALID`), clamp [-1,1]; нули/флаг 0/`NO_POST` бит-в-бит как T-081; `mt_test_frames` flags `--motion-x/y`, `--roll-shear/shift-y`; `shader_gen` 13 программ/29 вариантов/58 файлов | Dev-D/Dev-E (`src/render/`, `shaders/`, `tools/`, `tests/`, `docs/handoff/`, `docs/perf/`) | ADR-036 (done), T-081 | done: PR #77 (squash-merged `daf641d`), ветка `task/T-083-motion-blur-rolling-shutter`; коммиты `6d2523e`, `8ae6f78`, `45040dc`; `render_retro_core_unit` 1549/0, `render_retro_post_gl_test` 173/0, `render_retro_shader_unit` 1856/0, `shader_gen_test` 966/0, `mt_test_frames_test` 325/0 (strict 326/0), `render_golden_test` 569/0, `render_stress_scene_test` 145/0 (strict 146/0); замеры 720p RX550: clean 0.5622 мс, motion 0.7051 мс (+25.4%), roll 0.5988 мс (+6.5%); ctest 46/46, check_deps/flags/symbols/mojibake OK; CI 7/7 PASS; ограничения: `MT_POSTF_FREEZE` не реализован, CPU `rr_ref` motion/roll не паритетен, `sky.glsl` без rolling shutter, motion blur — экранный сдвиг без velocity buffer/параллакса |
 | T-073 | **`platform_hid`:** desktop HID пульт ELRS/Crossfire (USB HID; решение SDL3/HIDAPI через ADR — SDL3 в `third_party/` пока нет), геймпад-fallback, клавиатура, JSON-профили/калибровка, SPSC-кольцо → ZOH на тик, failsafe, тест задержки ≤4 мс; web-заглушка | Dev-F (`src/platform/hid/`, `tests/unit/`) | ADR по SDL3/HIDAPI; параллельно | planned |
-| T-074 | **UI layer (`ui_layer`):** экраны `MAIN`/`LEVELS`/`FLIGHT`/`PAUSE`/`SETTINGS` (+модалки), PID/рейты/гараж — дизайн-макеты по ресёрчу `06_ui_design_night_crt` (утверждено PO: `night-crt-osd`, IBM Plex Sans), RU/EN, полу-immediate `ui_build`/`ui_emit`/`ui_update`/`ui_input_key`, ассеты `assets/ui/` (9-slice/иконки/атласы/manifest), golden `ui_build_hash`, тесты | Dev-E (`src/ui/`, `assets/ui/`, `tests/`) | T-068 (решение PO: night-crt-osd + IBM Plex Sans), T-070, **ресёрч 06 (WIP, PR #78 — приёмка)** | blocked — ресёрч 06 приостановлен (WIP/paused, PR #78 draft, не сливать); ждёт продолжения/приёмки и отдельного указания PO; не начинать |
+| T-074 | **UI layer (`ui_layer`):** экраны `MAIN`/`LEVELS`/`FLIGHT`/`PAUSE`/`SETTINGS` (+модалки), PID/рейты/гараж — дизайн-макеты по ресёрчу `06_ui_design_night_crt` (утверждено PO: `night-crt-osd`, IBM Plex Sans), RU/EN, полу-immediate `ui_build`/`ui_emit`/`ui_update`/`ui_input_key`, ассеты `assets/ui/` (9-slice/иконки/атласы/manifest), golden `ui_build_hash`, тесты. **Не pixel-perfect:** мелкие косяки макета допустимы; добиться максимальной схожести «на глаз» | Dev-E (`src/ui/`, `assets/ui/`, `tests/`) | T-068, T-070, **ресёрч 06 (принят PO 2026-12-18, PR #78)** | planned — ресёрч 06 принят и слит; старт по отдельному указанию PO; не начинать без указания |
 | T-075 | **`mt_app`: первая картинка в окне:** видимое окно (показ окна в `mt_platform`), GL-контекст, главный цикл (тик 8 кГц + рендер), загрузка пресета/уровня `.mtlvl`, камера из `cp_state`, `rr_render_frame` + present, выход; фактический backbuffer/viewport; контракт `font_rev → rr_osd_set_font` | Dev-I (`src/app/`, `src/platform/`) | T-069, T-070, T-071, T-072; желательно после T-081 (пайплайн) | planned |
 | T-076 | **`mt_app`: сценарий Stage 4:** «меню → пресет → уровень → полёт → пауза» на Windows, ввод → FC/RC, UI/OSD, настройки, e2e-smoke | Dev-I (`src/app/`, `tests/`) | T-073, T-074, T-075 | planned |
 | AUDIT-009 | Независимый read-only аудит Stage 4 и закрытие гейта (T3) | Аудитор | T-076 | planned |

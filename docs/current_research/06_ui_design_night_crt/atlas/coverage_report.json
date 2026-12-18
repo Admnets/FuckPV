@@ -1,0 +1,222 @@
+{
+  "format_version": "ui-coverage-2",
+  "atlas": "atlas/metrics.json",
+  "atlas_format_version": "mt-ui-font-atlas-2",
+  "atlas_glyph_count": 191,
+  "used_glyph_count": 171,
+  "raster": {
+    "antialias": "grayscale 0..255",
+    "hinting": "GDI+ AntiAliasGridFit (pre-baked hinted strikes)",
+    "coverage": "R8 (1 byte/px)",
+    "filter": "NEAREST 1:1 physical"
+  },
+  "fonts": {
+    "ui_font_xs": {
+      "size_px": 8,
+      "role": "body",
+      "cell_w": 10,
+      "cell_h": 12,
+      "cols": 20,
+      "rows": 10,
+      "atlas_w": 256,
+      "atlas_h": 128,
+      "r8_bytes": 32768,
+      "glyph_count": 191,
+      "letter_spacing_px": 0,
+      "baseline_y": 9.2,
+      "antialias_values": 16
+    },
+    "ui_font_small": {
+      "size_px": 12,
+      "role": "small",
+      "cell_w": 14,
+      "cell_h": 15,
+      "cols": 16,
+      "rows": 17,
+      "atlas_w": 256,
+      "atlas_h": 256,
+      "r8_bytes": 65536,
+      "glyph_count": 191,
+      "letter_spacing_px": 1,
+      "baseline_y": 12.3,
+      "antialias_values": 16
+    },
+    "ui_font": {
+      "size_px": 16,
+      "role": "body",
+      "cell_w": 18,
+      "cell_h": 20,
+      "cols": 16,
+      "rows": 12,
+      "atlas_w": 512,
+      "atlas_h": 256,
+      "r8_bytes": 131072,
+      "glyph_count": 191,
+      "letter_spacing_px": 1,
+      "baseline_y": 16.4,
+      "antialias_values": 16
+    },
+    "ui_font_small_lg": {
+      "size_px": 18,
+      "role": "small",
+      "cell_w": 20,
+      "cell_h": 23,
+      "cols": 20,
+      "rows": 11,
+      "atlas_w": 512,
+      "atlas_h": 256,
+      "r8_bytes": 131072,
+      "glyph_count": 191,
+      "letter_spacing_px": 1,
+      "baseline_y": 18.45,
+      "antialias_values": 16
+    },
+    "ui_font_lg": {
+      "size_px": 24,
+      "role": "body",
+      "cell_w": 26,
+      "cell_h": 29,
+      "cols": 16,
+      "rows": 17,
+      "atlas_w": 512,
+      "atlas_h": 512,
+      "r8_bytes": 262144,
+      "glyph_count": 191,
+      "letter_spacing_px": 2,
+      "baseline_y": 22.6,
+      "antialias_values": 16
+    },
+    "ui_font_2x": {
+      "size_px": 32,
+      "role": "body",
+      "cell_w": 35,
+      "cell_h": 38,
+      "cols": 16,
+      "rows": 13,
+      "atlas_w": 1024,
+      "atlas_h": 512,
+      "r8_bytes": 524288,
+      "glyph_count": 191,
+      "letter_spacing_px": 2,
+      "baseline_y": 30.8,
+      "antialias_values": 16
+    },
+    "ui_font_small_2x": {
+      "size_px": 24,
+      "role": "small",
+      "cell_w": 26,
+      "cell_h": 29,
+      "cols": 16,
+      "rows": 17,
+      "atlas_w": 512,
+      "atlas_h": 512,
+      "r8_bytes": 262144,
+      "glyph_count": 191,
+      "letter_spacing_px": 2,
+      "baseline_y": 22.6,
+      "antialias_values": 16
+    },
+    "ui_font_3x": {
+      "size_px": 48,
+      "role": "body",
+      "cell_w": 51,
+      "cell_h": 56,
+      "cols": 16,
+      "rows": 18,
+      "atlas_w": 1024,
+      "atlas_h": 1024,
+      "r8_bytes": 1048576,
+      "glyph_count": 191,
+      "letter_spacing_px": 3,
+      "baseline_y": 45.2,
+      "antialias_values": 16
+    },
+    "ui_font_small_3x": {
+      "size_px": 36,
+      "role": "small",
+      "cell_w": 39,
+      "cell_h": 42,
+      "cols": 16,
+      "rows": 12,
+      "atlas_w": 1024,
+      "atlas_h": 512,
+      "r8_bytes": 524288,
+      "glyph_count": 191,
+      "letter_spacing_px": 3,
+      "baseline_y": 33.9,
+      "antialias_values": 16
+    }
+  },
+  "total_r8_bytes": 2981888,
+  "coverage_ok": true,
+  "missing_used": [],
+  "unused_atlas_codepoints": [
+    "U+0024",
+    "U+0027",
+    "U+003C",
+    "U+0040",
+    "U+005C",
+    "U+005E",
+    "U+0060",
+    "U+007B",
+    "U+007C",
+    "U+007D",
+    "U+00A7",
+    "U+00A9",
+    "U+00B3",
+    "U+00B5",
+    "U+00F7",
+    "U+042A",
+    "U+044A",
+    "U+2039",
+    "U+2194",
+    "U+2260"
+  ],
+  "html": [
+    {
+      "file": "index.html",
+      "strings": 80,
+      "ru_strings": 36,
+      "en_strings": 36,
+      "tip_strings": 0,
+      "used_codepoints": 128,
+      "missing": {},
+      "errors": []
+    },
+    {
+      "file": "variants/fosfor/index.html",
+      "strings": 1576,
+      "ru_strings": 574,
+      "en_strings": 574,
+      "tip_strings": 20,
+      "used_codepoints": 164,
+      "missing": {},
+      "errors": []
+    },
+    {
+      "file": "variants/fosfor/components.html",
+      "strings": 416,
+      "ru_strings": 144,
+      "en_strings": 144,
+      "tip_strings": 0,
+      "used_codepoints": 160,
+      "missing": {},
+      "errors": []
+    }
+  ],
+  "css": [
+    {
+      "file": "shared/mock.css",
+      "errors": []
+    },
+    {
+      "file": "variants/fosfor/style.css",
+      "errors": []
+    },
+    {
+      "file": "shared/viewer.css",
+      "errors": []
+    }
+  ],
+  "errors": []
+}

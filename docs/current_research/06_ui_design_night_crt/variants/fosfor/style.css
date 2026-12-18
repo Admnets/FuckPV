@@ -1,0 +1,27 @@
+/* «Фосфор» — night-crt-osd: двойная рамка-визир, фосфорная зелень + янтарь, плотность 40/44. */
+body.variant.fosfor {
+  --bg: #050a0c; --bg2: #081215; --panel: #0c1b1f; --panel2: #0f2e2c;
+  --line: #16363c; --line2: #2b6a6e; --hi: #d8f4ec; --dim: #6e9a94;
+  --ok: #35e29a; --amber: #ffc24d; --cyan: #4be0ff; --err: #ff5a36; --warn: #ffd23f;
+  --focus-bg: #ffc24d; --focus-fg: #050a0c;
+  --hintbar-bg: rgba(8, 18, 21, 0.88); --veil: rgba(5, 10, 12, 0.72);
+  --row-h: 40px; --set-row-h: 44px; --kv-h: 26px;
+  --sc1: #07161b; --sc2: #0b2328; --sc3: #06110f; --sc4: #0a1b18;
+  --sc5: #0b1a1c; --sc6: #123036; --sc7: #0a1719;
+  background: #050a0c;
+}
+.fosfor .panel { border: 1px solid var(--line2); background: var(--panel); }
+.fosfor .panel::after { border: 1px solid var(--line); }
+.fosfor .main-menu-panel { left: 64px; top: 104px; width: 560px; height: 496px; }
+.fosfor .main-info-panel { left: 656px; top: 104px; width: 560px; height: 496px; }
+.fosfor .levels-presets { left: 64px; top: 98px; width: 380px; height: 520px; }
+.fosfor .levels-list { left: 460px; top: 98px; width: 756px; height: 520px; }
+.fosfor .settings-panel { left: 64px; top: 98px; width: 1152px; height: 524px; }
+.fosfor .tabs { left: 146px; }
+.fosfor .tab.on { background: var(--amber); color: var(--bg); border-color: var(--amber); }
+.fosfor .mrow.focus, .fosfor .srow.focus, .fosfor .grow-item.focus, .fosfor .mini-row.focus, .fosfor .sel-strip.focus, .fosfor .rrow.sel, .fosfor .seg .sg.on, .fosfor .btn.focus, .fosfor .tab.on {
+  background: var(--focus-bg); color: var(--focus-fg);
+}
+/* Компоненты: карточки с двойной линией */
+.fosfor .c-card { border: 1px solid var(--line2); }
+.fosfor .c-card::after { content: ""; position: absolute; left: 3px; top: 3px; right: 3px; bottom: 3px; border: 1px solid var(--line); pointer-events: none; }

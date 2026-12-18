@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>FuckPV · UI night-crt-osd · просмотр макетов</title>
+<link rel="stylesheet" href="shared/mock.css">
+<link rel="stylesheet" href="shared/viewer.css">
+</head>
+<body>
+<div class="viewer">
+  <aside class="side">
+    <h1 data-ru="FUCKPV · UI NIGHT-CRT-OSD" data-en="FUCKPV · UI NIGHT-CRT-OSD"></h1>
+    <div class="sub sm" data-ru="Просмотрщик макетов 06_ui_design_night_crt. Офлайн, без сети. Шрифт — растровый атлас IBM Plex Sans." data-en="06_ui_design_night_crt mockup viewer. Offline, no network. Font — IBM Plex Sans bitmap atlas." data-wrap="330"></div>
+
+    <div class="group">
+      <div class="g-title sm" data-ru="ЭКРАН" data-en="SCREEN"></div>
+      <div class="scr-grid">
+        <button class="vbtn" data-view-screen="MAIN"><span data-ru="MAIN · главный" data-en="MAIN"></span></button>
+        <button class="vbtn" data-view-screen="LEVELS"><span data-ru="LEVELS · уровни" data-en="LEVELS"></span></button>
+        <button class="vbtn" data-view-screen="FLIGHT"><span data-ru="FLIGHT · полёт" data-en="FLIGHT"></span></button>
+        <button class="vbtn" data-view-screen="PAUSE"><span data-ru="PAUSE · пауза" data-en="PAUSE"></span></button>
+        <button class="vbtn" data-view-screen="MODALS"><span data-ru="MODALS · модалки" data-en="MODALS"></span></button>
+        <button class="vbtn" data-view-screen="SETTINGS_UI"><span data-ru="SET · интерфейс" data-en="SET · interface"></span></button>
+        <button class="vbtn" data-view-screen="SETTINGS_GFX"><span data-ru="SET · графика" data-en="SET · graphics"></span></button>
+        <button class="vbtn" data-view-screen="SETTINGS_INPUT"><span data-ru="SET · ввод" data-en="SET · input"></span></button>
+        <button class="vbtn" data-view-screen="CALIBRATION"><span data-ru="CALIBRATION · калибровка" data-en="CALIBRATION"></span></button>
+        <button class="vbtn" data-view-screen="BINDINGS"><span data-ru="BINDINGS · привязки" data-en="BINDINGS"></span></button>
+        <button class="vbtn" data-view-screen="SCROLLBARS"><span data-ru="SCROLLBARS · скролл" data-en="SCROLLBARS"></span></button>
+        <button class="vbtn" data-view-screen="TIPS"><span data-ru="TIPS · подсказки" data-en="TIPS"></span></button>
+        <button class="vbtn" data-view-screen="SETTINGS_DRONE"><span data-ru="SET · дрон/VTX" data-en="SET · drone/VTX"></span></button>
+        <button class="vbtn" data-view-screen="SETTINGS_A11Y"><span data-ru="SET · доступность" data-en="SET · accessibility"></span></button>
+        <button class="vbtn" data-view-screen="SETTINGS_SYS"><span data-ru="SET · система" data-en="SET · system"></span></button>
+        <button class="vbtn" data-view-screen="PID_RATES"><span data-ru="PID/РЕЙТЫ post-MVP" data-en="PID/RATES post-MVP"></span></button>
+        <button class="vbtn" data-view-screen="GARAGE"><span data-ru="GARAGE post-MVP" data-en="GARAGE post-MVP"></span></button>
+        <button class="vbtn" data-view-screen="BOOT"><span data-ru="BOOT · загрузка" data-en="BOOT · loading"></span></button>
+        <button class="vbtn" data-view-screen="COMPONENTS_1"><span data-ru="КОМПОНЕНТЫ 1/3" data-en="COMPONENTS 1/3"></span></button>
+        <button class="vbtn" data-view-screen="COMPONENTS_2"><span data-ru="КОМПОНЕНТЫ 2/3" data-en="COMPONENTS 2/3"></span></button>
+        <button class="vbtn" data-view-screen="COMPONENTS_3"><span data-ru="КОМПОНЕНТЫ 3/3" data-en="COMPONENTS 3/3"></span></button>
+      </div>
+    </div>
+
+    <div class="group">
+      <div class="g-title sm" data-ru="ЯЗЫК" data-en="LANGUAGE"></div>
+      <div class="btn-row">
+        <button class="vbtn sm" data-view-lang="ru" data-text="RU"></button>
+        <button class="vbtn sm" data-view-lang="en" data-text="EN"></button>
+      </div>
+    </div>
+
+    <div class="group">
+      <div class="g-title sm" data-ru="РАЗРЕШЕНИЕ (ui_ui_scale)" data-en="RESOLUTION (ui_ui_scale)"></div>
+      <div class="btn-row">
+        <button class="vbtn sm" data-view-res="640x360" data-text="640×360"></button>
+        <button class="vbtn sm" data-view-res="1280x720" data-text="1280×720"></button>
+        <button class="vbtn sm" data-view-res="1920x1080" data-text="1920×1080"></button>
+        <button class="vbtn sm" data-view-res="2560x1440" data-text="2560×1440"></button>
+        <button class="vbtn sm" data-view-res="3840x2160" data-text="3840×2160"></button>
+      </div>
+    </div>
+
+    <div class="group">
+      <div class="btn-row">
+        <button class="vbtn sm" data-view-safe data-ru="ПОКАЗАТЬ ПОЛЯ" data-en="SHOW SAFE AREA"></button>
+        <a class="vbtn sm variant-link" id="variant-link" href="#"><span data-ru="ОТКРЫТЬ МАКЕТ" data-en="OPEN MOCKUP"></span></a>
+      </div>
+    </div>
+
+    <div class="legend sm">
+      <div class="row" data-ru="• Масштаб холста: 0.5× / 1.0× / 1.5× / 2.0× / 3.0× (до 4K); текст — 9 хинтованных grayscale-AA страйков (8…48 px), 1:1 px, CSS zoom (без ресайза глифов)." data-en="• Canvas scale: 0.5× / 1.0× / 1.5× / 2.0× / 3.0× (up to 4K); text — 9 hinted grayscale-AA strikes (8…48 px), 1:1 px, CSS zoom (no glyph resampling)." data-wrap="330"></div>
+      <div class="row" data-ru="• Поля 64×36 (5 %); safe area 1152×648." data-en="• Margins 64×36 (5 %); safe area 1152×648." data-wrap="330"></div>
+      <div class="row" data-ru="• Только сплошные квады, 1–2 px линии, 9-slice и текст из атласа. Без blur/градиентов/скруглений." data-en="• Only flat quads, 1–2 px lines, 9-slice and atlas text. No blur/gradients/rounding." data-wrap="330"></div>
+      <div class="row" data-ru="• Звук в MVP отсутствует (post-MVP). PID/рейты и гараж — макеты post-MVP." data-en="• MVP has no audio (post-MVP). PID/rates and garage are post-MVP mockups." data-wrap="330"></div>
+      <div class="row" data-ru="• Калибровка (CALIBRATION), привязки/автопоиск тумблера (BINDINGS), стики в FLIGHT, скроллбары (SCROLLBARS), PID-таблица." data-en="• Calibration (CALIBRATION), bindings/switch auto-detect (BINDINGS), FLIGHT sticks, scrollbars (SCROLLBARS), PID table." data-wrap="330"></div>
+      <div class="row" data-ru="• Ellipsis + тултип полной строки (ховер/фокус), значок tip «?», TEXT BOX со скроллом; модалки растут по высоте (TIPS)." data-en="• Ellipsis + full-line tooltip (hover/focus), tip «?» icon, TEXT BOX with scroll; modals grow by content (TIPS)." data-wrap="330"></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="main-head sm">
+      <span id="frame-info" data-text="fosfor · MAIN · 1280×720 · RU"></span>
+      <span class="sp"></span>
+      <span data-ru="Кадр рендерится в iframe в выбранном разрешении" data-en="Frame renders in an iframe at the selected resolution"></span>
+    </div>
+    <div class="frame-box">
+      <div class="frame-wrap">
+        <iframe id="frame" title="mockup frame" src="about:blank"></iframe>
+      </div>
+    </div>
+    <div class="foot-note sm" data-ru="Если iframe не отображается в вашем браузере при открытии file://, откройте макет напрямую: variants/fosfor/index.html." data-en="If the iframe does not render from file:// in your browser, open the mockup directly: variants/fosfor/index.html."></div>
+  </main>
+</div>
+<script src="atlas/metrics.js"></script>
+<script src="shared/atlas-text.js"></script>
+<script src="shared/viewer.js"></script>
+</body>
+</html>
