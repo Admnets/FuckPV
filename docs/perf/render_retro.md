@@ -1144,3 +1144,71 @@ state_changes 11, buffer_bytes 3 730 752).
   размер окна больше клиентской области: для present/capture-after-post нужен
   backbuffer не меньше `f->viewport` (T-075/`mt_app`). CPU `rr_ref` пост/UI не
   реализует (NO_POST эталон не менялся).
+
+## 23. T-071: OSD-композит — 2 режима, атлас и `rr_osd_*` (Stage 4, Dev-D)
+
+**Статус:** T-071. Изменены `src/render/rr_core.c`, `rr_cpu_api.c`,
+`shaders/src/osd_glyph.glsl`, `shaders/README.md`, `test_shader_gen.py`,
+`tests/unit/test_rr_core.c`, `tests/unit/test_rr_post_gl.c`, docs. Новых программ/вариантов
+нет: **12 / 25 / 50**; `variants.json` не менялся. Manifest
+`shader_manifest.json` — 11 002 Б, SHA-256
+`7948bb4900b806f3c3d213f053cc27a8e2c897a6042aa21c42228721c666787e`.
+
+### 23.1 Память и геометрия
+
+- VRAM: атлас шрифта 256×512 R8/`GL_ALPHA` = **131 072 Б (128 КиБ)**, без мипмапов;
+  одна текстура на рендерер (создаётся в `rr_osd_set_font`, удаляется в `rr_shutdown`).
+- CPU/статика (без heap): `atlas_data` 128 КиБ, буфер вершин на максимум 1060 квадов
+  (HD 53×20) = 1060·6·8·4 = **203 520 Б**, снимок `fc_osd_frame` (~1 КиБ), 8 дескрипторов
+  батчей. Активный VBO-размер: 1 глиф = 192 Б; 2 глифа = 384 Б; полная SD safe-area
+  (24×12 = 288 глифов) = **55 296 Б**.
+- Вершина 8 float (32 Б): `a_pos vec2` (ROI 720×576 px), `a_uv vec2`, `a_col vec4`;
+  6 вершин/2 треугольника на глиф; один VBO на все батчи.
+
+### 23.2 Draw calls/батчи и статистика (mock-GL, synthetic, 320×240)
+
+- Типичная сетка одного стиля = **1 батч = 1 draw call**; группировка по `(font,invert)`
+  даёт не более **8 батчей** (в тесте 8 разных ключей → 8 draw calls, 16 треугольников
+  OSD; `draw_calls` кадра 3 сцены + 8 = 11). Полная SD safe-area (288 глифов) — 1 draw
+  call, 576 треугольников, кадр NO_POST = 4 draw calls (≤250).
+- NO_POST без `RR_FLAG_OSD` не изменился: 3 draw calls / 26 треугольников / 3 батча /
+  7 state_changes, event stream прежний. Кадр с OSD NO_POST: +1 draw call, +2
+  треугольника, +1 state_change (bind атласа). Реалистичный режим: scene 3 + post A 1 +
+  OSD 1 + post B 1 = 6 draw calls / 32 треугольника; читаемый — те же 6 draw calls в
+  порядке scene → A → B → OSD.
+- `gpu_ms_osd`/`cpu_ms_osd` детерминированно **0.0f** (в детерминированном пути нет
+  wall-clock/GPU timer queries; поля пишутся в stats-блоке).
+
+### 23.3 Замеры тестов (Windows, GCC 16.2.0 Release/Ninja, Radeon RX550)
+
+- `render_retro_core_unit` (mock-GL): **1461 проверка, 0 fail** (~0,04 с в ctest; было
+  1325, добавлено 136 проверок OSD).
+- `render_retro_post_gl_test` (real GL, 320×240): **106 проверок, 0 fail**, ~1,7–3,1 с
+  (было 42, +64 проверки OSD: NO_POST бит-в-бит, пиксельный канон-декодер, режимы post,
+  независимость readable от analog, палитра/invert/blink, UI GLYPH/TEXT, capture).
+- `shader_gen_test`: **780/0** (~3,9 с ctest; было 769).
+- `render_golden_test`: **569/0** (23,0 с; golden/SSIM/пороги не менялись);
+  `render_stress_scene_test`: **145/0** (3,0 с; strict `--require-renderer Radeon` —
+  **146/0**, renderer `Radeon RX550/550 Series`, 7 draw calls / 131 270 tris / 7 batches /
+  11 state_changes); `mt_gl_smoke_test` PASS; `render_retro_ref_unit` 87/0.
+- Default `ctest -LE slow -j4`: **42/42 PASS** (66,8 с после вливания `main` T-077
+  с `mtool_osd_mcm_test`; до merge 41/41); `ctest -L slow -j2`: **2/2 PASS**.
+  WASM (`emcc 24.0.0`): сборка OK, `ctest -LE slow -j4` — **33/33 PASS**
+  (`render_retro_core_unit` 802/0). `check_deps.py` OK (14); `check_flags.py` OK
+  (28 файлов, gcc); `check_symbols.py --platform windows` OK (8 библиотек, 59 918
+  инструкций, `render_retro` 24 578).
+
+### 23.4 Честные ограничения
+
+- GPU/FPS-замеры OSD на реальных уровнях 720p и `--bench` не выполнялись: измерены
+  только бюджет draw calls/памяти и real-GL корректность на 320×240 synthetic.
+  Оценка канона (≤8 батчей, ~0,1–0,15 мс GPU на 8600 GT для 120 глифов) не проверена
+  на физическом 8600 GT.
+- `state_changes` полного кадра Stage 4 (сцена+post+OSD+UI) и лимит ≤120 на реальных
+  уровнях отдельно не пересчитывались (NO_POST-стресс остался 11); OSD добавляет bind
+  атласа (+1) и не создаёт fullscreen-проходов.
+- Linux/llvmpipe и WebGL1 для OSD не перепроверялись: на не-Windows `test_rr_post_gl`
+  пропускает capture-секцию (1×1 pbuffer), shader-путь компилируется/исполняется, но
+  реальные пиксели OSD не читаются.
+- CPU `rr_ref` OSD не композитит (паритет NO_POST сохранён); `gpu_ms_osd`/`cpu_ms_osd`
+  не являются аппаратными замерами (0.0f).

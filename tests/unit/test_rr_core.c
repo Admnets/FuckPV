@@ -123,6 +123,13 @@ typedef struct {
     int vbo;
     int ibo;
     int offset;
+    int first;
+    int fbo;
+    int vp_x;
+    int vp_y;
+    int vp_w;
+    int vp_h;
+    int program;
 } mock_draw;
 
 typedef struct {
@@ -148,6 +155,7 @@ typedef struct {
     int level_height[MOCK_MAX_MIPS];
     int level_size[MOCK_MAX_MIPS];
     unsigned char level_sample[MOCK_MAX_MIPS][8];
+    unsigned char row7_sample[8];
     int level_sample_len[MOCK_MAX_MIPS];
     int min_filter;
     int mag_filter;
@@ -841,6 +849,11 @@ static void mock_tex_image2d(rr_gl_enum target, rr_gl_int level,
     t->level_sample_len[level] = 0;
     if (pixels) {
         memcpy(t->level_sample[level], pixels, 8);
+        if (width >= 8 && height > 7) {
+            memcpy(t->row7_sample,
+                   (const unsigned char*)pixels + (size_t)7u * (size_t)width,
+                   8u);
+        }
         t->level_sample_len[level] = 8;
     }
     t->levels_seen |= (1 << (int)level);
@@ -1269,6 +1282,13 @@ static void mock_draw_elements(rr_gl_enum mode, rr_gl_sizei count,
     mock_draws[mock_draw_count].vbo = mock_bound_vbo;
     mock_draws[mock_draw_count].ibo = mock_bound_ibo;
     mock_draws[mock_draw_count].offset = offset;
+    mock_draws[mock_draw_count].first = 0;
+    mock_draws[mock_draw_count].fbo = mock_cur_fbo;
+    mock_draws[mock_draw_count].vp_x = mock_vp_x;
+    mock_draws[mock_draw_count].vp_y = mock_vp_y;
+    mock_draws[mock_draw_count].vp_w = mock_vp_w;
+    mock_draws[mock_draw_count].vp_h = mock_vp_h;
+    mock_draws[mock_draw_count].program = mock_cur_program;
     mock_draw_count++;
 }
 
@@ -1291,6 +1311,13 @@ static void mock_draw_arrays(rr_gl_enum mode, rr_gl_int first,
     mock_draws[mock_draw_count].vbo = mock_bound_vbo;
     mock_draws[mock_draw_count].ibo = 0;
     mock_draws[mock_draw_count].offset = 0;
+    mock_draws[mock_draw_count].first = (int)first;
+    mock_draws[mock_draw_count].fbo = mock_cur_fbo;
+    mock_draws[mock_draw_count].vp_x = mock_vp_x;
+    mock_draws[mock_draw_count].vp_y = mock_vp_y;
+    mock_draws[mock_draw_count].vp_w = mock_vp_w;
+    mock_draws[mock_draw_count].vp_h = mock_vp_h;
+    mock_draws[mock_draw_count].program = mock_cur_program;
     mock_draw_count++;
     if (mode == RR_GL_LINES) mock_saw_lines_draw = 1;
 }
@@ -4290,7 +4317,7 @@ static void test_frame_validation_errors(void) {
     bad.alpha = 1.5f;
     expect_frame_error(&bad, RR_ERR_INVALID, "frame alpha > 1");
     bad = fd;
-    bad.flags = 0x80u;
+    bad.flags = 0x100u;
     expect_frame_error(&bad, RR_ERR_INVALID, "frame unknown flag bit");
     bad = fd;
     bad.state_count = -1;
@@ -5765,6 +5792,639 @@ static void test_frame_detail_variant(void) {
 }
 #endif /* !__EMSCRIPTEN__ */
 
+#ifndef __EMSCRIPTEN__
+/* ------------------------------------------------------- T-071 OSD tests */
+
+static void test_font_set_px(unsigned char* font, uint32_t glyph, uint32_t row,
+                             uint32_t x, uint32_t code) {
+    unsigned char* g = font + (size_t)glyph * 54u + (size_t)row * 3u + x / 4u;
+    uint32_t shift = 6u - 2u * (x % 4u);
+    *g = (unsigned char)((*g & ~(3u << shift)) | ((code & 3u) << shift));
+}
+
+/* Synthetic font: independent of the built-in fc_sitl font encoding (T-077).
+ * memset(0xFF) = code 3 (transparent per ADR-033 canon). */
+static void test_make_osd_font(unsigned char* font) {
+    static const uint8_t row0[12] = { 2u, 2u, 0u, 0u, 1u, 3u,
+                                      0u, 0u, 2u, 2u, 2u, 2u };
+    uint32_t r;
+    uint32_t x;
+    memset(font, 0xFF, (size_t)FC_OSD_FONT_BYTES);
+    for (r = 0u; r < 18u; r++) {
+        for (x = 0u; x < 12u; x++) {
+            test_font_set_px(font, 0u, r, x, (r == 0u) ? row0[x] : 1u);
+            test_font_set_px(font, 2u, r, x, 2u);
+            test_font_set_px(font, 0x41u, r, x, 2u);
+        }
+    }
+    for (r = 0u; r < 18u; r++) {
+        for (x = 0u; x < 12u; x++) {
+            uint32_t code = (x < 3u) ? 1u
+                                     : ((x < 6u) ? 3u
+                                                 : ((x < 9u) ? 0u : 2u));
+            test_font_set_px(font, 3u, r, x, code);
+        }
+    }
+}
+
+static void test_osd_frame_init(fc_osd_frame* fr, uint32_t seq) {
+    memset(fr, 0, sizeof(*fr));
+    fr->mode = (uint8_t)FC_OSD_MODE_MAX7456;
+    fr->cols = (uint8_t)FC_OSD_COLS;
+    fr->rows = (uint8_t)FC_OSD_ROWS;
+    fr->seq = seq;
+    fr->blink_phase = 0u;
+}
+
+static void test_osd_put(fc_osd_frame* fr, uint32_t row, uint32_t col,
+                         uint8_t glyph, uint8_t attr) {
+    if (row < (uint32_t)FC_OSD_ROWS && col < (uint32_t)FC_OSD_COLS) {
+        fr->ch[row][col] = glyph;
+        fr->attr[row][col] = attr;
+    }
+}
+
+static void test_frame_osd_composite(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    rr_stats st_base;
+    static unsigned char font[FC_OSD_FONT_BYTES];
+    fc_osd_frame fr;
+    static const unsigned char atlas_head[8] = { 0x55u, 0x55u, 0xAAu, 0xAAu,
+                                                 0x00u, 0x00u, 0x55u, 0xFFu };
+    unsigned char cap[16 * 8 * 4];
+    rr_image img;
+    static int sk1[MOCK_MAX_EVENTS], sa1[MOCK_MAX_EVENTS], sb1[MOCK_MAX_EVENTS];
+    static int sk2[MOCK_MAX_EVENTS], sa2[MOCK_MAX_EVENTS], sb2[MOCK_MAX_EVENTS];
+    int sn1 = 0;
+    int sn2 = 0;
+    int atlas_idx = -1;
+    int atlas_id = 0;
+    int vbo_idx = -1;
+    int vbo_id = 0;
+    int osd_prog = 0;
+    int loc;
+    int i;
+    int before_bd;
+    uint32_t r;
+    uint32_t c;
+
+    ensure_clean();
+    rr_reset_stats();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "osd bind");
+    reset_mock();
+    memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
+    memset(mock_u4_by_loc, 0, sizeof(mock_u4_by_loc));
+    test_make_osd_font(font);
+
+    CHECK((rr_status)rr_osd_set_font(NULL, (size_t)FC_OSD_FONT_BYTES) ==
+              RR_ERR_INVALID,
+          "osd set_font NULL invalid");
+    CHECK((rr_status)rr_osd_set_font(font, (size_t)FC_OSD_FONT_BYTES - 1u) ==
+              RR_ERR_INVALID,
+          "osd set_font short invalid");
+    CHECK((rr_status)rr_osd_set_font(font, (size_t)FC_OSD_FONT_BYTES + 1u) ==
+              RR_ERR_INVALID,
+          "osd set_font long invalid");
+    CHECK((rr_status)rr_osd_set_font(font, (size_t)FC_OSD_FONT_BYTES) ==
+              RR_ERR_STATE,
+          "osd set_font before init state");
+    CHECK((rr_status)rr_osd_set_mode((rr_osd_mode)7) == RR_ERR_INVALID,
+          "osd set_mode invalid");
+    CHECK((rr_status)rr_osd_set_mode(RR_OSD_SD) == RR_ERR_STATE,
+          "osd set_mode before init state");
+    test_osd_frame_init(&fr, 1u);
+    CHECK(rr_osd_upload(&fr) == 0u, "osd upload before init returns 0");
+    CHECK(rr_osd_upload(NULL) == 0u, "osd upload NULL returns 0");
+
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "osd init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "osd synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "osd level upload");
+    id = rr_level_id();
+
+    CHECK((rr_status)rr_osd_set_mode((rr_osd_mode)-1) == RR_ERR_INVALID,
+          "osd set_mode negative invalid");
+    CHECK((rr_status)rr_osd_set_mode(RR_OSD_SD) == RR_OK, "osd set_mode SD");
+
+    before_bd = mock_calls[EV_TEX_IMAGE2D];
+    CHECK((rr_status)rr_osd_set_font(font, (size_t)FC_OSD_FONT_BYTES) ==
+              RR_OK,
+          "osd set_font OK");
+    CHECK(mock_calls[EV_TEX_IMAGE2D] == before_bd + 1,
+          "osd font uploads one atlas texture");
+    for (i = 0; i < MOCK_MAX_TEX; i++) {
+        if (mock_textures[i].alive && mock_textures[i].width == 256 &&
+            mock_textures[i].height == 512 &&
+            mock_textures[i].internalformat == (int)RR_GL_ALPHA) {
+            atlas_idx = i;
+            atlas_id = i + 1;
+        }
+    }
+    CHECK(atlas_idx >= 0 && atlas_id > 0, "osd atlas 256x512 GL_ALPHA");
+    if (atlas_idx >= 0) {
+        mock_tex* t = &mock_textures[atlas_idx];
+        CHECK(t->format == (int)RR_GL_ALPHA &&
+                  t->type == (int)RR_GL_UNSIGNED_BYTE,
+              "osd atlas format/type GL_ALPHA/UNSIGNED_BYTE");
+        CHECK(t->min_filter == (int)RR_GL_NEAREST &&
+                  t->mag_filter == (int)RR_GL_NEAREST,
+              "osd atlas NEAREST filtering");
+        CHECK(t->wrap_s == (int)RR_GL_CLAMP_TO_EDGE &&
+                  t->wrap_t == (int)RR_GL_CLAMP_TO_EDGE,
+              "osd atlas CLAMP_TO_EDGE");
+        CHECK(t->max_level == 0 && t->levels_seen == 1,
+              "osd atlas has no mipmaps");
+        CHECK(t->level_sample[0][0] == 0x55u &&
+                  t->level_sample[0][7] == 0x55u,
+              "osd atlas top padding is transparent code*85");
+        CHECK(memcmp(t->row7_sample, atlas_head, 8u) == 0,
+              "osd atlas canon code*85, glyph origin (2,7)");
+    }
+    CHECK(mock_live_tex == 7, "osd atlas texture live");
+
+    /* Upload gating by seq; VBO layout; atlas/Glyph grouping. */
+    before_bd = mock_calls[EV_BUFFER_DATA];
+    test_osd_frame_init(&fr, 1u);
+    test_osd_put(&fr, 2u, 3u, 2u, 0u);
+    CHECK(rr_osd_upload(&fr) == 1u, "osd upload seq 1");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd + 1,
+          "osd upload creates VBO and fills it once");
+    for (i = 0; i < MOCK_MAX_BUF; i++) {
+        if (mock_buffers[i].alive) {
+            vbo_idx = i;
+            vbo_id = i + 1;
+        }
+    }
+    CHECK(vbo_idx >= 0 &&
+              mock_buffers[vbo_idx].target == (int)RR_GL_ARRAY_BUFFER &&
+              mock_buffers[vbo_idx].size == 192 &&
+              mock_buffers[vbo_idx].data_nonnull,
+          "osd VBO holds one glyph quad (6 verts * 32 B)");
+    before_bd = mock_calls[EV_BUFFER_DATA];
+    CHECK(rr_osd_upload(&fr) == 1u, "osd upload same seq");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd,
+          "osd upload same seq skips VBO rebuild");
+    test_osd_put(&fr, 13u, 26u, 2u, 0u);
+    fr.seq = 2u;
+    before_bd = mock_calls[EV_BUFFER_DATA];
+    CHECK(rr_osd_upload(&fr) == 2u, "osd upload seq 2");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd + 1 &&
+              mock_buffers[vbo_idx].size == 384,
+          "osd seq change rebuilds VBO (two quads)");
+    test_osd_frame_init(&fr, 3u);
+    test_osd_put(&fr, 2u, 3u, 2u, 0u);
+    before_bd = mock_calls[EV_BUFFER_DATA];
+    CHECK(rr_osd_upload(&fr) == 3u, "osd upload seq 3");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd + 1 &&
+              mock_buffers[vbo_idx].size == 192,
+          "osd VBO back to one quad");
+
+    /* Safe area 80% canon: cols 3..26, rows 2..13 for SD. */
+    test_osd_frame_init(&fr, 4u);
+    test_osd_put(&fr, 1u, 3u, 2u, 0u);
+    test_osd_put(&fr, 14u, 3u, 2u, 0u);
+    test_osd_put(&fr, 2u, 2u, 2u, 0u);
+    test_osd_put(&fr, 2u, 27u, 2u, 0u);
+    before_bd = mock_calls[EV_BUFFER_DATA];
+    CHECK(rr_osd_upload(&fr) == 4u, "osd upload outside-safe frame");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd,
+          "osd outside-safe cells emit no quads/no VBO upload");
+
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+    fd.osd = NULL;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd base nopost");
+    fetch_stats(&st_base);
+    CHECK(st_base.draw_calls == 3u && st_base.triangles == 26u &&
+              st_base.batches == 3u && st_base.state_changes == 7u,
+          "osd base NO_POST stats");
+    fd.osd = &fr;
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd outside-safe frame render");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == st_base.draw_calls &&
+              st.triangles == st_base.triangles &&
+              st.batches == st_base.batches &&
+              st.state_changes == st_base.state_changes &&
+              (uint32_t)mock_draw_count == st_base.draw_calls,
+          "osd outside-safe glyphs are not drawn (no-op stats)");
+
+    /* Visible glyph inside safe area: one VBO draw call, NO_POST scene FBO. */
+    test_osd_frame_init(&fr, 5u);
+    test_osd_put(&fr, 2u, 3u, 2u, 0u);
+    before_bd = mock_calls[EV_BUFFER_DATA];
+    CHECK(rr_osd_upload(&fr) == 5u, "osd upload seq 5");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd + 1,
+          "seq 5 rebuilds VBO");
+    memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
+    reset_event_log();
+    fd.osd = &fr;
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd nopost frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u && st.batches == 4u &&
+              st.state_changes == 8u,
+          "osd NO_POST stats: +1 draw, +2 tris, +1 atlas state change");
+    CHECK(mock_draw_count == 4 && mock_draws[3].kind == 1 &&
+              mock_draws[3].count == 6 && mock_draws[3].vbo == vbo_id &&
+              mock_draws[3].first == 0,
+          "osd one draw_arrays from glyph VBO");
+    CHECK(mock_draws[3].fbo != 0 && mock_draws[3].fbo == mock_draws[0].fbo &&
+              mock_draws[3].vp_w == 320 && mock_draws[3].vp_h == 240,
+          "NO_POST OSD target is scene FBO at frame viewport");
+    CHECK(mock_live_programs == 4 && mock_draws[3].program > 0,
+          "osd_glyph program compiled lazily");
+    osd_prog = mock_draws[3].program;
+    CHECK(mock_cur_tex == atlas_id && mock_bound_tex_units[0] == atlas_id,
+          "osd pass binds atlas on texture unit 0");
+    loc = mock_loc_of("u_ortho");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 2.0f / 720.0f) &&
+              test_near_f(test_mock_u4(loc, 1), -2.0f / 576.0f) &&
+              test_near_f(test_mock_u4(loc, 2), -1.0f) &&
+              test_near_f(test_mock_u4(loc, 3), 1.0f),
+          "osd u_ortho maps 720x576 ROI to viewport");
+    loc = mock_loc_of("u_fg");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0),
+                          (float)0xF2 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 1),
+                          (float)0xF5 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 2),
+                          (float)0xFA * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 3), 1.0f),
+          "osd default palette foreground");
+    loc = mock_loc_of("u_bg");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0),
+                          (float)0x0B * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 1),
+                          (float)0x0E * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 2),
+                          (float)0x14 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 3),
+                          (float)0xE6 * (1.0f / 255.0f)),
+          "osd default palette background");
+    loc = mock_loc_of("u_opts");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f &&
+              test_mock_u4(loc, 1) == 0.0f,
+          "osd default opts: no invert, base font");
+    CHECK(mock_last_u1i == 0, "osd sampler u_atlas bound to unit 0");
+
+    /* Capture under NO_POST reads the scene FBO (OSD included there). */
+    memset(cap, 0xAA, sizeof(cap));
+    memset(&img, 0, sizeof(img));
+    img.struct_size = (uint32_t)sizeof(img);
+    img.width = 16;
+    img.height = 8;
+    img.stride = 64;
+    img.format = 0u;
+    img.data = cap;
+    img.capacity = sizeof(cap);
+    reset_event_log();
+    CHECK(rr_capture(&img) == (mt_status)RR_OK, "osd NO_POST capture ok");
+    CHECK(mock_read_pixels_fbo != 0, "osd NO_POST capture reads scene FBO");
+
+    /* Palette/invert are uniforms: they do not rebuild the VBO. */
+    reset_event_log();
+    rr_osd_set_palette(0xFF102030u, 0x80405060u, 0xFF00FF00u);
+    rr_osd_set_invert(1u);
+    memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd custom palette/invert frame");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 0,
+          "palette/invert do not rebuild VBO");
+    loc = mock_loc_of("u_fg");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0),
+                          (float)0x30 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 1),
+                          (float)0x20 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 2),
+                          (float)0x10 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 3), 1.0f),
+          "osd custom palette foreground");
+    loc = mock_loc_of("u_bg");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0),
+                          (float)0x60 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 1),
+                          (float)0x50 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 2),
+                          (float)0x40 * (1.0f / 255.0f)) &&
+              test_near_f(test_mock_u4(loc, 3),
+                          (float)0x80 * (1.0f / 255.0f)),
+          "osd custom palette background");
+    loc = mock_loc_of("u_opts");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 1.0f,
+          "osd set_invert(1) flips palette in shader uniforms");
+    rr_osd_set_invert(0u);
+    rr_osd_set_palette(0xFFFAF5F2u, 0xE6140E0Bu, 0xB3BDA79Au);
+
+    /* FC_OSD_FLAG_INVERT from the frame flags has the same effect. */
+    fr.flags = (uint8_t)FC_OSD_FLAG_INVERT;
+    fr.seq = 6u;
+    CHECK(rr_osd_upload(&fr) == 6u, "osd frame invert upload");
+    memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd FC_OSD_FLAG_INVERT frame");
+    loc = mock_loc_of("u_opts");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 1.0f,
+          "FC_OSD_FLAG_INVERT flips palette");
+    fr.flags = 0u;
+    fr.seq = 7u;
+    CHECK(rr_osd_upload(&fr) == 7u, "osd clear frame invert");
+
+    /* Blink 2 Hz: attr bit6 hidden when blink_phase != 0. */
+    test_osd_frame_init(&fr, 8u);
+    test_osd_put(&fr, 3u, 5u, 2u, (uint8_t)FC_OSD_ATTR_BLINK);
+    fr.blink_phase = 0u;
+    reset_event_log();
+    CHECK(rr_osd_upload(&fr) == 8u, "osd blink on upload");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 1, "blink on builds VBO");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd blink on frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u,
+          "osd blink phase 0 visible");
+    fr.blink_phase = 1u;
+    fr.seq = 9u;
+    reset_event_log();
+    CHECK(rr_osd_upload(&fr) == 9u, "osd blink off upload");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 0,
+          "blink off upload emits no quads/no VBO upload");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd blink off frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u,
+          "osd blink phase 1 hidden");
+
+    /* Grouping by (font, invert): 4 fonts x 2 invert keys = 8 batches. */
+    test_osd_frame_init(&fr, 10u);
+    for (r = 0u; r < 4u; r++) {
+        for (c = 0u; c < 2u; c++) {
+            uint8_t attr = (uint8_t)(r | (c ? 0x80u : 0u));
+            test_osd_put(&fr, 2u + r, 3u + c, 2u, attr);
+        }
+    }
+    reset_event_log();
+    CHECK(rr_osd_upload(&fr) == 10u, "osd 8-batch upload");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 1 &&
+              mock_buffers[vbo_idx].size == 8 * 192,
+          "8-batch VBO holds 8 quads");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd 8-batch frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 11u && st.triangles == 42u && st.batches == 11u,
+          "8 OSD batches -> 8 draw calls after scene");
+    CHECK(st.draw_calls - st_base.draw_calls <= 8u,
+          "OSD batches stay within <=8 budget");
+    CHECK(mock_draw_count == 11, "8 OSD draw calls recorded");
+    if (mock_draw_count == 11) {
+        for (i = 0; i < 8; i++) {
+            CHECK(mock_draws[3 + i].vbo == vbo_id &&
+                      mock_draws[3 + i].count == 6 &&
+                      mock_draws[3 + i].first == i * 6,
+                  "osd batch draw range");
+        }
+    }
+
+    /* HD mode: 53x20 grid geometry; only the HD safe area is visible. */
+    CHECK(rr_osd_set_mode(RR_OSD_HD) == (mt_status)RR_OK, "osd mode HD");
+    test_osd_frame_init(&fr, 11u);
+    test_osd_put(&fr, 2u, 5u, 2u, 0u); /* inside HD safe area (cols 5..46) */
+    test_osd_put(&fr, 2u, 4u, 2u, 0u); /* outside HD safe area (col 4) */
+    test_osd_put(&fr, 1u, 5u, 2u, 0u); /* outside HD safe area (row 1) */
+    reset_event_log();
+    CHECK(rr_osd_upload(&fr) == 11u, "osd HD upload");
+    CHECK(mock_calls[EV_BUFFER_DATA] == 1 &&
+              mock_buffers[vbo_idx].size == 192,
+          "HD safe area keeps one visible glyph");
+    fd.osd = &fr;
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd HD frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u,
+          "HD safe area renders only in-safe glyph");
+    CHECK(rr_osd_set_mode(RR_OSD_SD) == (mt_status)RR_OK, "osd mode back SD");
+
+    /* Post placement: realistic after A (into FBO post), readable after B. */
+    test_osd_frame_init(&fr, 12u);
+    test_osd_put(&fr, 2u, 3u, 2u, 0u);
+    CHECK(rr_osd_upload(&fr) == 12u, "osd upload seq 12");
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.osd = &fr;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post baseline no osd");
+    fetch_stats(&st_base);
+    CHECK(st_base.draw_calls == 5u && st_base.triangles == 30u,
+          "post baseline stats");
+
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd realistic post frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.triangles == 32u && st.batches == 6u,
+          "realistic OSD adds one draw between post A and B");
+    CHECK(mock_draw_count == 6, "realistic draw count");
+    if (mock_draw_count == 6) {
+        int post_fbo = mock_draws[3].fbo;
+        CHECK(post_fbo != 0 && mock_draws[3].vbo == 0 &&
+                  mock_draws[3].count == 6,
+              "post A draws fullscreen into FBO post");
+        CHECK(mock_draws[4].vbo == vbo_id && mock_draws[4].count == 6 &&
+                  mock_draws[4].fbo == post_fbo &&
+                  mock_draws[4].program == osd_prog,
+              "realistic OSD drawn into FBO post after pass A");
+        CHECK(mock_draws[5].vbo == 0 && mock_draws[5].count == 6 &&
+                  mock_draws[5].fbo == 0,
+              "post B samples FBO post after OSD to default FBO");
+    }
+
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd readable post frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.triangles == 32u &&
+              st.batches == 6u,
+          "readable OSD adds one draw after post B");
+    CHECK(mock_draw_count == 6, "readable draw count");
+    if (mock_draw_count == 6) {
+        CHECK(mock_draws[3].vbo == 0 && mock_draws[3].fbo != 0 &&
+                  mock_draws[4].vbo == 0 && mock_draws[4].fbo == 0,
+              "post A -> FBO post, post B -> default FBO");
+        CHECK(mock_draws[5].vbo == vbo_id && mock_draws[5].count == 6 &&
+                  mock_draws[5].fbo == 0 && mock_draws[5].vp_w == 320 &&
+                  mock_draws[5].vp_h == 240 &&
+                  mock_draws[5].program == osd_prog,
+              "readable OSD drawn after post B in default FBO");
+    }
+
+    /* RR_FLAG_OSD_READABLE without RR_FLAG_OSD is a no-op. */
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.osd = &fr;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "readable base snap");
+    test_snap_events(sk1, sa1, sb1, &sn1);
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD_READABLE;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "readable without OSD flag");
+    test_snap_events(sk2, sa2, sb2, &sn2);
+    CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
+          "RR_FLAG_OSD_READABLE without RR_FLAG_OSD is a GL no-op");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == st_base.draw_calls &&
+              st.triangles == st_base.triangles,
+          "RR_FLAG_OSD_READABLE without OSD flag keeps stats");
+
+    /* Readable + NO_POST: OSD after scene in scene target before UI. */
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD |
+               RR_FLAG_OSD_READABLE;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd readable NO_POST frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u,
+          "readable NO_POST OSD stats");
+    CHECK(mock_draw_count == 4 && mock_draws[3].vbo == vbo_id &&
+              mock_draws[3].fbo != 0 &&
+              mock_draws[3].fbo == mock_draws[0].fbo,
+          "readable NO_POST OSD drawn in scene FBO");
+
+    /* Disabled OSD or desc.osd == NULL: safe no-op. */
+    rr_osd_set_enabled(0u);
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd disabled frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u,
+          "rr_osd_set_enabled(0) disables composite");
+    rr_osd_set_enabled(1u);
+    fd.osd = NULL;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd NULL frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u,
+          "RR_FLAG_OSD with desc.osd NULL is a no-op");
+    fd.osd = &fr;
+
+    /* Determinism of the OSD frame GL event stream. */
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd repeat 1");
+    test_snap_events(sk1, sa1, sb1, &sn1);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd repeat 2");
+    test_snap_events(sk2, sa2, sb2, &sn2);
+    CHECK(test_events_equal(sk1, sa1, sb1, sn1, sk2, sa2, sb2, sn2),
+          "OSD frame GL event stream deterministic");
+
+    /* Draw-list GLYPH/TEXT via the loaded OSD atlas. */
+    {
+        rr_draw_list* dl = rr_draw_list_begin(RR_PASS_UI);
+        rr_draw_cmd c;
+        uint32_t toff;
+        CHECK(dl != NULL, "osd ui list begin");
+        if (dl) {
+            memset(&c, 0, sizeof(c));
+            c.struct_size = (uint32_t)sizeof(c);
+            c.kind = (uint32_t)RR_CMD_GLYPH;
+            c.layer = 1u;
+            c.rect[0] = 10.0f;
+            c.rect[1] = 10.0f;
+            c.rect[2] = 24.0f;
+            c.rect[3] = 36.0f;
+            c.color = (uint32_t)2u << 8; /* glyph index 2 */
+            CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                  "osd ui push glyph");
+            toff = rr_draw_list_text(dl, "A", 1u);
+            memset(&c, 0, sizeof(c));
+            c.struct_size = (uint32_t)sizeof(c);
+            c.kind = (uint32_t)RR_CMD_TEXT;
+            c.layer = 2u;
+            c.rect[0] = 40.0f;
+            c.rect[1] = 10.0f;
+            c.rect[2] = 80.0f;
+            c.rect[3] = 24.0f;
+            c.color = 0xFFFFFFFFu;
+            c.text_offset = toff;
+            c.text_len = 1u;
+            CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                  "osd ui push text");
+            rr_draw_list_end(dl);
+        }
+    }
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI;
+    fd.osd = NULL;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "osd ui glyph/text frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
+          "UI GLYPH+TEXT via OSD atlas add 2 draw calls");
+    CHECK(mock_draw_count == 5 && mock_draws[3].vbo == 0 &&
+              mock_draws[3].count == 6 &&
+              mock_draws[3].program == osd_prog && mock_draws[4].vbo == 0 &&
+              mock_draws[4].count == 6 &&
+              mock_draws[4].program == osd_prog,
+          "UI GLYPH/TEXT drawn via osd_glyph from client arrays");
+
+    /* Full SD safe area (24x12 = 288 glyphs): one draw call, <=250 total. */
+    test_osd_frame_init(&fr, 20u);
+    for (r = 2u; r < 14u; r++) {
+        for (c = 3u; c < 27u; c++) {
+            test_osd_put(&fr, r, c, 2u, 0u);
+        }
+    }
+    CHECK(rr_osd_upload(&fr) == 20u, "osd full-grid upload");
+    CHECK(mock_buffers[vbo_idx].size == 288 * 192,
+          "osd full safe-area VBO size");
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+    fd.osd = &fr;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd full-grid frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 26u + 2u * 288u &&
+              st.batches == 4u,
+          "full OSD grid = 1 draw call, 576 triangles");
+    CHECK(st.draw_calls <= 250u, "OSD frame within 250 draw call budget");
+    CHECK(mock_draw_count == 4 && mock_draws[3].count == 288 * 6,
+          "full grid one draw_arrays of 1728 vertices");
+    CHECK(st.gpu_ms_osd == 0.0f && st.cpu_ms_osd == 0.0f,
+          "deterministic OSD timing fields stay 0");
+
+    rr_shutdown();
+    CHECK((rr_status)rr_osd_set_font(font, (size_t)FC_OSD_FONT_BYTES) ==
+              RR_ERR_STATE,
+          "osd state reset after shutdown");
+    CHECK(mock_live_tex == 0 && mock_live_programs == 0 &&
+              mock_live_buf == 0 && mock_live_fbo == 0,
+          "osd shutdown frees atlas/VBO/programs");
+    CHECK(mock_protocol_errors == 0, "osd protocol errors");
+    CHECK(rr__core_unbind_gl() == RR_OK, "osd unbind");
+    rr_level_free(lvl);
+}
+#endif /* !__EMSCRIPTEN__ */
+
 int main(void) {
     test_draw_list_api();
     test_bind_and_init_success();
@@ -5794,6 +6454,7 @@ int main(void) {
     test_frame_alpha_transparent_passes();
     test_frame_detail_variant();
     test_frame_post_analog_ui();
+    test_frame_osd_composite();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif

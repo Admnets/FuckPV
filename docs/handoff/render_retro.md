@@ -2489,11 +2489,178 @@ T-070 правок (как T-042 для `world_lightmap`/`alpha_test`); пров
 - `state_changes` с постом/UI растёт (2 прохода + texture binds; NO_POST остаётся 7 на
   синтетике), бюджет полного кадра ≤120 проверять в T-072/перф-замерах.
 
+## T-071: OSD-композит, 2 режима, атлас и `rr_osd_*` (Stage 4, Dev-D)
+
+**Ветка:** `task/T-071-osd-composite` (от `origin/main` `c32ffa2`, render_retro v0.4,
+ADR-033 `RR_FLAG_OSD_READABLE`, `RR_API_VERSION 0x0220`; `main` с T-077 `db0cd96` влит
+merge-коммитом, пересечений с зоной T-071 нет).
+**Файлы:** `src/render/rr_core.c`, `src/render/rr_cpu_api.c`, `shaders/src/osd_glyph.glsl`,
+`shaders/README.md`, `tests/tooling/test_shader_gen.py`, `tests/unit/test_rr_core.c`,
+`tests/unit/test_rr_post_gl.c`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`.
+`include/mt_api/*`, `research/`, `src/fc_sitl/`, `tools/gen_osd_font.py`, `CMakeLists.txt`
+(новых тестовых целей нет) и `src/render/ref/rr_ref.c` не менялись.
+
+### 1. `rr_osd_*`: шрифт, атлас, VBO, состояние (`src/render/rr_core.c`)
+
+- Стабы `rr_osd_*` удалены из `rr_cpu_api.c`; реализация перенесена в `rr_core.c`
+  (нужен доступ к `g_gl`, `g_initialized`, `g_rt`). Всё состояние статическое: аллокаций
+  в `rr_osd_upload` и `rr_render_frame` нет (atlas 128 КиБ, статический буфер вершин на
+  максимум 1060 квадов = HD 53×20, снимок `fc_osd_frame`).
+- `rr_osd_set_font(mcm, len)`: валидация `mcm != NULL && len == RR_OSD_MCM_BYTES (13824)`
+  → `RR_ERR_INVALID` до проверки состояния; при неинициализированном рендерере с верной
+  длиной → `RR_ERR_STATE` (прежний контракт стаба сохранён). Шрифт — 256 блоков по 54 Б
+  (18 строк × 3 Б, MSB-first, пиксель 0 — старшие 2 бита первого байта строки).
+  - _Отклонение/канон (ADR-033):_ декодер MAX7456: `00`=фон/чёрный (0), `10`=белый (2),
+    `01`/`11`=прозрачный (1/3). 2-битный код кладётся в R8/GL_ALPHA как `code * 85`
+    (0/85/170/255); «серый» код 3 не рисуется.
+  - Атлас 256×512, 16×16 ячеек 16×32, глиф 12×18 в `(2,7)`, поля/заполнение — код 1
+    (transparent, 85). Загрузка `GL_ALPHA`/`GL_ALPHA`/`UNSIGNED_BYTE`, `NEAREST`
+    (MIN/MAG), `CLAMP_TO_EDGE`, без мипмапов (level 0). Текстура создаётся один раз
+    и переиспользуется при повторном `set_font` / регенерируется после `rr_shutdown`.
+- `rr_osd_set_mode(SD/HD)`: только размер сетки 30×16 / 53×20 (невалидный режим →
+  `RR_ERR_INVALID`; при неинициализированном рендерере → `RR_ERR_STATE`);
+  режим композитинга ортогонален (бит 7 флага кадра).
+- `rr_osd_set_layout(x,y,cell_w,cell_h)`: невалидные (NaN/Inf, `cell<=0`, >1e5) игнорируются
+  с ошибкой в `rr_last_error`. Логическое поле координат — канонное ROI **720×576**
+  (`MT_FPV_RASTER_W/H`), отображается на viewport шейдерной орто-матрицей; по умолчанию
+  сетка заполняет ROI (`cell_w=720/cols`, `cell_h=576/rows`), границы ячеек снапаются
+  к целым пикселям (`floor(x + 0.5)`).
+- `rr_osd_set_palette(fg,bg,outline)`: упаковка как в draw-list `0xAABBGGRR`; дефолты
+  канона `fg=#F2F5FA a=1.0`, `bg=#0B0E14 a≈0.9`, `outline=#9AA7BD a≈0.7`.
+  `outline_rgba` принимается/хранится как резерв, но не применяется (код 3 прозрачен).
+- `rr_osd_set_invert(1)` и `FC_OSD_FLAG_INVERT` во флагах загруженного кадра инвертируют
+  палитру `0↔2` (XOR; прозрачные коды не меняются). `rr_osd_set_enabled` по умолчанию 1;
+  `0` отключает композит (без GL-работы/статистики).
+- `rr_osd_upload(frame)`: NULL/неинициализированный рендерер → 0; при смене `frame->seq`
+  (или первого кадра) копирует снимок `fc_osd_frame` в статическое состояние и перестраивает
+  VBO; при том же `seq` VBO не трогается (кроме смены шрифта/режима/layout — они ставят
+  `vbo_dirty`). Возвращает потреблённый `seq`. Без загруженного шрифта/атласа — безопасно,
+  без GL-вызова и без отрисовки.
+  - Генерация квадов: только безопасная зона 80% (`inner=cols*4/5`, `offset=(cols-inner)/2`;
+    для SD это канон cols 3..26, rows 2..13; для HD — cols 5..46, rows 2..17). Пробелы
+    (`0x20`) и пустой код (`0x00`) не эмитятся; глифы с `FC_OSD_ATTR_BLINK` в фазе
+    `blink_phase != 0` не эмитятся (2 Гц; `seq` должен меняться как в `fc_sitl`).
+  - Атрибуты: `font = attr & 3` (0 base, 1 bold, 2/3 inverse), `inv_attr = attr bit7`
+    (канон research §4; `fc_sitl.h` требует bit7=0, толерантно читается как per-glyph
+    invert). Батчи группируются по ключу `(font, inv_attr)` — максимум 8, порядок ключей
+    детерминированный (0..7), внутри батча — row-major; типично 1 батч = 1 draw call.
+    `font=2/3` рендерятся как палитровая инверсия (упрощение «контурного» font=2
+    задокументировано); `font=1` bold — 1-тексельная горизонтальная дилатация маски в
+    шейдере. Вершина: `a_pos vec2` (ROI px), `a_uv vec2`, `a_col vec4` (8 float, stride 32 Б).
+  - VBO создаётся лениво (`gen_buffers`), заполняется `buffer_data` (`DYNAMIC_DRAW`),
+    размер = `quads * 6 * 8 * 4` Б. Один VBO на все батчи.
+  - _Ограничение HD:_ `fc_osd_frame` в замороженном `fc_sitl.h` имеет массивы 30×16;
+    сетка HD 53×20 строится геометрически, но ячейки вне 30×16 читаются как пустые.
+    Полный HD-буфер — отдельное решение/изменение контракта (T-078+).
+- `rr_shutdown`/`rr_init` освобождают/сбрасывают атлас, VBO, состояние (шрифт, палитра,
+  layout, enabled, загруженный кадр). `rr_osd_set_font`/`set_mode` требуют инициализации.
+
+### 2. Композитинг в `rr_render_frame` (ADR-033)
+
+- `RR_FLAG_OSD_READABLE` (`1u<<7`) добавлен в `RR_FRAME_FLAGS_KNOWN`; неизвестные биты
+  (например, `1u<<8`) по-прежнему → `RR_ERR_INVALID` без GL-вызовов. Без `RR_FLAG_OSD`
+  новый бит — no-op (проверено event stream/пиксели).
+- Условие отрисовки: `RR_FLAG_OSD` + `desc.osd != NULL` + `rr_osd_set_enabled(1)` +
+  загруженный шрифт/атлас + был `rr_osd_upload` (VBO/снимок). Иначе — no-op без
+  изменения stats/GL-потока (NO_POST golden сохранены).
+- **«Реалистичный» (бит 7 сброшен):** после Pass A (`post_distort`) и до Pass B
+  (`post_grade`) OSD рисуется в **FBO post (`color[1]`)** — источник/texture-цель, которую
+  сэмплит Pass B; Pass B применяет к OSD свои эффекты (грейд/display/dither, скан-линии
+  на HIGH). Уточнение формулировки ADR-033 «в цель прохода B»: рисовать в default
+  framebuffer до полноэкранного Pass B бессмысленно (он был бы перезаписан), поэтому
+  выбрана общая сцена: OSD → FBO post → Pass B → backbuffer. При `RR_FLAG_NO_POST` —
+  после сценовых проходов в scene FBO (без пост-эффектов).
+- **«Читаемый» (`RR_FLAG_OSD_READABLE`):** после Pass B в default framebuffer (viewport
+  present-области) до `RR_PASS_UI`; при `RR_FLAG_NO_POST` — в scene FBO (viewport кадра)
+  до `RR_PASS_UI`. Аналоговые/грейдовые/сканлайновые эффекты к OSD не применяются.
+- `rr_capture` (`RR_FLAG_CAPTURE`) читает тот же target, что и раньше (default FBO после
+  post, scene FBO при NO_POST), поэтому OSD автоматически попадает в захват согласно
+  выбранному размещению (проверено real-GL попиксельно).
+- Статистика: OSD добавляет `draw_calls` = число непустых батчей (1..8), `triangles` =
+  `2 * глифов`, `batches` = числу батчей; `state_changes` растёт на bind атласа (обычно +1);
+  лимит ≤250 draw calls кадра соблюдается (полная SD safe-area сетка 288 глифов = 1 draw
+  call, 576 треугольников; synthetic-кадр NO_POST = 4 draw calls). `gpu_ms_osd`/`cpu_ms_osd`
+  детерминированно = 0.0f: в детерминированном пути нет wall-clock/GPU timer queries
+  (как `cpu_ms`/`gpu_ms`); поля сбрасываются/пишутся в stats-блоке.
+- Draw-list (`RR_PASS_UI`):
+  - `RR_CMD_GLYPH`: при загруженном атласе рисует глиф `(color >> 8) & 0xFF` в `rect`
+    (viewport px) через `osd_glyph` (client arrays, 6 вершин, 1 draw call на команду);
+    без атласа — безопасный no-op (как в T-070). Тининг/альфа цветом не применяются
+    (палитра OSD), документировано.
+  - `RR_CMD_TEXT`: при загруженном атласе каждый non-space UTF-8 codepoint `<=0xFF`
+    рендерится глифом атласа (иначе `?`), `cell_w = cell_h*2/3`, батч до 64 ячеек на
+    draw call, цвет команды — tint вершины; `\n`/`\r`/пробелы как прежде. Без атласа —
+    прежний fallback-прямоугольников T-070 (пиксели/статистика T-070 не изменились).
+- GL-состояние после OSD восстанавливается (blend off, depth test/write on, cull back);
+  после Pass B/UI атрибуты и VBO перепривязываются существующим кодом.
+
+### 3. Шейдер `osd_glyph` и генератор
+
+- `shaders/src/osd_glyph.glsl`: vertex-стадия и uniform-бюджет (VS 1 vec4, FS 4 vec4 +
+  1 sampler, 3 varying) как в research; фрагмент обновлён под T-071 (parity-правка
+  документирована в `test_shader_gen.py`, проверки не ослаблены): чтение
+  `texture2D(u_atlas, v_uv).a` (GL_ALPHA), три `step()` → код 0..3; канон
+  `is_bg = 1-step(0.5,k)`, `is_fg = step(1.5,k)-step(2.5,k)`, иное — `discard`;
+  `u_opts.x` меняет местами `u_fg/u_bg` (включая alpha); `u_opts.y=1` — bold-дилатация;
+  `a_col` — tint/alpha. `u_ortho` — фиксированная орто 720×576 → clip.
+- Число программ/вариантов/блобов не изменилось: **12 / 25 / 50**, 18 bindings;
+  `variants.json` не менялся. `shader_manifest.json` — 11 002 Б, SHA-256
+  `7948bb4900b806f3c3d213f053cc27a8e2c897a6042aa21c42228721c666787e` (изменился из-за
+  текста `osd_glyph.glsl`); детерминизм генератора сохранён.
+
+### 4. Тесты и гейты (локально Windows, Radeon RX550/550 Series, GL 4.6 compatibility)
+
+- `render_retro_core_unit` (mock-GL): добавлен `test_frame_osd_composite` — валидация
+  `rr_osd_*` до/после init, текстура 256×512 `GL_ALPHA`/`NEAREST`/`CLAMP`/без мипмапов,
+  первые байты атласа (padding 85 и канон `code*85` в строке 7 с offset (2,7)),
+  `seq`/VBO rebuild, safe area 80% (cols 3..26/rows 2..13 и HD cols 5..46/rows 2..17),
+  раскладка draw calls/triangles/batches по 8 батчам `(font,invert)`, палитра/invert/
+  `FC_OSD_FLAG_INVERT`/blink 2 Гц/HD, размещение NO_POST/realistic/readable, no-op
+  `RR_FLAG_OSD_READABLE` без `RR_FLAG_OSD`, `desc.osd==NULL`, disabled, детерминизм
+  event stream, `rr_capture` NO_POST, UI `RR_CMD_GLYPH`/`RR_CMD_TEXT` через атлас,
+  полная safe-area сетка (288 глифов → 1 draw call, ≤250) — **1461 проверка, 0 fail**
+  (было 1325; прежние проверки сохранены; тест unknown-flag переведён на бит 8).
+- `render_retro_post_gl_test` (real GL, Windows 320×240 synthetic): добавлены 64 проверки —
+  NO_POST OSD бит-в-бит, игнорирует analog/lens; попадания канон-декодера в пиксели
+  (код 1/3 = сцена, код 0 = фон с alpha blend, код 2 = белый fg); realistic/readable
+  различаются под post, readable не зависит от analog в непрозрачной области; readable
+  без `RR_FLAG_OSD` — no-op; палитра/invert/`FC_OSD_FLAG_INVERT`/blink; UI GLYPH/TEXT
+  через атлас; stats ≤250 и нулевые timing-поля — **106 проверок, 0 fail** (было 42).
+- `shader_gen_test` **780/0** (было 769; parity-структурная проверка osd_glyph).
+- `render_golden_test` **569/0** (golden/SSIM/пороги не менялись; 23,0 с);
+  `render_stress_scene_test` **145/0** (strict `--require-renderer Radeon` — **146/0**,
+  3,0 с); `render_retro_ref_unit` PASS (87/0); `mt_gl_smoke_test` PASS.
+- Default `ctest -LE slow -j4` — **42/42 PASS** (66,8 с; после вливания `main` T-077
+  с `mtool_osd_mcm_test`; до merge было 41/41; своих новых целей CMake нет, расширены
+  существующие); `ctest -L slow -j2` — **2/2 PASS**. WASM (`emcc 24.0.0`,
+  `cmake/toolchains/emscripten.cmake`): сборка OK, `ctest -LE slow -j4` — **33/33 PASS**
+  (`render_retro_core_unit` 802/0, `shader_gen_test` 780/0, `mtool_osd_mcm_test` 52/0).
+  `check_deps.py` OK (14 модулей); `check_flags.py` OK (28 файлов, gcc);
+  `check_symbols.py --platform windows` OK (8 библиотек, 59 918 инструкций,
+  `render_retro` 24 578).
+
+### Ограничения/открытые вопросы T-071
+
+- CPU `rr_ref` OSD не композитит (как и post/UI T-070): NO_POST-паритет и golden
+  сохранены, `rr_ref` не менялся; паритет CPU/GL для OSD — при необходимости отдельной
+  задачей (T-072 использует GL-путь).
+- HD-сетка 53×20 строится, но `fc_osd_frame` (замороженный v1.46 API) хранит только
+  30×16 ячеек: HD-контент вне 30×16 пуст (см. выше); `font_rev`/загрузка глифов из
+  Configurator (T-078) пока не отслеживается — атлас обновляется только `rr_osd_set_font`.
+- `outline_rgba` не применяется; font=2 (контурный) реализован как палитровая инверсия;
+  attr bit7 читается как invert толерантно, хотя `fc_sitl.h` требует 0; `RR_CMD_GLYPH`
+  не использует `color` кроме индекса глифа; `RR_CMD_TEXT` вне Latin-1 → `?`.
+- `cpu_ms_osd`/`gpu_ms_osd` = 0.0f (нет timer queries в детерминированном пути);
+  `state_changes`/FPS полного кадра с OSD на реальных уровнях не измерялись.
+- На не-Windows `test_rr_post_gl` OSD-секция не выполняется (ранний выход из-за
+  1×1 headless pbuffer, как и в T-070); реальный GL-прогон — Windows/Radeon RX550.
+
 ## Что отложено (следующие срезы)
 
-- POST A/B и UI draw-list каркас **закрыты в T-070** (см. раздел выше); OSD-композит
-  (2 режима), `rr_osd_*`/`RR_CMD_GLYPH` через атлас, debug-проводка, частицы/декали,
-  ветер/two-sided cull и флаги `OSD/DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-071+);
+- POST A/B и UI draw-list каркас **закрыты в T-070**; OSD-композит (2 режима), `rr_osd_*`,
+  `RR_CMD_GLYPH`/`RR_CMD_TEXT` через атлас **закрыты в T-071** (см. разделы выше);
+  остаются debug-проводка, частицы/декали,
+  ветер/two-sided cull и флаги `DEBUG/WIREFRAME/VSYNC` (Stage 4 / T-072+);
   `lightmap_rect`, `tint/uv_scale/uv_offset`
   и emissive для реальных уровней закрыты в T-042; интеграция
   `rr_shader_use_material/uniform_loc` доведена в T-031, алиасы `a_ca/a_uv/a_col` закрыты в
@@ -2530,8 +2697,8 @@ Stage 3 принят по рендеру реальных уровней (T-042)
 T-058 (`rr_level_raycast` convex/trimesh), T-059 (merge статики/state_changes),
 T-060 (паритет `horizon_color`/detail), T-063 (V-05..V-08, V-32, JSON Schema 2020-12) и
 T-064 (каталог `assets/props`) выполнены.
-Stage 4: T-069 (camera) и T-070 (post A/B + draw-list каркас) выполнены; следующий —
-T-071 (OSD-композит/режимы, шрифт/атлас UI), затем T-072 (тестовые PNG) и T-075 (окно).
+Stage 4: T-069 (camera), T-070 (post A/B + draw-list каркас) и T-071 (OSD-композит/режимы,
+атлас и `rr_osd_*`) выполнены; следующий — T-072 (тестовые PNG) и T-075 (окно).
 Остатки: WebGL1-совместимость (Stage 5); полный кадр Stage 4 (OSD/UI-шрифт/частицы) и
 perf-бюджет с постобработкой; ограничения канона COLL (per-collider convex-хвост >1
 коллайдера и ссылка на меш для trimesh отсутствуют в формате v1); BSP-лимит 256 листьев;

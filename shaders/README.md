@@ -20,7 +20,7 @@
 | 5 | `sprite_gate` | TRANSPARENT | билборды: номера ворот, маркеры КП, диски пропеллеров | 6 | 4 | 1 | 14 | исходник |
 | 6 | `particle` | TRANSPARENT | конфетти, пыль, брызги (CPU-симуляция, 4 верт/частицу) | 4 | 3 | 1 | 10 | исходник |
 | 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот | 3 | 3 | 1 | 12 | исходник |
-| 8 | `osd_glyph` | OSD | глифы 12×18 из R8-атласа 256×512 | 1 | 4 | 1 | 9 | исходник (референс) |
+| 8 | `osd_glyph` | OSD | глифы 12×18 из атласа 256×512 (`GL_ALPHA`/R8), канон MAX7456 (0=bg, 1/3=transparent, 2=fg), палитра/инверсия/bold | 1 | 4 | 1 | 9 | расширен T-071 (parity-правка референса) |
 | 9 | `ui_quad` | UI | меню/гараж: текст и панели через `rr_draw_list` | 1 | 3 | 1 | 6 | исходник |
 | 10 | `post_distort` | POST A | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация, виньетка + аналоговый канал T-070 (sync/tear/roll, chroma/ringing, шум, ghost, снег, виньетка, грязь, AGC, interlace) | 0 | 10 | 7 | 68 | расширен T-070 (parity-правка референса) |
 | 11 | `post_grade` | POST B | lift/gamma/gain, насыщенность, dither 16 бит, скан-линии, композит OSD | 1 | 9 | 3 | 34 | исходник |
@@ -28,14 +28,17 @@
 
 Всего 25 линкуемых программ (12 базовых × варианты), ×2 диалекта = 50 `char[]`-блобов.
 Четыре референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`,
-`osd_glyph.glsl`, `post_distort.glsl`) перенесены из `research/05_graphics_levels/shaders/src/`;
-`osd_glyph.glsl` остаётся байт-в-байт копией (BOM/CRLF, генератор нормализует её в LF без
-BOM), а `world_lightmap.glsl` и `alpha_test.glsl` в T-042 дополнены паритетными правками для
-реальных уровней, `post_distort.glsl` в T-070 — документированными аналоговыми правками
-(см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro.md`):
+`osd_glyph.glsl`, `post_distort.glsl`) перенесены из `research/05_graphics_levels/shaders/src/`.
+`world_lightmap.glsl` и `alpha_test.glsl` в T-042 дополнены паритетными правками для
+реальных уровней, `post_distort.glsl` в T-070 — документированными аналоговыми правками,
+`osd_glyph.glsl` в T-071 — каноническим декодером MAX7456 и палитрой/инверсией/bold при
+сохранении vertex-стадии research (см. `tests/tooling/test_shader_gen.py` и
+`docs/handoff/render_retro.md`):
 `u_tint`/`u_uv`/`u_lm_rect` (материал и rect лайтмапа), `u_normal` и недостающие объявления
 `u_sun`/`u_sun_color` во fragment-стадии `alpha_test`; в `post_distort` добавлены
-`u_sig`/`u_ghost`/`u_look`/`u_disp`/`u_feat`/`u_feat2`/`u_feat3`/`u_anim` и аналоговые ветки.
+`u_sig`/`u_ghost`/`u_look`/`u_disp`/`u_feat`/`u_feat2`/`u_feat3`/`u_anim` и аналоговые ветки;
+в `osd_glyph` фрагмент читает `.a` атласа `GL_ALPHA`, декодирует `0=bg, 1/3=transparent,
+2=fg`, переключает `u_opts.x` (инверсия `0↔2`) и `u_opts.y` (font 1 bold = 1-texel dilation).
 `variants.json` — копия канона из research; в T-060 у `sky` поднят `fs_uniform_vec4` до 9
 (добавлен `u_horizon` из `INFO.horizon_color`), в T-070 у `post_distort` — до 10 (8 новых
 vec4 аналоговых параметров + `u_lens`/`u_aspect`; 10 vec4 + 2 сэмплера = 12 из 16 минимума
@@ -137,7 +140,9 @@ WebGL1). Число программ/вариантов не менялось: 1
 `post_distort` получил `u_sig` (noise/snow/chroma_bleed/ringing), `u_ghost`
 (ghost/offset_px/sync_jitter/tear), `u_look` (saturation/vignette/ca_px/dirt), `u_disp`
 (roll_lines_s/agc_gain/interlace), `u_feat`/`u_feat2`/`u_feat3` (0/1-флаги `MT_POSTF_*`) и
-`u_anim` (width/height/time_s/noise_seed).
+`u_anim` (width/height/time_s/noise_seed). В T-071 `osd_glyph` использует
+`u_atlas` (`.a`, GL_ALPHA), `u_fg`/`u_bg` (палитра с alpha), `u_opts` (`x` инверсия,
+`y` font) и `u_ortho` (маппинг логического ROI 720×576 на viewport).
 
 ## 7. Генератор `tools/shader_gen.py`
 

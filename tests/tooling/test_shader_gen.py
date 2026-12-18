@@ -227,23 +227,37 @@ def main() -> int:
             check(pattern.search(code) is None,
                   f"{src.name}: forbidden construct '{label}' in source")
 
-    # Four reference sources come from the research archive. osd_glyph stays
-    # byte-identical; world_lightmap and alpha_test carry the documented T-042
-    # real-level parity additions (tint/uv/lm_rect, normal transform,
-    # fragment-stage u_sun/u_sun_color declarations); post_distort carries the
-    # documented T-070 analog-channel additions (uniforms/helpers/sync-noise-
-    # ghost-snow-vignette-dirt-AGC-interlace branches).
+    # Four reference sources come from the research archive. world_lightmap and
+    # alpha_test carry the documented T-042 real-level parity additions
+    # (tint/uv/lm_rect, normal transform, fragment-stage u_sun/u_sun_color
+    # declarations); post_distort carries the documented T-070 analog-channel
+    # additions (uniforms/helpers/sync-noise-ghost-snow-vignette-dirt-AGC-
+    # interlace branches); osd_glyph (T-071) keeps the research vertex stage
+    # and replaces the fragment decoder with the MAX7456 canon
+    # (0=bg, 1/3=transparent, 2=white; palette/invert/font options).
     research_src = repo_root / "research" / "05_graphics_levels" / "shaders" / "src"
     if research_src.is_dir():
         def _norm_ref(p):
             return (p.read_text(encoding="utf-8-sig")
                     .replace("\r\n", "\n").replace("\r", "\n"))
-        for name in ("osd_glyph.glsl",):
-            check(
-                (shaders_dir / "src" / name).read_bytes()
-                == (research_src / name).read_bytes(),
-                f"{name}: identical to research reference source",
-            )
+        cur_osd = _norm_ref(shaders_dir / "src" / "osd_glyph.glsl")
+        ref_osd = _norm_ref(research_src / "osd_glyph.glsl")
+        cur_vs_raw, cur_fs_raw = cur_osd.split(STAGE_MARKER, 1)
+        ref_vs_raw, ref_fs_raw = ref_osd.split(STAGE_MARKER, 1)
+        cur_vs = " ".join(strip_comments(cur_vs_raw).split())
+        ref_vs = " ".join(strip_comments(ref_vs_raw).split())
+        check(cur_vs == ref_vs,
+              "osd_glyph.glsl: vertex stage matches research reference")
+        cur_fs = strip_comments(cur_fs_raw)
+        ref_fs = strip_comments(ref_fs_raw)
+        check(cur_fs != ref_fs,
+              "osd_glyph.glsl: fragment carries T-071 canon decoder")
+        for needle in ("texture2D(u_atlas, v_uv).a", "step(0.1667, t)",
+                       "step(0.5, t)", "step(0.8333, t)",
+                       "1.0 - step(0.5, k)", "step(1.5, k) - step(2.5, k)",
+                       "discard", "u_opts.x", "u_fg.rgb", "u_bg.rgb"):
+            check(needle in cur_fs,
+                  f"osd_glyph.glsl: canon decoder has {needle!r}")
         parity_edits = {
             "post_distort.glsl": [
                 # T-070: analog channel uniforms/helpers + extended main; the

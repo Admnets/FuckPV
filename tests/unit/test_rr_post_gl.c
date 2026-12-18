@@ -189,6 +189,62 @@ static void fill_clean_analog(mt_analog_params* a) {
     a->flags = 0u;
 }
 
+static void post_osd_font_set_px(unsigned char* font, uint32_t glyph,
+                                 uint32_t row, uint32_t x, uint32_t code) {
+    unsigned char* g = font + (size_t)glyph * 54u + (size_t)row * 3u + x / 4u;
+    uint32_t shift = 6u - 2u * (x % 4u);
+    *g = (unsigned char)((*g & ~(3u << shift)) | ((code & 3u) << shift));
+}
+
+/* Synthetic font independent of the built-in fc_sitl font encoding (T-077).
+ * glyph 2 and 'A' are full white blocks; glyph 3 repeats a 12-column decode
+ * pattern: cols 0..2 code 1, 3..5 code 3 (both transparent), 6..8 code 0
+ * (background), 9..11 code 2 (white). memset 0xFF = code 3 transparent. */
+static void post_make_osd_font(unsigned char* font) {
+    uint32_t r;
+    uint32_t x;
+    memset(font, 0xFF, (size_t)FC_OSD_FONT_BYTES);
+    for (r = 0u; r < 18u; r++) {
+        for (x = 0u; x < 12u; x++) {
+            uint32_t code = (x < 3u) ? 1u
+                                     : ((x < 6u) ? 3u
+                                                 : ((x < 9u) ? 0u : 2u));
+            post_osd_font_set_px(font, 2u, r, x, 2u);
+            post_osd_font_set_px(font, 0x41u, r, x, 2u);
+            post_osd_font_set_px(font, 3u, r, x, code);
+        }
+    }
+}
+
+static void post_osd_frame_init(fc_osd_frame* fr, uint32_t seq) {
+    memset(fr, 0, sizeof(*fr));
+    fr->mode = (uint8_t)FC_OSD_MODE_MAX7456;
+    fr->cols = (uint8_t)FC_OSD_COLS;
+    fr->rows = (uint8_t)FC_OSD_ROWS;
+    fr->seq = seq;
+    fr->blink_phase = 0u;
+}
+
+static void post_osd_put(fc_osd_frame* fr, uint32_t row, uint32_t col,
+                         uint8_t glyph, uint8_t attr) {
+    if (row < (uint32_t)FC_OSD_ROWS && col < (uint32_t)FC_OSD_COLS) {
+        fr->ch[row][col] = glyph;
+        fr->attr[row][col] = attr;
+    }
+}
+
+static int post_pixel_near(const unsigned char* pix, int x, int y, int r,
+                           int g, int b, int tol) {
+    int i = (y * W + x) * 4;
+    int dr = (int)pix[i] - r;
+    int dg = (int)pix[i + 1] - g;
+    int db = (int)pix[i + 2] - b;
+    if (dr < 0) dr = -dr;
+    if (dg < 0) dg = -dg;
+    if (db < 0) db = -db;
+    return dr <= tol && dg <= tol && db <= tol;
+}
+
 int main(int argc, char** argv) {
     const char* level_path;
     unsigned char* bytes = NULL;
@@ -203,6 +259,7 @@ int main(int argc, char** argv) {
     uint32_t id;
     unsigned char* pix_a = NULL;
     unsigned char* pix_b = NULL;
+    unsigned char* pix_c = NULL;
     size_t pix_cap;
     uint64_t h0, h1, h_clean, h_clean2, h_lens, h_lens2, h_an, h_an2, h_ui;
     uint64_t h_nopost_lens, h_ui_nopost, h_ui_clean;
@@ -290,8 +347,9 @@ int main(int argc, char** argv) {
     pix_cap = (size_t)W * (size_t)H * 4u;
     pix_a = (unsigned char*)malloc(pix_cap);
     pix_b = (unsigned char*)malloc(pix_cap);
-    CHECK(pix_a != NULL && pix_b != NULL, "pixel buffers");
-    if (!pix_a || !pix_b) goto done;
+    pix_c = (unsigned char*)malloc(pix_cap);
+    CHECK(pix_a != NULL && pix_b != NULL && pix_c != NULL, "pixel buffers");
+    if (!pix_a || !pix_b || !pix_c) goto done;
 
     /* 1. NO_POST: analog and lens ignored, bit-exact between runs. */
     make_frame(&fd, &cam, id);
@@ -462,6 +520,286 @@ int main(int argc, char** argv) {
     CHECK(render_capture(&fd, pix_b, pix_cap, &h_ui_nopost),
           "NO_POST + UI render");
     CHECK(h_ui_nopost != h0, "UI under NO_POST changes captured scene");
+    /* 7. T-071 OSD composite: synthetic font (glyph 2 white, glyph 3 decode
+     *    pattern), 2 modes, palette/invert/blink, NO_POST, capture and UI
+     *    GLYPH/TEXT through the loaded OSD atlas. */
+    {
+        static unsigned char osd_font[FC_OSD_FONT_BYTES];
+        fc_osd_frame ofr;
+        fc_osd_frame bfr;
+        uint64_t h_base_np, h_osd_np, h_osd_np2;
+        uint64_t h_post0, h_real, h_read, h_read_an;
+        uint64_t h_real2, h_osd_ui, h_ui_base;
+        uint64_t oh1, oh2, oh3;
+        rr_stats st_osd;
+        int x;
+        int y;
+        float ba;
+
+        post_make_osd_font(osd_font);
+        CHECK((rr_status)rr_osd_set_font(osd_font,
+                                         (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+              "osd real set_font");
+        CHECK((rr_status)rr_osd_set_mode(RR_OSD_SD) == RR_OK,
+              "osd real set_mode SD");
+        rr_osd_set_enabled(1u);
+        rr_osd_set_invert(0u);
+        rr_osd_set_palette(0xFFFAF5F2u, 0xE6140E0Bu, 0xB3BDA79Au);
+        rr_osd_set_layout(0.0f, 0.0f, 60.0f, 48.0f);
+
+        post_osd_frame_init(&ofr, 1u);
+        post_osd_put(&ofr, 2u, 3u, 3u, 0u); /* decode pattern cell */
+        post_osd_put(&ofr, 4u, 5u, 2u, 0u); /* full white cell */
+        CHECK(rr_osd_upload(&ofr) == 1u, "osd real upload seq 1");
+
+        /* 7a. NO_POST: OSD in scene FBO, bit-exact, analog/lens ignored. */
+        make_frame(&fd, &cam, id);
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+        fd.osd = NULL;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &h_base_np),
+              "osd np baseline");
+        fd.osd = &ofr;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &h_osd_np),
+              "osd np OSD frame");
+        CHECK(h_osd_np != h_base_np, "OSD changes NO_POST pixels");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &h_osd_np2),
+              "osd np repeat");
+        CHECK(h_osd_np2 == h_osd_np && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "OSD NO_POST deterministic");
+        CHECK(memcmp(&pix_b[(50 * W + 85) * 4], &pix_a[(50 * W + 85) * 4],
+                     4u) == 0,
+              "OSD code 1 transparent keeps scene pixel");
+        CHECK(memcmp(&pix_b[(50 * W + 90) * 4], &pix_a[(50 * W + 90) * 4],
+                     4u) == 0,
+              "OSD code 3 transparent keeps scene pixel");
+        ba = (float)0xE6 * (1.0f / 255.0f);
+        {
+            int i = (50 * W + 96) * 4;
+            int er = (int)((float)0x0B * ba +
+                           (float)pix_a[i] * (1.0f - ba) + 0.5f);
+            int eg = (int)((float)0x0E * ba +
+                           (float)pix_a[i + 1] * (1.0f - ba) + 0.5f);
+            int eb = (int)((float)0x14 * ba +
+                           (float)pix_a[i + 2] * (1.0f - ba) + 0.5f);
+            int dr = (int)pix_b[i] - er;
+            int dg = (int)pix_b[i + 1] - eg;
+            int db = (int)pix_b[i + 2] - eb;
+            if (dr < 0) dr = -dr;
+            if (dg < 0) dg = -dg;
+            if (db < 0) db = -db;
+            CHECK(dr <= 4 && dg <= 4 && db <= 4 && pix_b[i] < 90,
+                  "OSD code 0 draws palette background");
+        }
+        CHECK(post_pixel_near(pix_b, 103, 50, 0xF2, 0xF5, 0xFA, 1),
+              "OSD code 2 draws palette foreground white");
+        fill_analog(&analog);
+        fd.analog = &analog;
+        fd.cam.lens_k1 = 0.3f;
+        fd.cam.lens_k2 = 0.1f;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh1),
+              "osd np analog frame");
+        CHECK(oh1 == h_osd_np,
+              "OSD NO_POST ignores analog/lens bit-exactly");
+        fd.analog = NULL;
+        fd.cam.lens_k1 = 0.0f;
+        fd.cam.lens_k2 = 0.0f;
+
+        /* 7b. Post: realistic after A (FBO post -> effects B), readable
+         *     after B (default fb, clean overlay, independent of analog). */
+        make_frame(&fd, &cam, id);
+        fd.flags = RR_FLAG_CAPTURE;
+        fd.osd = NULL;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &h_post0),
+              "osd post baseline");
+        fd.osd = &ofr;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &h_real),
+              "osd realistic post frame");
+        CHECK(h_real != h_post0, "realistic OSD changes post frame");
+        CHECK(memcmp(&pix_b[(50 * W + 85) * 4], &pix_a[(50 * W + 85) * 4],
+                     4u) == 0,
+              "realistic OSD transparent pixel equals post baseline");
+        CHECK(post_pixel_near(pix_b, 146, 90, 0xF2, 0xF5, 0xFA, 3),
+              "realistic OSD white cell in FBO post (post B applied)");
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+        CHECK(render_capture(&fd, pix_c, pix_cap, &h_read),
+              "osd readable post frame");
+        CHECK(h_read != h_post0 && h_read != h_real,
+              "readable frame differs from baseline and realistic");
+        CHECK(post_pixel_near(pix_c, 146, 90, 0xF2, 0xF5, 0xFA, 1),
+              "readable OSD white cell exact foreground");
+        {
+            int diff = 0;
+            for (y = 81; y < 99; y++) {
+                for (x = 134; x < 160; x++) {
+                    if (memcmp(&pix_b[(y * W + x) * 4],
+                               &pix_c[(y * W + x) * 4], 3u) != 0) {
+                        diff++;
+                    }
+                }
+            }
+            CHECK(diff > 0,
+                  "realistic vs readable OSD pixels differ under post");
+        }
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &h_real2),
+              "osd realistic repeat");
+        CHECK(h_real2 == h_real, "realistic OSD deterministic");
+
+        fill_analog(&analog);
+        fd.analog = &analog;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &h_read_an),
+              "osd readable analog frame");
+        CHECK(h_read_an != h_read, "readable scene changes with analog");
+        {
+            int same = 1;
+            for (y = 82; y < 98; y++) {
+                if (memcmp(&pix_a[(y * W + 136) * 4],
+                           &pix_c[(y * W + 136) * 4],
+                           (size_t)(152 - 136) * 4u) != 0) {
+                    same = 0;
+                }
+            }
+            CHECK(same, "readable OSD opaque region independent of analog");
+        }
+        CHECK(post_pixel_near(pix_a, 146, 90, 0xF2, 0xF5, 0xFA, 1),
+              "readable OSD stays clean under analog noise");
+        fd.analog = NULL;
+
+        /* 7c. RR_FLAG_OSD_READABLE without RR_FLAG_OSD is a no-op. */
+        make_frame(&fd, &cam, id);
+        fd.osd = &ofr;
+        fd.flags = RR_FLAG_CAPTURE;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh1), "readable base");
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD_READABLE;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &oh2),
+              "readable no-flag post");
+        CHECK(oh2 == oh1 && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "RR_FLAG_OSD_READABLE without OSD flag no-op (post)");
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh1), "readable np base");
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD_READABLE | RR_FLAG_NO_POST;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &oh2),
+              "readable no-flag np");
+        CHECK(oh2 == oh1 && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "RR_FLAG_OSD_READABLE without OSD flag no-op (NO_POST)");
+
+        /* 7d. Palette / invert / frame invert / blink. */
+        fd.osd = &ofr;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+        rr_osd_set_palette(0xFF0000FFu, 0xFF00FF00u, 0xFF0000FFu);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh1),
+              "osd palette red frame");
+        CHECK(post_pixel_near(pix_a, 146, 90, 255, 0, 0, 2),
+              "palette foreground red applied");
+        rr_osd_set_invert(1u);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &oh2),
+              "osd inverted palette frame");
+        CHECK(oh2 != oh1 && post_pixel_near(pix_b, 146, 90, 0, 255, 0, 2),
+              "invert swaps fg/bg palette (green)");
+        rr_osd_set_invert(0u);
+        rr_osd_set_palette(0xFFFAF5F2u, 0xE6140E0Bu, 0xB3BDA79Au);
+        ofr.flags = (uint8_t)FC_OSD_FLAG_INVERT;
+        ofr.seq = 2u;
+        CHECK(rr_osd_upload(&ofr) == 2u, "osd frame invert upload");
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh3),
+              "osd FC_OSD_FLAG_INVERT frame");
+        {
+            int i = (90 * W + 146) * 4;
+            CHECK(pix_a[i] < 90 && pix_a[i + 1] < 90 && pix_a[i + 2] < 90,
+                  "FC_OSD_FLAG_INVERT renders dark background in white cell");
+        }
+        ofr.flags = 0u;
+        ofr.seq = 3u;
+        CHECK(rr_osd_upload(&ofr) == 3u, "osd frame clear invert upload");
+
+        post_osd_frame_init(&bfr, 10u);
+        post_osd_put(&bfr, 4u, 5u, 2u, (uint8_t)FC_OSD_ATTR_BLINK);
+        bfr.blink_phase = 0u;
+        CHECK(rr_osd_upload(&bfr) == 10u, "osd blink on upload");
+        fd.osd = &bfr;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh1),
+              "osd blink phase 0 frame");
+        CHECK(post_pixel_near(pix_a, 146, 90, 0xF2, 0xF5, 0xFA, 1),
+              "blink phase 0 visible");
+        bfr.blink_phase = 1u;
+        bfr.seq = 11u;
+        CHECK(rr_osd_upload(&bfr) == 11u, "osd blink off upload");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &oh2),
+              "osd blink phase 1 frame");
+        CHECK(oh2 == h_post0, "blink phase 1 equals no-OSD post frame");
+
+        /* 7e. Draw-list GLYPH/TEXT via the OSD atlas (real GL). */
+        {
+            rr_draw_list* dl = rr_draw_list_begin(RR_PASS_UI);
+            rr_draw_cmd c;
+            uint32_t toff;
+            CHECK(dl != NULL, "osd ui begin");
+            if (dl) {
+                memset(&c, 0, sizeof(c));
+                c.struct_size = (uint32_t)sizeof(c);
+                c.kind = (uint32_t)RR_CMD_GLYPH;
+                c.layer = 1u;
+                c.rect[0] = 20.0f;
+                c.rect[1] = 20.0f;
+                c.rect[2] = 30.0f;
+                c.rect[3] = 45.0f;
+                c.color = (uint32_t)2u << 8;
+                CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                      "osd ui glyph push");
+                toff = rr_draw_list_text(dl, "A", 1u);
+                memset(&c, 0, sizeof(c));
+                c.struct_size = (uint32_t)sizeof(c);
+                c.kind = (uint32_t)RR_CMD_TEXT;
+                c.layer = 2u;
+                c.rect[0] = 80.0f;
+                c.rect[1] = 20.0f;
+                c.rect[2] = 200.0f;
+                c.rect[3] = 30.0f;
+                c.color = 0xFFFFFFFFu;
+                c.text_offset = toff;
+                c.text_len = 1u;
+                CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                      "osd ui text push");
+                rr_draw_list_end(dl);
+            }
+        }
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &h_ui_base),
+              "osd ui base");
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &h_osd_ui),
+              "osd ui glyph/text frame");
+        CHECK(h_osd_ui != h_ui_base, "UI GLYPH/TEXT changes frame");
+        CHECK(post_pixel_near(pix_b, 35, 42, 0xF2, 0xF5, 0xFA, 1),
+              "UI GLYPH draws atlas glyph in rect");
+        CHECK(post_pixel_near(pix_b, 90, 35, 0xF2, 0xF5, 0xFA, 1),
+              "UI TEXT draws atlas glyph in cell");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &oh1), "osd ui repeat");
+        CHECK(oh1 == h_osd_ui && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "UI GLYPH/TEXT deterministic");
+
+        /* 7f. Stats/budget and capture include OSD. */
+        ofr.seq = 12u;
+        CHECK(rr_osd_upload(&ofr) == 12u, "osd restore frame upload");
+        make_frame(&fd, &cam, id);
+        fd.osd = &ofr;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &oh1), "osd stats frame");
+        memset(&st_osd, 0, sizeof(st_osd));
+        st_osd.struct_size = (uint32_t)sizeof(st_osd);
+        rr_get_stats(&st_osd);
+        CHECK(st_osd.draw_calls <= 250u && st_osd.draw_calls >= 4u,
+              "OSD frame within 250 draw-call budget");
+        CHECK(st_osd.batches >= 4u && st_osd.triangles >= 30u,
+              "OSD batch/triangle stats counted");
+        CHECK(st_osd.gpu_ms_osd == 0.0f && st_osd.cpu_ms_osd == 0.0f,
+              "deterministic OSD timing fields are zero");
+    }
     mt_gl_swap(glctx);
     CHECK(1, "mt_gl_swap present");
     printf("checks=%d fails=%d\n", checks, fails);
@@ -469,6 +807,7 @@ int main(int argc, char** argv) {
 done:
     free(pix_a);
     free(pix_b);
+    free(pix_c);
     rr_shutdown();
     rr__core_unbind_gl();
     mt_gl_destroy(glctx);

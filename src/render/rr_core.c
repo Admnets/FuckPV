@@ -94,6 +94,78 @@ static void destroy_post_resources(void) {
     g_post_lut_k2 = 0.0f;
 }
 
+/* T-071: OSD compositor state (font atlas 256x512 GL_ALPHA, glyph VBO,
+ * palette/invert/layout, uploaded frame snapshot). All buffers are static:
+ * no heap allocation in upload or in the frame. */
+#define RR_OSD_MAX_CELLS 1060u /* RR_OSD_HD: 53 x 20 */
+#define RR_OSD_MAX_BATCHES 8u
+#define RR_OSD_VERTS_PER_QUAD 6u
+#define RR_OSD_FLOATS_PER_VERT 8u
+#define RR_OSD_FONT_BYTES (RR_OSD_GLYPHS * 54u)
+#define RR_OSD_DEF_FG 0xFFFAF5F2u      /* #F2F5FA, alpha 1.0 (canon code 2) */
+#define RR_OSD_DEF_BG 0xE6140E0Bu      /* #0B0E14, alpha 0.9 (canon code 0) */
+#define RR_OSD_DEF_OUTLINE 0xB3BDA79Au /* #9AA7BD, alpha 0.7 (reserved) */
+
+typedef struct {
+    uint32_t first;   /* first vertex in the shared OSD VBO */
+    uint32_t count;   /* vertex count (6 per glyph quad) */
+    uint8_t font;     /* attr bits 1:0 (0 base, 1 bold, 2/3 inverse) */
+    uint8_t inv_attr; /* research attr bit 7 invert (fc_sitl keeps it 0) */
+} rr_osd_batch;
+
+typedef struct {
+    uint8_t enabled;
+    uint8_t mode; /* rr_osd_mode */
+    uint8_t invert;
+    uint8_t font_loaded;
+    uint8_t have_frame;
+    uint8_t layout_set;
+    uint8_t vbo_dirty;
+    uint32_t last_seq;
+    float layout_x;
+    float layout_y;
+    float layout_cell_w;
+    float layout_cell_h;
+    uint32_t palette_fg;
+    uint32_t palette_bg;
+    uint32_t palette_outline;
+    rr_gl_uint atlas_tex;
+    rr_gl_uint vbo;
+    uint8_t atlas_data[RR_OSD_ATLAS_W * RR_OSD_ATLAS_H];
+    float verts[RR_OSD_MAX_CELLS * RR_OSD_VERTS_PER_QUAD *
+                RR_OSD_FLOATS_PER_VERT];
+    rr_osd_batch batches[RR_OSD_MAX_BATCHES];
+    uint32_t batch_count;
+    uint32_t quad_count;
+    fc_osd_frame frame;
+} rr_osd_state;
+
+static rr_osd_state g_osd;
+
+static void osd_reset_state(void) {
+    memset(&g_osd, 0, sizeof(g_osd));
+    g_osd.enabled = 1u;
+    g_osd.mode = (uint8_t)RR_OSD_SD;
+    g_osd.palette_fg = RR_OSD_DEF_FG;
+    g_osd.palette_bg = RR_OSD_DEF_BG;
+    g_osd.palette_outline = RR_OSD_DEF_OUTLINE;
+}
+
+static void destroy_osd_resources(void) {
+    if (g_gl_bound) {
+        if (g_osd.atlas_tex != 0u) {
+            rr_gl_uint id = g_osd.atlas_tex;
+            g_gl.delete_textures(1, &id);
+        }
+        if (g_osd.vbo != 0u) {
+            rr_gl_uint id = g_osd.vbo;
+            g_gl.delete_buffers(1, &id);
+        }
+    }
+    g_osd.atlas_tex = 0u;
+    g_osd.vbo = 0u;
+}
+
 void rr__core_notify_overflow(uint32_t n) {
     if (!g_stats_enabled) return;
     g_stats.overflow_cmds += n;
@@ -508,6 +580,361 @@ static int core_f32_finite(float v) {
     uint32_t u;
     memcpy(&u, &v, sizeof(u));
     return rr__f32_finite_bits(u);
+}
+
+/* ------------------------------------------------------- T-071 OSD backend */
+
+static float osd_floorf(float v) {
+    int i;
+    if (v >= 0.0f) {
+        i = (int)v;
+        return (float)i;
+    }
+    i = (int)v;
+    if ((float)i > v) i -= 1;
+    return (float)i;
+}
+
+static void osd_build_atlas(const uint8_t* mcm) {
+    uint32_t g;
+    uint32_t row;
+    uint32_t x;
+    /* Padding outside the 12x18 glyph is code 1 (transparent = 85). */
+    memset(g_osd.atlas_data, 85, sizeof(g_osd.atlas_data));
+    for (g = 0u; g < RR_OSD_GLYPHS; g++) {
+        const uint8_t* glyph = mcm + (size_t)g * 54u;
+        uint32_t cx = g % 16u;
+        uint32_t cy = g / 16u;
+        for (row = 0u; row < 18u; row++) {
+            uint32_t ay = cy * 32u + 7u + row;
+            for (x = 0u; x < 12u; x++) {
+                uint32_t b = x / 4u;
+                uint32_t shift = 6u - 2u * (x % 4u);
+                uint32_t code = (uint32_t)((glyph[row * 3u + b] >> shift) & 3u);
+                uint32_t ax = cx * 16u + 2u + x;
+                g_osd.atlas_data[ay * (uint32_t)RR_OSD_ATLAS_W + ax] =
+                    (uint8_t)(code * 85u);
+            }
+        }
+    }
+}
+
+static rr_status osd_upload_atlas(void) {
+    rr_gl_uint id = g_osd.atlas_tex;
+    if (id == 0u) {
+        rr_gl_uint ids[1] = { 0u };
+        g_gl.gen_textures(1, ids);
+        if (ids[0] == 0u) {
+            rr__set_error("rr_osd_set_font: atlas texture allocation failed");
+            return RR_ERR_GL;
+        }
+        g_osd.atlas_tex = ids[0];
+        id = ids[0];
+    }
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, id);
+    g_gl.tex_image2d(RR_GL_TEXTURE_2D, 0, (rr_gl_int)RR_GL_ALPHA,
+                     RR_OSD_ATLAS_W, RR_OSD_ATLAS_H, 0,
+                     (rr_gl_enum)RR_GL_ALPHA, (rr_gl_enum)RR_GL_UNSIGNED_BYTE,
+                     g_osd.atlas_data);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MIN_FILTER,
+                        (rr_gl_int)RR_GL_NEAREST);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_MAG_FILTER,
+                        (rr_gl_int)RR_GL_NEAREST);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_S,
+                        (rr_gl_int)RR_GL_CLAMP_TO_EDGE);
+    g_gl.tex_parameteri(RR_GL_TEXTURE_2D, RR_GL_TEXTURE_WRAP_T,
+                        (rr_gl_int)RR_GL_CLAMP_TO_EDGE);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    return RR_OK;
+}
+
+static void osd_grid_dims(uint32_t* cols, uint32_t* rows) {
+    if (g_osd.mode == (uint8_t)RR_OSD_HD) {
+        *cols = (uint32_t)FC_OSD_HD_COLS;
+        *rows = (uint32_t)FC_OSD_HD_ROWS;
+    } else {
+        *cols = (uint32_t)FC_OSD_COLS;
+        *rows = (uint32_t)FC_OSD_ROWS;
+    }
+}
+
+static uint8_t osd_cell_glyph(uint32_t r, uint32_t c) {
+    if (r >= (uint32_t)FC_OSD_ROWS || c >= (uint32_t)FC_OSD_COLS) {
+        return 0x20u;
+    }
+    return g_osd.frame.ch[r][c];
+}
+
+static uint8_t osd_cell_attr(uint32_t r, uint32_t c) {
+    if (r >= (uint32_t)FC_OSD_ROWS || c >= (uint32_t)FC_OSD_COLS) {
+        return 0u;
+    }
+    return g_osd.frame.attr[r][c];
+}
+
+static void osd_get_layout(uint32_t cols, uint32_t rows, float* x, float* y,
+                           float* cw, float* chh) {
+    if (g_osd.layout_set) {
+        *x = g_osd.layout_x;
+        *y = g_osd.layout_y;
+        *cw = g_osd.layout_cell_w;
+        *chh = g_osd.layout_cell_h;
+    } else {
+        *x = 0.0f;
+        *y = 0.0f;
+        *cw = (float)MT_FPV_RASTER_W / (float)cols;
+        *chh = (float)MT_FPV_RASTER_H / (float)rows;
+    }
+}
+
+static void osd_glyph_uv(uint32_t glyph, float* u0, float* v0, float* u1,
+                         float* v1) {
+    uint32_t cx = glyph % 16u;
+    uint32_t cy = glyph / 16u;
+    *u0 = ((float)(cx * 16u + 2u) + 0.5f) / (float)RR_OSD_ATLAS_W;
+    *u1 = ((float)(cx * 16u + 2u + 12u) - 0.5f) / (float)RR_OSD_ATLAS_W;
+    *v0 = ((float)(cy * 32u + 7u) + 0.5f) / (float)RR_OSD_ATLAS_H;
+    *v1 = ((float)(cy * 32u + 7u + 18u) - 0.5f) / (float)RR_OSD_ATLAS_H;
+}
+
+static void osd_vbo_quad(uint32_t vbase, float x0, float y0, float x1,
+                         float y1, uint32_t glyph) {
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    float xs[4];
+    float ys[4];
+    float us[4];
+    float vs[4];
+    float u0;
+    float v0;
+    float u1;
+    float v1;
+    int k;
+    osd_glyph_uv(glyph, &u0, &v0, &u1, &v1);
+    xs[0] = x0; ys[0] = y0; us[0] = u0; vs[0] = v0;
+    xs[1] = x0; ys[1] = y1; us[1] = u0; vs[1] = v1;
+    xs[2] = x1; ys[2] = y1; us[2] = u1; vs[2] = v1;
+    xs[3] = x1; ys[3] = y0; us[3] = u1; vs[3] = v0;
+    for (k = 0; k < 6; k++) {
+        int q = order[k];
+        float* p = &g_osd.verts[(vbase + (uint32_t)k) *
+                                RR_OSD_FLOATS_PER_VERT];
+        p[0] = xs[q];
+        p[1] = ys[q];
+        p[2] = us[q];
+        p[3] = vs[q];
+        p[4] = 1.0f;
+        p[5] = 1.0f;
+        p[6] = 1.0f;
+        p[7] = 1.0f;
+    }
+}
+
+static rr_status osd_rebuild_vbo(void) {
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t inner_c;
+    uint32_t inner_r;
+    uint32_t cx0;
+    uint32_t cy0;
+    uint32_t counts[RR_OSD_MAX_BATCHES];
+    uint32_t written[RR_OSD_MAX_BATCHES];
+    uint32_t r;
+    uint32_t c;
+    uint32_t k;
+    uint32_t total = 0u;
+    uint32_t nbatches = 0u;
+    float lx;
+    float ly;
+    float cw;
+    float chh;
+    float xs[54];
+    float ys[21];
+
+    g_osd.batch_count = 0u;
+    g_osd.quad_count = 0u;
+    g_osd.vbo_dirty = 0u;
+    if (!g_osd.font_loaded || !g_osd.have_frame) return RR_OK;
+
+    osd_grid_dims(&cols, &rows);
+    inner_c = (cols * 4u) / 5u;
+    inner_r = (rows * 4u) / 5u;
+    cx0 = (cols - inner_c) / 2u;
+    cy0 = (rows - inner_r) / 2u;
+    osd_get_layout(cols, rows, &lx, &ly, &cw, &chh);
+    for (c = 0u; c <= cols; c++) {
+        xs[c] = osd_floorf(lx + (float)c * cw + 0.5f);
+    }
+    for (r = 0u; r <= rows; r++) {
+        ys[r] = osd_floorf(ly + (float)r * chh + 0.5f);
+    }
+
+    memset(counts, 0, sizeof(counts));
+    for (r = cy0; r < cy0 + inner_r; r++) {
+        for (c = cx0; c < cx0 + inner_c; c++) {
+            uint8_t g = osd_cell_glyph(r, c);
+            uint8_t attr;
+            uint32_t key;
+            if (g == 0u || g == 0x20u) continue;
+            attr = osd_cell_attr(r, c);
+            if ((attr & FC_OSD_ATTR_BLINK) != 0u &&
+                g_osd.frame.blink_phase != 0u) {
+                continue;
+            }
+            if (xs[c + 1u] <= xs[c] || ys[r + 1u] <= ys[r]) continue;
+            key = ((uint32_t)(attr & FC_OSD_ATTR_FONT_MASK) & 3u) * 2u +
+                  (((attr & 0x80u) != 0u) ? 1u : 0u);
+            counts[key]++;
+        }
+    }
+    for (k = 0u; k < RR_OSD_MAX_BATCHES; k++) {
+        if (counts[k] == 0u) continue;
+        g_osd.batches[nbatches].first = total * RR_OSD_VERTS_PER_QUAD;
+        g_osd.batches[nbatches].count = counts[k] * RR_OSD_VERTS_PER_QUAD;
+        g_osd.batches[nbatches].font = (uint8_t)(k / 2u);
+        g_osd.batches[nbatches].inv_attr = (uint8_t)(k % 2u);
+        written[k] = g_osd.batches[nbatches].first;
+        total += counts[k];
+        nbatches++;
+    }
+    if (total == 0u) return RR_OK;
+
+    for (r = cy0; r < cy0 + inner_r; r++) {
+        for (c = cx0; c < cx0 + inner_c; c++) {
+            uint8_t g = osd_cell_glyph(r, c);
+            uint8_t attr;
+            uint32_t key;
+            if (g == 0u || g == 0x20u) continue;
+            attr = osd_cell_attr(r, c);
+            if ((attr & FC_OSD_ATTR_BLINK) != 0u &&
+                g_osd.frame.blink_phase != 0u) {
+                continue;
+            }
+            if (xs[c + 1u] <= xs[c] || ys[r + 1u] <= ys[r]) continue;
+            key = ((uint32_t)(attr & FC_OSD_ATTR_FONT_MASK) & 3u) * 2u +
+                  (((attr & 0x80u) != 0u) ? 1u : 0u);
+            osd_vbo_quad(written[key], xs[c], ys[r], xs[c + 1u], ys[r + 1u],
+                         (uint32_t)g);
+            written[key] += RR_OSD_VERTS_PER_QUAD;
+        }
+    }
+
+    if (g_osd.vbo == 0u) {
+        rr_gl_uint ids[1] = { 0u };
+        g_gl.gen_buffers(1, ids);
+        if (ids[0] == 0u) {
+            rr__set_error("rr_osd_upload: glyph VBO allocation failed");
+            g_osd.vbo_dirty = 1u;
+            return RR_ERR_GL;
+        }
+        g_osd.vbo = ids[0];
+    }
+    g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, g_osd.vbo);
+    g_gl.buffer_data(
+        RR_GL_ARRAY_BUFFER,
+        (rr_gl_sizeiptr)(total * RR_OSD_VERTS_PER_QUAD *
+                         RR_OSD_FLOATS_PER_VERT * sizeof(float)),
+        g_osd.verts, RR_GL_DYNAMIC_DRAW);
+    g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+    g_osd.batch_count = nbatches;
+    g_osd.quad_count = total;
+    return RR_OK;
+}
+
+static void osd_unpack_rgba(uint32_t c, float out[4]) {
+    out[0] = (float)(c & 0xFFu) * (1.0f / 255.0f);
+    out[1] = (float)((c >> 8) & 0xFFu) * (1.0f / 255.0f);
+    out[2] = (float)((c >> 16) & 0xFFu) * (1.0f / 255.0f);
+    out[3] = (float)((c >> 24) & 0xFFu) * (1.0f / 255.0f);
+}
+
+mt_status rr_osd_set_font(const void* mcm, size_t len) {
+    rr_status st;
+    if (!mcm || len != (size_t)RR_OSD_MCM_BYTES) {
+        rr__set_error("rr_osd_set_font: expected %u bytes",
+                      (unsigned)RR_OSD_MCM_BYTES);
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (!g_initialized || !g_gl_bound) {
+        rr__set_error("rr_osd_set_font: renderer not initialized");
+        return (mt_status)RR_ERR_STATE;
+    }
+    osd_build_atlas((const uint8_t*)mcm);
+    st = osd_upload_atlas();
+    if (st != RR_OK) return (mt_status)st;
+    g_osd.font_loaded = 1u;
+    g_osd.vbo_dirty = 1u;
+    rr__clear_error();
+    return (mt_status)RR_OK;
+}
+
+mt_status rr_osd_set_mode(rr_osd_mode mode) {
+    if (mode != RR_OSD_SD && mode != RR_OSD_HD) {
+        rr__set_error("rr_osd_set_mode: invalid mode %d", (int)mode);
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (!g_initialized) {
+        rr__set_error("rr_osd_set_mode: renderer not initialized");
+        return (mt_status)RR_ERR_STATE;
+    }
+    if (g_osd.mode != (uint8_t)mode) {
+        g_osd.mode = (uint8_t)mode;
+        g_osd.vbo_dirty = 1u;
+    }
+    rr__clear_error();
+    return (mt_status)RR_OK;
+}
+
+void rr_osd_set_layout(float x_px, float y_px, float cell_w_px,
+                       float cell_h_px) {
+    if (!core_f32_finite(x_px) || !core_f32_finite(y_px) ||
+        !core_f32_finite(cell_w_px) || !core_f32_finite(cell_h_px) ||
+        cell_w_px <= 0.0f || cell_h_px <= 0.0f || x_px < -100000.0f ||
+        x_px > 100000.0f || y_px < -100000.0f || y_px > 100000.0f ||
+        cell_w_px > 100000.0f || cell_h_px > 100000.0f) {
+        rr__set_error("rr_osd_set_layout: invalid layout");
+        return;
+    }
+    g_osd.layout_x = x_px;
+    g_osd.layout_y = y_px;
+    g_osd.layout_cell_w = cell_w_px;
+    g_osd.layout_cell_h = cell_h_px;
+    g_osd.layout_set = 1u;
+    g_osd.vbo_dirty = 1u;
+    rr__clear_error();
+}
+
+void rr_osd_set_palette(uint32_t fg_rgba, uint32_t bg_rgba,
+                        uint32_t outline_rgba) {
+    g_osd.palette_fg = fg_rgba;
+    g_osd.palette_bg = bg_rgba;
+    g_osd.palette_outline = outline_rgba;
+}
+
+void rr_osd_set_invert(uint8_t invert) {
+    g_osd.invert = invert ? 1u : 0u;
+}
+
+void rr_osd_set_enabled(uint8_t enabled) {
+    g_osd.enabled = enabled ? 1u : 0u;
+}
+
+uint32_t rr_osd_upload(const fc_osd_frame* frame) {
+    if (!frame) return 0u;
+    if (!g_initialized || !g_gl_bound) return 0u;
+    if (!g_osd.have_frame || frame->seq != g_osd.last_seq) {
+        g_osd.frame = *frame;
+        g_osd.last_seq = frame->seq;
+        g_osd.have_frame = 1u;
+        g_osd.vbo_dirty = 1u;
+    }
+    if (g_osd.vbo_dirty) {
+        if (osd_rebuild_vbo() != RR_OK) {
+            g_osd.batch_count = 0u;
+            g_osd.quad_count = 0u;
+        }
+    }
+    return g_osd.last_seq;
 }
 
 static int get_fmt_spec(rr_fmt_kind kind, rr_fmt_spec* s) {
@@ -2492,6 +2919,7 @@ mt_status rr_init(const rr_config* cfg) {
     g_frame_vp[1] = 0u;
     g_frame_vp[2] = rt_w;
     g_frame_vp[3] = rt_h;
+    osd_reset_state();
     g_initialized = 1;
     rr__clear_error();
     return (mt_status)RR_OK;
@@ -2502,6 +2930,7 @@ void rr_shutdown(void) {
         rr__draw_list_reset();
         g_draw_overflow_pending = 0u;
         g_capture_source_post = 0;
+        osd_reset_state();
         rr__clear_error();
         return;
     }
@@ -2517,6 +2946,7 @@ void rr_shutdown(void) {
     g_mesh_releases = 0u;
     g_level_uploads = 0u;
     g_level_unloads = 0u;
+    destroy_osd_resources();
     destroy_post_resources();
     destroy_rt(&g_rt);
     memset(&g_rt, 0, sizeof(g_rt));
@@ -2541,6 +2971,7 @@ void rr_shutdown(void) {
     g_frame_vp[3] = 0u;
     memset(&g_stats, 0, sizeof(g_stats));
     g_stats.struct_size = (uint32_t)sizeof(rr_stats);
+    osd_reset_state();
     rr__clear_error();
 }
 
@@ -2653,7 +3084,8 @@ void rr_set_stats_enabled(uint8_t enabled) {
 #define RR_FRAME_MAX_SURF_BYTES 2048u /* up to 16384 SURF ranges */
 #define RR_FRAME_FLAGS_KNOWN                                                    \
     (RR_FLAG_VSYNC | RR_FLAG_OSD | RR_FLAG_UI | RR_FLAG_DEBUG |                \
-     RR_FLAG_NO_POST | RR_FLAG_WIREFRAME | RR_FLAG_CAPTURE)
+     RR_FLAG_NO_POST | RR_FLAG_WIREFRAME | RR_FLAG_CAPTURE |                   \
+     RR_FLAG_OSD_READABLE)
 
 typedef struct {
     float fog_start;
@@ -4835,6 +5267,120 @@ static rr_status frame_emit_post_b(rr_frame_ctx* ctx, const rr_frame_desc* f,
     return RR_OK;
 }
 
+/* ------------------------------------------------------- T-071 OSD pass */
+
+static int frame_osd_visible(const rr_frame_desc* f) {
+    if (!f || (f->flags & RR_FLAG_OSD) == 0u || !f->osd) return 0;
+    if (!g_osd.enabled || !g_osd.font_loaded || !g_osd.have_frame) return 0;
+    if (g_osd.atlas_tex == 0u) return 0;
+    return 1;
+}
+
+static void frame_osd_set_attribs_vbo(rr_frame_ctx* ctx) {
+    uint32_t i;
+    for (i = 0u; i < 5u; i++) {
+        int want = (i == 0u || i == 2u || i == 4u);
+        int on = (int)((ctx->attrib_mask >> i) & 1u);
+        if (want && !on) {
+            g_gl.enable_vertex_attrib_array(i);
+            ctx->attrib_mask |= (1u << i);
+        } else if (!want && on) {
+            g_gl.disable_vertex_attrib_array(i);
+            ctx->attrib_mask &= ~(1u << i);
+        }
+    }
+    g_gl.vertex_attrib_pointer(0u, 2, RR_GL_FLOAT, RR_GL_FALSE,
+                               (rr_gl_sizei)(RR_OSD_FLOATS_PER_VERT *
+                                             sizeof(float)),
+                               (const void*)0);
+    g_gl.vertex_attrib_pointer(2u, 2, RR_GL_FLOAT, RR_GL_FALSE,
+                               (rr_gl_sizei)(RR_OSD_FLOATS_PER_VERT *
+                                             sizeof(float)),
+                               (const void*)(uintptr_t)8u);
+    g_gl.vertex_attrib_pointer(4u, 4, RR_GL_FLOAT, RR_GL_FALSE,
+                               (rr_gl_sizei)(RR_OSD_FLOATS_PER_VERT *
+                                             sizeof(float)),
+                               (const void*)(uintptr_t)16u);
+}
+
+static rr_status frame_emit_osd(rr_frame_ctx* ctx, rr_gl_uint fbo,
+                                uint32_t vx, uint32_t vy, uint32_t vw,
+                                uint32_t vh) {
+    rr_shader_program* prog = NULL;
+    rr_status st;
+    float fg[4];
+    float bg[4];
+    float inv_global;
+    uint32_t i;
+
+    if (!g_osd.enabled || !g_osd.font_loaded || !g_osd.have_frame ||
+        g_osd.atlas_tex == 0u) {
+        return RR_OK;
+    }
+    if (g_osd.vbo_dirty) {
+        st = osd_rebuild_vbo();
+        if (st != RR_OK) return st;
+    }
+    if (g_osd.batch_count == 0u || g_osd.vbo == 0u) return RR_OK;
+
+    st = rr_shader_use_named("osd_glyph", "base", &prog);
+    if (st != RR_OK) return st;
+    ctx->prog = prog;
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, fbo);
+    g_gl.viewport((rr_gl_int)vx, (rr_gl_int)vy, (rr_gl_int)vw, (rr_gl_int)vh);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.enable(RR_GL_BLEND);
+    g_gl.blend_func(RR_GL_SRC_ALPHA, RR_GL_ONE_MINUS_SRC_ALPHA);
+
+    frame_bind_tex(ctx, 0u, g_osd.atlas_tex);
+    frame_u1i(prog, RR_UNIFORM_ATLAS, 0);
+    frame_u4f(prog, RR_UNIFORM_ORTHO,
+              2.0f / (float)MT_FPV_RASTER_W,
+              -2.0f / (float)MT_FPV_RASTER_H, -1.0f, 1.0f);
+    osd_unpack_rgba(g_osd.palette_fg, fg);
+    osd_unpack_rgba(g_osd.palette_bg, bg);
+    frame_u4f(prog, RR_UNIFORM_FG, fg[0], fg[1], fg[2], fg[3]);
+    frame_u4f(prog, RR_UNIFORM_BG, bg[0], bg[1], bg[2], bg[3]);
+
+    if (ctx->bound_ibo != 0u) {
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+        ctx->bound_ibo = 0u;
+    }
+    if (ctx->bound_vbo != g_osd.vbo) {
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, g_osd.vbo);
+        ctx->bound_vbo = g_osd.vbo;
+    }
+    frame_osd_set_attribs_vbo(ctx);
+
+    inv_global = (g_osd.invert != 0u ||
+                  (g_osd.frame.flags & FC_OSD_FLAG_INVERT) != 0u)
+                     ? 1.0f
+                     : 0.0f;
+    for (i = 0u; i < g_osd.batch_count; i++) {
+        const rr_osd_batch* b = &g_osd.batches[i];
+        float inv = inv_global;
+        float font = (float)b->font;
+        if (b->inv_attr != 0u) inv = 1.0f - inv;
+        if (b->font >= 2u) inv = 1.0f - inv;
+        frame_u4f(prog, RR_UNIFORM_OPTS, inv, font, 0.0f, 0.0f);
+        g_gl.draw_arrays(RR_GL_TRIANGLES, (rr_gl_int)b->first,
+                         (rr_gl_sizei)b->count);
+        ctx->draw_calls++;
+        ctx->triangles += b->count / 3u;
+        ctx->batches++;
+    }
+
+    g_gl.disable(RR_GL_BLEND);
+    g_gl.enable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_TRUE);
+    g_gl.enable(RR_GL_CULL_FACE);
+    g_gl.cull_face(RR_GL_BACK);
+    return RR_OK;
+}
+
 #define RR_UI_BATCH_CELLS 64u
 static float g_ui_pos[RR_UI_BATCH_CELLS * 6u * 3u];
 static float g_ui_uv[RR_UI_BATCH_CELLS * 6u * 2u];
@@ -4917,6 +5463,96 @@ static void ui_set_attribs(rr_frame_ctx* ctx) {
     g_gl.vertex_attrib_pointer(4u, 4, RR_GL_FLOAT, RR_GL_FALSE, 0, g_ui_col);
 }
 
+#define RR_UI_OSD_BATCH_CELLS 64u
+static float g_ui_osd_pos[RR_UI_OSD_BATCH_CELLS * 6u * 2u];
+static float g_ui_osd_uv[RR_UI_OSD_BATCH_CELLS * 6u * 2u];
+static float g_ui_osd_col[RR_UI_OSD_BATCH_CELLS * 6u * 4u];
+
+static void ui_osd_quad(uint32_t cell, float x0, float y0, float x1, float y1,
+                        uint32_t glyph, const float col[4]) {
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    float xs[4] = { x0, x0, x1, x1 };
+    float ys[4] = { y0, y1, y1, y0 };
+    float u0;
+    float v0;
+    float u1;
+    float v1;
+    float us[4];
+    float vs[4];
+    int k;
+    osd_glyph_uv(glyph, &u0, &v0, &u1, &v1);
+    us[0] = u0; us[1] = u0; us[2] = u1; us[3] = u1;
+    vs[0] = v0; vs[1] = v1; vs[2] = v1; vs[3] = v0;
+    for (k = 0; k < 6; k++) {
+        int q = order[k];
+        uint32_t idx = cell * 6u + (uint32_t)k;
+        g_ui_osd_pos[idx * 2u + 0u] = xs[q];
+        g_ui_osd_pos[idx * 2u + 1u] = ys[q];
+        g_ui_osd_uv[idx * 2u + 0u] = us[q];
+        g_ui_osd_uv[idx * 2u + 1u] = vs[q];
+        g_ui_osd_col[idx * 4u + 0u] = col[0];
+        g_ui_osd_col[idx * 4u + 1u] = col[1];
+        g_ui_osd_col[idx * 4u + 2u] = col[2];
+        g_ui_osd_col[idx * 4u + 3u] = col[3];
+    }
+}
+
+static void osd_client_attribs(rr_frame_ctx* ctx, const float* pos,
+                               const float* uv, const float* col) {
+    uint32_t i;
+    for (i = 0u; i < 5u; i++) {
+        int want = (i == 0u || i == 2u || i == 4u);
+        int on = (int)((ctx->attrib_mask >> i) & 1u);
+        if (want && !on) {
+            g_gl.enable_vertex_attrib_array(i);
+            ctx->attrib_mask |= (1u << i);
+        } else if (!want && on) {
+            g_gl.disable_vertex_attrib_array(i);
+            ctx->attrib_mask &= ~(1u << i);
+        }
+    }
+    if (ctx->bound_vbo != 0u) {
+        g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+        ctx->bound_vbo = 0u;
+    }
+    if (ctx->bound_ibo != 0u) {
+        g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+        ctx->bound_ibo = 0u;
+    }
+    g_gl.vertex_attrib_pointer(0u, 2, RR_GL_FLOAT, RR_GL_FALSE, 0, pos);
+    g_gl.vertex_attrib_pointer(2u, 2, RR_GL_FLOAT, RR_GL_FALSE, 0, uv);
+    g_gl.vertex_attrib_pointer(4u, 4, RR_GL_FLOAT, RR_GL_FALSE, 0, col);
+}
+
+static rr_status ui_osd_use(rr_frame_ctx* ctx, rr_shader_program** cur_prog,
+                            int* cur_variant, float vw, float vh, float inv) {
+    rr_shader_program* prog = NULL;
+    float fg[4];
+    float bg[4];
+    rr_status st = rr_shader_use_named("osd_glyph", "base", &prog);
+    if (st != RR_OK) return st;
+    *cur_prog = prog;
+    *cur_variant = -2;
+    ctx->prog = prog;
+    frame_u4f(prog, RR_UNIFORM_ORTHO, 2.0f / vw, -2.0f / vh, -1.0f, 1.0f);
+    osd_unpack_rgba(g_osd.palette_fg, fg);
+    osd_unpack_rgba(g_osd.palette_bg, bg);
+    frame_u4f(prog, RR_UNIFORM_FG, fg[0], fg[1], fg[2], fg[3]);
+    frame_u4f(prog, RR_UNIFORM_BG, bg[0], bg[1], bg[2], bg[3]);
+    frame_u4f(prog, RR_UNIFORM_OPTS, inv, 0.0f, 0.0f, 0.0f);
+    frame_u1i(prog, RR_UNIFORM_ATLAS, 0);
+    frame_bind_tex(ctx, 0u, g_osd.atlas_tex);
+    return RR_OK;
+}
+
+static void ui_osd_flush(rr_frame_ctx* ctx, uint32_t cells) {
+    if (cells == 0u) return;
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, (rr_gl_sizei)(cells * 6u));
+    ctx->draw_calls++;
+    ctx->triangles += cells * 2u;
+    ctx->batches++;
+}
+
 static rr_status frame_ui_use(rr_frame_ctx* ctx, int textured,
                               rr_shader_program** cur_prog, int* cur_variant,
                               float vw, float vh) {
@@ -4948,6 +5584,7 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
     const char* text = rr__draw_list_text_bytes();
     rr_shader_program* cur_prog = NULL;
     int cur_variant = -1;
+    int attr_mode = -1;
     uint32_t i;
     rr_status st;
     float vw;
@@ -4971,6 +5608,7 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
     g_gl.depth_mask(RR_GL_FALSE);
     g_gl.disable(RR_GL_CULL_FACE);
     ui_set_attribs(ctx);
+    attr_mode = 0;
 
     for (i = 0u; i < count; i++) {
         const rr_draw_cmd* cmd = rr__draw_list_cmd(i);
@@ -4979,6 +5617,10 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
         ui_rgba(cmd->color, col);
         if (cmd->kind == (uint32_t)RR_CMD_QUAD) {
             int textured = (cmd->material != 0u);
+            if (attr_mode != 0) {
+                ui_set_attribs(ctx);
+                attr_mode = 0;
+            }
             st = frame_ui_use(ctx, textured, &cur_prog, &cur_variant, vw, vh);
             if (st != RR_OK) return st;
             if (textured) {
@@ -4992,6 +5634,10 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
             ctx->triangles += 2u;
             ctx->batches++;
         } else if (cmd->kind == (uint32_t)RR_CMD_LINE) {
+            if (attr_mode != 0) {
+                ui_set_attribs(ctx);
+                attr_mode = 0;
+            }
             st = frame_ui_use(ctx, 0, &cur_prog, &cur_variant, vw, vh);
             if (st != RR_OK) return st;
             ui_set_vert(0u, 0u, cmd->rect[0], cmd->rect[1], 0.0f, 0.0f, col);
@@ -5000,8 +5646,30 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
             ctx->draw_calls++;
             ctx->batches++;
         } else if (cmd->kind == (uint32_t)RR_CMD_GLYPH) {
-            /* OSD glyph atlas/font is owned by T-071: no atlas loaded yet. */
-            continue;
+            /* T-071: glyph index in color>>8; needs a loaded OSD atlas. */
+            if (g_osd.font_loaded && g_osd.atlas_tex != 0u) {
+                float x0 = cmd->rect[0];
+                float y0 = cmd->rect[1];
+                float x1 = x0 + cmd->rect[2];
+                float y1 = y0 + cmd->rect[3];
+                if (x1 > x0 && y1 > y0) {
+                    uint32_t glyph = (cmd->color >> 8) & 0xFFu;
+                    float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                    float inv = (g_osd.invert != 0u ||
+                                 (g_osd.frame.flags & FC_OSD_FLAG_INVERT) != 0u)
+                                    ? 1.0f
+                                    : 0.0f;
+                    st = ui_osd_use(ctx, &cur_prog, &cur_variant, vw, vh, inv);
+                    if (st != RR_OK) return st;
+                    if (attr_mode != 2) {
+                        osd_client_attribs(ctx, g_ui_osd_pos, g_ui_osd_uv,
+                                           g_ui_osd_col);
+                        attr_mode = 2;
+                    }
+                    ui_osd_quad(0u, x0, y0, x1, y1, glyph, white);
+                    ui_osd_flush(ctx, 1u);
+                }
+            }
         } else if (cmd->kind == (uint32_t)RR_CMD_TEXT) {
             uint32_t off = cmd->text_offset;
             uint32_t len = cmd->text_len;
@@ -5017,53 +5685,137 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
             if (cell_w < 1.0f) cell_w = 1.0f;
             if (len > 0u && text && off <= RR_MAX_TEXT_BYTES &&
                 len <= RR_MAX_TEXT_BYTES - off) {
-                st = frame_ui_use(ctx, 0, &cur_prog, &cur_variant, vw, vh);
-                if (st != RR_OK) return st;
-                while (p < len) {
-                    uint32_t b0 = (uint8_t)text[off + p];
-                    uint32_t cp = b0;
-                    uint32_t step = 1u;
-                    if (b0 >= 0xF0u && p + 3u < len) {
-                        cp = ((b0 & 0x07u) << 18) |
-                             (((uint32_t)(uint8_t)text[off + p + 1u] &
-                               0x3Fu) << 12) |
-                             (((uint32_t)(uint8_t)text[off + p + 2u] &
-                               0x3Fu) << 6) |
-                             ((uint32_t)(uint8_t)text[off + p + 3u] & 0x3Fu);
-                        step = 4u;
-                    } else if (b0 >= 0xE0u && p + 2u < len) {
-                        cp = ((b0 & 0x0Fu) << 12) |
-                             (((uint32_t)(uint8_t)text[off + p + 1u] &
-                               0x3Fu) << 6) |
-                             ((uint32_t)(uint8_t)text[off + p + 2u] & 0x3Fu);
-                        step = 3u;
-                    } else if (b0 >= 0xC0u && p + 1u < len) {
-                        cp = ((b0 & 0x1Fu) << 6) |
-                             ((uint32_t)(uint8_t)text[off + p + 1u] & 0x3Fu);
-                        step = 2u;
-                    }
-                    p += step;
-                    if (cp == (uint32_t)'\n') {
-                        x = cmd->rect[0];
-                        y += cell_h;
-                        continue;
-                    }
-                    if (cp == (uint32_t)'\r') continue;
-                    if (cp <= 0x20u) {
+                if (g_osd.font_loaded && g_osd.atlas_tex != 0u) {
+                    float inv =
+                        (g_osd.invert != 0u ||
+                         (g_osd.frame.flags & FC_OSD_FLAG_INVERT) != 0u)
+                            ? 1.0f
+                            : 0.0f;
+                    cell_w = cell_h * (2.0f / 3.0f);
+                    if (cell_w < 1.0f) cell_w = 1.0f;
+                    while (p < len) {
+                        uint32_t b0 = (uint8_t)text[off + p];
+                        uint32_t cp = b0;
+                        uint32_t step = 1u;
+                        if (b0 >= 0xF0u && p + 3u < len) {
+                            cp = ((b0 & 0x07u) << 18) |
+                                 (((uint32_t)(uint8_t)text[off + p + 1u] &
+                                   0x3Fu) << 12) |
+                                 (((uint32_t)(uint8_t)text[off + p + 2u] &
+                                   0x3Fu) << 6) |
+                                 ((uint32_t)(uint8_t)text[off + p + 3u] &
+                                  0x3Fu);
+                            step = 4u;
+                        } else if (b0 >= 0xE0u && p + 2u < len) {
+                            cp = ((b0 & 0x0Fu) << 12) |
+                                 (((uint32_t)(uint8_t)text[off + p + 1u] &
+                                   0x3Fu) << 6) |
+                                 ((uint32_t)(uint8_t)text[off + p + 2u] &
+                                  0x3Fu);
+                            step = 3u;
+                        } else if (b0 >= 0xC0u && p + 1u < len) {
+                            cp = ((b0 & 0x1Fu) << 6) |
+                                 ((uint32_t)(uint8_t)text[off + p + 1u] &
+                                  0x3Fu);
+                            step = 2u;
+                        }
+                        p += step;
+                        if (cp == (uint32_t)'\n') {
+                            x = cmd->rect[0];
+                            y += cell_h;
+                            continue;
+                        }
+                        if (cp == (uint32_t)'\r') continue;
+                        if (cp <= 0x20u) {
+                            x += cell_w;
+                            continue;
+                        }
+                        if (x + cell_w > max_x) break;
+                        ui_osd_quad(cells, x, y, x + cell_w, y + cell_h,
+                                    (cp <= 0xFFu) ? cp : 0x3Fu, col);
+                        cells++;
                         x += cell_w;
-                        continue;
+                        if (cells >= RR_UI_OSD_BATCH_CELLS) {
+                            st = ui_osd_use(ctx, &cur_prog, &cur_variant, vw,
+                                            vh, inv);
+                            if (st != RR_OK) return st;
+                            if (attr_mode != 2) {
+                                osd_client_attribs(ctx, g_ui_osd_pos,
+                                                   g_ui_osd_uv, g_ui_osd_col);
+                                attr_mode = 2;
+                            }
+                            ui_osd_flush(ctx, cells);
+                            cells = 0u;
+                        }
                     }
-                    if (x + cell_w > max_x) break;
-                    ui_fill_box(cells * 6u, x, y,
-                                x + cell_w - 1.0f, y + cell_h - 1.0f, col);
-                    cells++;
-                    x += cell_w;
-                    if (cells >= RR_UI_BATCH_CELLS) {
-                        frame_ui_flush(ctx, cells);
-                        cells = 0u;
+                    if (cells > 0u) {
+                        st = ui_osd_use(ctx, &cur_prog, &cur_variant, vw, vh,
+                                        inv);
+                        if (st != RR_OK) return st;
+                        if (attr_mode != 2) {
+                            osd_client_attribs(ctx, g_ui_osd_pos, g_ui_osd_uv,
+                                               g_ui_osd_col);
+                            attr_mode = 2;
+                        }
+                        ui_osd_flush(ctx, cells);
                     }
+                } else {
+                    if (attr_mode != 0) {
+                        ui_set_attribs(ctx);
+                        attr_mode = 0;
+                    }
+                    st = frame_ui_use(ctx, 0, &cur_prog, &cur_variant, vw,
+                                      vh);
+                    if (st != RR_OK) return st;
+                    while (p < len) {
+                        uint32_t b0 = (uint8_t)text[off + p];
+                        uint32_t cp = b0;
+                        uint32_t step = 1u;
+                        if (b0 >= 0xF0u && p + 3u < len) {
+                            cp = ((b0 & 0x07u) << 18) |
+                                 (((uint32_t)(uint8_t)text[off + p + 1u] &
+                                   0x3Fu) << 12) |
+                                 (((uint32_t)(uint8_t)text[off + p + 2u] &
+                                   0x3Fu) << 6) |
+                                 ((uint32_t)(uint8_t)text[off + p + 3u] &
+                                  0x3Fu);
+                            step = 4u;
+                        } else if (b0 >= 0xE0u && p + 2u < len) {
+                            cp = ((b0 & 0x0Fu) << 12) |
+                                 (((uint32_t)(uint8_t)text[off + p + 1u] &
+                                   0x3Fu) << 6) |
+                                 ((uint32_t)(uint8_t)text[off + p + 2u] &
+                                  0x3Fu);
+                            step = 3u;
+                        } else if (b0 >= 0xC0u && p + 1u < len) {
+                            cp = ((b0 & 0x1Fu) << 6) |
+                                 ((uint32_t)(uint8_t)text[off + p + 1u] &
+                                  0x3Fu);
+                            step = 2u;
+                        }
+                        p += step;
+                        if (cp == (uint32_t)'\n') {
+                            x = cmd->rect[0];
+                            y += cell_h;
+                            continue;
+                        }
+                        if (cp == (uint32_t)'\r') continue;
+                        if (cp <= 0x20u) {
+                            x += cell_w;
+                            continue;
+                        }
+                        if (x + cell_w > max_x) break;
+                        ui_fill_box(cells * 6u, x, y,
+                                    x + cell_w - 1.0f, y + cell_h - 1.0f, col);
+                        cells++;
+                        x += cell_w;
+                        if (cells >= RR_UI_BATCH_CELLS) {
+                            frame_ui_flush(ctx, cells);
+                            cells = 0u;
+                        }
+                    }
+                    frame_ui_flush(ctx, cells);
                 }
-                frame_ui_flush(ctx, cells);
             }
         }
     }
@@ -5363,7 +6115,37 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
             g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
             return (mt_status)st;
         }
+        /* T-071 / ADR-033: realistic (burn-in) OSD goes after post A into
+         * the FBO post target so pass B (grade/display) samples it. */
+        if (frame_osd_visible(f) && (f->flags & RR_FLAG_OSD_READABLE) == 0u) {
+            st = frame_emit_osd(&ctx, g_rt.fbo.post, 0u, 0u, g_rt.width,
+                                g_rt.height);
+            if (st != RR_OK) {
+                frame_disable_all_attribs(&ctx);
+                g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+                return (mt_status)st;
+            }
+        }
         st = frame_emit_post_b(&ctx, f, vp, present_vp);
+        if (st != RR_OK) {
+            frame_disable_all_attribs(&ctx);
+            g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+            return (mt_status)st;
+        }
+    }
+
+    /* T-071 / ADR-033: readable OSD after post B in the default framebuffer;
+     * under RR_FLAG_NO_POST (and the realistic NO_POST path) after the scene
+     * passes in the scene target, before RR_PASS_UI. */
+    if (frame_osd_visible(f) &&
+        (!post_enabled || (f->flags & RR_FLAG_OSD_READABLE) != 0u)) {
+        if (post_enabled) {
+            st = frame_emit_osd(&ctx, 0u, present_vp[0], present_vp[1],
+                                present_vp[2], present_vp[3]);
+        } else {
+            st = frame_emit_osd(&ctx, g_rt.fbo.scene, vp[0], vp[1], vp[2],
+                                vp[3]);
+        }
         if (st != RR_OK) {
             frame_disable_all_attribs(&ctx);
             g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
@@ -5444,6 +6226,10 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
         g_stats.objects_drawn = fb.objects_drawn;
         g_stats.overflow_cmds = g_draw_overflow_pending + fb.overflow;
         g_draw_overflow_pending = 0u;
+        /* T-071: deterministic path has no wall-clock/timer queries; the
+         * OSD CPU/GPU time fields stay 0.0 (same as cpu_ms/gpu_ms). */
+        g_stats.gpu_ms_osd = 0.0f;
+        g_stats.cpu_ms_osd = 0.0f;
     }
     rr__clear_error();
     return (mt_status)RR_OK;
