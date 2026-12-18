@@ -812,3 +812,21 @@
 - decisions: Порядок: T-069/T-070/T-071 → T-072 (тестовые PNG) → T-075 (окно); UI — design-time HTML/CSS макет (T-068) + императивный ui_layer (T-074); OQ-1 открыт; OQ-2 SDL3/HIDAPI ADR
 - next: Запустить T-067 (ресёрч линз) и T-068 (UI-дизайн) параллельно; T-073 (HID) — после ADR по SDL3/HIDAPI; затем T-069 → T-070 → T-071 → T-072
 - refs: T-067; T-068; T-069; T-070; T-071; T-072; T-073; T-074; T-075; T-076; AUDIT-009; L-079; L-084
+
+## L-086 — 2026-12-18 — T-067 принят: мини-ресёрч линз/сенсоров популярных аналоговых FPV-камер
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-067: Deep Researcher исследовал 7 популярных аналоговых FPV-камер (Caddx Ratel 2, Foxeer Micro Predator 5 M8/M12, Foxeer Micro Toothless 2, RunCam Phoenix 2 SP V3 / Standard, RunCam Micro Eagle, Caddx Ant); факты с источниками, оценки помечены; 5 профилей P1-P5 для T-069 (HFOV 122-150, k1/k2 оценки); исправлена errata camera_shaders.md §1.2
+- files: docs/current_research/04_fpv_lenses/report.md; docs/current_research/04_fpv_lenses/profiles.json; docs/current_research/README.md; docs/STATUS.md
+- checks: docs-only; CI PR #65 7/7 PASS; json.tool profiles.json OK (агент)
+- decisions: Отчёт в статусе review; открытые вопросы OQ-A (пересчёт f/DFOV под equidistant) и OQ-B (реальные размеры сенсоров в mt_lens_desc: 1/2.8/1/2/1/1.8 -> f 2.52/2.53/3.14 мм) — решение за оркестратором/PO до T-069; k1/k2 — оценки, fallback k1=0
+- next: Утвердить профили камер (T-069); запустить T-069/T-073 при готовности; T-074 — после утверждения концепции UI PO
+- refs: PR #65 merge 270f2d4; T-067; T-069; L-085
+
+## L-087 — 2026-12-18 — T-068 принят: ресёрч дизайна UI — 5 концепций макетов на утверждение PO
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: T-068: Deep Researcher подготовил 5 HTML/CSS-концепций (design-time, ограничения стека учтены: примитивы draw-list, 9-slice, растровые атласы, без blur/теней/градиентов; 1280x720): night-crt-osd, industrial-utilitarian, aviation-2000s, magazine-dark, daylight-contrast; экраны MAIN/LEVELS/FLIGHT/PAUSE/SETTINGS + модалки, RU/EN; галерея concepts/index.html, отчёт report.md; рекомендация Deep Researcher — концепция 1 (night-crt-osd), выбор за PO
+- files: docs/current_research/05_ui_design/report.md; docs/current_research/05_ui_design/concepts/index.html; docs/current_research/05_ui_design/concepts/*/index.html; docs/current_research/05_ui_design/concepts/*/style.css; docs/current_research/README.md; docs/STATUS.md
+- checks: docs-only; статические проверки макетов PASS (0 внешних ссылок/градиентов/теней/скруглений, 12-15 цветов, RU/EN сбалансированы), 30 headless-скриншотов Chrome PASS (агент); CI PR #66 7/7 PASS
+- decisions: Отчёт и макеты в статусе review; ДО T-074 требуется утверждение PO (какая концепция за основа; палитра, HUD-ленты, глифы ◄►/←→); T-068 done, T-074 помечен waiting PO approval
+- next: Показать PO concepts/index.html (docs/current_research/05_ui_design/concepts/index.html), получить выбор концепции; затем T-074; параллельно T-067 -> T-069
+- refs: PR #66 merge e77e402; T-068; T-074; L-085
