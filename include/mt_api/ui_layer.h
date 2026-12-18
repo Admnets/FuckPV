@@ -49,7 +49,9 @@
 extern "C" {
 #endif
 
-#define UI_LAYER_API_VERSION 1u
+/* v2 (ADR-038): append-only события/запросы калибровки/тултипов, поля ui_state/ui_settings
+ * (stick_mode, show_stick_indicators) и 9 страйков шрифта в ui_theme. */
+#define UI_LAYER_API_VERSION 2u
 
 /* Непрозрачные типы: контекст UI и список команд render_retro.  Forward declarations
  * позволяют заголовку не тянуть render_retro.h и не знать про GL. */
@@ -175,6 +177,11 @@ typedef enum {
 #define UI_REQ_TOGGLE_PAUSE    (1u << 13)  /* поставить/снять паузу симуляции */
 #define UI_REQ_QUICK_RESTART   (1u << 14)  /* горячая клавиша R в полёте */
 #define UI_REQ_SFX_UI          (1u << 15)  /* проиграть ui_move/ui_accept/ui_back */
+/* --- append-only v2 (ADR-038) --- */
+#define UI_REQ_CALIBRATION_BEGIN (1u << 16) /* начать мастер калибровки HID */
+#define UI_REQ_CALIBRATION_SAVE  (1u << 17) /* сохранить калибровку (input_profile_*.json) */
+#define UI_REQ_CALIBRATION_CANCEL (1u << 18) /* отменить мастер без сохранения */
+#define UI_REQ_SAVE_HID_PROFILE  (1u << 19) /* записать профиль/привязки на диск */
 
 typedef struct {
     ui_screen screen;               /* baseline §9 — первые пять полей идут подряд */
@@ -206,6 +213,18 @@ typedef struct {
     uint32_t  state_rev;            /* монотонный счётчик изменений ui_state (для кэша текста) */
     mt_tick_t screen_enter_tick;    /* тик входа на экран (анимации входа) */
     mt_tick_t last_input_tick;      /* тик последнего значимого ввода */
+
+    /* --- append-only v2 (ADR-038) --- */
+    uint32_t hover_id;              /* id строки/виджета под указателем/фокусом, 0 = нет */
+    uint32_t tip_id;                /* id текста подсказки, 0 = нет */
+    uint8_t  tip_visible;           /* 0/1 */
+    uint8_t  tip_reason;            /* 0=hover, 1=focus, 2=forced */
+    uint8_t  stick_mode;            /* 0=Mode2, 1=Mode1, 2=Mode3, 3=Mode4 */
+    uint8_t  show_stick_indicators; /* 0/1 (по умолчанию 1) */
+    uint8_t  modal_text_lines;      /* строк текста в модалке (контроль лимита/переноса) */
+    uint8_t  reserved2;
+    uint16_t reserved3;
+    uint32_t reserved4;
 } ui_state;
 
 /* Совместимость с baseline §9: первые поля обязаны идти в этом порядке. */
@@ -310,7 +329,15 @@ typedef enum {
     UI_EVT_EXIT_FLIGHT,
     UI_EVT_LANG_CHANGED,        /* a = ui_lang */
     UI_EVT_RECORD_BROKEN,       /* a = level_id, b = ui_garage_check/причина */
-    UI_EVT_OVERFLOW             /* UI_ERR_OVERFLOW при построении кадра */
+    UI_EVT_OVERFLOW,            /* UI_ERR_OVERFLOW при построении кадра */
+    /* --- append-only v2 (ADR-038) --- */
+    UI_EVT_TIP_OPEN,            /* a = tip_id, b = reason (0 hover,1 focus,2 forced) */
+    UI_EVT_TIP_CLOSE,           /* a = tip_id, b = reason */
+    UI_EVT_STICK_MODE_CHANGED,  /* a = stick_mode (0=Mode2,1=Mode1,2=Mode3,3=Mode4) */
+    UI_EVT_STICK_INDICATORS_CHANGED, /* a = 0/1 */
+    UI_EVT_CALIBRATION_STEP,    /* a = step 0..5, b = status (0 in-progress,1 done,2 error) */
+    UI_EVT_CALIBRATION_CAPTURE, /* a = channel/axis, b = значение/шаг захвата */
+    UI_EVT_CALIBRATION_COMPLETED /* a = result (0 ok,1 cancel,2 error) */
 } ui_event_type;
 
 typedef struct {
@@ -362,6 +389,17 @@ typedef struct {
     int32_t  line_height_px;   /* 22 */
     int32_t  icon_size_px;     /* 16 */
     int32_t  small_font_px;    /* 12 (подсказки, единицы) */
+    /* --- append-only v2 (ADR-038): 9 хинтованных grayscale-AA страйков R8 (8..48 px);
+     * 0 = страйк не загружен (fallback font_texture/процедурный текст). --- */
+    mt_id_t  font_atlas_xs;       /* 8 px */
+    mt_id_t  font_atlas_small;    /* 12 px */
+    mt_id_t  font_atlas_body;     /* 16 px */
+    mt_id_t  font_atlas_small_lg; /* 18 px */
+    mt_id_t  font_atlas_lg;       /* 24 px */
+    mt_id_t  font_atlas_2x;       /* 32 px */
+    mt_id_t  font_atlas_small_2x; /* 24 px (может совпадать с font_atlas_lg) */
+    mt_id_t  font_atlas_3x;       /* 48 px */
+    mt_id_t  font_atlas_small_3x; /* 36 px */
 } ui_theme;
 
 ui_result ui_theme_defaults(ui_theme* out);
@@ -523,6 +561,10 @@ typedef struct {
     uint16_t repeat_delay_ms;     /* 100..1500 */
     uint16_t repeat_rate_ms;      /* 40..300 */
     uint32_t flags;
+    /* --- append-only v2 (ADR-038) --- */
+    uint8_t  stick_mode;            /* 0=Mode2, 1=Mode1, 2=Mode3, 3=Mode4 */
+    uint8_t  show_stick_indicators; /* 0/1 (по умолчанию 1) */
+    uint8_t  reserved1[2];
 } ui_settings;
 
 ui_result ui_settings_defaults(ui_settings* out);

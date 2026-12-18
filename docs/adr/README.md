@@ -11,3 +11,4 @@
 - [ADR-035 — render_retro v0.5: три прохода «оптика → OSD → VTX → грейд/display»](ADR-035-render-retro-osd-vtx-three-pass.md)
 - [ADR-036 — render_retro v0.6: motion blur и rolling shutter (append-only поля кадра)](ADR-036-render-retro-motion-blur-rolling-shutter.md)
 - [ADR-037 — SDL3 3.4.22 как кроссплатформенный слой и встроенный HIDAPI для desktop HID (OQ-2)](ADR-037-sdl3-hidapi-platform-layer.md)
+- [ADR-038 — Append-only расширение ui_layer: события тултипов/калибровки, настройки стиков, страйки шрифта](ADR-038-ui-layer-append-only-events-settings.md)

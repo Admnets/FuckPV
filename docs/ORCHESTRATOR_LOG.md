@@ -1028,3 +1028,12 @@
 - decisions: OQ-2 решён: SDL3 3.4.22 + встроенный HIDAPI (ADR-037); альтернативы (отдельный hidapi, собственный Win32/Linux HID, только SDL_Joystick, отказ от SDL3) отклонены; T-073 разблокирована, старт по указанию PO
 - next: T-073 (platform_hid) — после отдельного указания PO; параллельно возможны T-075, T-074 (по указанию PO)
 - refs: ADR-037; OQ-2; T-073; L-108
+
+## L-110 — 2026-12-18 — ADR-038: append-only расширение ui_layer; старт T-073 и T-074
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По решению PO оформлен ADR-038 (append-only UI_LAYER_API_VERSION 2: события TIP/калибровки/режима стиков, запросы калибровки, поля ui_state/ui_settings, 9 страйков шрифта в ui_theme) и обновлён include/mt_api/ui_layer.h; решения PO: SDL3 git submodule third_party/SDL (T-073), пакет UI MVP (T-074), T-075 после SDL3; T-073 и T-074 переведены в in_progress
+- files: docs/adr/ADR-037-sdl3-hidapi-platform-layer.md; docs/adr/ADR-038-ui-layer-append-only-events-settings.md; docs/adr/README.md; include/mt_api/ui_layer.h; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs/header-only; проверка сборки/тестов будет в T-073/T-074; check_mojibake -> PASS
+- decisions: ADR-037 (SDL3 submodule), ADR-038 (append-only UI v2); T-073 Dev-F, T-074 Dev-E запускаются параллельно, T-075 после SDL3
+- next: Запустить субагентов T-073 (task/T-073-platform-hid) и T-074 (task/T-074-ui-layer); после приёмки T-073 запустить T-075
+- refs: ADR-037; ADR-038; T-073; T-074; T-075; L-109
