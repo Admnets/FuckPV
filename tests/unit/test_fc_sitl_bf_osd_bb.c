@@ -133,10 +133,21 @@ static int font_pixels_valid(const uint8_t* font, size_t len) {
     for (size_t i = 0; i < len; i++) {
         uint8_t b = font[i];
         for (int s = 0; s < 8; s += 2) {
-            if (((b >> s) & 3u) > 1u) return 0;
+            uint8_t code = (uint8_t)((b >> s) & 3u);
+            if (code != 0u && code != 2u) return 0;
         }
     }
     return 1;
+}
+
+static int glyph_has_code(const uint8_t* glyph, size_t len, uint8_t want) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = glyph[i];
+        for (int s = 0; s < 8; s += 2) {
+            if (((b >> s) & 3u) == want) return 1;
+        }
+    }
+    return 0;
 }
 
 static int frame_has_string(const fc_osd_frame* f, uint8_t row, int col, const char* s) {
@@ -242,7 +253,13 @@ static void test_osd_max7456_basic(void) {
                  font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) != 0,
           "osd max7456: font glyphs distinct (0 vs 1)");
     CHECK(font != NULL && font_pixels_valid(font, fsz),
-          "osd max7456: glyph 2-bit pixel format valid (0/1)");
+          "osd max7456: glyph MAX7456 pixel codes 0/2 only (no 1/3)");
+    CHECK(font != NULL &&
+          glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES,
+                         FC_OSD_GLYPH_BYTES, 2u) &&
+          glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                         FC_OSD_GLYPH_BYTES, 2u),
+          "osd max7456: 'A'/'0' glyphs contain white code 2");
     size_t fsz2 = 0u;
     const uint8_t* font2 = fc_osd_font(c, &fsz2);
     CHECK(font != NULL && font2 == font && fsz2 == fsz, "osd max7456: font pointer/size deterministic");

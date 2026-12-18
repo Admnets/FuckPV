@@ -807,6 +807,12 @@ if(MT_BUILD_TESTS)
             --tool "${CMAKE_SOURCE_DIR}/tools/shader_gen.py"
             --shaders "${CMAKE_SOURCE_DIR}/shaders")
 
+  # T-077: конвертер OSD-шрифта MAX7456/Betaflight .mcm <-> компактный шрифт.
+  add_test(NAME mtool_osd_mcm_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_osd_mcm.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/osd_mcm.py"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_osd_mcm")
+
   if(TARGET mt_ref_render)
     add_test(NAME mtool_preview_test
       COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mtool_preview.py"

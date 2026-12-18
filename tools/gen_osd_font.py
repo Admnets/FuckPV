@@ -28,6 +28,11 @@ ROWS = 18
 GLYPHS = 256
 GLYPH_BYTES = 54
 
+# Кодировка пикселей MAX7456 (2 бита): 00 = чёрный/фон, 10 = белый (2),
+# 01 и 11 = прозрачный (1/3). Аппаратно-совместимый шрифт использует только 0 и 2.
+PIXEL_BLACK = 0
+PIXEL_WHITE = 2
+
 # РћСЂРёРіРёРЅР°Р»СЊРЅР°СЏ 5x7 РјР°С‚СЂРёС†Р° ASCII 0x20..0x7E (7 СЃС‚СЂРѕРє РїРѕ 5 СЃС‚РѕР»Р±С†РѕРІ).
 FONT_5X7 = {
     " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
@@ -136,16 +141,16 @@ class Glyph:
     def __init__(self):
         self.px = [[0] * COLS for _ in range(ROWS)]
 
-    def set(self, x, y, v=1):
+    def set(self, x, y, v=PIXEL_WHITE):
         if 0 <= x < COLS and 0 <= y < ROWS:
             self.px[y][x] = v
 
-    def rect(self, x, y, w, h, v=1):
+    def rect(self, x, y, w, h, v=PIXEL_WHITE):
         for yy in range(y, y + h):
             for xx in range(x, x + w):
                 self.set(xx, yy, v)
 
-    def frame(self, x, y, w, h, v=1):
+    def frame(self, x, y, w, h, v=PIXEL_WHITE):
         for xx in range(x, x + w):
             self.set(xx, y, v)
             self.set(xx, y + h - 1, v)
@@ -153,15 +158,15 @@ class Glyph:
             self.set(x, yy, v)
             self.set(x + w - 1, yy, v)
 
-    def hline(self, x0, x1, y, v=1):
+    def hline(self, x0, x1, y, v=PIXEL_WHITE):
         for x in range(min(x0, x1), max(x0, x1) + 1):
             self.set(x, y, v)
 
-    def vline(self, x, y0, y1, v=1):
+    def vline(self, x, y0, y1, v=PIXEL_WHITE):
         for y in range(min(y0, y1), max(y0, y1) + 1):
             self.set(x, y, v)
 
-    def line(self, x0, y0, x1, y1, v=1):
+    def line(self, x0, y0, x1, y1, v=PIXEL_WHITE):
         dx = abs(x1 - x0)
         dy = -abs(y1 - y0)
         sx = 1 if x0 < x1 else -1
@@ -183,7 +188,9 @@ class Glyph:
         out = bytearray(GLYPH_BYTES)
         for y in range(ROWS):
             for x in range(COLS):
-                v = self.px[y][x] & 0x3
+                v = self.px[y][x]
+                if v not in (PIXEL_BLACK, PIXEL_WHITE):
+                    raise ValueError("unsupported MAX7456 pixel code: %d" % v)
                 if v:
                     out[y * 3 + (x // 4)] |= v << (6 - 2 * (x % 4))
         return bytes(out)
@@ -520,6 +527,8 @@ extern const uint8_t fc_osd_font_builtin[FC_OSD_FONT_DATA_BYTES];
  * РЎРіРµРЅРµСЂРёСЂРѕРІР°РЅ tools/gen_osd_font.py; РЅРµ СЂРµРґР°РєС‚РёСЂРѕРІР°С‚СЊ РІСЂСѓС‡РЅСѓСЋ.
  * Р¤РѕСЂРјР°С‚: 18 СЃС‚СЂРѕРє x 3 Р±Р°Р№С‚Р° РЅР° РіР»РёС„, 12 РїРёРєСЃРµР»РµР№ РїРѕ 2 Р±РёС‚Р° (MSB first),
  * Р·РЅР°С‡РµРЅРёРµ 0 = С„РѕРЅ, 1 = Р±РµР»С‹Р№. Р›РёС†РµРЅР·РёСЏ MIT (РѕСЂРёРіРёРЅР°Р»СЊРЅР°СЏ СЂР°Р±РѕС‚Р° РїСЂРѕРµРєС‚Р°). */
+/* T-077: кодировка MAX7456: 00 = чёрный/фон (0), 10 = белый (2), 01/11 = прозрачный (1/3).
+ * Встроенный шрифт использует только 0 и 2 (аппаратно-совместимый). */
 #include "fc_osd_font_data.h"
 
 const uint8_t fc_osd_font_builtin[FC_OSD_FONT_DATA_BYTES] = {

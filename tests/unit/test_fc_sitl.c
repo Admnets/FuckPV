@@ -789,10 +789,21 @@ static int osd_font_pixels_valid(const uint8_t* font, size_t len) {
     for (size_t i = 0; i < len; i++) {
         uint8_t b = font[i];
         for (int s = 0; s < 8; s += 2) {
-            if (((b >> s) & 3u) > 1u) return 0;
+            uint8_t code = (uint8_t)((b >> s) & 3u);
+            if (code != 0u && code != 2u) return 0;
         }
     }
     return 1;
+}
+
+static int osd_glyph_has_code(const uint8_t* glyph, size_t len, uint8_t want) {
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = glyph[i];
+        for (int s = 0; s < 8; s += 2) {
+            if (((b >> s) & 3u) == want) return 1;
+        }
+    }
+    return 0;
 }
 
 static void test_osd_bb_msp(void) {
@@ -839,7 +850,13 @@ static void test_osd_bb_msp(void) {
               osd_glyph_nonzero(font + 0x01u * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES),
               "osd_font ASCII/digit/letter/OSD glyphs non-zero");
         CHECK(font != NULL && osd_font_pixels_valid(font, fsz),
-              "osd_font 2-bit pixel format valid");
+              "osd_font MAX7456 pixel codes 0/2 only (no 1/3)");
+        CHECK(font != NULL &&
+              osd_glyph_has_code(font + (size_t)'A' * FC_OSD_GLYPH_BYTES,
+                                 FC_OSD_GLYPH_BYTES, 2u) &&
+              osd_glyph_has_code(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
+                                 FC_OSD_GLYPH_BYTES, 2u),
+              "osd_font 'A'/'0' glyphs contain white code 2");
         CHECK(font != NULL &&
               memcmp(font + (size_t)'0' * FC_OSD_GLYPH_BYTES,
                      font + (size_t)'1' * FC_OSD_GLYPH_BYTES, FC_OSD_GLYPH_BYTES) != 0,
