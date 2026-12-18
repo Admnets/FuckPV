@@ -217,6 +217,17 @@ uint32_t fc_msp_bridge_bbl_size(const fc_msp_bridge* b) {
     return fc_blackbox_size(b->fc);
 }
 
+const fc_osd_frame* fc_msp_bridge_osd_frame(const fc_msp_bridge* b) {
+    if (!b || !b->fc) return NULL;
+    return fc_osd_get(b->fc);
+}
+
+const uint8_t* fc_msp_bridge_osd_font(const fc_msp_bridge* b, size_t* out_size) {
+    if (out_size) *out_size = 0u;
+    if (!b || !b->fc) return NULL;
+    return fc_osd_font(b->fc, out_size);
+}
+
 int fc_msp_bridge_dump_bbl(fc_msp_bridge* b, const char* path) {
     if (!b || !b->fc || !path || path[0] == '\0') return -1;
     const uint32_t size = fc_blackbox_size(b->fc);

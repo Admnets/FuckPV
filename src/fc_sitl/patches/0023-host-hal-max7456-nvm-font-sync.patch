@@ -1,0 +1,67 @@
+From: FuckPV T-078
+Subject: [PATCH 0023/0023] host-hal: MAX7456 NVM generation/font sync and draw resume
+
+T-078: виртуальная NVM MAX7456 получает счётчик поколения (инкремент на
+WRITE_NVR и инициализацию встроенным шрифтом bf_host_osd_font_init),
+фасад синхронизирует fc_osd_font()/font_rev после MSP_OSD_CHAR_WRITE
+(Configurator Font Manager). max7456WriteNvm сбрасывает fontIsLoading,
+чтобы вывод OSD возобновлялся после загрузки шрифта.
+
+diff --git a/src/main/target/SITL/fc_vspi.c b/src/main/target/SITL/fc_vspi.c
+--- a/src/main/target/SITL/fc_vspi.c
++++ b/src/main/target/SITL/fc_vspi.c
+@@ -264,6 +264,7 @@
+     uint32_t reg_reads;
+     uint32_t reg_writes;
+     uint32_t xfer_bytes;
++    uint32_t nvm_generation;
+ } bf_max7456_model;
+ 
+ typedef struct {
+@@ -501,6 +502,7 @@
+         d->regs[0x08] = val;
+         if (val == 0xA0u) { /* WRITE_NVR: shadow RAM -> NVM глифа */
+             memcpy(&d->nvm[(size_t)d->char_addr * 54u], d->nvm_shadow, 54u);
++            d->nvm_generation++;
+         }
+         break;
+     case 0x09u: /* CMAH */
+@@ -1292,6 +1294,7 @@
+     out->reg_reads = g_osd.reg_reads;
+     out->reg_writes = g_osd.reg_writes;
+     out->xfer_bytes = g_osd.xfer_bytes;
++    out->nvm_generation = g_osd.nvm_generation;
+     memcpy(out->vram, g_osd.vram, sizeof(out->vram));
+     /* T-018: при активном MSP DisplayPort перекрываем снимок канвой MSP_DP. */
+     (void)bf_host_osd_dp_info_fill(out);
+@@ -1332,6 +1335,16 @@
+ int bf_host_vspi_osd_read_nvm(uint8_t addr, uint8_t out[54]) {
+     if (!g_osd.present || !out) return -1;
+     memcpy(out, &g_osd.nvm[(size_t)addr * 54u], 54u);
++    return 0;
++}
++
++/* T-078: инициализация NVM виртуального MAX7456 встроенным шрифтом (13824 Б):
++ * частичная загрузка глифов через Configurator сохраняет остальные глифы. */
++int bf_host_osd_font_init(const uint8_t *font, size_t len) {
++    if (!g_osd.present || !font) return -1;
++    if (len != (size_t)BF_OSD_NVM_SIZE) return -1;
++    memcpy(g_osd.nvm, font, BF_OSD_NVM_SIZE);
++    g_osd.nvm_generation++;
+     return 0;
+ }
+ 
+diff --git a/src/main/drivers/max7456.c b/src/main/drivers/max7456.c
+--- a/src/main/drivers/max7456.c
++++ b/src/main/drivers/max7456.c
+@@ -768,6 +768,10 @@
+ 
+     while ((spiReadRegMsk(dev, MAX7456ADD_STAT) & STAT_NVR_BUSY) != 0x00);
+ 
++    /* FC_SITL (T-078): возобновляем вывод кадров после загрузки шрифта
++     * (upstream оставлял fontIsLoading=true до перезагрузки). */
++    fontIsLoading = false;
++
+     return true;
+ }
+ 

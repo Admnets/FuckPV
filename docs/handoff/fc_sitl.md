@@ -1560,3 +1560,153 @@ stdlib-конвертер `.mcm` ↔ компактный шрифт; `include/m
   полный прогон — CI `betaflight-*`.
 - Конвертер не добавляет C-API/рантайм-загрузку `.mcm`: импорт/экспорт выполняется офлайн
   инструментом; загрузка через Configurator (`MSP_OSD_CHAR_WRITE`) — зона T-078.
+
+---
+
+## T-078 — загрузка OSD-шрифтов и стартовых картинок через Betaflight Configurator
+
+**Состояние (T-078):** реальный путь Configurator Font Manager доведён до
+виртуальной NVM MAX7456 и `fc_osd_font()`/`font_rev`; стартовая картинка/логотип
+Betaflight (`osdCompleteInitialization`/`osdDrawLogo`) видна в `fc_osd_frame` для
+`MAX7456` и `MSP_DP`; добавлен stdlib-инструмент `tools/upload_osd_font.py` загрузки
+`.mcm` по TCP в `fc_e2e_bridge`; контракт `font_rev -> rr_osd_set_font` зафиксирован
+в `docs/handoff/render_retro.md`. `include/mt_api/*`, `research/`, `docs/STATUS.md`,
+`docs/ORCHESTRATOR_LOG.md` не менялись; новые зависимости не добавлены.
+
+### 1. Путь Configurator -> FC (`MSP_OSD_CHAR_WRITE` -> NVM -> `fc_osd_font`)
+
+- Реальный путь Betaflight 4.5.1: MSP v1 `MSP_OSD_CHAR_WRITE` (cmd **87**), payload
+  `[addr u8, 54 байта]` (0x36; branch `msp.c` для `OSD_CHAR_VISIBLE_BYTES=54`;
+  поддерживаются также 16-битный addr и 64-байтный полный символ) ->
+  `mspFcProcessCommand` -> `displayWriteFontCharacter` ->
+  `displayport_max7456.c:writeFontCharacter` -> `max7456WriteNvm` (CMAH/CMAL/CMDI,
+  CMM=0xA0 WRITE_NVR) -> vSPI-модель MAX7456 (`fc_vspi.c`, NVM 256×54).
+  Ответ FC — MSP v1 ACK (`$M>` cmd 87, пустой payload); при ошибке — `$M!`.
+- Патч **`0023-host-hal-max7456-nvm-font-sync.patch`** (новый, применяется после
+  0022): в модели MAX7456 добавлен счётчик `nvm_generation` (инкремент на WRITE_NVR),
+  он отдаётся в `bf_host_osd_info.nvm_generation`; добавлена хост-функция
+  `bf_host_osd_font_init(font, 13824)` — при создании/reset контекста виртуальная NVM
+  инициализируется встроенным шрифтом (частичная загрузка через Configurator
+  сохраняет остальные глифы). В `max7456WriteNvm` (патч) сбрасывается `fontIsLoading`,
+  чтобы вывод кадров OSD возобновлялся после загрузки шрифта (upstream 4.5.1 оставлял
+  флаг до перезагрузки; heartbeat `max7456ReInit` восстанавливает VM0 и перерисовывает
+  экран).
+- Фасад `src/fc_sitl/fc_betaflight.c`: при изменении `nvm_generation` в `bf_osd_update`
+  (`fc_step`, режим MAX7456) изменившиеся глифы копируются из NVM в буфер
+  `fc_osd_font()` и увеличивается `c->osd.font_rev` (в `fc_state_hash` не входит;
+  MSP-трафик там также исключён). Одинаковая перезапись глифа `font_rev` не меняет.
+  `fc_osd_upload_glyph()` сохранён (копирует глиф в буфер, пишет в NVM через
+  `max7456WriteNvm` и инкрементирует `font_rev`; синхронизация не даёт двойного
+  инкремента; в MSP_DP NVM отсутствует). Загрузка всех 256 глифов подряд проверена.
+- MSP_DP: `displayport_msp.c` в Betaflight 4.5.1 не реализует `writeFontCharacter`,
+  поэтому Configurator `MSP_OSD_CHAR_WRITE` в режиме `MSP_DP` возвращает ошибку
+  (`$M!`) — шрифт для MSP_DP задаётся встроенным или через API `fc_osd_upload_glyph`
+  (работает в обоих режимах). Configurator Font Manager используйте в режиме MAX7456.
+
+### 2. Стартовая картинка/логотип
+
+- `osdCompleteInitialization()` -> `osdDrawLogo(midCol-12, midRow-5)` выводит 24×4=96
+  глифов с кодами `0xA0..0xFF` (строки 3..6, колонки 3..26 PAL) и строку `V4.5.1`
+  (строка 8, колонка 20). В кадре `fc_osd_frame` картинка видна с первых тиков
+  (наблюдалось `first_tick=3`) и держится ~4 с (32027 тиков MAX7456 / 32012 MSP_DP),
+  затем сменяется элементами OSD.
+- **MAX7456:** код `0xFF` зарезервирован драйвером (`END_STRING`) и при выводе в VRAM
+  заменяется пробелом — в кадре 95 кодов `0xA0..0xFE`; **MSP_DP** передаёт все 96
+  кодов `0xA0..0xFF`. Собственные глифы логотипа во встроенный шрифт не добавлялись
+  (решение PO); после загрузки `.mcm`/шрифта с логотипом через Configurator или API
+  шрифт доходит до `fc_osd_font()` и рендерера.
+
+### 3. Инструмент `tools/upload_osd_font.py` (stdlib Python 3.11+)
+
+```text
+python tools/upload_osd_font.py font.mcm [--host 127.0.0.1] [--port 5761]
+       [--timeout 5] [--first N] [--last N] [--logo] [--quiet] [--compact-out PATH]
+```
+
+- Читает `.mcm` (256×64 = 16 384 Б), конвертирует через `tools/osd_mcm.py`
+  (`mcm_to_compact` -> 256×54 = 13 824 Б), шлёт по TCP на `fc_e2e_bridge`
+  MSP v1 `MSP_OSD_CHAR_WRITE` по 54 Б на глиф (`[addr u8, 54]`, XOR CRC), ждёт ACK
+  `$M>` для каждого глифа, печатает прогресс (каждые 16 глифов) и итог; `--logo`
+  ограничивает блок `0xA0..0xFF`, `--first/--last` — произвольный диапазон,
+  `--quiet` — без вывода, `--compact-out` — сохранить компактный шрифт.
+- Коды возврата: `0` успех; `1` аргументы/формат/чтение `.mcm`; `2` соединение/
+  таймаут/нарушение MSP (CRC, обрыв, неожиданная команда); `3` отрицательный ответ FC
+  (`$M!`).
+- Ручной GUI путь: собрать `fc_e2e_bridge`, запустить
+  `fc_e2e_bridge --host 127.0.0.1 --port 5761` (disarmed bench), в Betaflight
+  Configurator 10.x выбрать ручной порт `tcp://127.0.0.1:5761`, вкладка OSD ->
+  Font Manager -> Upload font (`.mcm` 16 384 Б) -> дождаться прогресса; после
+  `save`/перезагрузки Configurator переподключается вручную (см. T-019). Инструмент
+  использует тот же MSP-протокол без GUI (проверено e2e на реальном `fc_e2e_bridge`,
+  256 глифов, exit 0).
+
+### 4. Контракт с рендерером (для T-075)
+
+- Хост отслеживает `fc_osd_get(c)->font_rev` (и/или `out.osd->font_rev`) и при его
+  изменении (и при первом кадре) вызывает
+  `rr_osd_set_font(fc_osd_font(c, &sz), sz)` (`sz == 13824`), затем
+  `rr_osd_upload(frame)` перед `rr_render_frame`. `rr_osd_set_font` обновляет атлас
+  256×512 и выставляет `vbo_dirty`, поэтому `rr_osd_upload` перестраивает VBO даже
+  при том же `frame->seq`. Контракт и тесты — в `docs/handoff/render_retro.md`
+  (раздел T-078).
+
+### Тесты и проверки (T-078)
+
+- Новый betaflight-тест `tests/unit/test_fc_sitl_bf_osd_upload.c`
+  (`fc_sitl_bf_osd_upload`, 308 проверок): стартовая картинка/логотип в MAX7456 (95
+  кодов) и MSP_DP (96) + `V4.5.1`, смена элементами; `MSP_OSD_CHAR_WRITE` через
+  `fc_msp_rx` (один глиф, повтор без bump, блок `0xA0..0xFF`, все 256 глифов, NVM ==
+  `fc_osd_font`, встроенные глифы сохраняются); API `fc_osd_upload_glyph` без двойного
+  `font_rev` (MAX7456) и 256 загрузок (MSP_DP); `fc_state_hash` одинаков для разных
+  загруженных шрифтов/MSP-трафика.
+- `tests/unit/test_fc_sitl_bf_bridge.c` расширен (119 проверок): TCP loopback —
+  стартовая картинка в кадре моста, загрузка блока логотипа 96 глифов по
+  `MSP_OSD_CHAR_WRITE` (первый кадр разбит на части), `font_rev == 96`,
+  `fc_osd_font()` совпадает, глиф `'A'` не тронут; hash-inv тест включает
+  `MSP_OSD_CHAR_WRITE` (fc/sim хеши не меняются). В `fc_msp_bridge.h/.c` добавлены
+  геттеры `fc_msp_bridge_osd_frame`/`fc_msp_bridge_osd_font`.
+- `tools/upload_osd_font.py`: `tests/tooling/test_upload_osd_font.py`
+  (`mtool_upload_osd_font_test`, 36 проверок) — fake MSP TCP-сервер: полный шрифт,
+  `--logo` (0xA0..0xFF), `--first/--last`, `--compact-out`, `--quiet`, прогресс,
+  разбитые TCP-ответы, коды 1/2/3 (формат, отказ соединения, таймаут, обрыв, CRC,
+  неожиданная команда, `$M!`), детерминизм потока кадров.
+- Cleanroom `tests/unit/test_fc_sitl.c` расширен (`fc_sitl_unit`, 318 проверок):
+  `font_rev` инкрементируется на каждый `fc_osd_upload_glyph`, 256 глифов подряд,
+  размер/указатель шрифта не меняются.
+- Рендер: `tests/unit/test_rr_core.c` (mock-GL, 1470 проверок) и
+  `tests/unit/test_rr_post_gl.c` (real GL, 116 проверок) — смена шрифта при том же
+  `seq` обновляет атлас, перестраивает VBO и меняет пиксели кадра.
+- Локально default cleanroom (Windows GCC 16.2.0, `C:\Temp\fpv-t078-build-default`):
+  configure+build PASS; `ctest -LE slow -j4` **43/43 PASS** (было 42/42; добавлен
+  `mtool_upload_osd_font_test`); `ctest -L slow -j2` **2/2 PASS**;
+  `render_golden_test` **569/0**; `fc_sitl_unit` 318/0; `render_retro_core_unit`
+  1470/0; `render_retro_post_gl_test` 116/0; `check_deps.py` OK (14 модулей);
+  `check_flags.py` OK (28 файлов, gcc); `check_symbols.py --platform windows` OK
+  (8 библиотек, 59 918 инструкций).
+- Betaflight reference-сборка (Windows MinGW GCC 16.2.0, `MT_FC_BACKEND=betaflight`,
+  патчи `0001–0023`): build PASS; `ctest -R fc_sitl` **9/9 PASS** (`fc_sitl_unit`,
+  `fc_sitl_bf_smoke`, `vspi`, `osd_bb`, `msp`, `imu_noise`, `bench`, `bridge` 119/0,
+  `osd_upload` 308/0), `det_hover_bf` PASS (golden `0xe722f95daebc40a8` не изменился);
+  `fc_e2e_bridge.exe` + `upload_osd_font.py` e2e по TCP — exit 0 (256 глифов).
+  Штатные CI job'ы `betaflight-desktop`/`betaflight-windows` (clang-cl/Linux) —
+  проверка на PR.
+
+### Отклонения / открытые вопросы (T-078)
+
+- MAX7456-драйвер Betaflight 4.5.1 заменяет код `0xFF` на пробел (END_STRING) — в
+  VRAM/кадре 95 глифов логотипа из 96; в MSP_DP доступны все 96. Собственные глифы
+  стартовой картинки не добавлялись (PO: позже своя картинка).
+- `font_rev` при загрузке через MSP увеличивается только при фактическом изменении
+  содержимого глифов (сравнение с текущим буфером); API `fc_osd_upload_glyph`
+  инкрементирует всегда (прежний контракт). Одинаковая запись через Configurator
+  перезапишет NVM, но `font_rev` не изменит.
+- `MSP_OSD_CHAR_WRITE` в режиме `MSP_DP` не поддерживается Betaflight 4.5.1
+  (нет `writeFontCharacter` в `displayport_msp.c`); Font Manager Configurator'а —
+  только для MAX7456; в MSP_DP шрифт задаётся встроенным или через API.
+- Инструмент загружает только `.mcm` 16 384 Б (полный шрифт/подмножество глифов);
+  загрузка компактного 13 824 Б напрямую не поддерживается (сначала
+  `osd_mcm.py compact-to-mcm`). HD OSD (53×20) в замороженном `fc_osd_frame` 30×16
+  по-прежнему не хранится.
+- Локальная betaflight-reference сборка на Windows выполнена на временной копии
+  CMake с разрешением `windows-gcc` (в репозиторий не входит); штатная поддержка
+  Windows — clang-cl + lld-link (T-017).

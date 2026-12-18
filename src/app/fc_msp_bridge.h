@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt_api/fc_sitl.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -69,6 +71,11 @@ uint32_t fc_msp_bridge_bbl_size(const fc_msp_bridge* b);
 
 /* Записывает текущий Blackbox-лог (.bbl) в файл. Возвращает 0 при успехе. */
 int fc_msp_bridge_dump_bbl(fc_msp_bridge* b, const char* path);
+
+/* T-078: доступ к OSD-кадру/шрифту FC (проверка загрузки через Configurator,
+ * e2e-тесты; указатели валидны до следующего шага/уничтожения моста). */
+const fc_osd_frame* fc_msp_bridge_osd_frame(const fc_msp_bridge* b);
+const uint8_t* fc_msp_bridge_osd_font(const fc_msp_bridge* b, size_t* out_size);
 
 #ifdef __cplusplus
 }

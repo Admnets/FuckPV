@@ -2655,6 +2655,51 @@ merge-коммитом, пересечений с зоной T-071 нет).
 - На не-Windows `test_rr_post_gl` OSD-секция не выполняется (ранний выход из-за
   1×1 headless pbuffer, как и в T-070); реальный GL-прогон — Windows/Radeon RX550.
 
+## T-078: контракт `font_rev` → `rr_osd_set_font` и обновление атласа
+
+**Состояние (T-078):** интеграция загрузки OSD-шрифтов из Configurator/`fc_sitl`
+с рендерером проверена без изменения публичного `render_retro.h`/`include/mt_api/*`
+и без изменения самого рендерера: `rr_osd_set_font` уже перестраивает атлас и ставит
+`vbo_dirty`, а `rr_osd_upload` перестраивает VBO даже при неизменном `frame->seq`.
+Добавлены тесты на смену шрифта при том же `seq`.
+
+**Контракт для хоста (T-075):**
+1. Хост хранит последнее значение `font_rev`, увиденное в `fc_osd_get(c)` /
+   `out.osd` (поле `fc_osd_frame.font_rev`), и при его изменении (а также при первом
+   кадре/после `fc_reset`) получает компактный шрифт `fc_osd_font(c, &size)`
+   (`size == FC_OSD_FONT_BYTES == 13824`, 256×54, канон MAX7456) и вызывает
+   `rr_osd_set_font(font, size)`.
+2. `rr_osd_set_font` декодирует шрифт в атлас 256×512 (`GL_ALPHA`, `NEAREST`,
+   `CLAMP_TO_EDGE`), загружает/переиспользует текстуру атласа и выставляет
+   `vbo_dirty = 1`.
+3. Перед `rr_render_frame` хост вызывает `rr_osd_upload(frame)` (как и раньше).
+   При том же `frame->seq` и `vbo_dirty` (после `rr_osd_set_font`, смены режима или
+   layout) `rr_osd_upload` перестраивает VBO; при неизменных шрифте/режиме/layout и
+   том же `seq` VBO не трогается. Для одной смены шрифта достаточно
+   `rr_osd_set_font` + `rr_osd_upload` с тем же `frame`.
+4. `font_rev` не входит в `fc_state_hash` (детерминизм R1–R15/M8); MSP-трафик
+   `MSP_OSD_CHAR_WRITE` также вне хеша. `rr_osd_set_font` — единственная точка
+   обновления атласа; отдельного API для `font_rev` в `render_retro.h` нет.
+
+**Тесты (T-078):**
+- `tests/unit/test_rr_core.c` (`render_retro_core_unit`, mock-GL, **1470 проверок**):
+  смена шрифта при том же `seq` 21 — `rr_osd_set_font` переиспользует ту же текстуру
+  атласа и обновляет её текселы (`row7_sample`), повторный `rr_osd_upload` с тем же
+  `seq` перестраивает VBO (`EV_BUFFER_DATA`), кадр рисуется обновлённым атласом
+  (`draw_calls/triangles/batches`, привязка атласа).
+- `tests/unit/test_rr_post_gl.c` (`render_retro_post_gl_test`, real GL, **116
+  проверок**): при том же `ofr.seq=3` после `rr_osd_set_font` с глифом 3 «всё белое»
+  пиксели кадра меняются (ранее прозрачный пиксель становится белым foreground),
+  результат детерминирован; после восстановления шрифта прежние проверки блинка
+  сохранены.
+- Регрессия: `render_golden_test` **569/0**, `render_retro_post_gl_test` 116/0,
+  `render_retro_core_unit` 1470/0, `render_retro_shader_unit` PASS; default
+  `ctest -LE slow -j4` 43/43 (новый `mtool_upload_osd_font_test`), slow 2/2.
+
+**Ограничения:** HD-сетка 53×20 по-прежнему ограничена замороженным
+`fc_osd_frame` 30×16; `rr_ref` OSD не композитит (как T-071); `outline_rgba` не
+применяется.
+
 ## Что отложено (следующие срезы)
 
 - POST A/B и UI draw-list каркас **закрыты в T-070**; OSD-композит (2 режима), `rr_osd_*`,

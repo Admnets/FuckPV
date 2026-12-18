@@ -646,6 +646,19 @@ if(MT_BUILD_TESTS)
         ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_bridge COMMAND test_fc_sitl_bf_bridge)
+
+    # T-078: загрузка OSD-шрифтов/стартовых картинок (MSP_OSD_CHAR_WRITE ->
+    # MAX7456 NVM -> fc_osd_font/font_rev), логотип 160..255 в кадре.
+    add_executable(test_fc_sitl_bf_osd_upload tests/unit/test_fc_sitl_bf_osd_upload.c)
+    target_include_directories(test_fc_sitl_bf_osd_upload PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_fc_sitl_bf_osd_upload PRIVATE fc_sitl core_math)
+    set_target_properties(test_fc_sitl_bf_osd_upload PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_osd_upload PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME fc_sitl_bf_osd_upload COMMAND test_fc_sitl_bf_osd_upload)
   endif()
 
   add_executable(test_replay tests/unit/test_replay.c src/app/mt_replay.c src/core/math/mt_xxh64.c)
@@ -812,6 +825,12 @@ if(MT_BUILD_TESTS)
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_osd_mcm.py"
             --tool "${CMAKE_SOURCE_DIR}/tools/osd_mcm.py"
             --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_osd_mcm")
+
+  # T-078: загрузка OSD-шрифта .mcm по MSP_OSD_CHAR_WRITE в SITL-мост (TCP).
+  add_test(NAME mtool_upload_osd_font_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_upload_osd_font.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/upload_osd_font.py"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/mtool_upload_osd_font")
 
   if(TARGET mt_ref_render)
     add_test(NAME mtool_preview_test

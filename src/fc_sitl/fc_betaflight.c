@@ -90,6 +90,7 @@ struct fc_ctx {
     bf_host_state hs;
     fc_osd_frame osd;
     uint8_t osd_font[FC_OSD_FONT_BYTES];
+    uint32_t osd_nvm_gen; /* T-078: увиденное поколение NVM MAX7456 */
     /* T-012: Blackbox (чтение/порция) и MAX7456. */
     uint8_t  bb_chunk[FC_BB_CHUNK_MAX];
     size_t   bb_chunk_len;
@@ -209,6 +210,7 @@ static void bf_init_state(fc_ctx* c) {
     memset(&c->osd, 0, sizeof(c->osd));
     /* T-018: встроенный оригинальный OSD-шрифт MAX7456 (MIT, R-12). */
     memcpy(c->osd_font, fc_osd_font_builtin, sizeof(c->osd_font));
+    c->osd_nvm_gen = 0u;
     memset(c->bb_chunk, 0, sizeof(c->bb_chunk));
     c->bb_chunk_len = 0u;
     c->bb_read_pos = 0u;
@@ -329,6 +331,9 @@ static int bf_boot(fc_ctx* c) {
     hc.msp_rx_ring = c->cfg.msp.rx_ring;
     hc.msp_tx_ring = c->cfg.msp.tx_ring;
     if (bf_host_init(&hc) != 0) return -1;
+    /* T-078: виртуальная NVM MAX7456 стартует со встроенного шрифта (частичная
+     * загрузка через Configurator сохраняет остальные глифы). */
+    (void)bf_host_osd_font_init(fc_osd_font_builtin, FC_OSD_FONT_BYTES);
     return 0;
 }
 
@@ -448,7 +453,28 @@ static int bf_bb_is_enabled(const fc_ctx* c) {
             c->cfg.bb.device == (uint8_t)FC_BB_DEVICE_FLASH) ? 1 : 0;
 }
 
-/* T-012/T-018: кадр OSD. MAX7456 — реальный VRAM Betaflight-драйвера через
+/* T-078: синхронизация буфера шрифта с NVM виртуального MAX7456. Загрузка
+ * глифов через Configurator (MSP_OSD_CHAR_WRITE -> displayWriteFontCharacter ->
+ * max7456WriteNvm) пишет напрямую в NVM и увеличивает её поколение; здесь
+ * изменившиеся глифы копируются в c->osd_font и увеличивается font_rev (вне
+ * fc_state_hash). Вызывается из fc_step при изменении поколения. */
+static void bf_osd_sync_font(fc_ctx* c, uint32_t nvm_gen) {
+    if (nvm_gen == c->osd_nvm_gen) return;
+    uint8_t glyph[FC_OSD_GLYPH_BYTES];
+    int changed = 0;
+    for (unsigned addr = 0u; addr < FC_OSD_GLYPH_COUNT; addr++) {
+        if (bf_host_vspi_osd_read_nvm((uint8_t)addr, glyph) != 0) break;
+        uint8_t* dst = &c->osd_font[(size_t)addr * FC_OSD_GLYPH_BYTES];
+        if (memcmp(dst, glyph, FC_OSD_GLYPH_BYTES) != 0) {
+            memcpy(dst, glyph, FC_OSD_GLYPH_BYTES);
+            changed = 1;
+        }
+    }
+    c->osd_nvm_gen = nvm_gen;
+    if (changed) c->osd.font_rev++;
+}
+
+/* T-012/T-018/T-078: кадр OSD. MAX7456 — реальный VRAM Betaflight-драйвера через
  * vSPI; MSP DisplayPort — реальный displayport_msp.c (захват MSP_DP-команд). */
 static void bf_osd_update(fc_ctx* c, uint64_t cur) {
     const uint8_t mode = c->cfg.osd.mode;
@@ -472,6 +498,7 @@ static void bf_osd_update(fc_ctx* c, uint64_t cur) {
     if (mode == (uint8_t)FC_OSD_MODE_MAX7456) {
         bf_host_osd_info info;
         bf_host_osd_info_get(&info);
+        bf_osd_sync_font(c, info.nvm_generation);
         if (info.video_ntsc) {
             flags &= (uint8_t)~FC_OSD_FLAG_PAL;
         } else {

@@ -525,6 +525,7 @@ int main(int argc, char** argv) {
      *    GLYPH/TEXT through the loaded OSD atlas. */
     {
         static unsigned char osd_font[FC_OSD_FONT_BYTES];
+        static unsigned char osd_font2[FC_OSD_FONT_BYTES];
         fc_osd_frame ofr;
         fc_osd_frame bfr;
         uint64_t h_base_np, h_osd_np, h_osd_np2;
@@ -714,6 +715,46 @@ int main(int argc, char** argv) {
         ofr.flags = 0u;
         ofr.seq = 3u;
         CHECK(rr_osd_upload(&ofr) == 3u, "osd frame clear invert upload");
+
+        /* 7c-bis. T-078: смена шрифта при том же seq кадра: атлас обновляется,
+         * пиксели кадра меняются (глиф 3 становится белым вместо прозрачного). */
+        {
+            uint64_t h_font_a, h_font_b, h_font_c;
+            const uint32_t saved_flags = fd.flags;
+            fd.osd = &ofr;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &h_font_a),
+                  "font swap base frame");
+            memcpy(osd_font2, osd_font, (size_t)FC_OSD_FONT_BYTES);
+            for (x = 0; x < 18; x++) {
+                for (y = 0; y < 12; y++) {
+                    post_osd_font_set_px(osd_font2, 3u, (uint32_t)x,
+                                         (uint32_t)y, 2u);
+                }
+            }
+            CHECK((rr_status)rr_osd_set_font(osd_font2,
+                                             (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+                  "font swap set_font OK");
+            CHECK(rr_osd_upload(&ofr) == 3u,
+                  "font swap same seq upload returns 3");
+            CHECK(render_capture(&fd, pix_b, pix_cap, &h_font_b),
+                  "font swap same seq render");
+            CHECK(h_font_b != h_font_a,
+                  "font swap same seq changes OSD pixels");
+            CHECK(post_pixel_near(pix_b, 85, 50, 0xF2, 0xF5, 0xFA, 1),
+                  "font swap renders updated white glyph");
+            CHECK(render_capture(&fd, pix_c, pix_cap, &h_font_c),
+                  "font swap repeat render");
+            CHECK(h_font_c == h_font_b &&
+                      memcmp(pix_b, pix_c, pix_cap) == 0,
+                  "font swap deterministic");
+            CHECK((rr_status)rr_osd_set_font(osd_font,
+                                             (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+                  "font swap restore font");
+            CHECK(rr_osd_upload(&ofr) == 3u,
+                  "font swap restore same seq upload");
+            fd.flags = saved_flags;
+        }
 
         post_osd_frame_init(&bfr, 10u);
         post_osd_put(&bfr, 4u, 5u, 2u, (uint8_t)FC_OSD_ATTR_BLINK);

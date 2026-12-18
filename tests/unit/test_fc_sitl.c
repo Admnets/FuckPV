@@ -870,6 +870,33 @@ static void test_osd_bb_msp(void) {
               "uploaded glyph stored");
         CHECK(font != NULL && memcmp(font + 4 * FC_OSD_GLYPH_BYTES, glyph4, FC_OSD_GLYPH_BYTES) == 0,
               "other glyph untouched");
+        /* T-078: font_rev инкрементится на каждый upload; все 256 глифов
+         * загружаются подряд без переполнений/потери размера шрифта. */
+        CHECK(fr != NULL && fr->font_rev == 1u, "cleanroom upload: font_rev 1");
+        CHECK(fc_osd_upload_glyph(ce, 5u, glyph) == 0, "osd_upload_glyph repeat ok");
+        CHECK(fr != NULL && fr->font_rev == 2u, "cleanroom upload: font_rev 2");
+        int all256_ok = 1;
+        for (int a = 0; a < FC_OSD_GLYPH_COUNT; a++) {
+            uint8_t g[FC_OSD_GLYPH_BYTES];
+            for (int i = 0; i < FC_OSD_GLYPH_BYTES; i++) {
+                g[i] = (uint8_t)((a * 11 + i * 5 + 1) & 0xFF);
+            }
+            if (fc_osd_upload_glyph(ce, (uint8_t)a, g) != 0) all256_ok = 0;
+        }
+        CHECK(all256_ok, "cleanroom upload: 256 glyphs accepted");
+        CHECK(fr != NULL && fr->font_rev == 2u + 256u,
+              "cleanroom upload: font_rev incremented 256 times");
+        uint8_t g_chk[FC_OSD_GLYPH_BYTES];
+        for (int i = 0; i < FC_OSD_GLYPH_BYTES; i++) {
+            g_chk[i] = (uint8_t)((255 * 11 + i * 5 + 1) & 0xFF);
+        }
+        CHECK(font != NULL &&
+              memcmp(font + 255 * FC_OSD_GLYPH_BYTES, g_chk, FC_OSD_GLYPH_BYTES) == 0,
+              "cleanroom upload: glyph 0xFF stored");
+        size_t fsz_after = 0u;
+        CHECK(fc_osd_font(ce, &fsz_after) == font &&
+              fsz_after == (size_t)FC_OSD_FONT_BYTES,
+              "cleanroom upload: font pointer/size unchanged");
         fc_destroy(ce);
     }
 

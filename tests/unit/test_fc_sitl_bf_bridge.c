@@ -86,6 +86,26 @@ static size_t msp_v1_request(uint8_t cmd, uint8_t* out) {
     return 6u;
 }
 
+static size_t msp_v1_request_payload(uint8_t cmd, const uint8_t* payload,
+                                     size_t plen, uint8_t* out) {
+    out[0] = '$';
+    out[1] = 'M';
+    out[2] = '<';
+    out[3] = (uint8_t)plen;
+    out[4] = cmd;
+    if (plen) memcpy(out + 5, payload, plen);
+    uint8_t crc = 0u;
+    for (size_t i = 3; i < 5 + plen; i++) crc ^= out[i];
+    out[5 + plen] = crc;
+    return 6u + plen;
+}
+
+static void fill_test_glyph(uint8_t glyph[54], uint32_t seed) {
+    for (size_t i = 0; i < 54u; i++) {
+        glyph[i] = (uint8_t)((i * 29u + seed * 17u + (seed >> 2)) & 0xFFu);
+    }
+}
+
 /* 1 — кадр разобран, 0 — нужно больше байт, -1 — ошибка CRC/формата. */
 static int msp_parse(const uint8_t* buf, size_t len, uint8_t* cmd,
                      uint8_t* payload, size_t* plen) {
@@ -108,10 +128,11 @@ static int msp_parse(const uint8_t* buf, size_t len, uint8_t* cmd,
     return 0;
 }
 
-static int core_msp_call(fc_msp_bridge* b, uint8_t cmd, uint8_t* payload,
-                         size_t* plen) {
-    uint8_t req[16];
-    const size_t rlen = msp_v1_request(cmd, req);
+static int core_msp_call_payload(fc_msp_bridge* b, uint8_t cmd,
+                                 const uint8_t* tx, size_t txlen,
+                                 uint8_t* payload, size_t* plen) {
+    uint8_t req[6 + 80];
+    const size_t rlen = msp_v1_request_payload(cmd, tx, txlen, req);
     if (fc_msp_bridge_receive(b, req, rlen) != rlen) return 0;
     uint8_t rx[1024];
     size_t rxlen = 0u;
@@ -132,6 +153,21 @@ static int core_msp_call(fc_msp_bridge* b, uint8_t cmd, uint8_t* payload,
         if (pr < 0) return 0;
     }
     return 0;
+}
+
+static int core_msp_call(fc_msp_bridge* b, uint8_t cmd, uint8_t* payload,
+                         size_t* plen) {
+    return core_msp_call_payload(b, cmd, NULL, 0u, payload, plen);
+}
+
+static int core_msp_char_write(fc_msp_bridge* b, uint8_t addr,
+                               const uint8_t glyph[54]) {
+    uint8_t payload[1 + 54];
+    payload[0] = addr;
+    memcpy(payload + 1, glyph, 54u);
+    size_t n = 0u;
+    return core_msp_call_payload(b, 87u, payload, sizeof(payload), NULL, &n) &&
+           n == 0u;
 }
 
 static size_t core_collect(fc_msp_bridge* b, uint8_t* out, size_t cap,
@@ -267,6 +303,12 @@ static void test_core_hash_invariant(void) {
             fc_msp_bridge_on_disconnect(b);
             fc_msp_bridge_on_connect(b);
             CHECK(core_msp_call(b, 1u, pl, &plen), "hash-inv: API after reconnect");
+            for (unsigned a = 0u; a < 4u; a++) {
+                uint8_t g[54];
+                fill_test_glyph(g, 0xA00u + a);
+                CHECK(core_msp_char_write(b, (uint8_t)(0xA0u + a), g),
+                      "hash-inv: MSP_OSD_CHAR_WRITE");
+            }
             fc_msp_bridge_on_disconnect(b);
         }
         while (fc_msp_bridge_tick(b) < target) {
@@ -674,14 +716,164 @@ static void test_tcp_loopback(void) {
     destroy_bridge(b);
 }
 
+static int tcp_msp_call_payload(fc_msp_bridge* b, fc_bridge_io* io,
+                                test_sock_t s, uint8_t cmd, const uint8_t* tx,
+                                size_t txlen, int split) {
+    uint8_t req[6 + 80];
+    const size_t rlen = msp_v1_request_payload(cmd, tx, txlen, req);
+    if (split && rlen > 12u) {
+        if (client_send_all(b, io, s, req, 12u) != 0) return 0;
+        pump_step(b, io, 30u);
+        if (client_send_all(b, io, s, req + 12u, rlen - 12u) != 0) return 0;
+    } else if (client_send_all(b, io, s, req, rlen) != 0) {
+        return 0;
+    }
+    uint8_t rx[512];
+    size_t rxlen = 0u;
+    for (int i = 0; i < 400; i++) {
+        pump_step(b, io, 40u);
+        for (;;) {
+            if (rxlen >= sizeof(rx)) break;
+            const int n = client_read(s, rx + rxlen, sizeof(rx) - rxlen);
+            if (n > 0) rxlen += (size_t)n;
+            else break;
+        }
+        uint8_t rc = 0u;
+        uint8_t pl[128];
+        size_t n = 0u;
+        const int pr = msp_parse(rx, rxlen, &rc, pl, &n);
+        if (pr == 1) return (rc == cmd && n == 0u) ? 1 : 0;
+        if (pr < 0) return 0;
+    }
+    return 0;
+}
+
+static int bridge_frame_logo_codes(const fc_osd_frame* f) {
+    if (!f) return 0;
+    int n = 0;
+    for (int y = 0; y < FC_OSD_ROWS; y++) {
+        for (int x = 0; x < FC_OSD_COLS; x++) {
+            if (f->ch[y][x] >= 160u) n++;
+        }
+    }
+    return n;
+}
+
+static int bridge_frame_has_string(const fc_osd_frame* f, uint8_t row, int col,
+                                   const char* s) {
+    const int n = (int)strlen(s);
+    if (!f || row >= f->rows || col < 0 || col + n > f->cols) return 0;
+    for (int i = 0; i < n; i++) {
+        if (f->ch[row][col + i] != (uint8_t)s[i]) return 0;
+    }
+    return 1;
+}
+
+static void test_tcp_osd_font_upload(void) {
+    printf("-- TCP loopback: стартовая картинка + MSP_OSD_CHAR_WRITE (Configurator) --\n");
+    CHECK(test_sock_init() == 0, "tcp osd: sockets init");
+    fc_msp_bridge_opts opts;
+    fc_msp_bridge_opts_default(&opts);
+    opts.master_seed = 909u;
+    opts.enable_blackbox = 0u;
+    fc_msp_bridge* b = fc_msp_bridge_create(&opts);
+    CHECK(b != NULL, "tcp osd: bridge create");
+    if (!b) return;
+    char err[128];
+    err[0] = '\0';
+    uint16_t port = 0u;
+    fc_transport* tr = fc_transport_tcp_server("127.0.0.1", 0u, &port, err, sizeof(err));
+    CHECK(tr != NULL && port != 0u, "tcp osd: server listens");
+    if (!tr) { destroy_bridge(b); return; }
+    fc_bridge_io* io = fc_bridge_io_create(tr, b);
+    CHECK(io != NULL, "tcp osd: io create");
+    if (!io) { fc_transport_destroy(tr); destroy_bridge(b); return; }
+    fc_msp_bridge_step(b, 400u);
+    test_sock_t c = client_open(port);
+    CHECK(c != TEST_SOCK_INVALID, "tcp osd: client connects");
+    if (c == TEST_SOCK_INVALID) {
+        fc_bridge_io_destroy(io);
+        fc_transport_destroy(tr);
+        destroy_bridge(b);
+        return;
+    }
+    int ev = service_until(b, io, FC_IO_EV_CONNECTED, 100);
+    CHECK((ev & FC_IO_EV_CONNECTED) != 0, "tcp osd: server accepted client");
+
+    /* Стартовая картинка: глифы 0xA0..0xFF и V4.5.1 в кадре FC. */
+    int logo_seen = 0;
+    int version_seen = 0;
+    int max_codes = 0;
+    for (int r = 0; r < 600 && !logo_seen; r++) {
+        pump_step(b, io, 60u);
+        const fc_osd_frame* f = fc_msp_bridge_osd_frame(b);
+        const int cnt = bridge_frame_logo_codes(f);
+        if (cnt > max_codes) max_codes = cnt;
+        if (bridge_frame_has_string(f, 8u, 20, "V4.5.1")) version_seen = 1;
+        /* MAX7456: код 0xFF (END_STRING) заменяется пробелом -> 95 кодов. */
+        if (cnt >= 95) logo_seen = 1;
+    }
+    CHECK(logo_seen && max_codes >= 95, "tcp osd: startup logo codes 160..255 in frame");
+    CHECK(version_seen, "tcp osd: startup V4.5.1 in frame");
+
+    /* Фиксируем встроенный глиф 'A' до загрузки. */
+    size_t fsz = 0u;
+    const uint8_t* font = fc_msp_bridge_osd_font(b, &fsz);
+    uint8_t builtin_a[54];
+    memset(builtin_a, 0, sizeof(builtin_a));
+    const int had_a = (font != NULL && fsz == (size_t)FC_OSD_FONT_BYTES);
+    if (had_a) memcpy(builtin_a, font + (size_t)'A' * 54u, 54u);
+
+    /* Загрузка блока логотипа 0xA0..0xFF по TCP (первый кадр разбит на части). */
+    int acks = 0;
+    int all_ok = 1;
+    for (unsigned a = 0xA0u; a <= 0xFFu; a++) {
+        uint8_t payload[1 + 54];
+        fill_test_glyph(payload + 1, 0xB00u + a);
+        payload[0] = (uint8_t)a;
+        if (tcp_msp_call_payload(b, io, c, 87u, payload, sizeof(payload),
+                                 a == 0xA0u)) {
+            acks++;
+        } else {
+            all_ok = 0;
+        }
+    }
+    CHECK(all_ok && acks == 96, "tcp osd: 96 MSP_OSD_CHAR_WRITE acknowledged");
+    fc_msp_bridge_step(b, 200u);
+    const fc_osd_frame* f = fc_msp_bridge_osd_frame(b);
+    CHECK(f != NULL && f->font_rev == 96u,
+          "tcp osd: font_rev 96 after logo block upload");
+    font = fc_msp_bridge_osd_font(b, &fsz);
+    CHECK(font != NULL && fsz == (size_t)FC_OSD_FONT_BYTES,
+          "tcp osd: font size 13824 after upload");
+    int block_ok = (font != NULL);
+    for (unsigned a = 0xA0u; a <= 0xFFu && block_ok; a++) {
+        uint8_t g[54];
+        fill_test_glyph(g, 0xB00u + a);
+        if (memcmp(font + (size_t)a * 54u, g, 54u) != 0) block_ok = 0;
+    }
+    CHECK(block_ok, "tcp osd: uploaded logo block in fc_osd_font()");
+    CHECK(had_a && font != NULL &&
+          memcmp(font + (size_t)'A' * 54u, builtin_a, 54u) == 0,
+          "tcp osd: other builtin glyph untouched");
+    CHECK(fc_msp_bridge_osd_frame(b) != NULL,
+          "tcp osd: frame remains available after upload");
+
+    test_sock_close(c);
+    fc_bridge_io_destroy(io);
+    fc_transport_destroy(tr);
+    destroy_bridge(b);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("== fc_sitl_bf MSP bridge test (T-019) ==\n");
+    printf("== fc_sitl_bf MSP bridge test (T-019/T-078) ==\n");
     test_core_protocol();
     test_core_hash_invariant();
     test_blackbox_dump();
     test_tcp_loopback();
     test_tcp_cli_get_without_args();
+    test_tcp_osd_font_upload();
     printf("== checks=%d fails=%d ==\n", checks, fails);
     return fails ? 1 : 0;
 }

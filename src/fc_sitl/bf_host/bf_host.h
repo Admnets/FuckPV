@@ -239,6 +239,9 @@ typedef struct {
     uint32_t reg_reads;
     uint32_t reg_writes;
     uint32_t xfer_bytes;
+    /* T-078: поколение NVM MAX7456 (инкремент на WRITE_NVR/инициализацию
+     * шрифта) — фасад синхронизирует fc_osd_font/font_rev после MSP-загрузки. */
+    uint32_t nvm_generation;
     uint8_t  vram[480];          /* PAL-раскладка 30x16 (для NTSC первые 390) */
     /* T-018: MSP DisplayPort — реконструированная канва из MSP_DP-кадров
      * (WRITE_STRING/CLEAR_SCREEN/DRAW_SCREEN) реального displayport_msp.c. */
@@ -260,6 +263,8 @@ int  bf_host_vspi_osd_read_reg(uint8_t reg, uint8_t* out);
 int  bf_host_vspi_osd_write_reg(uint8_t reg, uint8_t value);
 int  bf_host_vspi_osd_read_burst(uint8_t reg, uint8_t* out, int len);
 int  bf_host_vspi_osd_read_nvm(uint8_t addr, uint8_t out[54]);
+/* T-078: инициализация NVM виртуального MAX7456 встроенным шрифтом (13824 Б). */
+int  bf_host_osd_font_init(const uint8_t* font, size_t len);
 int  bf_host_flash_raw_cmd(const uint8_t* tx, uint8_t* rx, int len);
 int  bf_host_flash_raw_cmd2(const uint8_t* tx1, int len1,
                             const uint8_t* tx2, uint8_t* rx2, int len2);

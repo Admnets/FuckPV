@@ -5853,6 +5853,7 @@ static void test_frame_osd_composite(void) {
     rr_stats st;
     rr_stats st_base;
     static unsigned char font[FC_OSD_FONT_BYTES];
+    static unsigned char font_alt[FC_OSD_FONT_BYTES];
     fc_osd_frame fr;
     static const unsigned char atlas_head[8] = { 0x55u, 0x55u, 0xAAu, 0xAAu,
                                                  0x00u, 0x00u, 0x55u, 0xFFu };
@@ -6411,6 +6412,53 @@ static void test_frame_osd_composite(void) {
           "full grid one draw_arrays of 1728 vertices");
     CHECK(st.gpu_ms_osd == 0.0f && st.cpu_ms_osd == 0.0f,
           "deterministic OSD timing fields stay 0");
+
+    /* T-078: смена шрифта (font_rev -> rr_osd_set_font) при том же seq кадра
+     * обновляет атлас и перестраивает VBO (vbo_dirty), кадр рисуется новым
+     * глифом без изменения seq. */
+    {
+        static const unsigned char atlas_alt_head[8] = {
+            0x55u, 0x55u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+        };
+        memcpy(font_alt, font, (size_t)FC_OSD_FONT_BYTES);
+        for (c = 0u; c < 12u; c++) {
+            test_font_set_px(font_alt, 0u, 0u, c, 0u);
+        }
+        test_osd_frame_init(&fr, 21u);
+        test_osd_put(&fr, 2u, 3u, 2u, 0u);
+        CHECK(rr_osd_upload(&fr) == 21u, "font change: upload seq 21");
+        before_bd = mock_calls[EV_BUFFER_DATA];
+        const int before_tex = mock_calls[EV_TEX_IMAGE2D];
+        const int live_tex_before = mock_live_tex;
+        CHECK((rr_status)rr_osd_set_font(font_alt,
+                                         (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+              "font change: set_font OK");
+        CHECK(mock_calls[EV_TEX_IMAGE2D] == before_tex + 1,
+              "font change: atlas texture re-uploaded");
+        CHECK(atlas_idx >= 0 && mock_textures[atlas_idx].alive &&
+                  mock_live_tex == live_tex_before,
+              "font change: same atlas texture reused");
+        CHECK(atlas_idx >= 0 &&
+                  memcmp(mock_textures[atlas_idx].row7_sample,
+                         atlas_alt_head, 8u) == 0,
+              "font change: atlas texels updated to new font");
+        CHECK(rr_osd_upload(&fr) == 21u,
+              "font change: same seq still returns 21");
+        CHECK(mock_calls[EV_BUFFER_DATA] == before_bd + 1,
+              "font change: VBO rebuilt even at same seq");
+        reset_event_log();
+        fd.osd = &fr;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+              "font change: frame renders with same seq");
+        fetch_stats(&st);
+        CHECK(st.draw_calls == 4u && st.triangles == 28u &&
+                  st.batches == 4u && mock_draw_count == 4 &&
+                  mock_draws[3].count == 6 &&
+                  mock_draws[3].program == osd_prog &&
+                  mock_cur_tex == atlas_id,
+              "font change: OSD draw uses updated atlas/VBO");
+    }
 
     rr_shutdown();
     CHECK((rr_status)rr_osd_set_font(font, (size_t)FC_OSD_FONT_BYTES) ==
