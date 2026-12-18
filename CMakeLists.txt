@@ -426,6 +426,25 @@ if(NOT EMSCRIPTEN)
   if(MT_WERROR)
     target_compile_options(mt_gl_smoke PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
   endif()
+
+  # T-072: deterministic test-frame PNG generator (analog channel + OSD on the
+  # real render_retro GL post path); host-only, not for Emscripten.
+  add_executable(mt_test_frames
+    tools/mt_test_frames.c
+    src/fc_sitl/fonts/fc_osd_font_data.c)
+  target_include_directories(mt_test_frames PRIVATE src/render src/ui/camera
+    src/fc_sitl/fonts)
+  target_link_libraries(mt_test_frames PRIVATE render_retro mt_platform rr_ref
+    camera core_math mt_deterministic)
+  target_compile_definitions(mt_test_frames PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(NOT WIN32)
+    target_link_libraries(mt_test_frames PRIVATE m)
+  endif()
+  set_target_properties(mt_test_frames PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(mt_test_frames PRIVATE ${MT_WARN_AS_ERROR_FLAGS})
+  endif()
 endif()
 
 add_executable(mt_sim
@@ -855,6 +874,14 @@ if(MT_BUILD_TESTS)
                 --example-level "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mtlvl/example_level.mtlvl"
                 --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_gl_smoke_test_work")
       set_tests_properties(mt_gl_smoke_test PROPERTIES SKIP_RETURN_CODE 77)
+      # T-072: deterministic test-frame PNG generator (analog/SNR + OSD).
+      add_test(NAME mt_test_frames_test
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_test_frames.py"
+                --tool "$<TARGET_FILE:mt_test_frames>"
+                --cameras "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rr_ref/level_render_cameras.json"
+                --repo-root "${CMAKE_SOURCE_DIR}"
+                --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_test_frames_test_work")
+      set_tests_properties(mt_test_frames_test PROPERTIES SKIP_RETURN_CODE 77)
       add_test(NAME render_golden_test
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_render_golden.py"
                 --ref-tool "$<TARGET_FILE:mt_ref_render>"
@@ -1021,6 +1048,7 @@ if(MT_BUILD_TESTS)
       "level_race_ring_test=60" "level_bando_fast=60"
       "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_mtlvl_t063=15" "mtool_gen_texture_test=20"
       "mtool_lightmap_test=20" "render_golden_test=35" "mt_gl_smoke_test=15"
+      "mt_test_frames_test=25"
       "mtool_preview_test=12" "mtool_gen_mesh_test=10"
       "render_stress_scene_test=6")
     string(REPLACE "=" ";" _kv "${_cost}")

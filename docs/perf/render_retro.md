@@ -1212,3 +1212,48 @@ state_changes 11, buffer_bytes 3 730 752).
   реальные пиксели OSD не читаются.
 - CPU `rr_ref` OSD не композитит (паритет NO_POST сохранён); `gpu_ms_osd`/`cpu_ms_osd`
   не являются аппаратными замерами (0.0f).
+
+## 24. T-072: генератор тестовых PNG `mt_test_frames` — полный кадр с постом/OSD
+
+**Статус:** T-072 (реальный GL, Windows, GCC 16.2.0 Release, Radeon RX550/550
+Series, GL 4.6.0 Compatibility, GLSL 4.60). Измерения — end-to-end время CLI
+от запуска процесса до записи PNG (включая инициализацию GL/шейдеров,
+`rr_level_load`/`rr_upload_level`, `rr_render_frame` с постом A/B + OSD,
+`rr_capture` RGBA8, собственный stored-block PNG-энкодер и чтение файла для
+FNV-1a64). Это не GPU-only бюджет игрового цикла и не замена замеру T-075.
+
+Команда (одна камера 640×360, medium, SNR 18 дБ, OSD):
+
+```text
+mt_test_frames --level race_ring --camera start_spawn --width 640 --height 360 \
+  --profile medium --snr 18 --osd --level-dir <repo> --out <dir>
+```
+
+| Сценарий | Время (мин–макс, 3 прогона) | Кадры/файл | PNG | draw_calls / tris |
+|---|---|---|---|---|
+| 640×360, 1 камера | 0,345–0,440 с | 1 | 691 678 Б | 23 / 6 340 |
+| 640×360, все 7 камер `race_ring` | 0,850–0,921 с | 7 | по 691 678 Б | 23 / 6 340 (clean) |
+| 1920×1080, 1 камера `bando` | 0,566–0,627 с | 1 | 6 222 418 Б | 60 / 12 474 |
+| 1920×1080, все 7 камер `bando` | 2,394 с (min из 2) | 7 | по 6 222 418 Б | 60 / 12 474 |
+
+Маргинальная стоимость кадра (разность «7 камер − 1 камера» / 6, включая
+render+capture+PNG+FNV, без загрузки уровня/upload/init): **≈84 мс** для
+640×360 и **≈305 мс** для 1920×1080; основная доля — синхронный `glReadPixels`
+(`rr_capture` стеллит пайплайн, test/CI-only путь) и несжатый stored-block PNG
+(6,2 МБ для 1080p, без zlib-зависимости). GPU-время `rr_render_frame`
+отдельно не измерялось: детерминированный путь отдаёт `gpu_ms=0` (нет timer
+queries). Бюджет кадра по draw calls/треугольникам соблюдён с запасом:
+23–60 draw calls (≤250) и 6 340–12 474 треугольников (≤150 000).
+
+Тест `mt_test_frames_test` (259 проверок, strict `--require-renderer Radeon` —
+260): **8,9–11,8 с**; default `ctest -LE slow -j4` — **44/44 PASS** (72,8 с);
+`ctest -L slow -j2` — **2/2 PASS** (45,4 с); `render_golden_test` **569/0**
+(golden/SSIM не менялись); `render_stress_scene_test` **PASS**;
+`check_deps.py` OK (14); `check_flags.py` OK (29 файлов, gcc);
+`check_symbols.py` OK (8 библиотек, 59 918 инструкций).
+
+Ограничение: на не-Windows headless pbuffer `mt_platform` имеет размер 1×1,
+поэтому capture-after-post (default framebuffer) там не проверяется — те же
+ограничения, что у `test_rr_post_gl` (T-070/T-071). Времена включают
+однократную загрузку 3,8 МБ `.mtlvl` и upload уровня, что для 1 кадра
+доминирует в 640×360 (0,345 с).

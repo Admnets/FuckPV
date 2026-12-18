@@ -2700,6 +2700,177 @@ merge-коммитом, пересечений с зоной T-071 нет).
 `fc_osd_frame` 30×16; `rr_ref` OSD не композитит (как T-071); `outline_rgba` не
 применяется.
 
+## T-072: генератор тестовых PNG — аналог, SNR, OSD и помехи (Stage 4, Dev-D/H)
+
+**Ветка:** `task/T-072-test-frames-png` (от `main` `2d163f1`).
+**Файлы:** `tools/mt_test_frames.c` (новый CLI), `tests/tooling/test_test_frames.py`
+(новый ctest `mt_test_frames_test`, 259 проверок / 260 в strict-режиме),
+`CMakeLists.txt` (цель `mt_test_frames` в `if(NOT EMSCRIPTEN)` и регистрация
+теста рядом с `mt_gl_smoke_test`), `docs/handoff/render_retro.md`,
+`docs/perf/render_retro.md`. `include/mt_api/*`, `src/`, `shaders/`, `research/`,
+`docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md` не менялись; `rr_ref`/`mt_ref_render`
+не задействованы.
+
+### 1. Инструмент `mt_test_frames`
+
+Реальный GL-путь `render_retro` (как `mt_gl_smoke`): скрытое окно `mt_platform`
+с внешним размером `W+80 × H+80` (клиентская область ≥ `W×H` для
+capture-after-post), `mt_gl_create` (GL 2.1), `rr_gl_api_load`,
+`rr__core_bind_gl`, `rr_init` (GLSL 120, `RR_QUALITY_MEDIUM`, `internal_scale_pct
+= 100`), `rr_level_load`/`rr_upload_level`, `rr_render_frame` с
+`RR_FLAG_CAPTURE` (пост A/B всегда включены; OSD — `RR_FLAG_OSD`, режим
+«читаемый» — `+ RR_FLAG_OSD_READABLE`), `rr_capture` (RGBA8). CPU `rr_ref`
+post/OSD не умеет (T-070/T-071) и не используется. Ссылки: `render_retro`,
+`mt_platform`, `rr_ref` (только `rr_ref_hash`), `camera` (линк/аналог/профили),
+`core_math`, `mt_deterministic`; шрифт `fc_osd_font_data.c` компилируется в
+таргет инструмента (без линковки `fc_sitl`, 13 824 Б).
+
+Камеры — встроенная таблица из `tests/fixtures/rr_ref/level_render_cameras.json`
+(14 ракурсов: 7 `race_ring` + 7 `bando`, спека `x,y,z,yaw,pitch[,fov]`, fov по
+умолчанию 120°). Уровни — `<level-dir>/levels/<level>/<level>.mtlvl`
+(`--level-dir`, по умолчанию текущий каталог). `--list-cameras` печатает таблицу
+без GL (`CAMERAS total=14`, строки `LEVEL ...` / `CAMERA <level> <name> <spec>`).
+
+```text
+mt_test_frames --out <dir> [--level race_ring|bando|all] [--camera <name|all>]
+  [--level-dir <repo-root>] [--width W] [--height H]        # 640x360 default; 1920x1080 ok
+  [--profile clean|low|medium|high] [--analog] [--snr <dB>] # -150..100; -130 = full snow
+  [--noise-seed <0..1>] [--frame-index <N>]
+  [--osd|--no-osd] [--osd-readable]
+  [--camera-profile P1|P2|P3|P3_169|P4|P4_169|P5|none]     # default P1
+  [--report <file.json>] [--force] [--list-cameras] [--help]
+```
+
+- **Имена файлов:** `<out>/<level>__<camera>__<camprof>_<profile>[_snrN][_osd|
+  _osd_readable|_noosd][_f<N>][_ns<seed>].png`, например
+  `race_ring__start_spawn__P1_medium_snr18_osd.png`. Предсказуемо и уникально
+  для уровня/камеры/варианта.
+- **PNG:** собственный stdlib-энкодер (zlib stored blocks + CRC32/Adler32; как в
+  `mt_gl_smoke`/`mt_ref_render`), 8-bit RGB, filter 0, только `IHDR/IDAT/IEND`,
+  без `tIME`/текстовых чанков; запись атомарная (`*.tmp` + `rename`). Хэши:
+  `rr_hash` (`rr_ref_hash` по RGBA) и `png_fnv1a64` (FNV-1a64 файла) в stdout и
+  отчёте.
+- **Коды возврата:** `0` успех; `1` аргументы/формат/рендер (`MT-E-ARG`,
+  `MT-E-FORMAT`, `MT-E-RENDER`, `MT-E-INTERNAL`); `2` нет GL 2.1
+  (`MT-E-GL-UNAVAILABLE`, тест → SKIP 77); `3` IO (`MT-E-IO-NOTFOUND`,
+  `MT-E-IO-EXISTS` без `--force`, `MT-E-IO-WRITE`); `4` внутренняя.
+  Предпроверка существующих PNG/отчёта и наличия `.mtlvl` идёт до создания
+  окна/GL; выходной каталог создаётся после `rr_init` (рекурсивно).
+- **`--report`:** детерминированный JSON (LF, без timestamp/абсолютных путей):
+  `format_version=1`, `tool`, `width/height`, `profile`, `snr_db`, `osd`,
+  `osd_readable`, `camera_profile`, `frame_index`, `time_s=1.0`,
+  `analog_source`, `frames[]` (`level/camera/spec/file/width/height/bytes/
+  rr_ref_hash/png_fnv1a64/noise_seed/analog{...flags}`). Два прогона побайтово
+  равны.
+
+### 2. Аналог/SNR (детерминированно через `camera.h`)
+
+- `--profile clean` (по умолчанию) → `mt_analog_clean` (все эффекты 0,
+  `flags=0`, `saturation=1`, `agc_gain=1`).
+- `--analog` → `profile=medium`, `snr=28 дБ` (если `--profile` не задан явно);
+  `--snr <dB>` тоже включает analog (profile `medium`), если `--profile` не
+  задан; явный `--profile clean` главнее. `--profile low/medium/high` маскирует
+  `analog.flags` маской `mt_post_feature_mask(MT_POST_LOW/MEDIUM/HIGH)`.
+- Построение: `mt_link_eval` с фиксированным `mt_link_desc` (5800 МГц, 27 дБм,
+  2/2 dBi, cable 0.5, NF 4, BW 8 МГц, multipath 0) между точкой спавна уровня
+  (SPWN, kind 0; OQ-1: пилот = спавн) и той же точкой (distance 0), `sim_time_s=0`;
+  затем `link.snr_db = --snr` (флаг `MT_LINKF_OVER_RANGE` по порогу 6 дБ);
+  `mt_analog_defaults` + `mt_analog_from_link` с фиксированными
+  caller-owned `agc_state=1.0`, `freeze_state=0.0`, `dt_s=1/60` → полностью
+  детерминировано для статичного кадра.
+- `noise_seed` — детерминированный 24-битный хэш от (`level`, `camera`, биты
+  `snr`, `frame-index`, `profile`) в `[0,1)`; `--noise-seed` (0..1) переопределяет
+  его явно. `time_s` в кадре фиксирован `=1.0`, `time_of_day=12.0`,
+  `states=NULL/state_count=0`, `alpha=0`. Никаких wall-clock/`rand()`/`getenv()` в
+  кадре.
+- Проверенные крайние SNR (см. тест и отчёт): `40 дБ` — `noise=snow=chroma=
+  ringing=ghost=sync=tear=0`, `saturation=1`, флаги без
+  NOISE/SNOW/CHROMA/RINGING/SYNC/GHOST/FREEZE (константы аналогового вида
+  `CA 0.8 px`, `dirt 0.2`, `vignette 0.35`, `interlace 0.25` остаются по
+  контракту `camera.h`/T-069 и ограничиваются маской профиля: `low` при 18 дБ
+  оставляет NOISE|VIGNETTE); `18 дБ` — `noise=0.8`, `chroma=1.0`,
+  `ringing=0.79`, `sync=0.5714`, `saturation=0.15`, снега нет; `-130 дБ` —
+  `noise=1`, `snow=1`, `sync=1`, флаги NOISE|SNOW|SYNC|…, кадр — яркий «снег»
+  (mean≈103, std≈58, unique>100, не чёрный и не вырожденный).
+
+### 3. OSD (T-077 шрифт, T-071 композит)
+
+- Включён по умолчанию (`--osd`), `--no-osd` не загружает шрифт/не вызывает
+  `rr_osd_upload` и не выставляет `RR_FLAG_OSD`/`osd`-указатель.
+- При `--osd`: `rr_osd_set_font(fc_osd_font_builtin, 13824)` +
+  `rr_osd_set_mode(RR_OSD_SD)` + `rr_osd_set_layout(0,0,24,36)` +
+  палитра канона (`fg #F2F5FA`, `bg #0B0E14` α 0.9, `outline` резерв) +
+  `rr_osd_set_enabled(1)`; перед каждым кадром `rr_osd_upload(&frame)` с
+  инкрементным `seq`.
+- Кадр `fc_osd_frame` 30×16, `mode=MAX7456`, `blink_phase=0`, `flags=0`: в
+  80 % safe area (строки 2..13, колонки 3..26) — `AIR` (attr
+  `FC_OSD_ATTR_BLINK|font=1` — жирный банк, blink-фаза 0 = видим), `22.2V`,
+  `00:23`, `RSSI 99`, имя камеры (верхний регистр, строка 12) и
+  `T-072 <LEVEL> SNR <n>` (строка 13). ASCII из встроенного шрифта T-077.
+- Режимы: по умолчанию «реалистичный» (OSD после post A в FBO post → проходит
+  post B); `--osd-readable` — `RR_FLAG_OSD_READABLE` (OSD после post B в
+  default framebuffer, без эффектов B). В PNG: OSD on/off различаются только в
+  safe area (bbox ≈ x 64..532, y 45..314 при 640×360; 23 396 px), realistic vs
+  readable различаются в области OSD (997 px при medium/18 дБ).
+
+### 4. Камера/профиль
+
+- `rr_camera` строится из спеки камеры как в `mt_gl_smoke` (view/proj,
+  `fov_deg` из спеки, near 0.05, far 400, `cam_tilt_deg=0`).
+- `--camera-profile` (по умолчанию **P1**, Caddx Ratel 2) берёт из
+  `camera_profiles.h` только `lens_k1/k2` (P1: −0.015/0.004; `P3_169`/`P4_169` —
+  16:9-варианты; `none`/`neutral` → 0/0). FOV всегда остаётся из спеки
+  камеры, чтобы 14 ракурсов совпадали с фикстурой; профиль пишется в отчёт и
+  имя файла (`P1`, …).
+
+### 5. Тесты и гейты (локально Windows GCC 16.2.0, Radeon RX550, GL 4.6.0)
+
+- `tests/tooling/test_test_frames.py` (**259 проверок, 0 fail**, ~8,9–11,8 с;
+  strict `--require-renderer Radeon` — **260/0**): `--help`/`--list-cameras`
+  (14 камер = фикстура), 21 негативный CLI/IO-кейс до GL, первый рендер с
+  GL_VENDOR/RENDERER/VERSION/GLSL и `GL_VERSION≥2.1`, PNG-структура
+  (`IHDR/IDAT/IEND`, без текста), stdout FRAME/OK и согласованность
+  `--report` (включая analog-параметры), побайтовый детерминизм PNG+JSON,
+  OSD on/off (bbox в safe area), clean vs SNR 18, `--profile low` маска,
+  `--analog` дефолты, SNR 40/18/−130 (аналоговые пороги, статистика «снега»,
+  попарная различимость), `--noise-seed`, readable vs realistic, 1920×1080,
+  `--level all` (2 уровня/2 файла), защита от перезаписи (exit 3 / `--force`),
+  отсутствие `*.tmp`. Без GL (exit 2) тест возвращает 77 (SKIP); при
+  `MT_GL_REQUIRE_RENDERER`/`--require-renderer` SKIP запрещён и проверяется
+  подстрока рендерера.
+- `ctest -LE slow -j4` (default cleanroom): **44/44 PASS** (72,8 с; было 43/43,
+  добавлен `mt_test_frames_test`); stub: цель и тест — **259/0**;
+  `ctest -L slow -j2`: **2/2 PASS** (45,4 с); `render_golden_test` **569/0**
+  (golden/SSIM не менялись); `render_stress_scene_test` **PASS**;
+  `check_deps.py` OK (14 модулей); `check_flags.py` OK (29 файлов, gcc —
+  включает `fc_osd_font_data.c` в таргете инструмента); `check_symbols.py`
+  OK (8 библиотек, 59 918 инструкций, windows).
+- Демо-прогон (реальный GL): 640×360 — 691 678 Б, `draw_calls=23/triangles=
+  6340` (clean+OSD); 1920×1080 (bando) — 6 222 418 Б, `draw_calls=60/
+  triangles=12 474` (medium/SNR 22+OSD); `--level all --camera start_spawn`
+  рендерит `race_ring` и `bando` двумя файлами.
+
+### 6. Ограничения и открытые вопросы T-072
+
+- Полный кадр с постом читается из default framebuffer: на Windows скрытое окно
+  берётся с запасом `+80 px` по каждой стороне; на не-Windows headless pbuffer
+  `mt_platform` — 1×1, поэтому `rr_capture` после поста там не работает (та же
+  причина, что в `test_rr_post_gl`); инструмент/тест в таком окружении не
+  заявляют успех — тест SKIP 77 только при exit 2 (нет GL).
+- Времена в `docs/perf/render_retro.md` §24 — end-to-end CLI (загрузка уровня,
+  upload, рендер, capture, PNG/отчёт), а не GPU-only бюджет игрового цикла;
+  отдельный замер `rr_render_frame` с постом/OSD в цикле — на T-075 (окно/`mt_app`).
+- Пиксельные golden не хранятся (различия GL-драйверов в младших битах);
+  проверяются детерминизм в пределах платформы, структурные/пороговые свойства и
+  платформо-независимые analog-параметры в отчёте.
+- OSD — SD 30×16; HD 53×20 ограничен замороженным `fc_osd_frame` (как T-071).
+  `rr_osd_set_palette`/`invert`/`blink` задействованы детерминированно
+  (blink_phase=0). Связь с T-075: хост окна может использовать те же кадры
+  (`--report`/PNG) как эталонные для OSD-композита и аналогового канала при
+  подключении ввода/меню; `mt_test_frames` — CLI-стенд, не часть `mt_app`.
+- `--snr` в статичном кадре задаётся явно (OQ-1: позиция пилота = спавн);
+  реальный расчёт SNR по дистанции/окклюзии — задача интеграции (T-075).
+
 ## Что отложено (следующие срезы)
 
 - POST A/B и UI draw-list каркас **закрыты в T-070**; OSD-композит (2 режима), `rr_osd_*`,
