@@ -938,3 +938,12 @@
 - decisions: PO: night-crt-osd + IBM Plex Sans; T-074 blocked до приёмки 06_ui_design_night_crt и отдельного указания PO; ресёрч 06 дополняет предыдущие, не отменяет
 - next: Запустить Deep Researcher 06_ui_design_night_crt; принять docs-only PR, обновить README/STATUS/журнал; остановиться после приёмки ресёрча (T-074 не начинать)
 - refs: T-074; T-068; research 05_ui_design; L-098
+
+## L-100 — 2026-12-18 — Research 06 UI night-crt-osd paused WIP (PR #78); progress + TODO documented
+- actor: orchestrator (deepseek-v4.1-flash/high)
+- task: Работа по Deep Researcher 06_ui_design_night_crt приостановлена (WIP/paused) по указанию PO. Все артефакты закоммичены в ветку research/06-ui-design-night-crt (a1824c6, c86a086): 3 варианта HTML/CSS-макетов, просмотрщик, реальный растровый атлас IBM Plex Sans 16/12 px (191 глиф), coverage/contrast отчёты, PROGRESS.md и WIP-заглушка report.md; добавлена строка 06 в docs/current_research/README.md. Создан draft PR #78 (не сливать). В PROGRESS.md задокументированы прогресс, пробелы, инструкция продолжения на другой машине и 7 TODO-пунктов PO (калибровка пульта/биндинги/автоопределение тумблера; индикаторы стиков; скроллбары; сглаживание шрифтов; Й/Ё и надстрочные/подстрочные знаки; выравнивание стрелок ←→ и текст по центру; letter-spacing). T-074 остаётся blocked.
+- files: docs/current_research/06_ui_design_night_crt/** (38 файлов); docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; python atlas/verify_coverage.py PASS (7 HTML, 168/191 глифов, 0 ошибок); python scripts/check_mojibake.py --root . OK (573 файла); код/тесты не менялись; PR #78 draft, не слит
+- decisions: Research 06 — WIP/paused, продолжение на другой машине; PR #78 draft не сливать до завершения/приёмки; T-074 не начинать без отдельного указания PO; 7 TODO-пунктов PO зафиксированы только как TODO (не выполнялись)
+- next: Возобновить research/06-ui-design-night-crt по PROGRESS.md §3 (ветка/PR #78): выполнить 7 TODO-пунктов, дописать report.md по TEMPLATE, прогнать coverage/contrast/shots на 640x360/1280x720/1920x1080, обновить PR; затем приёмка оркестратором; T-074 не начинать без указания PO
+- refs: PR #78; research/06-ui-design-night-crt; a1824c6; c86a086; T-074; T-068; L-099
