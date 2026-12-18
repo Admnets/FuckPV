@@ -1019,3 +1019,12 @@
 - decisions: Правило PO зафиксировано в AGENTS.md п.14 и в памяти
 - next: Следовать правилу при последующих ответах о будущих задачах
 - refs: AGENTS.md; L-107
+
+## L-109 — 2026-12-18 — ADR-037: SDL3 3.4.22 + встроенный HIDAPI (OQ-2 решён)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Оформлен ADR-037 по решению PO: вендорить SDL3 3.4.22 (third_party/SDL, zlib) как кроссплатформенный слой (окно/события/GL, ввод, HIDAPI, аудио, Emscripten), desktop HID в T-073 через встроенный SDL3 HIDAPI, SDL_Joystick/Gamepad только fallback; OQ-2 закрыт, T-073 разблокирована; обновлены docs/adr/README, STATUS (OQ-2, T-073)
+- files: docs/adr/ADR-037-sdl3-hidapi-platform-layer.md; docs/adr/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; check_mojibake -> PASS
+- decisions: OQ-2 решён: SDL3 3.4.22 + встроенный HIDAPI (ADR-037); альтернативы (отдельный hidapi, собственный Win32/Linux HID, только SDL_Joystick, отказ от SDL3) отклонены; T-073 разблокирована, старт по указанию PO
+- next: T-073 (platform_hid) — после отдельного указания PO; параллельно возможны T-075, T-074 (по указанию PO)
+- refs: ADR-037; OQ-2; T-073; L-108
