@@ -120,7 +120,10 @@ typedef enum {
     UI_SCREEN_RESULTS  = 6,  /* пост-полётная статистика */
     UI_SCREEN_RECORDS  = 7,  /* таблица рекордов по уровням */
     UI_SCREEN_SETTINGS = 8,  /* настройки (язык, единицы, HUD, ввод) */
-    UI_SCREEN_COUNT    = 9
+    /* --- append-only v2 (ADR-038) --- */
+    UI_SCREEN_CALIBRATION = 9,  /* мастер калибровки пульта (6 шагов) */
+    UI_SCREEN_BINDINGS    = 10, /* привязки функций/тумблеров и автоопределение */
+    UI_SCREEN_COUNT       = 11
 } ui_screen;
 
 typedef struct {

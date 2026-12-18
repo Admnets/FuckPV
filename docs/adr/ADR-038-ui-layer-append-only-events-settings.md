@@ -18,6 +18,9 @@ PO разрешил **append-only ADR** на события/настройки U
 значения enum, поля и порядок сохранены; новые — только в конец.
 
 ## Решение (append-only, `UI_LAYER_API_VERSION 1 -> 2`)
+0. **`ui_screen`** — добавить в конец enum без изменения существующих значений:
+   `UI_SCREEN_CALIBRATION = 9` (мастер калибровки пульта), `UI_SCREEN_BINDINGS = 10`
+   (экран привязок/тумблеров), `UI_SCREEN_COUNT = 11`.
 1. **`ui_event_type`** — добавить в конец enum:
    - `UI_EVT_TIP_OPEN` — `a = tip_id`, `b = reason` (`0 hover`, `1 focus`, `2 forced`);
    - `UI_EVT_TIP_CLOSE` — `a = tip_id`, `b = reason`;
