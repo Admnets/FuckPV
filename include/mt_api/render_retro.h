@@ -1,4 +1,4 @@
-/* mt_api/render_retro.h — retro graphics core, v0.2 (Agent 05)
+/* mt_api/render_retro.h — retro graphics core, v0.3 (Agent 05; ADR-032: analog params)
  *
  * Target: OpenGL 2.1 / GLSL 1.20 on desktop (GeForce 8600 GT class) and WebGL 1.0 /
  * GLSL ES 1.00 in the browser, from ONE shader source. The renderer never mutates
@@ -28,12 +28,13 @@
 #include "mt_api/mt_platform.h"
 #include "mt_api/core_physics.h"   /* ONLY for the POD cp_state; no functions are called. */
 #include "mt_api/fc_sitl.h"        /* ONLY for the POD fc_osd_frame. */
+#include "mt_api/camera.h"         /* ONLY for the POD mt_analog_params (ADR-032). */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define RR_API_VERSION      0x0200u  /* 0.2 */
+#define RR_API_VERSION      0x0210u  /* 0.3 (ADR-032: rr_frame_desc.analog) */
 #define RR_LEVEL_MAGIC      0x4C56544Du /* 'MTVL' little-endian tag */
 #define RR_LEVEL_VERSION    1u
 #define RR_MAX_DRAW_CMDS    4096u
@@ -261,6 +262,8 @@ typedef struct {
     float    time_s;              /* monotonic render time for prop animation */
     uint32_t flags;               /* RR_FLAG_* for this frame */
     uint32_t viewport[4];         /* x,y,w,h in pixels; all zero => full backbuffer */
+    /* --- append-only (v0.3, ADR-032) --- */
+    const mt_analog_params* analog; /* optional; NULL => clean/прежнее поведение; borrowed на вызов */
 } rr_frame_desc;
 
 /* One call = one complete frame:
