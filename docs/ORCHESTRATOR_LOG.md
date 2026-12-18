@@ -992,3 +992,12 @@
 - decisions: нет; report.md review, PR #78 ready for review, не сливать до приёмки PO; T-074 не начинать
 - next: Приёмка PO ресёрча 06 (PR #78); после приёмки — отдельное указание PO по T-074
 - refs: commit b18ee81; PR #78; T-074; L-104
+
+## L-106 — 2026-12-18 — research 06 принят PO и слит в main (PR #78, d40bceb)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: PR #78 (research/06-ui-design-night-crt) синхронизирован с main (разрешён конфликт журнала: записи ветки перенумерованы L-102..L-105, сохранены L-100/L-101 из main), report.md переведён в final, в STATUS/отчёт добавлена пометка PO: T-074 не pixel-perfect, максимальная схожесть с макетом «на глаз»; PR #78 squash-merged в main d40bceb; T-074 разблокирована по ресёрчу, старт по отдельному указанию PO
+- files: docs/current_research/06_ui_design_night_crt/**; docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: финальный полный прогон оркестратора до слияния: 210 снимков bad=0, analyze empty=0, audit_layout with_issues=0, verify_coverage PASS (171/191, 9 strikes, 0 errors), check_text_pixels 15/15, check_tooltip PASS, check_mojibake OK; слияние PR #78 MERGED d40bceb
+- decisions: Ресёрч 06 принят PO и слит; реализация T-074 — не pixel-perfect, добиться максимальной схожести «на глаз»; T-074 не начинать без отдельного указания PO; новые задачи не запускались
+- next: Ближайшие задачи Stage 4 (не запускать без указания PO): ADR SDL3/HIDAPI + T-073, T-074 (UI layer), T-075 (первая картинка в окне), T-076 (сценарий Stage 4), AUDIT-009
+- refs: PR #78 merge d40bceb; research 06; T-074; L-105

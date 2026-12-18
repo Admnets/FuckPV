@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-105`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-106`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
@@ -556,8 +556,8 @@ Dev-D (`src/render/`, `shaders/`, `tools/`), Dev-F (`src/platform/hid/`), Dev-I 
   отменяет их.
 - **T-074 пока не начинать:** остановиться после приёмки ресёрча `06_ui_design_night_crt`;
   старт T-074 — только по отдельному указанию PO после приёмки.
-- **Статус ресёрча 06 (2026-12-18): ПРИНЯТ PO и слит в `main` (PR #78, ветка
-  `research/06-ui-design-night-crt`, отчёт `report.md` — `final`).** Закрыты TODO 1–3 (мастер
+- **Статус ресёрча 06 (2026-12-18): ПРИНЯТ PO и слит в `main` (PR #78, squash-merge
+  `d40bceb`, ветка `research/06-ui-design-night-crt`, отчёт `report.md` — `final`).** Закрыты TODO 1–3 (мастер
   калибровки/биндинги, индикаторы стиков, скроллбары), `previews/` (26 PNG), исправлена
   PID-таблица (левая сетка + пунктирные границы ячеек); учтено ревью UI PO: ellipsis +
   тултип полной строки (пунктир), tip «?» (пунктирная обводка), модалки по высоте контента +
