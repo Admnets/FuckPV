@@ -1,0 +1,53 @@
+{
+  "$schema": "urn:fuckpv:schema:input_profile:v1",
+  "format_version": 1,
+  "profile": {
+    "name": "elrs-edgetx-classic",
+    "backend": "auto",
+    "match": {
+      "vendor_id": 0,
+      "product_id": 0,
+      "usage_page": 1,
+      "usage": 5,
+      "report_id": 0,
+      "report_size": 19
+    },
+    "report": {
+      "report_id": 0,
+      "report_size": 19,
+      "prefer_descriptor": true,
+      "layout_override": {
+        "button_offset": 0,
+        "button_count": 24,
+        "axes": [
+          {"usage": 48, "bit_offset": 24, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 49, "bit_offset": 40, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 50, "bit_offset": 56, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 51, "bit_offset": 72, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 52, "bit_offset": 88, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 53, "bit_offset": 104, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 54, "bit_offset": 120, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0},
+          {"usage": 55, "bit_offset": 136, "bit_size": 16, "logical_min": 0, "logical_max": 2047, "flags": 0}
+        ]
+      }
+    },
+    "poll_hz": 1000,
+    "channel_map": "AETR",
+    "channel_count": 8,
+    "switch_count": 3,
+    "failsafe_timeout_ms": 50,
+    "failsafe_hold_aux": true,
+    "failsafe_throttle": 0,
+    "channels": [
+      {"channel": 0, "role": "roll", "src_axis": 0, "min": 0, "center": 1024, "max": 2047, "invert": false, "deadband": 0.01, "expo": 0.0, "rate": 1.0, "trim": 0.0},
+      {"channel": 1, "role": "pitch", "src_axis": 1, "min": 0, "center": 1024, "max": 2047, "invert": false, "deadband": 0.01, "expo": 0.0, "rate": 1.0, "trim": 0.0},
+      {"channel": 2, "role": "throttle", "src_axis": 2, "min": 0, "center": 1024, "max": 2047, "invert": false, "deadband": 0.0, "expo": 0.0, "rate": 1.0, "trim": 0.0},
+      {"channel": 3, "role": "yaw", "src_axis": 3, "min": 0, "center": 1024, "max": 2047, "invert": false, "deadband": 0.01, "expo": 0.0, "rate": 1.0, "trim": 0.0}
+    ],
+    "switches": [
+      {"name": "arm", "source": "axis", "index": 4, "positions": 2, "threshold_milli": [-350, 350], "aux_channel": 0, "flags": 0},
+      {"name": "mode", "source": "axis", "index": 5, "positions": 3, "threshold_milli": [-350, 350], "aux_channel": 1, "flags": 0},
+      {"name": "beeper", "source": "axis", "index": 6, "positions": 2, "threshold_milli": [-350, 350], "aux_channel": 2, "flags": 0}
+    ]
+  }
+}

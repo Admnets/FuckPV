@@ -1,0 +1,156 @@
+# platform_hid — handoff (T-073)
+
+**Статус:** реализовано (T-073, ветка `task/T-073-platform-hid`). Публичный контракт
+`include/mt_api/platform_hid.h` v1 не изменялся.
+
+## 1. Что реализовано
+
+- **Ядро** (`src/platform/hid/platform_hid.c`): синглтон, двойной буфер профиля
+  (`hid_set_profile`/`hid_get_profile`), SPSC-кольцо 32×64 Б
+  (`hid_inject_sample`/`hid__backend_push` → `hid_tick_begin`/`hid_poll`/`hid_poll_raw`),
+  политика тика (ZOH ≤1 сэмпл/тик, coalesce самых свежих, failsafe по
+  `failsafe_timeout_ms`×8 тиков, удержание aux при `failsafe_hold_aux`), `hid_to_rc`
+  (AETR → `[Roll,Pitch,Yaw,Throttle,Aux1..12]`, half-away rounding, clamp 1000..2000),
+  `hid_apply_profile` (split-scale → invert → deadband → expo → rate → trim → clamp;
+  aux-каналы из свитчей), `hid_eval_switches` (2/3-поз., пороги в тысячных, invert,
+  axis/button), калибровка (`begin/update/capture_center/finish`), реплей
+  (`hid_replay_begin/push/end`, 64 записи, строго возрастающие тики, ZOH между
+  записями, `connected=0` → FAILSAFE), `hid_get_last_sample` (seqlock),
+  `hid_get_status`/`hid_reset_stats`, `hid_backend_supported`, `hid_request_device`.
+- **JSON-профиль** (`platform_hid_json.c`): рекурсивный парсер схемы v1
+  (`format_version: 1`, `$schema`, `profile.match/report/layout_override/channels/switches`),
+  перевод raw counts → нормированные −1..+1 по `logical_min/max` оси layout, валидация
+  диапазонов (`MT_ERR_CONFIG`, текст в `err`). Добавлен пресет
+  `presets/input_profile_elrs.json` (EdgeTX Classic, 19 Б) — файл упомянут в комментарии
+  публичного заголовка.
+- **Парсер HID report descriptor** (`platform_hid_parse.c`): short items, Usage Page/Usage
+  Min-Max, Logical Min/Max, Report Size/Count/ID, Input (Data/Var/Rel/Const), кнопки
+  (Usage Page 9, до 32 бит) и оси Generic Desktop 0x30..0x37 / Simulation Controls;
+  извлечение 19-байтного отчёта EdgeTX Classic (24 кнопки + 8×uint16 0..2047).
+  `hid__default_layout()` — та же раскладка как fallback без дескриптора.
+- **Desktop-бэкенд** (`platform_hid_backend_desktop.c`, SDL3 3.4.22 + встроенный HIDAPI):
+  `SDL_hid_init/enumerate/open_path/get_report_descriptor/read_timeout/close/device_change_count`;
+  поток опроса 1 кГц (`SDL_CreateThread` + `SDL_hid_read_timeout(..., read_timeout_ms=1)`),
+  push в SPSC ядра; hot-plug: маркер `HID_RAW_FLAG_DISCONNECT`, событие `HID_EVT_DETACHED`,
+  при `HID_OPEN_AUTO_RECONNECT` переоткрытие по сохранённому пути/usage с опросом
+  `SDL_hid_device_change_count` 2 Гц (500 мс); `SDL_Joystick` fallback (XInput/BLE) отдельным
+  потоком, помечается `backend=HID_BACKEND_SDL_JOYSTICK`, `poll_hz_max=60` («медленный
+  источник», опрос ≤125 Гц); клавиатурный fallback — состояние `SDL_GetKeyboardState`,
+  виртуальные каналы со slew-rate 4/с на тик (W/S — pitch, A/D — roll, Q/E — yaw,
+  Shift/Ctrl — throttle, 1/2/3 — свитчи). `hid_request_device` на desktop — no-op (0).
+- **Виртуальный бэкенд** (`platform_hid_backend_virtual.c`, `-DMT_HID_VIRTUAL_ONLY=1` или
+  отсутствие SDL): один виртуальный источник EdgeTX Classic
+  (`virtual://edgetx-classic`, vid 0x1209/pid 0x4F54, 19 Б, 1000 Гц), инъекция сэмплов,
+  детерминированный monotonic-счётчик `device_ts_us`, тестовый хук клавиш
+  `hid__virtual_set_keys`.
+- **Web-заглушка** (`platform_hid_backend_web.c`, Emscripten): без SDL HIDAPI; корректное
+  API-поведение — REPLAY/KEYBOARD доступны (инъекция/тесты), HIDAPI/SDL_JOYSTICK/WEBHID/
+  GAMEPAD недоступны, `hid_request_device() < 0` (WebHID/JS-глю — Stage 5), статус с
+  `HID_STATUS_WEB`.
+- **Сборка** (`CMakeLists.txt`): опции `MT_ENABLE_SDL` (ON по умолчанию для desktop) и
+  `MT_HID_VIRTUAL_ONLY` (OFF). Собирается `third_party/SDL` (static `SDL3::SDL3-static`,
+  `SDL_HIDAPI=ON`, tests/examples/install/shared off, `SDL_HIDAPI_LIBUSB=OFF`); SDL3
+  линкуется только к `platform_hid` (платформенная цель), core/fc/render от SDL не зависят.
+  Если submodule не инициализирован — `message(WARNING)` и виртуальный бэкенд (CI без
+  submodules не ломается). На Linux для сборки SDL HIDAPI нужен `libudev-dev`; Windows
+  дополнительных библиотек не требует. Emscripten-ветка не собирает SDL.
+
+## 2. SDL3 submodule и лицензии
+
+- `third_party/SDL`: git submodule `https://github.com/libsdl-org/SDL.git`, тег
+  **`release-3.4.22`**, зафиксированный коммит
+  **`4efb4a0d95e8187a77f2574d197e6843e483c5bf`** (проверено `git ls-remote --tags`).
+- Лицензия SDL3 — **zlib**; встроенный HIDAPI — BSD-3-Clause-совместимый текст (совпадает
+  с п.3 zlib, см. шапку `SDL_hidapi.h`), совместимо с GPL-3.0-or-later.
+- **LICENSES/** (`LICENSES/README.md`, `SOURCE_OFFER.md`, лицензионный пакет) не
+  обновлялись — это зона оркестратора; нужно добавить текст zlib и атрибуцию SDL3/HIDAPI
+  до релиза (см. ADR-037 §Влияние).
+
+## 3. Принятые решения/отклонения (в рамках контракта)
+
+1. **Раскладка:** если `profile.layout.axis_count != 0` — используется override; иначе
+   для HIDAPI парсится descriptor устройства; для REPLAY/KEYBOARD/SDL_JOYSTICK и при
+   отсутствии layout — EdgeTX Classic по умолчанию (8 осей 0..2047, 24 кнопки, 19 Б).
+2. **Нормализация без layout:** при `hid_poll`/`hid_poll_raw`/тике без открытого
+   устройства/раскладки оси трактуются как 0..2047 (EdgeTX Classic).
+3. **Конвертация JSON raw counts:** по `logical_min/max` оси `layout_override`, если ось
+   не описана — 0..2047; raw вне логического диапазона → ошибка парсера. JSON задаёт
+   `min/max/center` в raw counts (как в research), в памяти — нормированные −1..+1.
+4. **Свитчи:** source `button` маппится в биполярное значение (−1 отпущено / +1 нажато),
+   чтобы пороги `threshold_milli` работали единообразно с осями; 2-поз. использует
+   `threshold_milli[0]`, 3-поз. — `[0]`/`[1]`; `flags` бит 0 — инверсия позиций.
+5. **`switch_state` в `hid_to_rc`:** AUX-канал считается свитчем, если его индекс активен
+   (`4+i < channel_count`) и значение в пределах 1e-4 от −1/0/+1; иначе `0xFF`.
+   (Контракт не содержит отдельного флага «канал — свитч», поэтому границей служит
+   `channel_count` и дискретность значения.)
+6. **`hid_tick_begin` при `replay`:** до `start_tick` и до первой записи выдаётся
+   `FAILSAFE|DISCONNECTED`; после записи — `NEW` на тике записи, `HOLD` (ZOH) между,
+   `connected=0` добавляет `FAILSAFE|DISCONNECTED`. Живые счётчики не меняются.
+7. **Таймаут:** `timeout_ticks = failsafe_timeout_ms*8` (0 → 50 мс); HOLD пока
+   `T - last_new_tick <= timeout_ticks`, затем FAILSAFE; `timeouts` инкрементируется один раз
+   на переход из HOLD/живого состояния; старт без устройства уже в failsafe (без
+   инкремента `timeouts`).
+8. **Клавиатурный fallback:** slew 4/с на тик (`4 * MT_DT_S`), старт с центров;
+   throttle — Shift/Ctrl ±1, без клавиш 0; свитчи-оси 4..6 — ±1, кнопки 0..2. На desktop
+   `SDL_GetKeyboardState` требует, чтобы основной цикл приложения (T-075) прокачивал
+   события SDL; бэкенд только читает состояние.
+9. **SDL_Joystick fallback:** обновление `SDL_UpdateJoysticks()` в потоке с шагом 8 мс
+   (~125 Гц) вместо 1 кГц, чтобы не жечь CPU на заведомо медленном источнике;
+   `enumerate` помечает такие устройства `poll_hz_max=60`, `backend=SDL_JOYSTICK`.
+10. **`check_flags.py`:** исключён `third_party/` (иначе пути SDL `src/core/`,
+    `src/render/` попадали под DET_PATTERNS и давали ложные VIOLATION). Минимальная
+    правка гейта для интеграции SDL3 (аналог исключения `research/`/`third_party/` в
+    `check_mojibake.py` и `betaflight` в `check_deps.py`).
+11. **Пресет `presets/input_profile_elrs.json`:** добавлен как JSON-профиль модуля
+    (упомянут в `platform_hid.h`), значение по умолчанию для EdgeTX Classic.
+
+## 4. Открытые вопросы / что проверить дальше
+
+- **Реальное железо:** EdgeTX/ELRS-пульт на 1 кГц и замер p99 задержки ≤4 мс (C7) на
+  Windows/Linux — не выполнялся (в среде нет пульта). Внутренние этапы измерены
+  (см. `docs/perf/platform_hid.md`), внешняя часть (USB/ОС/DPC) — оценка.
+- **Linux:** проверить сборку с `libudev-dev` и права `/dev/hidraw*` (udev `uaccess`);
+  локально собиралось только Windows/MinGW. В этой среде Emscripten-сборка не
+  проверялась (`emcc` 3.1.40 без wasm-objdump — см. `docs/STATUS.md`), web-заглушка
+  проверяется компиляцией в CI wasm-node.
+- **CI:** `actions/checkout` не инициализирует submodules, поэтому в CI `third_party/SDL`
+  будет отсутствовать → CMake соберёт виртуальный бэкенд (unit-тесты зелёные, smoke не
+  создаётся). Для сборки desktop SDL-пути в CI нужно добавить `submodules: recursive`
+  (или только `third_party/SDL`) и `libudev-dev` на Linux — правка workflow вне зоны T-073.
+- **BLE HID:** на Windows через HIDAPI не гарантирован; используется `SDL_Joystick`
+  fallback (пометка медленного источника), поведение с реальным BLE-пультом не проверено.
+- **WebHID/Gamepad (Stage 5):** JS-глю `navigator.hid`/`getGamepads`, `requestDevice` из
+  DOM-жеста — отдельный срез; сейчас web-заглушка возвращает `<0` из
+  `hid_request_device()`.
+- **Лицензии:** добавить zlib/HIDAPI в `LICENSES/` (зона оркестратора).
+
+## 5. Тесты и гейты
+
+- `tests/unit/test_platform_hid.c` (`platform_hid_unit`): 4304 проверки в virtual-only
+  (788 в SDL desktop-сборке — ветка клавиатурного ввода через `hid__virtual_set_keys`
+  выполняется в virtual/web), включая JSON/валидацию, дескриптор EdgeTX Classic,
+  кривые/свитчи/`to_rc`, калибровку, tick-политику (NEW/HOLD/coalesce/failsafe/
+  восстановление), переполнение очереди 32, `poll`/`poll_raw`, реплей, клавиатуру,
+  статус/события, enumerate/жизненный цикл, детерминизм.
+- `tests/unit/test_platform_hid_smoke.c` (`platform_hid_smoke`, только desktop SDL):
+  init/backend_supported/enumerate (реальные HID-устройства, без открытия) + конвейер
+  через REPLAY-источник.
+- `tests/unit/test_platform_hid_bench.c` (`platform_hid_bench`): информативный микробенч
+  (см. `docs/perf/platform_hid.md`).
+- Сборка проверена в `C:\Temp\fpv-build-t073\{sdl,virtual}` (вне репозитория):
+  `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc` (SDL) и
+  `-DMT_HID_VIRTUAL_ONLY=1` (virtual), default ctest SDL-сборки 49/49 PASS,
+  гейты `check_deps/check_flags/check_symbols/check_mojibake` PASS.
+
+## 6. Зависимости и владение
+
+- `platform_hid` зависит от `mt_api/platform_hid.h`/`mt_types.h`, системных заголовков
+  (`string.h`, `stdio.h` в JSON-парсере), SDL3 (только desktop-бэкенд) и `mt_platform`
+  (формально в `modules.json`; фактически `mt_platform.h` не включается).
+  `core_*`, `fc_sitl`, `render_retro` от `platform_hid` не зависят.
+- `mt_app` (T-075/T-076) — единственный, кто соединяет `hid_tick_begin → hid_to_rc →
+  fc_set_rc` и пишет tick-stamped реплей (R15).
+- Файлы зоны: `src/platform/hid/*`, `tests/unit/test_platform_hid*`,
+  `third_party/SDL` (submodule), `presets/input_profile_elrs.json`,
+  `docs/handoff/platform_hid.md`, `docs/perf/platform_hid.md`; минимальные правки
+  `CMakeLists.txt` и `scripts/check_flags.py`.

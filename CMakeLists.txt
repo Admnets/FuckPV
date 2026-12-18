@@ -98,6 +98,58 @@ elseif(NOT EMSCRIPTEN)
   target_compile_definitions(mt_platform PRIVATE _POSIX_C_SOURCE=200809L)
 endif()
 
+# T-073 (ADR-037): platform_hid — SDL3 3.4.22 HIDAPI на desktop, виртуальный/инъекционный
+# бэкенд без SDL (-DMT_HID_VIRTUAL_ONLY=1) и web-заглушка на Emscripten.
+option(MT_ENABLE_SDL "Собирать SDL3 3.4.22 (third_party/SDL) для desktop HID/платформы" ON)
+option(MT_HID_VIRTUAL_ONLY "platform_hid без SDL: виртуальный/инъекционный бэкенд" OFF)
+
+set(MT_HID_SOURCES
+  src/platform/hid/platform_hid.c
+  src/platform/hid/platform_hid_parse.c
+  src/platform/hid/platform_hid_json.c)
+set(MT_HID_BACKEND "virtual")
+if(EMSCRIPTEN)
+  list(APPEND MT_HID_SOURCES src/platform/hid/platform_hid_backend_web.c)
+  set(MT_HID_BACKEND "web")
+elseif(MT_HID_VIRTUAL_ONLY)
+  list(APPEND MT_HID_SOURCES src/platform/hid/platform_hid_backend_virtual.c)
+elseif(MT_ENABLE_SDL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL/CMakeLists.txt")
+  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "" FORCE)
+  set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+  set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+  set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+  set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
+  set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
+  list(APPEND MT_HID_SOURCES src/platform/hid/platform_hid_backend_desktop.c)
+  set(MT_HID_BACKEND "desktop")
+else()
+  if(MT_ENABLE_SDL)
+    message(WARNING
+      "third_party/SDL не найден (submodule не инициализирован): platform_hid "
+      "собирается с виртуальным бэкендом. Выполните: git submodule update --init third_party/SDL")
+  endif()
+  list(APPEND MT_HID_SOURCES src/platform/hid/platform_hid_backend_virtual.c)
+endif()
+
+mt_add_deterministic_module(platform_hid DEPS mt_platform SOURCES ${MT_HID_SOURCES})
+target_compile_definitions(platform_hid PRIVATE _CRT_SECURE_NO_WARNINGS)
+if(MT_HID_BACKEND STREQUAL "desktop")
+  if(TARGET SDL3::SDL3-static)
+    target_link_libraries(platform_hid PUBLIC SDL3::SDL3-static)
+  elseif(TARGET SDL3-static)
+    target_link_libraries(platform_hid PUBLIC SDL3-static)
+  else()
+    message(FATAL_ERROR "SDL3: не найдена статическая цель SDL3-static (ADR-037)")
+  endif()
+elseif(MT_HID_BACKEND STREQUAL "web")
+  target_compile_definitions(platform_hid PRIVATE MT_HID_WEB=1)
+else()
+  target_compile_definitions(platform_hid PRIVATE MT_HID_VIRTUAL_ONLY=1)
+endif()
+
 # render_retro: T-009 slice 1 — CPU .mtlvl loader/validator + GL stubs (no GL/glad/SDL).
 # T-023 adds the shader runtime + generated catalog (no GL libraries linked).
 # T-024 adds the GL core slice 1 (lifecycle/caps/RT/FBO/quality, no GL libraries).
@@ -723,6 +775,45 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME camera_profiles_unit COMMAND test_camera_profiles)
 
+  # T-073: platform_hid unit test (виртуальный/инъекционный бэкенд; публичный контракт).
+  add_executable(test_platform_hid tests/unit/test_platform_hid.c)
+  target_include_directories(test_platform_hid PRIVATE src/platform/hid)
+  target_link_libraries(test_platform_hid PRIVATE platform_hid)
+  set_target_properties(test_platform_hid PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_platform_hid PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  if(MT_HID_BACKEND STREQUAL "virtual")
+    target_compile_definitions(test_platform_hid PRIVATE MT_HID_TEST_VIRTUAL=1)
+  endif()
+  add_test(NAME platform_hid_unit COMMAND test_platform_hid)
+  if(MT_HID_BACKEND STREQUAL "desktop")
+    add_executable(test_platform_hid_smoke tests/unit/test_platform_hid_smoke.c)
+    target_include_directories(test_platform_hid_smoke PRIVATE src/platform/hid)
+    target_link_libraries(test_platform_hid_smoke PRIVATE platform_hid)
+    set_target_properties(test_platform_hid_smoke PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_platform_hid_smoke PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME platform_hid_smoke COMMAND test_platform_hid_smoke)
+  endif()
+  if(NOT EMSCRIPTEN)
+    add_executable(test_platform_hid_bench tests/unit/test_platform_hid_bench.c)
+    target_include_directories(test_platform_hid_bench PRIVATE src/platform/hid)
+    target_link_libraries(test_platform_hid_bench PRIVATE platform_hid)
+    set_target_properties(test_platform_hid_bench PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_platform_hid_bench PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME platform_hid_bench COMMAND test_platform_hid_bench)
+  endif()
+
   # T-082: радиотракт/VTX — video_link в пресетах, дом пилота = спавн уровня,
   # динамический SNR/окклюзия/Френель, analog-параметры, AGC/freeze, детерминизм.
   add_executable(test_video_link tests/unit/test_video_link.c
@@ -1101,7 +1192,8 @@ if(EMSCRIPTEN)
       -sSTACK_SIZE=1048576 -sMALLOC=emmalloc -sABORTING_MALLOC=0)
   endforeach()
   foreach(tgt test_detmath test_core_math_extra test_headers test_api_version
-          test_rr_shader test_rr_core test_camera test_camera_profiles)
+          test_rr_shader test_rr_core test_camera test_camera_profiles
+          test_platform_hid)
     target_link_options(${tgt} PRIVATE ${MT_WASM_NODE_FLAGS})
   endforeach()
   foreach(tgt test_core_body test_core_powertrain test_core_physics test_core_physics_refs)

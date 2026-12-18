@@ -44,7 +44,7 @@ def _utf8_stdio() -> None:
 
 def is_deterministic_file(path: str) -> bool:
     p = path.replace("\\", "/")
-    if "/betaflight/patches/" in p or "/tests/" in p:
+    if "/betaflight/patches/" in p or "/tests/" in p or "/third_party/" in p:
         return False
     return any(pat.replace("\\", "/") in p for pat in DET_PATTERNS)
 

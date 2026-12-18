@@ -1,0 +1,1874 @@
+/* platform_hid.c — ядро модуля platform_hid (T-073, контракт include/mt_api/platform_hid.h).
+ *
+ * SPSC-кольцо 32×64 Б, политика «сэмпл → тик» (ZOH/coalesce/failsafe), профиль,
+ * калибровка, реплей, статус. Бэкенд (SDL3 HIDAPI / virtual / web-заглушка) подключается
+ * через platform_hid_internal.h. Ноль аллокаций в тике, чистые функции — float32 без libm.
+ */
+#include "platform_hid_internal.h"
+
+#include <string.h>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Атомики (без <stdatomic.h>: GCC/Clang builtins, MSVC interlocked, WASM —   */
+/* однопоточный web)                                                          */
+/* ------------------------------------------------------------------------- */
+
+#if defined(__EMSCRIPTEN__)
+
+static uint32_t hid_atomic_load_u32(const uint32_t *p) {
+    return *p;
+}
+static void hid_atomic_store_u32(uint32_t *p, uint32_t v) {
+    *p = v;
+}
+static uint32_t hid_atomic_exchange_u32(uint32_t *p, uint32_t v) {
+    uint32_t old = *p;
+    *p = v;
+    return old;
+}
+static void hid_atomic_or_u32(uint32_t *p, uint32_t v) {
+    *p |= v;
+}
+static uint64_t hid_atomic_add_u64(uint64_t *p, uint64_t v) {
+    *p += v;
+    return *p;
+}
+static uint64_t hid_atomic_load_u64(const uint64_t *p) {
+    return *p;
+}
+static void hid_atomic_store_u64(uint64_t *p, uint64_t v) {
+    *p = v;
+}
+
+#elif defined(_MSC_VER)
+
+static uint32_t hid_atomic_load_u32(const uint32_t *p) {
+    return (uint32_t)_InterlockedCompareExchange((volatile long *)p, 0, 0);
+}
+static void hid_atomic_store_u32(uint32_t *p, uint32_t v) {
+    (void)_InterlockedExchange((volatile long *)p, (long)v);
+}
+static uint32_t hid_atomic_exchange_u32(uint32_t *p, uint32_t v) {
+    return (uint32_t)_InterlockedExchange((volatile long *)p, (long)v);
+}
+static void hid_atomic_or_u32(uint32_t *p, uint32_t v) {
+    (void)_InterlockedOr((volatile long *)p, (long)v);
+}
+static uint64_t hid_atomic_add_u64(uint64_t *p, uint64_t v) {
+    return (uint64_t)_InterlockedExchangeAdd64((volatile __int64 *)p, (__int64)v) + v;
+}
+static uint64_t hid_atomic_load_u64(const uint64_t *p) {
+    return (uint64_t)_InterlockedCompareExchange64((volatile __int64 *)p, 0, 0);
+}
+static void hid_atomic_store_u64(uint64_t *p, uint64_t v) {
+    (void)_InterlockedExchange64((volatile __int64 *)p, (__int64)v);
+}
+
+#else
+
+static uint32_t hid_atomic_load_u32(const uint32_t *p) {
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+static void hid_atomic_store_u32(uint32_t *p, uint32_t v) {
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+}
+static uint32_t hid_atomic_exchange_u32(uint32_t *p, uint32_t v) {
+    return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL);
+}
+static void hid_atomic_or_u32(uint32_t *p, uint32_t v) {
+    (void)__atomic_fetch_or(p, v, __ATOMIC_RELAXED);
+}
+static uint64_t hid_atomic_add_u64(uint64_t *p, uint64_t v) {
+    return __atomic_fetch_add(p, v, __ATOMIC_RELAXED) + v;
+}
+static uint64_t hid_atomic_load_u64(const uint64_t *p) {
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+}
+static void hid_atomic_store_u64(uint64_t *p, uint64_t v) {
+    __atomic_store_n(p, v, __ATOMIC_RELAXED);
+}
+
+#endif
+
+#if defined(_MSC_VER)
+#define HID_ALIGNAS(n) __declspec(align(n))
+#else
+#define HID_ALIGNAS(n) _Alignas(n)
+#endif
+
+_Static_assert(sizeof(hid_raw_sample) == 64, "hid_raw_sample must be 64 bytes");
+_Static_assert(sizeof(mt_input_tick_sample) == 88, "mt_input_tick_sample ABI");
+
+/* ------------------------------------------------------------------------- */
+/* Внутренние типы/состояние                                                  */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    mt_tick_t tick;
+    uint64_t seq;
+    float ch[HID_MAX_CHANNELS];
+    uint32_t switches;
+    uint8_t connected;
+    uint8_t _pad[3];
+} hid_replay_record;
+
+typedef struct {
+    HID_ALIGNAS(64) uint32_t tail;
+    HID_ALIGNAS(64) uint32_t head;
+    HID_ALIGNAS(64) hid_raw_sample slot[HID_QUEUE_CAP];
+} hid_spsc;
+
+#define HID_LAT_BUCKETS 64u
+
+typedef struct {
+    int initialized;
+    uint32_t active_backend; /* hid_backend, atomic-ish */
+    int device_open;
+    int device_connected;
+    hid_device_config open_cfg;
+    hid_device_info open_info;
+    hid_report_layout layout;
+    int have_layout;
+    uint32_t open_flags;
+    int wallclock_enabled;
+
+    hid_profile prof_slots[2];
+    uint32_t prof_active;
+
+    hid_device_info devices[HID_INTERNAL_MAX_DEVICES];
+    int device_count;
+    int enumerated;
+
+    hid_spsc q;
+    uint64_t prod_seq;
+
+    uint64_t samples_produced;
+    uint64_t samples_dropped;
+    uint64_t samples_consumed;
+    uint64_t samples_coalesced;
+    uint64_t samples_held;
+    uint64_t seq_gaps;
+    uint64_t timeouts;
+    uint32_t queue_depth_max;
+
+    uint64_t hist_ticks[HID_LAT_BUCKETS];
+    uint64_t hist_ticks_total;
+    uint32_t latency_max;
+    uint64_t hist_wall[HID_LAT_BUCKETS];
+    uint64_t hist_wall_total;
+    uint32_t wall_max;
+
+    uint32_t events;
+
+    mt_input_tick_sample hold;
+    int have_sample;
+    int in_failsafe;
+    mt_tick_t last_new_tick;
+    uint64_t last_seq;
+    int have_seq;
+    uint32_t timeout_ticks;
+    float sample_rate_ema;
+    mt_tick_t last_rate_tick;
+    int have_rate_tick;
+    uint32_t current_tick_hint;
+
+    uint32_t last_lock;
+    mt_input_tick_sample last_sample;
+
+    uint32_t replay_mode;
+    mt_tick_t replay_start_tick;
+    uint32_t replay_count;
+    uint32_t replay_pos;
+    uint32_t replay_has_current;
+    hid_replay_record replay_buf[HID_REPLAY_CAP];
+    hid_replay_record replay_cur;
+
+    float kb_ch[4];
+    float kb_axes[8];
+    uint32_t kb_prev_buttons;
+    int kb_have;
+} hid_state;
+
+static hid_state g_hid;
+
+/* ------------------------------------------------------------------------- */
+/* Утилиты                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static float hid_clampf(float x, float lo, float hi) {
+    if (!(x == x)) {
+        return 0.0f;
+    }
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+static float hid_absf(float x) {
+    return x < 0.0f ? -x : x;
+}
+
+static uint32_t hid_clamp_ch_count(uint8_t n) {
+    if (n < 1u) {
+        return 1u;
+    }
+    if (n > HID_MAX_CHANNELS) {
+        return HID_MAX_CHANNELS;
+    }
+    return n;
+}
+
+static uint32_t hid_timeout_ticks_from_profile(const hid_profile *p) {
+    uint32_t ms = p ? (uint32_t)p->failsafe_timeout_ms : 0u;
+    if (ms == 0u) {
+        ms = HID_DEFAULT_TIMEOUT_MS;
+    }
+    if (ms > 60000u) {
+        ms = 60000u;
+    }
+    return ms * (MT_TICK_HZ / 1000u);
+}
+
+static uint32_t hid_lat_bucket(uint32_t v) {
+    uint32_t idx = 0;
+    if (v == 0u) {
+        return 0u;
+    }
+    while (idx < 31u && (v >> idx) != 0u) {
+        idx++;
+    }
+    /* idx = floor(log2(v)) + 1 */
+    return idx < HID_LAT_BUCKETS ? idx : HID_LAT_BUCKETS - 1u;
+}
+
+static uint32_t hid_bucket_upper(uint32_t i) {
+    if (i == 0u) {
+        return 0u;
+    }
+    if (i >= 32u) {
+        return 0xFFFFFFFFu;
+    }
+    return (1u << i) - 1u;
+}
+
+static void hid_hist_add(uint64_t hist[HID_LAT_BUCKETS], uint64_t *total, uint32_t *vmax,
+                         uint32_t v) {
+    uint32_t b = hid_lat_bucket(v);
+    hist[b]++;
+    (*total)++;
+    if (v > *vmax) {
+        *vmax = v;
+    }
+}
+
+static uint32_t hid_hist_percentile(const uint64_t hist[HID_LAT_BUCKETS], uint64_t total,
+                                    uint32_t pct) {
+    uint64_t target;
+    uint64_t acc = 0;
+    uint32_t i;
+    if (total == 0u) {
+        return 0u;
+    }
+    target = (total * (uint64_t)pct + 99u) / 100u;
+    if (target == 0u) {
+        target = 1u;
+    }
+    for (i = 0; i < HID_LAT_BUCKETS; i++) {
+        acc += hist[i];
+        if (acc >= target) {
+            return hid_bucket_upper(i);
+        }
+    }
+    return hid_bucket_upper(HID_LAT_BUCKETS - 1u);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Профиль по умолчанию                                                       */
+/* ------------------------------------------------------------------------- */
+
+void hid__default_profile(hid_profile *p) {
+    int i;
+    if (!p) {
+        return;
+    }
+    memset(p, 0, sizeof(*p));
+    p->struct_size = (uint32_t)sizeof(hid_profile);
+    p->format_version = 1u;
+    memcpy(p->name, "default", 8);
+    p->backend = HID_BACKEND_AUTO;
+    p->channel_map = HID_CHMAP_AETR;
+    p->channel_count = 8u;
+    p->switch_count = 0u;
+    p->poll_hz = HID_DEFAULT_POLL_HZ;
+    p->failsafe_timeout_ms = HID_DEFAULT_TIMEOUT_MS;
+    p->failsafe_hold_aux = 0u;
+    p->failsafe_throttle = 0u;
+    p->report_id = 0u;
+    p->report_size = 0u;
+    p->layout.report_id = 0u;
+    p->layout.axis_count = 0u;
+    p->layout.button_offset = 0xFFu;
+    p->layout.button_count = 0u;
+    for (i = 0; i < (int)HID_MAX_CHANNELS; i++) {
+        p->rate[i] = 1.0f;
+        p->src_axis[i] = 0xFFu;
+        p->deadband[i] = 0.0f;
+        p->expo[i] = 0.0f;
+        p->trim[i] = 0.0f;
+        p->invert[i] = 0u;
+        p->min[i] = 0.0f;
+        p->max[i] = 0.0f;
+        p->center[i] = 0.0f;
+    }
+    for (i = 0; i < 4; i++) {
+        p->src_axis[i] = (uint8_t)i;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Чистые функции: свитчи, кривые, RC                                         */
+/* ------------------------------------------------------------------------- */
+
+uint32_t hid_eval_switches(const hid_profile *p, const float axes_norm[HID_MAX_AXES],
+                           uint32_t buttons) {
+    uint32_t result = 0u;
+    int count;
+    int i;
+    if (!p || !axes_norm) {
+        return 0u;
+    }
+    count = (int)p->switch_count;
+    if (count < 0) {
+        count = 0;
+    }
+    if (count > (int)HID_MAX_SWITCHES) {
+        count = (int)HID_MAX_SWITCHES;
+    }
+    for (i = 0; i < count; i++) {
+        const hid_switch_cfg *s = &p->switches[i];
+        float v;
+        float t0;
+        float t1;
+        int pos;
+        if (s->source == 0u) {
+            v = (s->index < HID_MAX_AXES) ? axes_norm[s->index] : 0.0f;
+            if (!(v == v)) {
+                v = 0.0f;
+            }
+            v = hid_clampf(v, -1.0f, 1.0f);
+        } else {
+            uint32_t bit = (s->index < 32u) ? ((buttons >> s->index) & 1u) : 0u;
+            v = bit ? 1.0f : -1.0f;
+        }
+        t0 = (float)s->threshold_milli[0] * 0.001f;
+        t1 = (float)s->threshold_milli[1] * 0.001f;
+        if (s->positions == 3u) {
+            if (v < t0) {
+                pos = 0;
+            } else if (v < t1) {
+                pos = 1;
+            } else {
+                pos = 2;
+            }
+        } else {
+            pos = (v < t0) ? 0 : 1;
+        }
+        if (s->flags & 0x01u) {
+            int positions = (s->positions == 3u) ? 3 : 2;
+            pos = positions - 1 - pos;
+        }
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (s->positions == 3u) {
+            if (pos > 2) {
+                pos = 2;
+            }
+        } else if (pos > 1) {
+            pos = 1;
+        }
+        result |= ((uint32_t)pos & 3u) << (2u * (uint32_t)i);
+    }
+    return result;
+}
+
+static float hid_apply_channel(const hid_profile *p, int c, float x0) {
+    float mn = p->min[c];
+    float mx = p->max[c];
+    float ce = p->center[c];
+    float x1, x2, x3, x4, x5, x6;
+    float d, e, r, t;
+
+    if (!(x0 == x0)) {
+        x0 = 0.0f;
+    }
+    x0 = hid_clampf(x0, -1.0f, 1.0f);
+    if (!(mn < mx)) {
+        mn = -1.0f;
+        mx = 1.0f;
+        ce = 0.0f;
+    } else if (!(ce > mn && ce < mx)) {
+        ce = (mn + mx) * 0.5f;
+    }
+    if (x0 < ce) {
+        x1 = (x0 - ce) / (ce - mn);
+    } else {
+        x1 = (x0 - ce) / (mx - ce);
+    }
+    x1 = hid_clampf(x1, -1.0f, 1.0f);
+    x2 = p->invert[c] ? -x1 : x1;
+    d = hid_clampf(p->deadband[c], 0.0f, 0.5f);
+    if (hid_absf(x2) <= d) {
+        x3 = 0.0f;
+    } else {
+        float sgn = x2 < 0.0f ? -1.0f : 1.0f;
+        x3 = sgn * (hid_absf(x2) - d) / (1.0f - d);
+    }
+    e = hid_clampf(p->expo[c], 0.0f, 1.0f);
+    x4 = x3 * (1.0f - e) + x3 * x3 * x3 * e;
+    r = p->rate[c];
+    if (r == 0.0f) {
+        r = 1.0f;
+    }
+    r = hid_clampf(r, 0.1f, 2.0f);
+    x5 = hid_clampf(x4 * r, -1.0f, 1.0f);
+    t = hid_clampf(p->trim[c], -0.5f, 0.5f);
+    x6 = hid_clampf(x5 + t, -1.0f, 1.0f);
+    return x6;
+}
+
+void hid_apply_profile(const hid_profile *p, const mt_input_sample *raw, float out_ch[16]) {
+    int c;
+    int i;
+    int sw_count;
+
+    if (!out_ch) {
+        return;
+    }
+    for (c = 0; c < (int)HID_MAX_CHANNELS; c++) {
+        out_ch[c] = 0.0f;
+    }
+    if (!p || !raw) {
+        return;
+    }
+    for (c = 0; c < (int)HID_MAX_CHANNELS; c++) {
+        if (p->src_axis[c] != 0xFFu) {
+            out_ch[c] = hid_apply_channel(p, c, raw->ch[c]);
+        }
+    }
+    sw_count = (int)p->switch_count;
+    if (sw_count < 0) {
+        sw_count = 0;
+    }
+    if (sw_count > (int)HID_MAX_SWITCHES) {
+        sw_count = (int)HID_MAX_SWITCHES;
+    }
+    for (i = 0; i < sw_count; i++) {
+        const hid_switch_cfg *s = &p->switches[i];
+        uint32_t pos;
+        int aux;
+        float val;
+        if (s->aux_channel == 0xFFu) {
+            continue;
+        }
+        aux = 4 + (int)s->aux_channel;
+        if (aux >= (int)HID_MAX_CHANNELS) {
+            continue;
+        }
+        pos = (raw->switches >> (2u * (uint32_t)i)) & 3u;
+        if (s->positions == 3u) {
+            if (pos > 2u) {
+                pos = 2u;
+            }
+            val = (pos == 0u) ? -1.0f : ((pos == 1u) ? 0.0f : 1.0f);
+        } else {
+            if (pos > 1u) {
+                pos = 1u;
+            }
+            val = (pos == 0u) ? -1.0f : 1.0f;
+        }
+        out_ch[aux] = val;
+    }
+}
+
+static int hid_rc_us_from_ch(float ch) {
+    float v;
+    int32_t r;
+    int32_t us;
+    if (!(ch == ch)) {
+        return 1500;
+    }
+    ch = hid_clampf(ch, -1.0f, 1.0f);
+    v = ch * 500.0f;
+    if (v >= 0.0f) {
+        r = (int32_t)(v + 0.5f);
+    } else {
+        r = -(int32_t)(-v + 0.5f);
+    }
+    us = 1500 + r;
+    if (us < 1000) {
+        us = 1000;
+    }
+    if (us > 2000) {
+        us = 2000;
+    }
+    return (int)us;
+}
+
+void hid_to_rc(const mt_input_tick_sample *s, mt_rc_frame *out) {
+    int i;
+    uint32_t ch_count;
+    static const uint8_t map[4] = {0u, 1u, 3u, 2u};
+
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->channel_count = 16u;
+    for (i = 0; i < 16; i++) {
+        out->rc_us[i] = 1500u;
+        out->switch_state[i] = 0xFFu;
+    }
+    if (!s) {
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        out->rc_us[i] = (uint16_t)hid_rc_us_from_ch(s->ch[map[i]]);
+    }
+    for (i = 0; i < 12; i++) {
+        out->rc_us[4 + i] = (uint16_t)hid_rc_us_from_ch(s->ch[4 + i]);
+    }
+    ch_count = s->channel_count;
+    if (ch_count < 1u) {
+        ch_count = 1u;
+    }
+    if (ch_count > HID_MAX_CHANNELS) {
+        ch_count = HID_MAX_CHANNELS;
+    }
+    for (i = 0; i < 12; i++) {
+        float v;
+        if ((uint32_t)(4 + i) >= ch_count) {
+            break;
+        }
+        v = s->ch[4 + i];
+        if (!(v == v)) {
+            continue;
+        }
+        if (v >= -1.0001f && v <= -0.9999f) {
+            out->switch_state[i] = 0u;
+        } else if (v >= 0.9999f && v <= 1.0001f) {
+            out->switch_state[i] = 2u;
+        } else if (v >= -0.0001f && v <= 0.0001f) {
+            out->switch_state[i] = 1u;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Профиль активный                                                           */
+/* ------------------------------------------------------------------------- */
+
+int hid_set_profile(const hid_profile *p) {
+    uint32_t cur;
+    uint32_t next;
+    if (!p) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (hid__validate_profile(p) != 0) {
+        return -(int)MT_ERR_CONFIG;
+    }
+    cur = hid_atomic_load_u32(&g_hid.prof_active);
+    next = cur ^ 1u;
+    g_hid.prof_slots[next] = *p;
+    if (g_hid.prof_slots[next].struct_size == 0u) {
+        g_hid.prof_slots[next].struct_size = (uint32_t)sizeof(hid_profile);
+    }
+    hid_atomic_store_u32(&g_hid.prof_active, next);
+    return 0;
+}
+
+const hid_profile *hid_get_profile(void) {
+    uint32_t idx;
+    if (!g_hid.initialized) {
+        static hid_profile def;
+        static int def_ready;
+        if (!def_ready) {
+            hid__default_profile(&def);
+            def_ready = 1;
+        }
+        return &def;
+    }
+    idx = hid_atomic_load_u32(&g_hid.prof_active) & 1u;
+    return &g_hid.prof_slots[idx];
+}
+
+/* ------------------------------------------------------------------------- */
+/* SPSC-очередь                                                               */
+/* ------------------------------------------------------------------------- */
+
+static void hid_queue_reset(void) {
+    hid_atomic_store_u32(&g_hid.q.head, 0u);
+    hid_atomic_store_u32(&g_hid.q.tail, 0u);
+}
+
+static void hid_queue_update_max(uint32_t depth) {
+    if (depth > HID_QUEUE_CAP) {
+        depth = HID_QUEUE_CAP;
+    }
+    if (depth > g_hid.queue_depth_max) {
+        g_hid.queue_depth_max = depth;
+    }
+}
+
+int hid__backend_push(hid_raw_sample *raw) {
+    uint32_t tail;
+    uint32_t head;
+    uint32_t depth;
+
+    if (!raw) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (raw->seq == 0u) {
+        raw->seq = hid_atomic_add_u64(&g_hid.prod_seq, 1u);
+    }
+    if (raw->device_ts_us == 0u) {
+        raw->device_ts_us = hid__be_now_us();
+    }
+    if (raw->tick_hint == 0u) {
+        raw->tick_hint = hid_atomic_load_u32(&g_hid.current_tick_hint);
+    }
+    hid_atomic_add_u64(&g_hid.samples_produced, 1u);
+
+    tail = hid_atomic_load_u32(&g_hid.q.tail);
+    head = hid_atomic_load_u32(&g_hid.q.head);
+    if (tail - head >= HID_QUEUE_CAP) {
+        hid_atomic_add_u64(&g_hid.samples_dropped, 1u);
+        return -(int)MT_ERR_NOMEM;
+    }
+    g_hid.q.slot[tail & (HID_QUEUE_CAP - 1u)] = *raw;
+    hid_atomic_store_u32(&g_hid.q.tail, tail + 1u);
+    depth = (tail + 1u) - head;
+    hid_queue_update_max(depth);
+    return 0;
+}
+
+int hid_inject_sample(const hid_raw_sample *raw) {
+    hid_raw_sample copy;
+    if (!raw) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    copy = *raw;
+    if (copy.axis_count > HID_MAX_AXES) {
+        copy.axis_count = (uint8_t)HID_MAX_AXES;
+    }
+    if (copy.button_count > 32u) {
+        copy.button_count = 32u;
+    }
+    return hid__backend_push(&copy);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Нормализация/профиль из raw                                                */
+/* ------------------------------------------------------------------------- */
+
+static void hid_build_axes_norm(const hid_report_layout *layout, const hid_raw_sample *r,
+                                float axes_norm[HID_MAX_AXES]) {
+    int i;
+    for (i = 0; i < (int)HID_MAX_AXES; i++) {
+        float x = 0.0f;
+        if (layout && i < (int)layout->axis_count) {
+            int32_t lmin = layout->axis[i].logical_min;
+            int32_t lmax = layout->axis[i].logical_max;
+            if (lmax > lmin) {
+                int64_t num = (int64_t)r->axis_raw[i] - (int64_t)lmin;
+                int64_t den = (int64_t)lmax - (int64_t)lmin;
+                x = ((float)num / (float)den) * 2.0f - 1.0f;
+                x = hid_clampf(x, -1.0f, 1.0f);
+            }
+        }
+        axes_norm[i] = x;
+    }
+}
+
+static void hid_sample_from_raw(const hid_profile *p, const hid_report_layout *layout,
+                                const hid_raw_sample *r, float out_ch[16], uint32_t *out_switches,
+                                uint8_t *out_connected) {
+    float axes_norm[HID_MAX_AXES];
+    mt_input_sample raw_stage;
+    int c;
+
+    hid_build_axes_norm(layout, r, axes_norm);
+    memset(&raw_stage, 0, sizeof(raw_stage));
+    raw_stage.seq = r->seq;
+    raw_stage.device_ts_us = r->device_ts_us;
+    for (c = 0; c < (int)HID_MAX_CHANNELS; c++) {
+        uint8_t sa = p->src_axis[c];
+        if (sa != 0xFFu && sa < HID_MAX_AXES) {
+            raw_stage.ch[c] = axes_norm[sa];
+        } else {
+            raw_stage.ch[c] = 0.0f;
+        }
+    }
+    raw_stage.switches = hid_eval_switches(p, axes_norm, r->buttons);
+    raw_stage.connected = (r->flags & HID_RAW_FLAG_DISCONNECT) ? 0u : 1u;
+    hid_apply_profile(p, &raw_stage, out_ch);
+    if (out_switches) {
+        *out_switches = raw_stage.switches;
+    }
+    if (out_connected) {
+        *out_connected = raw_stage.connected;
+    }
+}
+
+static const hid_report_layout *hid_effective_layout(const hid_profile *p) {
+    static hid_report_layout def;
+    static int def_ready;
+    if (g_hid.have_layout) {
+        return &g_hid.layout;
+    }
+    if (p && p->layout.axis_count > 0u) {
+        return &p->layout;
+    }
+    if (!def_ready) {
+        hid__default_layout(&def);
+        def_ready = 1;
+    }
+    return &def;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Последний сэмпл (seqlock)                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void hid_store_last(const mt_input_tick_sample *s) {
+    uint32_t lock = hid_atomic_load_u32(&g_hid.last_lock);
+    hid_atomic_store_u32(&g_hid.last_lock, lock + 1u);
+    g_hid.last_sample = *s;
+    hid_atomic_store_u32(&g_hid.last_lock, lock + 2u);
+}
+
+int hid_get_last_sample(mt_input_tick_sample *out) {
+    uint32_t i;
+    if (!out) {
+        return -(int)MT_ERR_INVALID;
+    }
+    for (i = 0; i < 8u; i++) {
+        uint32_t l1 = hid_atomic_load_u32(&g_hid.last_lock);
+        mt_input_tick_sample copy;
+        uint32_t l2;
+        if (l1 & 1u) {
+            continue;
+        }
+        copy = g_hid.last_sample;
+        l2 = hid_atomic_load_u32(&g_hid.last_lock);
+        if (l1 == l2) {
+            *out = copy;
+            return 0;
+        }
+    }
+    *out = g_hid.last_sample;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Клавиатурный fallback (детерминированный slew-rate по тикам)               */
+/* ------------------------------------------------------------------------- */
+
+static int32_t hid_kb_norm_to_raw(float x, int32_t lmin, int32_t lmax) {
+    float span;
+    float v;
+    int32_t r;
+    if (lmax <= lmin) {
+        return lmin;
+    }
+    x = hid_clampf(x, -1.0f, 1.0f);
+    span = (float)((int64_t)lmax - (int64_t)lmin);
+    v = (float)lmin + ((x + 1.0f) * 0.5f) * span;
+    if (v >= 0.0f) {
+        r = (int32_t)(v + 0.5f);
+    } else {
+        r = -(int32_t)(-v + 0.5f);
+    }
+    if (r < lmin) {
+        r = lmin;
+    }
+    if (r > lmax) {
+        r = lmax;
+    }
+    return r;
+}
+
+static void hid_keyboard_tick(mt_tick_t tick) {
+    uint8_t keys[HID_KB_KEY_COUNT];
+    float target[4];
+    float delta;
+    int changed = 0;
+    int i;
+    uint32_t buttons = 0u;
+    const hid_report_layout *layout = hid_effective_layout(hid_get_profile());
+    hid_raw_sample r;
+    float axes[8];
+
+    memset(keys, 0, sizeof(keys));
+    (void)hid__be_keyboard_state(keys);
+    target[0] = (keys[HID_KB_ROLL_R] ? 1.0f : 0.0f) - (keys[HID_KB_ROLL_L] ? 1.0f : 0.0f);
+    target[1] = (keys[HID_KB_PITCH_FWD] ? 1.0f : 0.0f) - (keys[HID_KB_PITCH_BACK] ? 1.0f : 0.0f);
+    target[2] = (keys[HID_KB_THR_UP] ? 1.0f : 0.0f) - (keys[HID_KB_THR_DOWN] ? 1.0f : 0.0f);
+    target[3] = (keys[HID_KB_YAW_R] ? 1.0f : 0.0f) - (keys[HID_KB_YAW_L] ? 1.0f : 0.0f);
+    delta = 4.0f * MT_DT_S;
+    if (!g_hid.kb_have) {
+        for (i = 0; i < 4; i++) {
+            g_hid.kb_ch[i] = 0.0f;
+        }
+        g_hid.kb_have = 1;
+        changed = 1;
+    }
+    for (i = 0; i < 4; i++) {
+        float diff = target[i] - g_hid.kb_ch[i];
+        float nv;
+        if (diff > delta) {
+            diff = delta;
+        } else if (diff < -delta) {
+            diff = -delta;
+        }
+        nv = g_hid.kb_ch[i] + diff;
+        if (nv != g_hid.kb_ch[i]) {
+            changed = 1;
+        }
+        g_hid.kb_ch[i] = hid_clampf(nv, -1.0f, 1.0f);
+    }
+    for (i = 0; i < 3; i++) {
+        float v = keys[HID_KB_SW1 + i] ? 1.0f : -1.0f;
+        if (v != g_hid.kb_axes[4 + i]) {
+            changed = 1;
+        }
+        g_hid.kb_axes[4 + i] = v;
+        if (keys[HID_KB_SW1 + i]) {
+            buttons |= 1u << (uint32_t)i;
+        }
+    }
+    if (buttons != g_hid.kb_prev_buttons) {
+        changed = 1;
+    }
+    g_hid.kb_prev_buttons = buttons;
+    if (g_hid.kb_axes[7] != 0.0f) {
+        g_hid.kb_axes[7] = 0.0f;
+        changed = 1;
+    }
+    if (!changed) {
+        return;
+    }
+    memset(&r, 0, sizeof(r));
+    r.axis_count = layout->axis_count > 0u ? layout->axis_count : (uint8_t)HID_MAX_AXES;
+    if (r.axis_count > HID_MAX_AXES) {
+        r.axis_count = (uint8_t)HID_MAX_AXES;
+    }
+    for (i = 0; i < (int)HID_MAX_AXES; i++) {
+        int32_t lmin = HID_INTERNAL_DEFAULT_LMIN;
+        int32_t lmax = HID_INTERNAL_DEFAULT_LMAX;
+        if (layout && i < (int)layout->axis_count) {
+            lmin = layout->axis[i].logical_min;
+            lmax = layout->axis[i].logical_max;
+        }
+        if (i < 4) {
+            axes[i] = g_hid.kb_ch[i];
+        } else if (i < 7) {
+            axes[i] = g_hid.kb_axes[i];
+        } else {
+            axes[i] = 0.0f;
+        }
+        r.axis_raw[i] = hid_kb_norm_to_raw(axes[i], lmin, lmax);
+    }
+    r.buttons = buttons;
+    r.button_count = 3u;
+    r.flags = HID_RAW_FLAG_SYNTHETIC;
+    r.tick_hint = (uint32_t)tick;
+    (void)hid__backend_push(&r);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Реплей                                                                     */
+/* ------------------------------------------------------------------------- */
+
+static void hid_replay_failsafe(const hid_profile *p, mt_tick_t tick, mt_input_tick_sample *out) {
+    memset(out, 0, sizeof(*out));
+    out->tick = tick;
+    out->seq = 0u;
+    out->channel_count = (uint8_t)hid_clamp_ch_count(p->channel_count);
+    out->flags = (uint8_t)(HID_TICK_VALID | HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED);
+    out->ch[2] = p->failsafe_throttle ? 0.0f : -1.0f;
+}
+
+static void hid_replay_tick(mt_tick_t tick, mt_input_tick_sample *out) {
+    const hid_profile *p = hid_get_profile();
+    int had_applied = 0;
+
+    while (g_hid.replay_pos < g_hid.replay_count &&
+           g_hid.replay_buf[g_hid.replay_pos].tick <= tick) {
+        g_hid.replay_cur = g_hid.replay_buf[g_hid.replay_pos];
+        g_hid.replay_pos++;
+        g_hid.replay_has_current = 1u;
+        had_applied = 1;
+    }
+    if (!g_hid.replay_has_current) {
+        hid_replay_failsafe(p, tick, out);
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->tick = tick;
+    out->seq = g_hid.replay_cur.seq;
+    memcpy(out->ch, g_hid.replay_cur.ch, sizeof(out->ch));
+    out->switches = g_hid.replay_cur.switches;
+    out->channel_count = (uint8_t)hid_clamp_ch_count(p->channel_count);
+    out->queue_depth = 0u;
+    out->flags = HID_TICK_VALID;
+    if (had_applied && g_hid.replay_cur.tick == tick) {
+        out->flags |= HID_TICK_NEW;
+    } else {
+        out->flags |= HID_TICK_HOLD;
+    }
+    if (!g_hid.replay_cur.connected) {
+        out->flags |= (uint8_t)(HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED);
+    }
+}
+
+int hid_replay_begin(mt_tick_t start_tick) {
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    g_hid.replay_mode = HID_MODE_REPLAY;
+    g_hid.replay_start_tick = start_tick;
+    g_hid.replay_count = 0u;
+    g_hid.replay_pos = 0u;
+    g_hid.replay_has_current = 0u;
+    memset(&g_hid.replay_cur, 0, sizeof(g_hid.replay_cur));
+    return 0;
+}
+
+int hid_replay_push(mt_tick_t tick, uint64_t seq, const float ch[HID_MAX_CHANNELS],
+                    uint32_t switches, uint8_t connected) {
+    hid_replay_record *rec;
+    if (!g_hid.initialized || g_hid.replay_mode != HID_MODE_REPLAY || !ch) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (g_hid.replay_count >= HID_REPLAY_CAP) {
+        return -(int)MT_ERR_NOMEM;
+    }
+    if (g_hid.replay_count > 0u && tick <= g_hid.replay_buf[g_hid.replay_count - 1u].tick) {
+        return -(int)MT_ERR_CONFIG;
+    }
+    rec = &g_hid.replay_buf[g_hid.replay_count];
+    memset(rec, 0, sizeof(*rec));
+    rec->tick = tick;
+    rec->seq = seq;
+    memcpy(rec->ch, ch, sizeof(rec->ch));
+    rec->switches = switches;
+    rec->connected = connected ? 1u : 0u;
+    g_hid.replay_count++;
+    return 0;
+}
+
+void hid_replay_end(void) {
+    g_hid.replay_mode = HID_MODE_LIVE;
+    g_hid.replay_pos = 0u;
+    g_hid.replay_has_current = 0u;
+}
+
+static void hid_replay_tick_begin(mt_tick_t tick, mt_input_tick_sample *out);
+
+/* Постановка текущего значения перед первым записанным тиком. */
+static void hid_replay_tick_begin(mt_tick_t tick, mt_input_tick_sample *out) {
+    if (tick < g_hid.replay_start_tick) {
+        hid_replay_failsafe(hid_get_profile(), tick, out);
+        return;
+    }
+    /* применяем только записи начиная с start_tick */
+    while (g_hid.replay_pos < g_hid.replay_count &&
+           g_hid.replay_buf[g_hid.replay_pos].tick < g_hid.replay_start_tick) {
+        g_hid.replay_pos++;
+    }
+    hid_replay_tick(tick, out);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Тик                                                                        */
+/* ------------------------------------------------------------------------- */
+
+static void hid_failsafe_sample(const hid_profile *p, mt_tick_t tick, mt_input_tick_sample *out,
+                                int hold_aux_from_hold, int is_timeout_disconnect) {
+    int c;
+    memset(out, 0, sizeof(*out));
+    out->tick = tick;
+    out->seq = 0u;
+    out->channel_count = (uint8_t)hid_clamp_ch_count(p->channel_count);
+    out->ch[0] = 0.0f;
+    out->ch[1] = 0.0f;
+    out->ch[2] = p->failsafe_throttle ? 0.0f : -1.0f;
+    out->ch[3] = 0.0f;
+    if (hold_aux_from_hold && p->failsafe_hold_aux && g_hid.have_sample) {
+        for (c = 4; c < (int)HID_MAX_CHANNELS; c++) {
+            out->ch[c] = g_hid.hold.ch[c];
+        }
+        out->switches = g_hid.hold.switches;
+    } else {
+        for (c = 4; c < (int)HID_MAX_CHANNELS; c++) {
+            out->ch[c] = 0.0f;
+        }
+        out->switches = 0u;
+    }
+    out->flags = (uint8_t)(HID_TICK_VALID | HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED);
+    (void)is_timeout_disconnect;
+}
+
+int hid_tick_begin(mt_tick_t tick, mt_input_tick_sample *out) {
+    const hid_profile *p;
+    uint32_t tail;
+    uint32_t head;
+    uint32_t avail;
+    uint32_t timeout_ticks;
+    uint32_t ch_count;
+
+    if (!out) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (!g_hid.initialized) {
+        p = hid_get_profile();
+        hid_failsafe_sample(p, tick, out, 0, 0);
+        hid_store_last(out);
+        return 0;
+    }
+    p = hid_get_profile();
+    ch_count = hid_clamp_ch_count(p->channel_count);
+    timeout_ticks = hid_timeout_ticks_from_profile(p);
+    g_hid.timeout_ticks = timeout_ticks;
+
+    if (g_hid.replay_mode == HID_MODE_REPLAY) {
+        hid_replay_tick_begin(tick, out);
+        hid_store_last(out);
+        g_hid.current_tick_hint = (uint32_t)tick;
+        return 0;
+    }
+
+    if (g_hid.device_open && g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD) {
+        hid_keyboard_tick(tick);
+    }
+
+    tail = hid_atomic_load_u32(&g_hid.q.tail);
+    head = hid_atomic_load_u32(&g_hid.q.head);
+    avail = tail - head;
+
+    if (avail >= 1u) {
+        int coalesced = 0;
+        uint32_t idx = (tail - 1u) & (HID_QUEUE_CAP - 1u);
+        hid_raw_sample r = g_hid.q.slot[idx];
+        uint32_t depth_before = avail;
+
+        if (avail > 1u) {
+            coalesced = 1;
+            hid_atomic_add_u64(&g_hid.samples_coalesced, (uint64_t)(avail - 1u));
+        }
+        hid_atomic_store_u32(&g_hid.q.head, tail);
+
+        if (r.flags & HID_RAW_FLAG_DISCONNECT) {
+            g_hid.device_connected = 0;
+            g_hid.in_failsafe = 1;
+            hid_failsafe_sample(p, tick, out, 1, 0);
+            out->queue_depth = (uint8_t)(avail > 31u ? 31u : avail);
+            if (coalesced) {
+                /* маркер разрыва не является data-сэмплом */
+            }
+            hid_store_last(out);
+            g_hid.current_tick_hint = (uint32_t)tick;
+            return 0;
+        }
+
+        if (g_hid.have_seq && r.seq > g_hid.last_seq + 1u) {
+            hid_atomic_add_u64(&g_hid.seq_gaps, r.seq - g_hid.last_seq - 1u);
+        }
+        g_hid.last_seq = r.seq;
+        g_hid.have_seq = 1;
+
+        memset(out, 0, sizeof(*out));
+        out->tick = tick;
+        out->seq = (r.flags & HID_RAW_FLAG_SYNTHETIC) ? 0u : r.seq;
+        out->channel_count = (uint8_t)ch_count;
+        out->queue_depth = (uint8_t)(depth_before > 31u ? 31u : depth_before);
+        hid_sample_from_raw(p, hid_effective_layout(p), &r, out->ch, &out->switches, NULL);
+        out->flags = (uint8_t)(HID_TICK_VALID | HID_TICK_NEW);
+        if (coalesced) {
+            out->flags |= HID_TICK_COALESCED;
+        }
+        g_hid.hold = *out;
+        g_hid.have_sample = 1;
+        g_hid.last_new_tick = tick;
+        g_hid.in_failsafe = 0;
+        g_hid.device_connected = 1;
+        hid_atomic_add_u64(&g_hid.samples_consumed, 1u);
+
+        {
+            uint32_t lat = 0u;
+            mt_tick_t hint = (mt_tick_t)r.tick_hint;
+            if (tick >= hint) {
+                mt_tick_t d = tick - hint;
+                lat = (d > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)d;
+            }
+            hid_hist_add(g_hid.hist_ticks, &g_hid.hist_ticks_total, &g_hid.latency_max, lat);
+        }
+        if (g_hid.wallclock_enabled && r.device_ts_us != 0u) {
+            uint64_t now = hid__be_now_us();
+            if (now >= r.device_ts_us) {
+                uint64_t w = now - r.device_ts_us;
+                uint32_t w32 = (w > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)w;
+                hid_hist_add(g_hid.hist_wall, &g_hid.hist_wall_total, &g_hid.wall_max, w32);
+            }
+        }
+        if (g_hid.have_rate_tick && tick > g_hid.last_rate_tick) {
+            float inst = (float)MT_TICK_HZ / (float)(tick - g_hid.last_rate_tick);
+            if (g_hid.sample_rate_ema == 0.0f) {
+                g_hid.sample_rate_ema = inst;
+            } else {
+                g_hid.sample_rate_ema += (inst - g_hid.sample_rate_ema) * 0.1f;
+            }
+        }
+        g_hid.last_rate_tick = tick;
+        g_hid.have_rate_tick = 1;
+    } else {
+        if (g_hid.have_sample && g_hid.device_connected && !g_hid.in_failsafe &&
+            (tick - g_hid.last_new_tick) <= (mt_tick_t)timeout_ticks) {
+            uint32_t sw = g_hid.hold.switches;
+            *out = g_hid.hold;
+            out->tick = tick;
+            out->flags = (uint8_t)(HID_TICK_VALID | HID_TICK_HOLD);
+            out->queue_depth = 0u;
+            out->switches = sw;
+            hid_atomic_add_u64(&g_hid.samples_held, 1u);
+        } else {
+            hid_failsafe_sample(p, tick, out, 1, 1);
+            out->queue_depth = 0u;
+            if (!g_hid.in_failsafe) {
+                g_hid.in_failsafe = 1;
+                hid_atomic_add_u64(&g_hid.timeouts, 1u);
+            }
+        }
+    }
+    hid_store_last(out);
+    g_hid.current_tick_hint = (uint32_t)tick;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Drain-функции без тиков                                                    */
+/* ------------------------------------------------------------------------- */
+
+int hid_poll(mt_input_sample *out, int cap) {
+    const hid_profile *p;
+    const hid_report_layout *layout;
+    int n = 0;
+    if (!out || cap < 0) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (cap == 0) {
+        return 0;
+    }
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    p = hid_get_profile();
+    layout = hid_effective_layout(p);
+    while (n < cap) {
+        uint32_t tail = hid_atomic_load_u32(&g_hid.q.tail);
+        uint32_t head = hid_atomic_load_u32(&g_hid.q.head);
+        hid_raw_sample r;
+        if (tail == head) {
+            break;
+        }
+        r = g_hid.q.slot[head & (HID_QUEUE_CAP - 1u)];
+        hid_atomic_store_u32(&g_hid.q.head, head + 1u);
+        if (r.flags & HID_RAW_FLAG_DISCONNECT) {
+            continue;
+        }
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].seq = r.seq;
+        out[n].device_ts_us = r.device_ts_us;
+        hid_sample_from_raw(p, layout, &r, out[n].ch, &out[n].switches, &out[n].connected);
+        n++;
+    }
+    return n;
+}
+
+int hid_poll_raw(hid_raw_sample *out, int cap) {
+    int n = 0;
+    if (!out || cap < 0) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (cap == 0) {
+        return 0;
+    }
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    while (n < cap) {
+        uint32_t tail = hid_atomic_load_u32(&g_hid.q.tail);
+        uint32_t head = hid_atomic_load_u32(&g_hid.q.head);
+        hid_raw_sample r;
+        if (tail == head) {
+            break;
+        }
+        r = g_hid.q.slot[head & (HID_QUEUE_CAP - 1u)];
+        hid_atomic_store_u32(&g_hid.q.head, head + 1u);
+        if (r.flags & HID_RAW_FLAG_DISCONNECT) {
+            continue;
+        }
+        out[n++] = r;
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Калибровка                                                                 */
+/* ------------------------------------------------------------------------- */
+
+void hid_calibration_begin(hid_calibration *c) {
+    if (!c) {
+        return;
+    }
+    memset(c, 0, sizeof(*c));
+}
+
+void hid_calibration_update(hid_calibration *c, const hid_raw_sample *r) {
+    int i;
+    int count;
+    if (!c || !r) {
+        return;
+    }
+    if (r->flags & HID_RAW_FLAG_DISCONNECT) {
+        return;
+    }
+    count = (int)r->axis_count;
+    if (count > (int)HID_MAX_AXES) {
+        count = (int)HID_MAX_AXES;
+    }
+    if (c->samples == 0u) {
+        c->axis_count = (uint8_t)count;
+        for (i = 0; i < count; i++) {
+            c->min[i] = r->axis_raw[i];
+            c->max[i] = r->axis_raw[i];
+        }
+    } else {
+        if (count > (int)c->axis_count) {
+            count = (int)c->axis_count;
+        }
+        for (i = 0; i < count; i++) {
+            if (r->axis_raw[i] < c->min[i]) {
+                c->min[i] = r->axis_raw[i];
+            }
+            if (r->axis_raw[i] > c->max[i]) {
+                c->max[i] = r->axis_raw[i];
+            }
+        }
+    }
+    c->samples++;
+}
+
+void hid_calibration_capture_center(hid_calibration *c, const hid_raw_sample *r) {
+    int i;
+    int count;
+    if (!c || !r) {
+        return;
+    }
+    if (r->flags & HID_RAW_FLAG_DISCONNECT) {
+        return;
+    }
+    count = (int)r->axis_count;
+    if (count > (int)HID_MAX_AXES) {
+        count = (int)HID_MAX_AXES;
+    }
+    if (c->axis_count == 0u) {
+        c->axis_count = (uint8_t)count;
+    }
+    if (count > (int)c->axis_count) {
+        count = (int)c->axis_count;
+    }
+    for (i = 0; i < count; i++) {
+        c->center[i] = r->axis_raw[i];
+    }
+    c->has_center = 1u;
+}
+
+static float hid_norm_raw_axis(int32_t raw, int32_t lmin, int32_t lmax) {
+    float x;
+    int64_t den = (int64_t)lmax - (int64_t)lmin;
+    if (den <= 0) {
+        return 0.0f;
+    }
+    x = ((float)((int64_t)raw - (int64_t)lmin) / (float)den) * 2.0f - 1.0f;
+    return hid_clampf(x, -1.0f, 1.0f);
+}
+
+int hid_calibration_finish(const hid_calibration *c, const hid_report_layout *layout,
+                           hid_profile *p) {
+    int cidx;
+    int used = 0;
+    if (!c || !layout || !p) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (c->samples == 0u || !c->has_center || c->axis_count == 0u) {
+        return -(int)MT_ERR_CONFIG;
+    }
+    if (layout->axis_count == 0u || layout->axis_count > HID_MAX_AXES) {
+        return -(int)MT_ERR_CONFIG;
+    }
+    for (cidx = 0; cidx < (int)HID_MAX_CHANNELS; cidx++) {
+        int axis = p->src_axis[cidx];
+        const hid_axis_field *a;
+        if (axis == 0xFF) {
+            continue;
+        }
+        if (axis < 0 || axis >= (int)HID_MAX_AXES) {
+            return -(int)MT_ERR_CONFIG;
+        }
+        if (axis >= (int)layout->axis_count || axis >= (int)c->axis_count) {
+            return -(int)MT_ERR_CONFIG;
+        }
+        a = &layout->axis[axis];
+        if (a->logical_max <= a->logical_min) {
+            return -(int)MT_ERR_CONFIG;
+        }
+        if (c->max[axis] <= c->min[axis]) {
+            return -(int)MT_ERR_CONFIG;
+        }
+        if (c->center[axis] < c->min[axis] || c->center[axis] > c->max[axis]) {
+            return -(int)MT_ERR_CONFIG;
+        }
+        p->min[cidx] = hid_norm_raw_axis(c->min[axis], a->logical_min, a->logical_max);
+        p->max[cidx] = hid_norm_raw_axis(c->max[axis], a->logical_min, a->logical_max);
+        p->center[cidx] = hid_norm_raw_axis(c->center[axis], a->logical_min, a->logical_max);
+        used++;
+    }
+    if (used == 0) {
+        return -(int)MT_ERR_CONFIG;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Жизненный цикл и устройство                                                */
+/* ------------------------------------------------------------------------- */
+
+int hid_init(void) {
+    int rc;
+    if (g_hid.initialized) {
+        return 0;
+    }
+    memset(&g_hid, 0, sizeof(g_hid));
+    hid__default_profile(&g_hid.prof_slots[0]);
+    hid__default_profile(&g_hid.prof_slots[1]);
+    g_hid.prof_active = 0u;
+    g_hid.in_failsafe = 1;
+    g_hid.active_backend = (uint32_t)HID_BACKEND_AUTO;
+    rc = hid__be_init();
+    if (rc < 0) {
+        return rc;
+    }
+    g_hid.initialized = 1;
+    return 0;
+}
+
+void hid_shutdown(void) {
+    if (!g_hid.initialized) {
+        return;
+    }
+    if (g_hid.device_open) {
+        (void)hid_close();
+    }
+    hid__be_shutdown();
+    g_hid.initialized = 0;
+    g_hid.device_open = 0;
+    g_hid.device_connected = 0;
+    g_hid.have_sample = 0;
+    g_hid.in_failsafe = 1;
+    hid_queue_reset();
+}
+
+static int hid_refresh_devices(void) {
+    int total;
+    memset(g_hid.devices, 0, sizeof(g_hid.devices));
+    total = hid__be_enumerate(g_hid.devices, HID_INTERNAL_MAX_DEVICES);
+    if (total < 0) {
+        g_hid.device_count = 0;
+        g_hid.enumerated = 1;
+        return total;
+    }
+    if (total > HID_INTERNAL_MAX_DEVICES) {
+        total = HID_INTERNAL_MAX_DEVICES;
+    }
+    g_hid.device_count = total;
+    g_hid.enumerated = 1;
+    return total;
+}
+
+int hid_enumerate(hid_device_info *out, int cap) {
+    int total;
+    int copied;
+    int i;
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (cap < 0 || (out == NULL && cap > 0)) {
+        return -(int)MT_ERR_INVALID;
+    }
+    total = hid_refresh_devices();
+    if (total < 0) {
+        return total;
+    }
+    if (out) {
+        copied = total < cap ? total : cap;
+        for (i = 0; i < copied; i++) {
+            out[i] = g_hid.devices[i];
+        }
+    } else {
+        copied = 0;
+    }
+    return out ? copied : total;
+}
+
+static int hid_device_matches(const hid_device_info *d, const hid_device_config *cfg,
+                              const hid_profile *p, hid_backend req) {
+    uint16_t vid;
+    uint16_t pid;
+    if (req != HID_BACKEND_AUTO && (hid_backend)d->backend != req) {
+        return 0;
+    }
+    if (cfg->path[0] != '\0') {
+        return strcmp(d->path, cfg->path) == 0;
+    }
+    vid = cfg->vendor_id ? cfg->vendor_id : p->vendor_id;
+    pid = cfg->product_id ? cfg->product_id : p->product_id;
+    if (vid != 0u && d->vendor_id != vid) {
+        return 0;
+    }
+    if (pid != 0u && d->product_id != pid) {
+        return 0;
+    }
+    if (p->usage_page != 0u && d->usage_page != 0u && d->usage_page != p->usage_page) {
+        return 0;
+    }
+    if (p->usage != 0u && d->usage != 0u && d->usage != p->usage) {
+        return 0;
+    }
+    return 1;
+}
+
+static void hid_fill_virtual_info(hid_device_info *info, hid_backend b) {
+    memset(info, 0, sizeof(*info));
+    memcpy(info->path, "virtual://replay", 17);
+    memcpy(info->serial, "MT-REPLAY-0001", 15);
+    memcpy(info->product, "Virtual HID source", 19);
+    info->vendor_id = 0x1209u;
+    info->product_id = 0x4F54u;
+    info->usage_page = 1u;
+    info->usage = 5u;
+    info->release_number = 0x0100u;
+    info->interface_number = 0u;
+    info->bus = 3u;
+    info->backend = (uint8_t)b;
+    info->is_gamepad = 1u;
+    info->report_len = 19u;
+    info->poll_hz_max = 1000u;
+}
+
+static void hid_apply_open_cfg(const hid_profile *p, const hid_device_config *cfg,
+                               hid_device_config *out) {
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(hid_device_config);
+    if (cfg) {
+        *out = *cfg;
+        if (out->struct_size == 0u) {
+            out->struct_size = (uint32_t)sizeof(hid_device_config);
+        }
+    }
+    if (!cfg) {
+        out->vendor_id = p->vendor_id;
+        out->product_id = p->product_id;
+        out->report_id = p->report_id;
+        out->report_size = p->report_size;
+        out->poll_hz = p->poll_hz ? p->poll_hz : HID_DEFAULT_POLL_HZ;
+        out->channels = p->channel_count;
+        out->backend = HID_BACKEND_AUTO;
+        out->flags = 0u;
+        out->read_timeout_ms = 0u;
+    } else {
+        if (out->vendor_id == 0u) {
+            out->vendor_id = p->vendor_id;
+        }
+        if (out->product_id == 0u) {
+            out->product_id = p->product_id;
+        }
+    }
+    if (out->poll_hz == 0u) {
+        out->poll_hz = HID_DEFAULT_POLL_HZ;
+    }
+    if (out->read_timeout_ms == 0u) {
+        out->read_timeout_ms = 1u;
+    }
+    if (out->read_timeout_ms > 10u) {
+        out->read_timeout_ms = 10u;
+    }
+    if (out->channels == 0u) {
+        out->channels = 16u;
+    }
+    if (out->channels > 16u) {
+        out->channels = 16u;
+    }
+}
+
+int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
+    const hid_profile *p;
+    hid_device_config eff;
+    hid_device_info info;
+    int have_info = 0;
+    hid_backend req;
+    hid_backend backend = HID_BACKEND_AUTO;
+    hid_report_layout layout;
+    int have_layout = 0;
+    uint32_t report_id;
+    uint32_t report_size;
+    int rc;
+    int i;
+
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    p = hid_get_profile();
+    hid_apply_open_cfg(p, cfg, &eff);
+    req = eff.backend;
+    memset(&info, 0, sizeof(info));
+
+    if (g_hid.device_open) {
+        (void)hid_close();
+    }
+
+    if (req != HID_BACKEND_AUTO && hid__be_supported(req) == 0) {
+        hid__backend_event(HID_EVT_OPEN_FAILED);
+        return -(int)MT_ERR_CONFIG;
+    }
+
+    if (req == HID_BACKEND_KEYBOARD) {
+        backend = HID_BACKEND_KEYBOARD;
+        hid_fill_virtual_info(&info, HID_BACKEND_KEYBOARD);
+        memcpy(info.path, "virtual://keyboard", 19);
+        have_info = 1;
+    } else if (req == HID_BACKEND_REPLAY) {
+        backend = HID_BACKEND_REPLAY;
+        have_info = 0;
+        if (device_id != HID_DEVICE_ANY && device_id < (mt_id_t)HID_INTERNAL_MAX_DEVICES) {
+            /* снимок последнего enumerate хранится в бэкенде; для replay достаточно
+             * синтетического описания */
+        }
+        hid_fill_virtual_info(&info, HID_BACKEND_REPLAY);
+        have_info = 1;
+    } else if (req == HID_BACKEND_AUTO) {
+        int found = 0;
+        if (!g_hid.enumerated) {
+            (void)hid_refresh_devices();
+        }
+        if (device_id != HID_DEVICE_ANY) {
+            if (device_id < (mt_id_t)g_hid.device_count) {
+                info = g_hid.devices[device_id];
+                have_info = 1;
+                found = 1;
+                backend = (hid_backend)info.backend;
+                if (backend == HID_BACKEND_AUTO) {
+                    backend = HID_BACKEND_HIDAPI;
+                }
+            }
+        } else {
+            for (i = 0; i < g_hid.device_count; i++) {
+                hid_backend b = (hid_backend)g_hid.devices[i].backend;
+                if (b == HID_BACKEND_REPLAY) {
+                    continue;
+                }
+                if (!hid__be_supported(b)) {
+                    continue;
+                }
+                if (hid_device_matches(&g_hid.devices[i], &eff, p, HID_BACKEND_AUTO)) {
+                    info = g_hid.devices[i];
+                    have_info = 1;
+                    backend = b;
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            int any_real = hid__be_supported(HID_BACKEND_HIDAPI) ||
+                           hid__be_supported(HID_BACKEND_SDL_JOYSTICK) ||
+                           hid__be_supported(HID_BACKEND_WEBHID) ||
+                           hid__be_supported(HID_BACKEND_GAMEPAD);
+            if (!any_real && hid__be_supported(HID_BACKEND_REPLAY)) {
+                backend = HID_BACKEND_REPLAY;
+                hid_fill_virtual_info(&info, HID_BACKEND_REPLAY);
+                have_info = 1;
+                found = 1;
+            } else if (eff.flags & HID_OPEN_KEYBOARD_FALLBACK) {
+                backend = HID_BACKEND_KEYBOARD;
+                hid_fill_virtual_info(&info, HID_BACKEND_KEYBOARD);
+                memcpy(info.path, "virtual://keyboard", 19);
+                have_info = 1;
+                found = 1;
+            }
+        }
+        if (!found) {
+            hid__backend_event(HID_EVT_OPEN_FAILED);
+            return -(int)MT_ERR_CONFIG;
+        }
+    } else {
+        if (!g_hid.enumerated) {
+            (void)hid_refresh_devices();
+        }
+        if (device_id != HID_DEVICE_ANY) {
+            if (device_id >= (mt_id_t)g_hid.device_count) {
+                hid__backend_event(HID_EVT_OPEN_FAILED);
+                return -(int)MT_ERR_INVALID;
+            }
+            info = g_hid.devices[device_id];
+            if ((hid_backend)info.backend != req) {
+                hid__backend_event(HID_EVT_OPEN_FAILED);
+                return -(int)MT_ERR_CONFIG;
+            }
+            have_info = 1;
+            backend = req;
+        } else {
+            for (i = 0; i < g_hid.device_count; i++) {
+                if ((hid_backend)g_hid.devices[i].backend != req) {
+                    continue;
+                }
+                if (hid_device_matches(&g_hid.devices[i], &eff, p, req)) {
+                    info = g_hid.devices[i];
+                    have_info = 1;
+                    backend = req;
+                    break;
+                }
+            }
+            if (!have_info && (eff.flags & HID_OPEN_KEYBOARD_FALLBACK) &&
+                req == HID_BACKEND_HIDAPI) {
+                backend = HID_BACKEND_KEYBOARD;
+                hid_fill_virtual_info(&info, HID_BACKEND_KEYBOARD);
+                memcpy(info.path, "virtual://keyboard", 19);
+                have_info = 1;
+            }
+            if (!have_info) {
+                hid__backend_event(HID_EVT_OPEN_FAILED);
+                return -(int)MT_ERR_CONFIG;
+            }
+        }
+    }
+
+    rc = hid__be_open(&eff, have_info ? &info : NULL, backend);
+    if (rc < 0) {
+        hid__backend_event(HID_EVT_OPEN_FAILED);
+        return rc;
+    }
+
+    /* Раскладка: приоритет — profile.layout (override), иначе descriptor устройства. */
+    if (p->layout.axis_count > 0u) {
+        layout = p->layout;
+        have_layout = 1;
+    } else if (backend == HID_BACKEND_HIDAPI) {
+        uint8_t desc[4096];
+        int dlen = hid__be_get_report_descriptor(desc, (int)sizeof(desc));
+        hid_report_layout parsed;
+        if (dlen > 0 && hid__parse_report_descriptor(desc, (size_t)dlen, &parsed) == 0 &&
+            parsed.axis_count > 0u) {
+            layout = parsed;
+            have_layout = 1;
+        } else {
+            hid__be_close();
+            hid__backend_event(HID_EVT_OPEN_FAILED);
+            return -(int)MT_ERR_CONFIG;
+        }
+    } else {
+        hid__default_layout(&layout);
+        have_layout = 1;
+    }
+    if (!have_layout) {
+        hid__be_close();
+        hid__backend_event(HID_EVT_OPEN_FAILED);
+        return -(int)MT_ERR_CONFIG;
+    }
+
+    report_id = eff.report_id != 0u ? eff.report_id : (uint32_t)layout.report_id;
+    if (layout.axis_count > 0u && layout.report_id != 0u && eff.report_id == 0u) {
+        report_id = layout.report_id;
+    }
+    report_size = eff.report_size != 0u ? eff.report_size : (uint32_t)p->report_size;
+
+    rc = hid__be_start(&layout, (uint8_t)(report_id & 0xFFu), (uint8_t)(report_size & 0xFFu),
+                       eff.poll_hz);
+    if (rc < 0) {
+        hid__be_close();
+        hid__backend_event(HID_EVT_OPEN_FAILED);
+        return rc;
+    }
+
+    hid_queue_reset();
+    g_hid.device_open = 1;
+    g_hid.device_connected = 1;
+    g_hid.open_cfg = eff;
+    g_hid.open_info = info;
+    g_hid.layout = layout;
+    g_hid.have_layout = 1;
+    g_hid.open_flags = eff.flags;
+    g_hid.wallclock_enabled = (eff.flags & HID_OPEN_STATS_WALLCLOCK) ? 1 : 0;
+    g_hid.active_backend = (uint32_t)backend;
+    g_hid.in_failsafe = 1;
+    g_hid.have_sample = 0;
+    g_hid.have_seq = 0;
+    g_hid.last_seq = 0;
+    g_hid.kb_have = 0;
+    memset(g_hid.kb_ch, 0, sizeof(g_hid.kb_ch));
+    memset(g_hid.kb_axes, 0, sizeof(g_hid.kb_axes));
+    g_hid.kb_prev_buttons = 0u;
+    hid__backend_event(HID_EVT_ATTACHED);
+    return 0;
+}
+
+int hid_close(void) {
+    if (!g_hid.initialized || !g_hid.device_open) {
+        return -(int)MT_ERR_INVALID;
+    }
+    hid__be_stop();
+    hid__be_close();
+    g_hid.device_open = 0;
+    g_hid.device_connected = 0;
+    g_hid.in_failsafe = 1;
+    hid__backend_event(HID_EVT_DETACHED);
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Экспорт для бэкенда                                                        */
+/* ------------------------------------------------------------------------- */
+
+void hid__backend_event(uint32_t flags) {
+    hid_atomic_or_u32(&g_hid.events, flags);
+}
+
+void hid__backend_set_connected(int connected, hid_backend backend) {
+    g_hid.device_connected = connected ? 1 : 0;
+    if (connected && backend >= HID_BACKEND_AUTO && backend <= HID_BACKEND_REPLAY) {
+        g_hid.active_backend = (uint32_t)backend;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Статус, статистика, web                                                    */
+/* ------------------------------------------------------------------------- */
+
+int hid_backend_supported(hid_backend b) {
+    if (b < HID_BACKEND_AUTO || b > HID_BACKEND_REPLAY) {
+        return 0;
+    }
+    return hid__be_supported(b);
+}
+
+void hid_get_status(hid_status *out) {
+    uint32_t tail;
+    uint32_t head;
+    uint32_t depth;
+    int have_sample;
+    int in_failsafe;
+
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(hid_status);
+    tail = hid_atomic_load_u32(&g_hid.q.tail);
+    head = hid_atomic_load_u32(&g_hid.q.head);
+    depth = tail - head;
+    if (depth > HID_QUEUE_CAP) {
+        depth = HID_QUEUE_CAP;
+    }
+    have_sample = g_hid.have_sample;
+    in_failsafe = g_hid.in_failsafe;
+    out->connected =
+        (uint8_t)((g_hid.device_open && g_hid.device_connected && !in_failsafe && have_sample) ? 1
+                                                                                               : 0);
+    out->backend = (uint8_t)g_hid.active_backend;
+    out->flags = 0u;
+    if (have_sample) {
+        out->flags |= HID_STATUS_HAS_SAMPLE;
+    }
+    if (g_hid.replay_mode == HID_MODE_REPLAY) {
+        out->flags |= HID_STATUS_REPLAY;
+    }
+#if defined(MT_HID_WEB)
+    out->flags |= HID_STATUS_WEB;
+#else
+    if (g_hid.active_backend == (uint32_t)HID_BACKEND_WEBHID ||
+        g_hid.active_backend == (uint32_t)HID_BACKEND_GAMEPAD) {
+        out->flags |= HID_STATUS_WEB;
+    }
+#endif
+    out->sample_rate_hz = g_hid.sample_rate_ema;
+    out->queue_depth = depth;
+    out->queue_depth_max =
+        g_hid.queue_depth_max > HID_QUEUE_CAP ? HID_QUEUE_CAP : g_hid.queue_depth_max;
+    out->samples_produced = hid_atomic_load_u64(&g_hid.samples_produced);
+    out->samples_consumed = hid_atomic_load_u64(&g_hid.samples_consumed);
+    out->samples_coalesced = hid_atomic_load_u64(&g_hid.samples_coalesced);
+    out->samples_dropped = hid_atomic_load_u64(&g_hid.samples_dropped);
+    out->samples_held = hid_atomic_load_u64(&g_hid.samples_held);
+    out->seq_gaps = hid_atomic_load_u64(&g_hid.seq_gaps);
+    out->timeouts = hid_atomic_load_u64(&g_hid.timeouts);
+    out->latency_ticks_p50 = hid_hist_percentile(g_hid.hist_ticks, g_hid.hist_ticks_total, 50u);
+    out->latency_ticks_p99 = hid_hist_percentile(g_hid.hist_ticks, g_hid.hist_ticks_total, 99u);
+    out->latency_ticks_max = g_hid.latency_max;
+    if (g_hid.wallclock_enabled) {
+        out->wall_p50_us = hid_hist_percentile(g_hid.hist_wall, g_hid.hist_wall_total, 50u);
+        out->wall_p99_us = hid_hist_percentile(g_hid.hist_wall, g_hid.hist_wall_total, 99u);
+        out->wall_max_us = g_hid.wall_max;
+    }
+    out->event_flags = hid_atomic_exchange_u32(&g_hid.events, 0u);
+}
+
+void hid_reset_stats(void) {
+    int i;
+    if (!g_hid.initialized) {
+        return;
+    }
+    hid_atomic_store_u64(&g_hid.samples_produced, 0u);
+    hid_atomic_store_u64(&g_hid.samples_dropped, 0u);
+    hid_atomic_store_u64(&g_hid.samples_consumed, 0u);
+    hid_atomic_store_u64(&g_hid.samples_coalesced, 0u);
+    hid_atomic_store_u64(&g_hid.samples_held, 0u);
+    hid_atomic_store_u64(&g_hid.seq_gaps, 0u);
+    hid_atomic_store_u64(&g_hid.timeouts, 0u);
+    g_hid.queue_depth_max = 0u;
+    for (i = 0; i < (int)HID_LAT_BUCKETS; i++) {
+        g_hid.hist_ticks[i] = 0u;
+        g_hid.hist_wall[i] = 0u;
+    }
+    g_hid.hist_ticks_total = 0u;
+    g_hid.hist_wall_total = 0u;
+    g_hid.latency_max = 0u;
+    g_hid.wall_max = 0u;
+    g_hid.sample_rate_ema = 0.0f;
+    g_hid.have_rate_tick = 0;
+}
+
+int hid_request_device(void) {
+    return hid__be_request_device();
+}
