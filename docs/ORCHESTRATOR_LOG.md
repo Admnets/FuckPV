@@ -1190,3 +1190,12 @@
 - decisions: T-090 done (71c0fec); T-091 in_progress — пересборка и пересъёмка с манифестом после T-090; A-002 (GFX UI-local) не трогать без решения PO; HR-002 остаётся blocked до T-091, решения PO по A-002 и повторной проверки
 - next: Запустить T-091 (сборка cleanroom+betaflight, пересъёмка output/hr-002, манифест), принять; затем доложить PO: AUDIT-009 FAIL, non-PO исправления закрыты, нужен выбор по A-002 и повторная проверка
 - refs: T-090; PR #87; 71c0fec; AUDIT-009; T-091; HR-002; L-126
+
+## L-128 — 2026-12-19 — T-091 выполнена: HR-002 артефакты пересобраны/пересняты; остаётся A-002 PO
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять T-091: пересобраны cleanroom и betaflight от main b249b81/71c0fec, пересъёмка output/hr-002 (45 уникальных PNG + MANIFEST/README, A-003 исправлен), обновлены output/hr-002-betaflight (exe + 2 контрольных снимка betaflight); подготовлен отчёт PO
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/hr-002/**; output/hr-002-betaflight/** (не коммитятся)
+- checks: cleanroom ctest -LE slow 53/53 (e2e 140, gl_smoke 29, ui_layer_unit 542); betaflight ctest 59/59 (e2e 140); check_deps/flags/symbols OK; 45 PNG 1280×720 уникальны, подписи сверены с ui_screen/frame/ui_hash; модалки с видимыми кнопками (11 910–12 195 amber px); скопированный betaflight exe: stage4 fc_armed=1 osd_cells=17 respawns=0
+- decisions: A-001/A-003/A-004…A-007 закрыты non-PO (T-090/T-091); A-002 (GFX-настройки UI-local) НЕ тронут — требуется решение PO об объёме; A-008 (реальный Radiomaster Pocket/ручной прогон) PENDING; HR-002 остаётся blocked до решения PO и повторной проверки AUDIT-009; старый запущенный betaflight-процесс в окне Проводника требует перезапуска
+- next: Получить решение PO по A-002; затем повторная проверка AUDIT-009/закрытие находок и HR-002 с новыми артефактами
+- refs: T-091; T-090; AUDIT-009; HR-002; L-127
