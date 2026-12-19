@@ -1100,3 +1100,12 @@
 - decisions: HR-001: 19 блокеров (HR-001-01…18,21) и 2 пожелания (HR-001-19,20) приняты PO; объём MVP не меняется; T-085/T-086/T-087 запускаются субагентам по §15; AUDIT-009 — после исправлений
 - next: Запустить субагентов T-085, T-086, T-087; принять и слить исправления; перепроверить UI; затем AUDIT-009 по указанию PO
 - refs: HR-001-ui.md; T-085; T-086; T-087; AUDIT-009; L-116
+
+## L-118 — 2026-12-19 — T-085/T-087 приняты (PR #84); старт T-086
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принят и squash-merged PR #84 (T-085 UI HR-001-04..12,16..21 и T-087 HID/калибровка HR-001-13..15; 3cc56d7); обновлены handoff ui_layer/platform_hid/mt_app; T-086 (выбор уровня/пресета, спавн, OSD) переведена в in_progress
+- files: src/ui/**; src/platform/hid/platform_hid.c; src/app/mt_app.c; tests/unit/test_ui_layer.c; tests/unit/test_platform_hid.c; tests/tooling/test_mt_app.py; docs/handoff/{ui_layer,platform_hid,mt_app}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 53/53 PASS; virtual-only 52/52; ui_layer_unit 493; platform_hid_unit 816/4333; e2e 102; check_deps/flags/symbols/mojibake/format PASS; PR #84 MERGED 3cc56d7
+- decisions: T-085+T-087 приняты совместным срезом (пересечение ui_calib/ui_internal); GFX настройки UI-local (вне контракта ui_layer) — отмечено; реальный пульт Radiomaster Pocket PENDING; T-086 запускается отдельно; AUDIT-009 после T-086
+- next: Завершить T-086 (Dev-I): выбор карточки без старта, спавн не в воздухе, OSD в полёте; принять/слить; затем AUDIT-009
+- refs: PR #84 merge 3cc56d7; HR-001; T-085; T-087; T-086; L-117
