@@ -496,7 +496,7 @@ int hid__validate_profile(const hid_profile *p) {
         if (a->logical_max <= a->logical_min) {
             return -1;
         }
-        if (a->flags & (uint8_t)~(HID_AXIS_FLAG_SIGNED | HID_AXIS_FLAG_RELATIVE)) {
+        if ((a->flags & ~(HID_AXIS_FLAG_SIGNED | HID_AXIS_FLAG_RELATIVE)) != 0u) {
             return -1;
         }
     }

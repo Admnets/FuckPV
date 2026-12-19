@@ -352,10 +352,11 @@ mt_status mt_app_gl_create(mt_app_window *w, int major, int minor, int vsync, mt
     p_get = SDL_GL_GetProcAddress("glGetString");
     p_clear = SDL_GL_GetProcAddress("glClearDepth");
     if (p_get) {
-        memcpy(&get_fn, &p_get, sizeof(get_fn) < sizeof(p_get) ? sizeof(get_fn) : sizeof(p_get));
+        memcpy((void *)&get_fn, &p_get,
+               sizeof(get_fn) < sizeof(p_get) ? sizeof(get_fn) : sizeof(p_get));
     }
     if (p_clear) {
-        memcpy(&clear_fn, &p_clear,
+        memcpy((void *)&clear_fn, &p_clear,
                sizeof(clear_fn) < sizeof(p_clear) ? sizeof(clear_fn) : sizeof(p_clear));
     }
     mt__platform_set_gl_hook(sdl_gl_proc_hook, &get_fn, &clear_fn);

@@ -1214,7 +1214,8 @@ if(MT_BUILD_TESTS)
               --level "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
               --level-bando "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl"
               --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
-              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_smoke_work")
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_smoke_work"
+              --fc-backend "${MT_FC_BACKEND}")
     add_test(NAME mt_app_gl_smoke
       COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mt_app.py"
               --mode gl
@@ -1222,7 +1223,8 @@ if(MT_BUILD_TESTS)
               --level "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
               --level-bando "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl"
               --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
-              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_gl_smoke_work")
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_gl_smoke_work"
+              --fc-backend "${MT_FC_BACKEND}")
     set_tests_properties(mt_app_gl_smoke PROPERTIES SKIP_RETURN_CODE 77)
     # T-076: e2e headless сценарии Stage 4 (UI/HID/настройки/калибровка).
     add_test(NAME mt_app_e2e
@@ -1232,7 +1234,8 @@ if(MT_BUILD_TESTS)
               --level "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
               --level-bando "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl"
               --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
-              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_e2e_work")
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_e2e_work"
+              --fc-backend "${MT_FC_BACKEND}")
   endif()
 
   add_test(NAME check_symbols_selftest

@@ -85,7 +85,7 @@ void ui_d_screen_main(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in 
     static const char *row_keys[3] = {"menu.flight", "menu.settings", "menu.quit"};
     static const char *row_hints[3] = {"menu.fly_hint", "menu.settings_hint", "menu.quit_hint"};
     char right[64];
-    uint32_t y;
+    float y;
     uint32_t i;
     (void)in;
     ui_d_header(ctx, st, "app.title", "app.subtitle", "RU/EN · OSD 30×16 · F3");

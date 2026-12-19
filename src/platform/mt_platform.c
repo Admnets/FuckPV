@@ -48,14 +48,14 @@ void mt__platform_set_gl_hook(mt_platform_proc_hook hook,
                               const void* get_string_fn,
                               const void* clear_depth_fn) {
     g_gl_proc_hook = hook;
-    memset(&g_real_get_string, 0, sizeof(g_real_get_string));
-    memset(&g_real_clear_depth, 0, sizeof(g_real_clear_depth));
+    memset((void *)&g_real_get_string, 0, sizeof(g_real_get_string));
+    memset((void *)&g_real_clear_depth, 0, sizeof(g_real_clear_depth));
     if (!hook) return;
     if (get_string_fn) {
-        memcpy(&g_real_get_string, get_string_fn, sizeof(g_real_get_string));
+        memcpy((void *)&g_real_get_string, get_string_fn, sizeof(g_real_get_string));
     }
     if (clear_depth_fn) {
-        memcpy(&g_real_clear_depth, clear_depth_fn, sizeof(g_real_clear_depth));
+        memcpy((void *)&g_real_clear_depth, clear_depth_fn, sizeof(g_real_clear_depth));
     }
 }
 
@@ -801,11 +801,11 @@ mt_status mt_gl_create(mt_window* w, const mt_gl_desc* d, mt_gl_context** out) {
                 free(ctx);
                 return MT_ERR_CONFIG;
             }
-            memcpy(&g_real_get_string, &p,
+            memcpy((void *)&g_real_get_string, &p,
                    sizeof(g_real_get_string) < sizeof(p)
                        ? sizeof(g_real_get_string)
                        : sizeof(p));
-            memcpy(&g_real_clear_depth, &c,
+            memcpy((void *)&g_real_clear_depth, &c,
                    sizeof(g_real_clear_depth) < sizeof(c)
                        ? sizeof(g_real_clear_depth)
                        : sizeof(c));

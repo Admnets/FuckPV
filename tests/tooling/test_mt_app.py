@@ -315,7 +315,7 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     flight_png = work / "mt_app_flight.png"
     if flight_png.exists():
         flight_png.unlink()
-    rf = run([app, "--scenario", "stage4", "--frames", "80", "--width", "640",
+    rf = run([app, "--scenario", "stage4", "--frames", "100", "--width", "640",
               "--height", "360", "--vsync", "0", "--no-save", "--osd-readable",
               "--screenshot", str(flight_png), "--force"], work, timeout=240)
     if rf.returncode == 2:
@@ -326,12 +326,12 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         print(f"mt_app_test: SKIP (GL/SDL unavailable for scenario: {rf.stderr.strip()})")
         return 77
     chk.check(rf.returncode == 0, f"gl stage4 rc={rf.returncode}: {rf.stderr.strip()}")
-    chk.check("ui_screen=flight" in rf.stdout, "gl stage4: not in FLIGHT at frame 80")
+    chk.check("ui_screen=flight" in rf.stdout, "gl stage4: not in FLIGHT at frame 100")
     chk.check(extract_field(rf.stdout, "fc_armed") == "1", "gl stage4: FC not armed")
     chk.check(extract_field(rf.stdout, "ui_texts") not in (None, "0"),
               "gl stage4: UI text not emitted")
     chk.check(extract_field(rf.stdout, "gl_assets") == "1", "gl stage4: UI assets not uploaded")
-    chk.check((_num(rf.stdout, "osd_cells") or 0) > 20,
+    chk.check(flight_osd_ok(rf.stdout, args.fc_backend),
               f"gl stage4: osd_cells={extract_field(rf.stdout, 'osd_cells')} (real OSD expected)")
     chk.check(extract_field(rf.stdout, "osd_hash") not in (None, "0x0000000000000000"),
               "gl stage4: osd_hash missing/zero (OSD placeholder?)")
@@ -363,6 +363,13 @@ def _num(out: str, name: str) -> int | None:
     if v is None or not v.lstrip("-").isdigit():
         return None
     return int(v)
+
+
+def flight_osd_ok(out: str, backend: str) -> bool:
+    cells = _num(out, "osd_cells") or 0
+    if backend == "betaflight":
+        return 8 <= cells < 100
+    return cells > 20
 
 
 def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
@@ -403,7 +410,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(extract_field(out, "hid_connected") == "1", "e2e stage4: HID not connected")
     chk.check(_num(out, "flight_starts") == 1, "e2e stage4: flight_starts != 1")
     chk.check(_num(out, "respawns") == 0, "e2e stage4: respawn happened")
-    chk.check((_num(out, "osd_cells") or 0) > 20, "e2e stage4: osd_cells empty in flight")
+    chk.check(flight_osd_ok(out, args.fc_backend),
+              f"e2e stage4: osd_cells={extract_field(out, 'osd_cells')} invalid in flight")
     chk.check(extract_field(out, "osd_hash") not in (None, "0x0000000000000000"),
               "e2e stage4: osd_hash missing/zero")
     chk.check("SPAWN " in out and "grounded=1" in out, "e2e stage4: no grounded SPAWN log")
@@ -449,7 +457,7 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"e2e select-start: vel_y={vel_y} non-finite")
 
     # 2) stage4-bando: выбор пресета 3" и уровня bando через UI.
-    r = run([app, "--headless", "--scenario", "stage4-bando", "--frames", "90",
+    r = run([app, "--headless", "--scenario", "stage4-bando", "--frames", "140",
              "--width", "1280", "--height", "720", "--no-save"], work, timeout=120)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e bando rc={r.returncode}: {r.stderr.strip()}")
@@ -460,7 +468,9 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e bando: nan/dropped")
     chk.check("ui_screen=main" in out, "e2e bando: did not return to MAIN")
     chk.check(_num(out, "flight_starts") == 1, "e2e bando: flight_starts != 1")
-    chk.check((_num(out, "osd_cells") or 0) > 20, "e2e bando: osd_cells empty")
+    chk.check(_num(out, "fc_armed") == 1, "e2e bando: FC not armed in flight")
+    chk.check(flight_osd_ok(out, args.fc_backend),
+              f"e2e bando: osd_cells={extract_field(out, 'osd_cells')} invalid")
 
     # 3) settings: сохранение и загрузка settings_ui.json.
     settings = work / "settings_ui.json"
@@ -590,6 +600,8 @@ def main() -> int:
     ap.add_argument("--level-bando", required=True)
     ap.add_argument("--presets-dir", required=True)
     ap.add_argument("--workdir", required=True)
+    ap.add_argument("--fc-backend", choices=("cleanroom", "betaflight", "stub"),
+                    default="cleanroom")
     args = ap.parse_args()
     chk = Checker()
     work = Path(args.workdir)

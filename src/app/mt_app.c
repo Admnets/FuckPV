@@ -61,8 +61,12 @@
 
 #ifdef MT_FC_BACKEND_BETAFLIGHT
 #define MT_APP_DEFAULT_THROTTLE_US 1242
+#define MT_APP_SCEN_ARM_TICKS MT_SIM_FC_BF_BOOT_TICKS
+#define MT_APP_SCEN_THROTTLE_TICKS MT_SIM_FC_BF_THROTTLE_TICK
 #else
 #define MT_APP_DEFAULT_THROTTLE_US 1256
+#define MT_APP_SCEN_ARM_TICKS 3200u
+#define MT_APP_SCEN_THROTTLE_TICKS 3800u
 #endif
 
 #define APP_MAX_DIM 4096
@@ -302,12 +306,12 @@ static const scen_key g_keys_stage4[] = {
 static const scen_key g_keys_bando[] = {
     {10, MT_APP_KEY_CONFIRM, 1}, {11, MT_APP_KEY_CONFIRM, 0}, {16, MT_APP_KEY_LEFT, 1},
     {17, MT_APP_KEY_LEFT, 0},    {20, MT_APP_KEY_DOWN, 1},    {21, MT_APP_KEY_DOWN, 0},
-    {24, MT_APP_KEY_CONFIRM, 1}, {25, MT_APP_KEY_CONFIRM, 0}, {60, MT_APP_KEY_PAUSE, 1},
-    {61, MT_APP_KEY_PAUSE, 0},   {66, MT_APP_KEY_DOWN, 1},    {67, MT_APP_KEY_DOWN, 0},
-    {68, MT_APP_KEY_DOWN, 1},    {69, MT_APP_KEY_DOWN, 0},    {70, MT_APP_KEY_DOWN, 1},
-    {71, MT_APP_KEY_DOWN, 0},    {72, MT_APP_KEY_CONFIRM, 1}, {73, MT_APP_KEY_CONFIRM, 0},
-    {76, MT_APP_KEY_RIGHT, 1},   {77, MT_APP_KEY_RIGHT, 0},   {78, MT_APP_KEY_CONFIRM, 1},
-    {79, MT_APP_KEY_CONFIRM, 0}};
+    {24, MT_APP_KEY_CONFIRM, 1}, {25, MT_APP_KEY_CONFIRM, 0}, {98, MT_APP_KEY_PAUSE, 1},
+    {99, MT_APP_KEY_PAUSE, 0},   {104, MT_APP_KEY_DOWN, 1},   {105, MT_APP_KEY_DOWN, 0},
+    {106, MT_APP_KEY_DOWN, 1},   {107, MT_APP_KEY_DOWN, 0},   {108, MT_APP_KEY_DOWN, 1},
+    {109, MT_APP_KEY_DOWN, 0},   {110, MT_APP_KEY_CONFIRM, 1}, {111, MT_APP_KEY_CONFIRM, 0},
+    {114, MT_APP_KEY_RIGHT, 1},  {115, MT_APP_KEY_RIGHT, 0},  {116, MT_APP_KEY_CONFIRM, 1},
+    {117, MT_APP_KEY_CONFIRM, 0}};
 
 static const scen_key g_keys_settings[] = {
     {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
@@ -1306,8 +1310,10 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
         if (ctx->opt.scenario == SCEN_STAGE4 || ctx->opt.scenario == SCEN_STAGE4_BANDO ||
             ctx->opt.scenario == SCEN_INPUT) {
             uint64_t ft = ctx->sim.fc_tick;
-            uint16_t tus = (ft < 3800u) ? 1000u : (uint16_t)ctx->opt.throttle_us;
-            if (ft < 3800u) {
+            uint16_t tus = (ft < MT_APP_SCEN_THROTTLE_TICKS)
+                               ? 1000u
+                               : (uint16_t)ctx->opt.throttle_us;
+            if (ft < MT_APP_SCEN_THROTTLE_TICKS) {
                 a[0] = 1024;
                 a[1] = 1024;
                 a[3] = 1024;
@@ -1317,7 +1323,7 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
                 a[3] = 973;
             }
             a[2] = us_to_raw(tus);
-            a[4] = (ft < 3200u) ? 0 : 2047;
+            a[4] = (ft < MT_APP_SCEN_ARM_TICKS) ? 0 : 2047;
             a[5] = 0;
             a[6] = 0;
             a[7] = 1024;

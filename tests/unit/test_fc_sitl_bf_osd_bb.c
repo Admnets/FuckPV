@@ -461,7 +461,7 @@ static void test_osd_flags_ntsc_and_mspdp(void) {
                         if (ch >= (uint8_t)'0' && ch <= (uint8_t)'9') saw_digit = 1;
                         if (ch == (uint8_t)':') saw_colon = 1;
                         if ((at & FC_OSD_ATTR_VERSION) != 0u ||
-                            (at & (uint8_t)~0x43u) != 0u) attr_ok = 0;
+                            (at & (uint8_t)(~0x43u & 0xFFu)) != 0u) attr_ok = 0;
                     }
                 }
                 if (frame_has_string(f, 1u, 1, "AIR")) saw_air = 1;

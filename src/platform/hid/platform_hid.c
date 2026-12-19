@@ -118,7 +118,9 @@ typedef struct {
 
 typedef struct {
     HID_ALIGNAS(64) uint32_t tail;
+    uint8_t _pad_tail[60];
     HID_ALIGNAS(64) uint32_t head;
+    uint8_t _pad_head[60];
     HID_ALIGNAS(64) hid_raw_sample slot[HID_QUEUE_CAP];
 } hid_spsc;
 
@@ -1542,6 +1544,7 @@ int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
     hid_backend backend = HID_BACKEND_AUTO;
     hid_report_layout layout;
     int have_layout = 0;
+    memset(&layout, 0, sizeof(layout));
     uint32_t report_id;
     uint32_t report_size;
     int rc;

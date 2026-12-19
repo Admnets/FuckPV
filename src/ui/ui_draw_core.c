@@ -900,9 +900,9 @@ void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
         ui_d_text_clip_align(ctx, 660.0f, 602.0f, 540.0f, 540.0f, ui_tr(ctx, "modal.banner_note"),
                              1, UI_COL_HI, UI_LAYER_MODAL + 1u, 0, 2, 0u, NULL);
         {
-            ui_hit *h =
+            ui_hit *hit =
                 ui_d_hit(ctx, 0x5000u, UI_HIT_ACTION, 0u, 0, 0u, 64.0f, 596.0f, 1152.0f, 32.0f);
-            (void)h;
+            (void)hit;
         }
         return;
     }

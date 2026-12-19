@@ -500,7 +500,7 @@ static void bf_osd_update(fc_ctx* c, uint64_t cur) {
         bf_host_osd_info_get(&info);
         bf_osd_sync_font(c, info.nvm_generation);
         if (info.video_ntsc) {
-            flags &= (uint8_t)~FC_OSD_FLAG_PAL;
+            flags &= (uint8_t)(~FC_OSD_FLAG_PAL & 0xFFu);
         } else {
             flags |= FC_OSD_FLAG_PAL;
         }
@@ -522,7 +522,7 @@ static void bf_osd_update(fc_ctx* c, uint64_t cur) {
         if (rows > FC_OSD_ROWS) rows = (uint8_t)FC_OSD_ROWS;
         cols = (uint8_t)FC_OSD_COLS;
         if (info.video_ntsc) {
-            flags &= (uint8_t)~FC_OSD_FLAG_PAL;
+            flags &= (uint8_t)(~FC_OSD_FLAG_PAL & 0xFFu);
         } else {
             flags |= FC_OSD_FLAG_PAL;
         }

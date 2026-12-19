@@ -30,7 +30,7 @@ typedef struct {
     uint8_t report_len;
     uint32_t poll_hz;
     uint32_t change_counter;
-    uint32_t last_reconnect_ms;
+    uint64_t last_reconnect_ms;
     int reconnect_first;
 } hid_desktop_state;
 
@@ -357,7 +357,7 @@ static int SDLCALL hid_thread_hidapi(void *unused) {
         int n;
 
         if (!g_be.hid) {
-            uint32_t now;
+            uint64_t now;
             int try_open = 0;
             if (!(g_be.cfg.flags & HID_OPEN_AUTO_RECONNECT)) {
                 break;
