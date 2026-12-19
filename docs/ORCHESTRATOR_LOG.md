@@ -1109,3 +1109,12 @@
 - decisions: T-085+T-087 приняты совместным срезом (пересечение ui_calib/ui_internal); GFX настройки UI-local (вне контракта ui_layer) — отмечено; реальный пульт Radiomaster Pocket PENDING; T-086 запускается отдельно; AUDIT-009 после T-086
 - next: Завершить T-086 (Dev-I): выбор карточки без старта, спавн не в воздухе, OSD в полёте; принять/слить; затем AUDIT-009
 - refs: PR #84 merge 3cc56d7; HR-001; T-085; T-087; T-086; L-117
+
+## L-119 — 2026-12-19 — T-086 принята: выбор/спавн/OSD HR-001; все блокеры HR-001 закрыты
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принята и squash-merged PR #85 (T-086: HR-001-01 выбор карточки без старта + явный старт; HR-001-02 спавн на опору под SPWN без падения/респавна; HR-001-03 cleanroom OSD telemetry вместо заглушки; 0de4440); T-085/T-086/T-087 закрыты — все 19 блокеров и 2 пожелания HR-001 реализованы; документация/журнал обновлены
+- files: src/app/mt_app.c; src/fc_sitl/fc_cleanroom.c; tests/tooling/test_mt_app.py; tests/unit/test_fc_sitl.c; tests/unit/test_ui_layer.c; docs/handoff/{mt_app,fc_sitl}.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ctest -LE slow -j4 -> 53/53 PASS; mt_app_smoke 54, mt_app_e2e 129, mt_app_gl_smoke 27; virtual-only 52/52 (gl skip 77); fc_sitl tests PASS; check_deps/flags/symbols/mojibake PASS; PR #85 MERGED 0de4440
+- decisions: T-086 принята (D-45: SPWN уровней не менялся, посадку делает mt_app; OSD внутри 80% safe area; полупрозрачная плашка UI в полёте не трогалась; ручной прогон PO/реальный пульт PENDING); все блокеры HR-001 закрыты; следующий шаг — AUDIT-009
+- next: Запустить независимый read-only AUDIT-009 (Stage 4) по указанию PO; после аудита — закрытие Stage 4
+- refs: PR #85 merge 0de4440; HR-001; T-085; T-086; T-087; AUDIT-009; L-118
