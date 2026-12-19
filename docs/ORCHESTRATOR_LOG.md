@@ -1118,3 +1118,12 @@
 - decisions: T-086 принята (D-45: SPWN уровней не менялся, посадку делает mt_app; OSD внутри 80% safe area; полупрозрачная плашка UI в полёте не трогалась; ручной прогон PO/реальный пульт PENDING); все блокеры HR-001 закрыты; следующий шаг — AUDIT-009
 - next: Запустить независимый read-only AUDIT-009 (Stage 4) по указанию PO; после аудита — закрытие Stage 4
 - refs: PR #85 merge 0de4440; HR-001; T-085; T-086; T-087; AUDIT-009; L-118
+
+## L-120 — 2026-12-19 — HR-002 запланирована; Windows-сборка и 50 снимков UI; добавлена P0-задача T-088 (CI)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Пересобрана Windows-сборка mt_app текущего main bf8f9c3 (build-win-final, копия output/hr-002/mt_app.exe); сгенерировано 50 PNG 1280×720 в output/hr-002 для HR-002 (MAIN/LEVELS/FLIGHT/PAUSE/модалки/SETTINGS/CALIBRATION/BINDINGS/INPUT/QUIT/SELECT; 42 уникальных состояния); запланирована HR-002 в STATUS (отчёт docs/reviews/HR-002-ui.md, до AUDIT-009); добавлена P0-задача T-088 — починить CI в обоих workflow после UI layer (корневая причина, без подгонок), не начинать
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/hr-002/** (не коммитится)
+- checks: Windows build PASS (build-win-final, main bf8f9c3); 50 PNG 1280×720, 42 уникальных, bad=0; docs-only check_mojibake -> PASS
+- decisions: HR-002 запланирована (до AUDIT-009); T-088 P0 по CI добавлена, не начинать без указания PO; ограничение: экраны SETTINGS tabs DRONE/A11Y/SYS, GARAGE/RESULTS/RECORDS/OSD_MENU не достижимы текущими CLI-сценариями (отмечено)
+- next: Провести HR-002 с PO на output/hr-002/mt_app.exe и снимках; затем T-088 P0 и AUDIT-009 по указаниям PO
+- refs: HR-002; T-088; HR-001; AUDIT-009; L-119
