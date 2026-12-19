@@ -1263,3 +1263,12 @@
 - decisions: T-103 done (PR #90, 170c900); причина rr_core — loop-vectorize/post_update_lut при отключённой FP-контракции, не размер файла; рекомендуемые меры: P0 pin clang-cl и guarded pragma в post_update_lut, P1 идемпотентный prepare_betaflight, переиспользование build-каталогов, MT_ENABLE_SDL=OFF для headless, clang-cl cleanroom после валидации, P2 ccache/sccache после ADR; открытые вопросы §10.3 требуют решения PO/оркестратора, новые задачи не запускались
 - next: Дождаться решений PO по открытым вопросам §10.3 (пин clang-cl, pragma-фикс, SDL OFF preset, prepare_betaflight, кэш, clang-cl cleanroom, SDL в CI); затем оформить отдельные задачи/ADR
 - refs: T-103; HR-002-PP6; PR #90; 170c900; L-134
+
+## L-136 — 2026-12-20 — T-095 WIP: ветка запушена, draft PR #91 создан
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO сохранить и задокументировать WIP T-095: очистить CRLF-шум, закоммитить 17 содержательных файлов, запушить ветку fix/T-095-osd-render-levels и открыть draft PR; обновить STATUS/журнал
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; worktree wt_T-095; ветка fix/T-095-osd-render-levels (коммит aacc336)
+- checks: commit aacc336 (17 файлов, +235/−97); git status wt_T-095 чистый, git diff --check чист; draft PR #91 создан (isDraft true, не слит); cleanroom build-t095-clean2 ctest -LE slow 53/53 PASS; betaflight build-t095-bf не завершена, mt_app.exe нет, betaflight ctest не запускался; handoff/perf/check_* не делались; docs-only проверка check_mojibake OK
+- decisions: T-095 остаётся wip (не принята); ветка fix/T-095-osd-render-levels с коммитом aacc336, draft PR #91; реализованы 2a/2d/2f, осталось: betaflight-сборка/тесты, handoff/perf, check_deps/flags/symbols, полный CI, приёмка; новые задачи не начинать
+- next: Дозавершить T-095 по отдельному указанию PO: betaflight-сборка/тесты, handoff/perf, гейты, обновление PR и перевод из draft после CI; затем принять
+- refs: T-095; PR #91; aacc336; L-133; L-134; L-135
