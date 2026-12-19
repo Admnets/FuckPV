@@ -1082,3 +1082,12 @@
 - decisions: HR-UI scheduled перед AUDIT-009; T-084 запущена (Dev-E); после T-084 пересобрать Windows и переснять калибровочные скриншоты (output/ui-shots/29–40 и t076-08-calibration), остальные не трогать
 - next: Принять T-084, пересобрать Windows, переснять изменившиеся PNG; затем провести HR-UI с PO; затем AUDIT-009 по указанию PO
 - refs: T-084; HR-UI; AUDIT-009; L-114
+
+## L-116 — 2026-12-19 — T-084 принята: фикс ui_calib и удаление app_calibration_shim
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принята и squash-merged PR #83 (T-084: hid_calibration_begin один раз в ui_calibration_enter; min/max/center/finish + hid_set_profile; удалён app_calibration_shim из mt_app; тесты ui_layer_unit 406, mt_app_e2e 90; bb6159f); пересобрана Windows-сборка, пересняты только калибровочные скриншоты output/ui-shots/29–40 и t076-08/09 — хеши не изменились; HR-UI остаётся planned перед AUDIT-009
+- files: src/ui/ui_calib.c; src/app/mt_app.c; tests/unit/test_ui_layer.c; tests/tooling/test_mt_app.py; docs/handoff/{ui_layer,mt_app}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/ui-shots/29-40 (не в репо); output/t076-08-calibration.png; output/t076-09-bindings.png (не в репо)
+- checks: cmake build -> PASS; ctest -LE slow -j4 -> 53/53 PASS (ui_layer_unit 406, mt_app_e2e 90, platform_hid_unit 788/0, smoke 58/0); virtual-only -> 52/52 (gl skip 77); check_deps/flags/symbols/mojibake/format PASS; пересъёмка 14 PNG: 0 изменений SHA-256
+- decisions: T-084 принята (D-44: дополнительно hid_set_profile после finish, проверка raw перед capture_center, мастер остаётся при ошибке finish, таймаут не трогает завершённый шаг); HR-UI остаётся запланированной до AUDIT-009; новые задачи не запускались
+- next: Провести Human-Review Session по UI (HR-UI) с PO до AUDIT-009; затем AUDIT-009 по указанию PO
+- refs: PR #83 merge bb6159f; T-084; HR-UI; AUDIT-009; L-115
