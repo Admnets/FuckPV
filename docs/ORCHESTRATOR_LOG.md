@@ -1172,3 +1172,12 @@
 - decisions: AUDIT-009 in_progress (read-only, отчёт docs/audit/AUDIT-009-stage4-interim.md); betaflight-сборка для HR-002 — Windows Release MT_FC_BACKEND=betaflight, артефакт output/hr-002-betaflight/mt_app.exe; фиксы: только без решений PO, иначе ждать отдельного указания
 - next: Получить отчёт AUDIT-009 и betaflight-сборку; классифицировать находки; запустить допустимые фиксы; обновить STATUS/журнал
 - refs: AUDIT-009; HR-002; T-088; T-089; L-124
+
+## L-126 — 2026-12-19 — AUDIT-009 FAIL; betaflight-сборка для HR-002 готова; запуск T-090
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Завершён промежуточный AUDIT-009 (FAIL: A-001 BLOCKER, A-002 MAJOR требует PO, A-003 MAJOR, A-004…A-007 MINOR, A-008 INFO; T-088 корректен); отчёт в docs/audit; параллельно собрана Windows Release mt_app с реальным Betaflight 4.5.1 для HR-002 (output/hr-002-betaflight/mt_app.exe, ctests 59/59, e2e 130 проверок)
+- files: docs/audit/AUDIT-009-stage4-interim.md; docs/audit/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/hr-002-betaflight/** (не коммитится)
+- checks: AUDIT-009 FAIL по отчёту; T-088 CI зелёный; betaflight сборка ctest -LE slow|level 59/59 PASS, mt_app_e2e 130 проверок fc_armed=1, mt_app_smoke 54, mt_app_gl_smoke 27; скопированный exe stage4 rc=0 fc_armed=1 osd_cells=9 respawns=0 nan=0
+- decisions: A-001/A-004/A-005/A-007 и handoff/perf (A-006) разрешены без PO и запускаются как T-090; A-002 (GFX UI-local) требует решения PO и НЕ запускается; A-003 пересборка/пересъёмка — T-091 после T-090; A-008 PENDING; HR-002 blocked; betaflight-сборка d2ed10b требует пересборки после T-090
+- next: Запустить T-090 субагенту; принять/слить; затем T-091 пересборка/пересъёмка; решение PO по A-002; повторная проверка AUDIT-009 до HR-002
+- refs: AUDIT-009; HR-002; T-088; T-090; T-091; L-125
