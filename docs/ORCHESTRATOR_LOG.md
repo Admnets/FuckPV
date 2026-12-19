@@ -1254,3 +1254,12 @@
 - decisions: T-103 in_progress вне очереди; Deep Researcher читает docs/DEEP_RESEARCHER.md; отчёт в docs/current_research/07_build_speedup/report.md и README; разрешён доступ к C:\Users\Kot\AppData\Local\Temp\gigatool\build-*-bf (включая build-t095-bf, build-t095-clean2, build-hr002-bf, build-t091-bf); использовать данные T-095 и T-093 о зависании rr_core.c на clang-cl 23/успешной сборке на 19.1.7; изучить гипотезу размера файла, кэширование, submodule/patchset
 - next: Получить отчёт/PR Deep Researcher; проверить и задокументировать план
 - refs: T-103; HR-002-PP6; T-095; T-093; L-133
+
+## L-135 — 2026-12-20 — T-103 принята: отчёт 07_build_speedup и план ускорения сборки
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить исследование Deep Researcher T-103 (PR #90): ускорение сборки, кэширование/субмодули, причина зависания clang-cl 23 на rr_core.c; зафиксировать результаты и открытые вопросы PO
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; docs/current_research/07_build_speedup/report.md; docs/current_research/07_build_speedup/measurements.json; docs/current_research/README.md
+- checks: PR #90 CI: ci run 50531077421 success, betaflight-desktop run 50531077451 success; отчёт 300 строк, статус review; выводы подтверждены controlled-экспериментами (clang-cl 23.1.3 /O2 timeout >30s/90s; 19.1.7 /O2 0.84s; /O1 0.63s; pragma 0.78s; GCC/MSVC падают без guard)
+- decisions: T-103 done (PR #90, 170c900); причина rr_core — loop-vectorize/post_update_lut при отключённой FP-контракции, не размер файла; рекомендуемые меры: P0 pin clang-cl и guarded pragma в post_update_lut, P1 идемпотентный prepare_betaflight, переиспользование build-каталогов, MT_ENABLE_SDL=OFF для headless, clang-cl cleanroom после валидации, P2 ccache/sccache после ADR; открытые вопросы §10.3 требуют решения PO/оркестратора, новые задачи не запускались
+- next: Дождаться решений PO по открытым вопросам §10.3 (пин clang-cl, pragma-фикс, SDL OFF preset, prepare_betaflight, кэш, clang-cl cleanroom, SDL в CI); затем оформить отдельные задачи/ADR
+- refs: T-103; HR-002-PP6; PR #90; 170c900; L-134
