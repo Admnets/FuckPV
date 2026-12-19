@@ -1091,3 +1091,12 @@
 - decisions: T-084 принята (D-44: дополнительно hid_set_profile после finish, проверка raw перед capture_center, мастер остаётся при ошибке finish, таймаут не трогает завершённый шаг); HR-UI остаётся запланированной до AUDIT-009; новые задачи не запускались
 - next: Провести Human-Review Session по UI (HR-UI) с PO до AUDIT-009; затем AUDIT-009 по указанию PO
 - refs: PR #83 merge bb6159f; T-084; HR-UI; AUDIT-009; L-115
+
+## L-117 — 2026-12-19 — HR-001 принят: 19 блокеров + 2 пожелания; оформлены T-085…T-087
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Закоммичен отчёт HR-001-ui.md (Human-Review Session по UI 2026-12-19, Windows desktop, cleanroom, Radiomaster Pocket); HR-UI → done; по группам отчёта оформлены задачи T-085 (UI-примитивы/настройки/тултипы/скроллы/ховеры/навигация/привязки/полётные плашки), T-086 (выбор уровня/пресета, спавн, OSD), T-087 (HID-калибровка, имя устройства, все оси/Velocidrone); приоритет — блокеры; AUDIT-009 после исправлений
+- files: docs/reviews/HR-001-ui.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; check_mojibake -> PASS
+- decisions: HR-001: 19 блокеров (HR-001-01…18,21) и 2 пожелания (HR-001-19,20) приняты PO; объём MVP не меняется; T-085/T-086/T-087 запускаются субагентам по §15; AUDIT-009 — после исправлений
+- next: Запустить субагентов T-085, T-086, T-087; принять и слить исправления; перепроверить UI; затем AUDIT-009 по указанию PO
+- refs: HR-001-ui.md; T-085; T-086; T-087; AUDIT-009; L-116
