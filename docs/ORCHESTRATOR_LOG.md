@@ -1136,3 +1136,12 @@
 - decisions: T-088 in_progress; исправление через субагента в ветке fix/T-088-ci-root-cause; без подавления предупреждений, пропуска тестов и искусственных правок
 - next: Субагент исправляет корни, открывает PR; оркестратор ревьюит, гоняет гейты и ждёт зелёные оба workflow
 - refs: T-088; L-120; PR-?;
+
+## L-122 — 2026-12-19 — T-088 принята и слита: оба workflow CI зелёные
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять PR #86 (ветка fix/T-088-ci-root-cause), проверить дифф/гейты и слить squash в main; обновить STATUS/журнал
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; src/platform/hid/platform_hid.c; src/platform/hid/platform_hid_json.c; src/platform/hid/platform_hid_backend_desktop.c; src/platform/mt_platform.c; src/platform/mt_window_sdl.c; src/app/mt_app.c; src/fc_sitl/fc_betaflight.c; src/ui/ui_draw_core.c; src/ui/ui_draw_screens.c; tests/tooling/test_mt_app.py; tests/unit/test_fc_sitl_bf_osd_bb.c; CMakeLists.txt
+- checks: PR #86 CI: ci run 50450571667 success (linux-x64/windows-msvc/linux-arm64/wasm-node/llvmpipe-smoke; slow skipped PR policy), betaflight-desktop run 50450571632 success (Linux+Windows); локально на ветке: betaflight clang-cl ctest 59/59 PASS, cleanroom clang-cl ctest 51/51 PASS, check_mojibake OK, check_deps OK; субагент: check_flags/check_symbols PASS
+- decisions: Корневые причины: MSVC warnings (C4310 cast, C4324 padding hid_spsc через явные паддинги, C4701/C4244/C4090/C4456), betaflight arm/timing stage4/bando/input через MT_SIM_FC_BF_BOOT_TICKS/THROTTLE_TICK; тесты не пропущены, добавлена проверка fc_armed=1 для bando; OSD-порог для betaflight исключает boot-сплэш (8..99) при сохранении GL-проверки пикселей; без подавления предупреждений
+- next: Вернуться к HR-002 и AUDIT-009 по указаниям PO; T-088 закрыта
+- refs: T-088; PR #86; 6cfee54; L-121
