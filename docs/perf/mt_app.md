@@ -120,3 +120,62 @@ PAUSE → модалка → MAIN; далее MAIN), пресеты/уровен
   в финале кадра 140, порог `5..32`; cleanroom `osd_cells=50..52`, порог
   `>20`). Гейты `check_deps`/`check_mojibake`/`check_flags`/`check_symbols` —
   OK на обеих сборках.
+
+## 6. T-093 (2026-12-19): периодический фриз 0.5 с каждые 2–3 с (HR-002-2b)
+
+**Корневая причина (инструментально подтверждена).** `ui_update()` каждый кадр
+вызывает `ui_hid_name_refresh()` (`src/ui/ui_calib.c`). В ней был таймер
+`ctx->hid_name_next_tick = tick + 2u * MT_TICK_HZ` (ровно 2 с) и при каждом
+срабатывании — синхронный `hid_enumerate()` в главном потоке. На desktop
+`hid_enumerate()` → `hid_refresh_devices()` → `hid__be_enumerate()` →
+`SDL_hid_enumerate(0, 0)` + `SDL_GetJoysticks()`, т.е. полное перечисление HID
+через SetupAPI с открытием каждого устройства. На стенде (Windows, 9600 GT,
+GCC 16.2.0 MinGW, Release/Ninja) пять подряд вызовов `hid_enumerate()` дали
+**211.16 / 209.13 / 211.89 / 210.11 / 209.89 мс** (~210 мс каждый); при реальном
+пульте и большем числе USB/HID-устройств это те самые ~0.5 с.
+`ui_update()` выполняется на всех экранах и в обеих FC-сборках, поэтому фриз
+проявлялся «абсолютно везде» и в cleanroom, и в Betaflight; на машине без пульта
+(backend `HID_BACKEND_KEYBOARD`) старый код выходил до `hid_enumerate()` — этим
+и объясняется, что headless/smoke без контроллера фриз не ловили.
+
+**Фикс.** Имя устройства кешируется на текущее подключение в `ui_ctx`
+(`hid_name_resolved`, `hid_name_backend`): `hid_enumerate()` вызывается один раз
+при подключении на backend `HIDAPI`/`SDL_JOYSTICK`/`REPLAY`, кеш сбрасывается
+только по `HID_EVT_ATTACHED`/`HID_EVT_DETACHED` или смене backend; периодического
+таймера нет, кратковременный failsafe (`connected 0→1` без событий) повторного
+перечисления не вызывает. `ui_calibration_enter()` больше не сбрасывает таймер.
+Публичный контракт `include/mt_api/*` не менялся.
+
+**Замеры до/после (окно 640×360, `--vsync 0 --profile --no-save`, 300 кадров).**
+Стенд без пульта, поэтому для воспроизведения пути HIDAPI в диагностической
+сборке условие early-return для `HID_BACKEND_KEYBOARD` было временно снято (в
+коммит не входит); путь `hid_enumerate()` тот же, что у реального HIDAPI.
+
+| Состояние | Кадров / время | mean_ms | max_ms | stalls_50ms | stalls_100ms | stalls_250ms | Периодические спайки |
+|---|---:|---:|---:|---:|---:|---:|---|
+| До фикса (enumerate каждые 2 с) | 300 / ~11.25 с | 37.647 | 251.452 | 6 | **6** | 1 | кадры 2 (251.45), 53 (209.46), 108 (208.92), 161 (209.80), 214 (211.87), 271 (213.47) — каждые ~53–55 кадров ≈ 2 с |
+| После фикса (тот же принудительный путь) | 300 / ~10.5 с | 35.218 | 254.322 | 2 | **1** | 1 | только первый кадр 2 (254.32) — однократное первичное определение имени при подключении; далее 0 спайков |
+| После фикса (обычный режим стенда, keyboard backend) | 300 / ~10.07 с | 33.677 | 87.861 | 2 | **0** | 0 | нет |
+
+- `mt_app --headless --frames 600 --width 640 --height 360 --no-save --profile`:
+  `PROFILE frames=600 mean_ms=0.703 max_ms=1.295 stalls_50ms=0 stalls_100ms=0
+  stalls_250ms=0`.
+- **Регрессия:** `ui_layer_unit` — новый детерминированный тест
+  `test_hid_name_not_periodic` (600 кадров ≈ 10 с виртуального времени):
+  `hid_enumerate()` вызывается ровно 1 раз на подключение (до фикса было бы 5+),
+  failsafe не перечисляет, реальный reconnect — ровно ещё 1 раз; счётчик
+  `mt_app_smoke` расширен профилем headless (`stalls_100ms<=1` — фактически 0,
+  `stalls_250ms=0`; периодические 200-мс спайки дали бы ~5 и упали бы), всего
+  `ui_layer_unit` 545 проверок, `mt_app_smoke` 58.
+- **Метрика:** в `mt_app` добавлен CLI-флаг `--profile`: строка
+  `mt_app: PROFILE frames=.. mean_ms=.. max_ms=.. stalls_50ms=.. stalls_100ms=..
+  stalls_250ms=..` и до 10 строк `PROFILE_STALL` (кадры > 100 мс); работает в
+  headless и в окне, поведение без флага не меняется.
+- **Проверки T-093:** cleanroom `ctest -LE slow -j4` — **53/53 PASS**
+  (`mt_app_smoke` 58, `mt_app_gl_smoke` 29, `mt_app_e2e` 140, `ui_layer_unit`
+  545); betaflight clang-cl 19.1.7 `ctest -LE "slow|level" -j4` — **59/59
+  PASS** (58/29/140/545); гейты cleanroom/betaflight — OK (`check_deps`,
+  `check_mojibake`, `check_flags` 30 gcc / 140 clang-cl, `check_symbols`
+  9/63 101 и 10/144 290 инструкций).
+- Наблюдение вне T-093: на GeForce 9600 GT кадр меню рисует ~510 draw calls
+  (~35–75 мс/кадр), это отдельная производительность рендера UI, не фриз.

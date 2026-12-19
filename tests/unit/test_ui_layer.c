@@ -122,14 +122,17 @@ static hid_profile g_last_set_profile;
 static hid_status g_hid_status;
 static hid_device_info g_hid_dev;
 static int g_hid_dev_count = 1;
+static int g_hid_enumerate_calls = 0;
 
 void hid_get_status(hid_status *out) {
     if (out)
         *out = g_hid_status;
+    g_hid_status.event_flags = 0u;
 }
 
 int hid_enumerate(hid_device_info *out, int cap) {
     int n;
+    g_hid_enumerate_calls++;
     if (!out || cap <= 0)
         return g_hid_dev_count;
     n = g_hid_dev_count < cap ? g_hid_dev_count : cap;
@@ -304,6 +307,7 @@ static void reset_stubs(void) {
     g_hid_dev.backend = (uint8_t)HID_BACKEND_HIDAPI;
     snprintf(g_hid_dev.product, sizeof(g_hid_dev.product), "%s", "Test Radio");
     g_hid_dev_count = 1;
+    g_hid_enumerate_calls = 0;
     g_raw_count = 0;
     memset(g_raws, 0, sizeof(g_raws));
     g_eval_switches = 0u;
@@ -1977,7 +1981,14 @@ static void test_device_name_display(void) {
     CHECK(strstr(g_dl.text_buf, "Test Radio (1209:4F54)") != NULL,
           "Input device shows product and VID:PID");
     snprintf(g_hid_dev.product, sizeof(g_hid_dev.product), "%s", "Radiomaster Pocket");
-    t += 2u * MT_TICK_HZ + 10u;
+    t += 10u;
+    g_hid_status.connected = 0u;
+    g_hid_status.event_flags = HID_EVT_DETACHED;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    t += 10u;
+    g_hid_status.connected = 1u;
+    g_hid_status.event_flags = HID_EVT_ATTACHED;
     make_input(&inp, t);
     inp.pad_connected = 1u;
     (void)ui_update(ctx, &st, &inp);
@@ -2001,7 +2012,14 @@ static void test_device_name_display(void) {
     CHECK(strstr(g_dl.text_buf, "Radiomaster Pocket (1209:4F54)") != NULL,
           "Calibration shows device name");
     g_hid_dev.product[0] = '\0';
-    t += 2u * MT_TICK_HZ + 10u;
+    t += 10u;
+    g_hid_status.connected = 0u;
+    g_hid_status.event_flags = HID_EVT_DETACHED;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    t += 10u;
+    g_hid_status.connected = 1u;
+    g_hid_status.event_flags = HID_EVT_ATTACHED;
     make_input(&inp, t);
     inp.pad_connected = 1u;
     (void)ui_update(ctx, &st, &inp);
@@ -2011,6 +2029,45 @@ static void test_device_name_display(void) {
     CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit settings vid pid fallback");
     rr_draw_list_end(&g_dl);
     CHECK(strstr(g_dl.text_buf, "HID (1209:4F54)") != NULL, "device name falls back to VID:PID");
+    ui_destroy(ctx);
+}
+
+static void test_hid_name_not_periodic(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_input_frame inp;
+    mt_tick_t t = 5000;
+    int f;
+    reset_stubs();
+    setup_cal_profile();
+    ctx = new_ctx_with_defaults(&st);
+    for (f = 0; f < 600; f++) {
+        t += 133;
+        make_input(&inp, t);
+        inp.pad_connected = 1u;
+        (void)ui_update(ctx, &st, &inp);
+    }
+    CHECK(g_hid_enumerate_calls == 1,
+          "T-093: HID device name enumerated once per connection, not periodically");
+    g_hid_status.connected = 0u;
+    make_input(&inp, t + 1u);
+    (void)ui_update(ctx, &st, &inp);
+    g_hid_status.connected = 1u;
+    make_input(&inp, t + 2u);
+    inp.pad_connected = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(g_hid_enumerate_calls == 1,
+          "T-093: transient failsafe does not re-enumerate the HID device list");
+    g_hid_status.connected = 0u;
+    g_hid_status.event_flags = HID_EVT_DETACHED;
+    make_input(&inp, t + 3u);
+    (void)ui_update(ctx, &st, &inp);
+    g_hid_status.connected = 1u;
+    g_hid_status.event_flags = HID_EVT_ATTACHED;
+    make_input(&inp, t + 4u);
+    inp.pad_connected = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(g_hid_enumerate_calls == 2, "T-093: HID device name refreshes once on real reconnect");
     ui_destroy(ctx);
 }
 
@@ -2545,6 +2602,7 @@ int main(void) {
     test_hr001_levels_selection();
     test_settings_navigation();
     test_device_name_display();
+    test_hid_name_not_periodic();
     test_hr001_ui_fixes();
     test_calibration_wizard();
     test_bindings_screen();

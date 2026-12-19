@@ -199,6 +199,17 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               "headless basic: osd_hash missing/zero")
     chk.check((_num(basic_out, "osd_seq") or 0) > 0, "headless basic: osd_seq=0")
 
+    # T-093: профиль главного цикла headless — без периодических фризов.
+    rp = run([app, "--headless", "--frames", "600", "--width", "640", "--height", "360",
+              "--level", level, "--preset", preset5, "--no-save", "--profile"], work)
+    chk.check(rp.returncode == 0, f"headless profile rc={rp.returncode}: {rp.stderr.strip()}")
+    chk.check("mt_app: PROFILE frames=600 " in rp.stdout,
+              "headless profile: missing PROFILE summary")
+    chk.check(_num(rp.stdout, "stalls_250ms") == 0,
+              f"headless profile: stalls_250ms={extract_field(rp.stdout, 'stalls_250ms')}")
+    chk.check((_num(rp.stdout, "stalls_100ms") or 0) <= 1,
+              f"headless profile: stalls_100ms={extract_field(rp.stdout, 'stalls_100ms')}")
+
     # 2) Детерминизм: повторный прогон даёт те же хеши/тики.
     r2 = run([app, "--smoke", "--frames", "60", "--width", "640", "--height", "360",
               "--level", level, "--preset", preset5], work)

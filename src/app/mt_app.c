@@ -116,6 +116,7 @@ typedef struct {
     int throttle_us;
     int no_save;
     int settings_explicit;
+    int profile;
     app_scenario scenario;
     app_input_mode input_mode;
 } app_options;
@@ -386,6 +387,53 @@ static const scen_key g_keys_select[] = {
     {27, MT_APP_KEY_DOWN, 0},     {30, MT_APP_KEY_TAB_PREV, 1}, {31, MT_APP_KEY_TAB_PREV, 0},
     {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0}, {50, MT_APP_KEY_CONFIRM, 1},
     {51, MT_APP_KEY_CONFIRM, 0}};
+
+typedef struct {
+    int enabled;
+    uint32_t frames;
+    uint64_t total_ns;
+    uint64_t max_ns;
+    uint32_t stalls_50ms;
+    uint32_t stalls_100ms;
+    uint32_t stalls_250ms;
+    uint64_t prev_ns;
+} app_profile;
+
+static void app_profile_frame(app_profile *p, uint64_t now_ns) {
+    if (!p || !p->enabled)
+        return;
+    if (p->frames > 0u) {
+        uint64_t d = (now_ns > p->prev_ns) ? (now_ns - p->prev_ns) : 0u;
+        p->total_ns += d;
+        if (d > p->max_ns)
+            p->max_ns = d;
+        if (d > 50000000ull)
+            p->stalls_50ms++;
+        if (d > 100000000ull) {
+            p->stalls_100ms++;
+            if (p->stalls_100ms <= 10u)
+                printf("mt_app: PROFILE_STALL frame=%u ms=%.2f\n", (unsigned)(p->frames + 1u),
+                       (double)d / 1e6);
+        }
+        if (d > 250000000ull)
+            p->stalls_250ms++;
+    }
+    p->prev_ns = now_ns;
+    p->frames++;
+}
+
+static void app_profile_print(const app_profile *p) {
+    uint32_t n;
+    double mean_ms;
+    if (!p || !p->enabled)
+        return;
+    n = (p->frames > 1u) ? (p->frames - 1u) : 0u;
+    mean_ms = n ? ((double)p->total_ns / (double)n) / 1e6 : 0.0;
+    printf("mt_app: PROFILE frames=%u mean_ms=%.3f max_ms=%.3f stalls_50ms=%u "
+           "stalls_100ms=%u stalls_250ms=%u\n",
+           (unsigned)p->frames, mean_ms, (double)p->max_ns / 1e6, (unsigned)p->stalls_50ms,
+           (unsigned)p->stalls_100ms, (unsigned)p->stalls_250ms);
+}
 
 static const char *scenario_name(app_scenario s) {
     switch (s) {
@@ -1788,7 +1836,7 @@ static void usage(FILE *out) {
             "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
             "              [--input auto|synthetic|keyboard]\n"
             "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
-            "              [--osd-readable] [--throttle-us N] [--help]\n"
+            "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
             "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
             "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
             "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
@@ -2111,6 +2159,8 @@ int main(int argc, char **argv) {
             o->settings_explicit = 1;
         } else if (strcmp(a, "--no-save") == 0) {
             o->no_save = 1;
+        } else if (strcmp(a, "--profile") == 0) {
+            o->profile = 1;
         } else if (strcmp(a, "--hid-profile") == 0 && i + 1 < argc) {
             o->hid_profile_path = argv[++i];
         } else if (strcmp(a, "--hid-profile-out") == 0 && i + 1 < argc) {
@@ -2192,22 +2242,29 @@ int main(int argc, char **argv) {
             goto done;
         }
         app_ui_assets_apply_theme(&ctx.assets, ctx.ui);
-        for (f = 0; f < target; f++) {
-            uint64_t steps;
-            rr_frame_desc fd;
-            acc += APP_FRAME_NS_DEFAULT;
-            steps = acc / APP_TICK_NS;
-            acc %= APP_TICK_NS;
-            if (steps > APP_MAX_STEPS_PER_FRAME)
-                steps = APP_MAX_STEPS_PER_FRAME;
-            if (!app_process_frame(&ctx, f + 1, o->width, o->height, 0, 0, steps, 1.0f / 60.0f,
-                                   &fd)) {
-                rc = 1;
-                goto done;
+        {
+            app_profile prof;
+            memset(&prof, 0, sizeof(prof));
+            prof.enabled = o->profile;
+            for (f = 0; f < target; f++) {
+                uint64_t steps;
+                rr_frame_desc fd;
+                app_profile_frame(&prof, mt_app_now_ns());
+                acc += APP_FRAME_NS_DEFAULT;
+                steps = acc / APP_TICK_NS;
+                acc %= APP_TICK_NS;
+                if (steps > APP_MAX_STEPS_PER_FRAME)
+                    steps = APP_MAX_STEPS_PER_FRAME;
+                if (!app_process_frame(&ctx, f + 1, o->width, o->height, 0, 0, steps, 1.0f / 60.0f,
+                                       &fd)) {
+                    rc = 1;
+                    goto done;
+                }
+                executed++;
+                if (ctx.quit_requested)
+                    break;
             }
-            executed++;
-            if (ctx.quit_requested)
-                break;
+            app_profile_print(&prof);
         }
         print_summary(&ctx, "headless", o->width, o->height, executed, 0.0, 0.0, 0);
         rc = 0;
@@ -2346,7 +2403,10 @@ int main(int argc, char **argv) {
         int width = o->width;
         int height = o->height;
         int need_capture = 0;
+        app_profile prof;
 
+        memset(&prof, 0, sizeof(prof));
+        prof.enabled = o->profile;
         for (;;) {
             mt_app_events ev;
             uint64_t now;
@@ -2357,6 +2417,7 @@ int main(int argc, char **argv) {
             int is_capture;
             uint8_t ki;
 
+            app_profile_frame(&prof, mt_app_now_ns());
             mt_app_window_poll(win, &ev);
             if (ev.quit)
                 break;
@@ -2485,6 +2546,7 @@ int main(int argc, char **argv) {
             double ms = (rendered > 1u && elapsed_s > 0.0)
                             ? elapsed_s * 1000.0 / (double)(rendered - 1u)
                             : 0.0;
+            app_profile_print(&prof);
             print_summary(&ctx, "window", width, height, (int)rendered, fps, ms, vsync_eff);
         }
     }

@@ -281,3 +281,52 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `osd_cells=17` в полёте, cleanroom `osd_cells=50`); гейты `check_deps`,
   `check_mojibake`, `check_flags`, `check_symbols` — OK на обеих сборках;
   `git diff --check` чисто. A-001/A-007 — см. `docs/handoff/ui_layer.md` §8.
+
+### T-093 (2026-12-19, HR-002-2b: периодический фриз)
+
+- **Корень фриза:** `ui_hid_name_refresh()` (`src/ui/ui_calib.c`), вызываемая из
+  `ui_update()` каждый кадр на всех экранах, раз в 2 с (`hid_name_next_tick =
+  tick + 2u * MT_TICK_HZ`) делала синхронный `hid_enumerate()` →
+  `SDL_hid_enumerate(0, 0)` + `SDL_GetJoysticks()` в главном потоке. Замер:
+  ~210 мс на вызов на стенде без пульта (при реальном пульте/большем числе
+  HID-устройств — до ~0.5 с), т.е. фриз каждые 2 с в cleanroom и betaflight,
+  на любом экране; без пульта (keyboard fallback) старый код до вызова не
+  доходил, поэтому smoke/headless его не видели.
+- **Фикс:** кеш имени устройства на подключение (`hid_name_resolved`,
+  `hid_name_backend` в `src/ui/ui_internal.h`): `hid_enumerate()` один раз при
+  подключении (HIDAPI/SDL_JOYSTICK/REPLAY), сброс кеша только по
+  `HID_EVT_ATTACHED`/`HID_EVT_DETACHED` или смене backend; без периодического
+  таймера и без перечисления при transient failsafe; `ui_calibration_enter()`
+  больше не сбрасывает таймер. `include/mt_api/*` не менялся.
+- **Метрика/`--profile`:** `src/app/mt_app.c` — флаг `--profile`, сводка
+  `mt_app: PROFILE frames=.. mean_ms=.. max_ms=.. stalls_50ms=.. stalls_100ms=..
+  stalls_250ms=..` и до 10 `PROFILE_STALL` (>100 мс), headless и окно.
+- **Регрессия:** `tests/unit/test_ui_layer.c` — `test_hid_name_not_periodic`
+  (600 кадров ≈ 10 с: `hid_enumerate` ровно 1 раз на подключение; failsafe без
+  перечисления; реальный reconnect — ещё 1); `test_device_name_display`
+  обновлён на семантику reconnect; стаб `hid_get_status` сбрасывает
+  `event_flags` как реальный API. `tests/tooling/test_mt_app.py` — headless
+  `--profile` 600 кадров: `stalls_100ms<=1` (фактически 0), `stalls_250ms=0`.
+- **Счётчики:** `ui_layer_unit` 545 проверок, `mt_app_smoke` 58,
+  `mt_app_gl_smoke` 29, `mt_app_e2e` 140 (cleanroom и betaflight).
+- **Замеры до/после** — `docs/perf/mt_app.md` §6: до фикса 6 спайков >100 мс за
+  300 кадров (251 мс на старте + 209–213 мс каждые ~53–55 кадров ≈ 2 с); после
+  фикса — только однократный 254 мс на первом кадре (первичное определение имени
+  при подключении), периодических спайков 0 (обычный режим стенда —
+  `stalls_100ms=0`, max 87.9 мс).
+- **Проверки T-093:** cleanroom (`build-t093-clean`, GCC 16.2.0 MinGW,
+  Release/Ninja) `ctest -LE slow -j4` — **53/53 PASS** (`mt_app_smoke` 58,
+  `mt_app_gl_smoke` 29, `mt_app_e2e` 140, `ui_layer_unit` 545); betaflight
+  (`build-t093-bf`, clang-cl 19.1.7 + lld-link, Release) `ctest -LE
+  "slow|level" -j4` — **59/59 PASS** (те же 58/29/140/545); гейты cleanroom:
+  `check_deps` OK (14), `check_mojibake` OK (641 файл, 128 бинарных),
+  `check_flags` OK (30, gcc), `check_symbols --platform windows` OK (9
+  библиотек, 63 101 инструкция); betaflight: `check_deps` OK, `check_flags` OK
+  (140, clang-cl), `check_symbols --platform windows` OK (10 библиотек, 144 290
+  инструкций), `check_mojibake` OK; `git diff --check` чисто.
+- **Отклонения:** на стенде нет физического пульта (Radiomaster Pocket), поэтому
+  «до» воспроизведено тем же путём `hid_enumerate()` с временно снятым
+  early-return для keyboard backend (в коммит не вошло) и прямым замером пяти
+  вызовов `hid_enumerate()` (211/209/212/210/210 мс); однократное первичное
+  перечисление при подключении реального HIDAPI-устройства сохранено (так же
+  было и до фикса; публичный API `platform_hid` не расширялся).

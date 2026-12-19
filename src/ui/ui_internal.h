@@ -187,7 +187,8 @@ struct ui_ctx {
     int16_t cal_drift_permille;
     uint8_t cal_prev_step_emit;
     char hid_device_name[96];
-    mt_tick_t hid_name_next_tick;
+    uint8_t hid_name_resolved;
+    uint8_t hid_name_backend;
 
     /* bindings / auto-detect */
     ui_binding bindings[UI_BINDING_COUNT];

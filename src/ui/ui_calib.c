@@ -46,19 +46,26 @@ void ui_hid_name_refresh(struct ui_ctx *ctx, mt_tick_t tick) {
     int n;
     int i;
     int best = -1;
+    int supported;
+    (void)tick;
     if (!ctx)
         return;
-    if (ctx->hid_name_next_tick != 0u && tick < ctx->hid_name_next_tick)
-        return;
-    ctx->hid_name_next_tick = tick + (2u * MT_TICK_HZ);
-    ctx->hid_device_name[0] = '\0';
     memset(&st, 0, sizeof(st));
     st.struct_size = (uint32_t)sizeof(st);
     hid_get_status(&st);
-    if (st.backend == (uint8_t)HID_BACKEND_AUTO || !st.connected ||
-        st.backend == (uint8_t)HID_BACKEND_KEYBOARD || st.backend == (uint8_t)HID_BACKEND_WEBHID ||
-        st.backend == (uint8_t)HID_BACKEND_GAMEPAD)
+    if (st.backend != ctx->hid_name_backend ||
+        (st.event_flags & (HID_EVT_ATTACHED | HID_EVT_DETACHED)) != 0u) {
+        ctx->hid_name_backend = st.backend;
+        ctx->hid_name_resolved = 0u;
+        ctx->hid_device_name[0] = '\0';
+    }
+    supported = (st.backend == (uint8_t)HID_BACKEND_HIDAPI ||
+                 st.backend == (uint8_t)HID_BACKEND_SDL_JOYSTICK ||
+                 st.backend == (uint8_t)HID_BACKEND_REPLAY);
+    if (!supported || !st.connected || ctx->hid_name_resolved)
         return;
+    ctx->hid_name_resolved = 1u;
+    ctx->hid_device_name[0] = '\0';
     memset(devs, 0, sizeof(devs));
     n = hid_enumerate(devs, 8);
     if (n <= 0)
@@ -550,7 +557,6 @@ void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     memset(ctx->cal_edge_max, 0, sizeof(ctx->cal_edge_max));
     memset(ctx->hid_ch, 0, sizeof(ctx->hid_ch));
     ctx->hid_connected = 0u;
-    ctx->hid_name_next_tick = 0u;
     ui_hid_name_refresh(ctx, tick);
     memset(&ctx->cal_last_raw, 0, sizeof(ctx->cal_last_raw));
     memset(&ctx->cal, 0, sizeof(ctx->cal));
