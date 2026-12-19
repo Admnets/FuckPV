@@ -397,7 +397,8 @@ int main(void) {
             CHECK(outputs_finite(&out), "roll stick finite");
             fc_destroy(c);
         }
-        /* pitch: стик (E=1700) -> передняя пара больше (moment_pitch > 0) */
+        /* pitch: стик (E=1700) -> нос вниз, задняя пара больше (moment_pitch < 0);
+         * T-092/1b: канал PITCH без инверсии, как нативный Betaflight/пульт. */
         c = fc_create(&cfg, NULL);
         if (c) {
             uint64_t t = 0;
@@ -406,7 +407,7 @@ int main(void) {
             CHECK(arm_and_throttle(c, &t, 1500u, &out), "axis pitch arm");
             fc_rc_input rc = make_rc(1500u, 1500u, 1700u, 1500u, 2000u);
             run_ticks(c, &t, &rc, 0.0f, 0.0f, 0.0f, 500u, &out);
-            CHECK(moment_pitch(&out) > 0.10f, "pitch stick high -> front motors higher");
+            CHECK(moment_pitch(&out) < -0.10f, "pitch stick high -> rear motors higher (nose down)");
             CHECK(outputs_finite(&out), "pitch stick finite");
             fc_destroy(c);
         }

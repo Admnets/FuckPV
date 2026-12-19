@@ -158,7 +158,8 @@ clang-cl), T-018 (MSP DisplayPort, шрифт OSD, capacity, `H Firmware date`);
 **Ограничения:** golden `hover_bf` платформо-независим концептуально, но сгенерирован на
 Windows reference; подтверждение на Linux — CI. Горизонтальный дрейф ~100 м за 60 с — из-за
 rate-режима без position hold (как у `hover_fc`). Реальный Betaflight PID/микшер/фильтры не
-менялись; отличаются только host-настройки (yaw PID P/I = 20/20 для SITL-растения).
+менялись; в T-014…T-091 отличались только host-настройки (yaw PID P/I = 20/20); в T-092 патч 0019 удалён
+(штатные PID), роторное демпфирование/новые golden — см. раздел T-092 ниже.
 
 ---
 
@@ -173,3 +174,18 @@ rate-режима без position hold (как у `hover_fc`). Реальный 
 Golden-реплеи/хеши не менялись. Проверки (Windows GCC 16.2.0): cleanroom `ctest -LE slow -j4`
 38/38 PASS, stub 37/37 PASS; `check_deps` OK (14), `check_flags` OK (25/23), `check_symbols` OK
 (7 библиотек, 48940/47143 инструкции).
+
+
+---
+
+## T-092 — управление полётом и golden после роторного демпфирования/дефолтных PID Betaflight
+
+**Дата:** 2026-12-19. Патч `0019-host-hal-sitl-yaw-pid.patch` (yaw PID 20/20, T-014) удалён: Betaflight
+использует штатные PID 4.5.1. В `core_body` добавлено роторное демпфирование (ADR-039); в cleanroom
+`kff` roll/pitch = 0; канал PITCH в обеих сборках трактуется как в Betaflight/FPV (высокий стик = нос вниз).
+Перегенерированы затронутые эталоны (команды — `docs/DEV_SETUP.md`, `docs/perf/mt_sim.md`):
+- cleanroom: `hover` (80000 тиков) финал `0xc2b1b64a484bc894`, `step` (32000 тиков) финал
+  `0x84944aeb40f35a46`, `hover_fc` (480000) финал `0x6a8aa9167f7804fd`;
+- betaflight: `hover_bf` (480000) финал `0x9de6277f64abd453`.
+`free_fall`/`terminal`/`crash` не изменились. Локально cleanroom `ctest -LE slow` 54/54, betaflight
+62/62 (Windows); повторная генерация/прогон реплеев бит-в-бит.

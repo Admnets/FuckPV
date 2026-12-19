@@ -426,7 +426,12 @@ static void fc_init_state(fc_ctx* c) {
         static const float kp_def[3] = { 0.08f, 0.08f, 0.12f };
         static const float ki_def[3] = { 0.20f, 0.20f, 0.30f };
         static const float kd_def[3] = { 0.0008f, 0.0008f, 0.0005f };
-        static const float kff_def[3] = { 0.03f, 0.03f, 0.02f };
+        /* T-092: feedforward для roll/pitch выключен по умолчанию (0):
+         * kff=0.03 при kp=0.08 давал перерегулирование/раскачку на ступеньке
+         * стика (шаг 1700 мкс -> пик 8.2 рад/с при цели 3.2, автоколебания
+         * после отпускания). Yaw kff=0.02 оставлен: с роторным демпфированием
+         * растения даёт 1.83 рад/с при цели 2.0 без колебаний. */
+        static const float kff_def[3] = { 0.0f, 0.0f, 0.02f };
         c->st.gyro_lpf_hz = (t->gyro_lpf_hz > 0.0f) ? t->gyro_lpf_hz : FC_GYRO_LPF_HZ;
         c->st.gyro_lpf_q = (t->gyro_lpf_q > 0.0f) ? t->gyro_lpf_q : FC_GYRO_LPF_Q;
         c->st.dterm_lpf_hz = (t->dterm_lpf_hz > 0.0f) ? t->dterm_lpf_hz : FC_DTERM_LPF_HZ;
@@ -543,7 +548,9 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
 
     float sp[3];
     sp[0] = fc_stick_unit(st->rc.rc_us[0]) * FC_RATE_MAX_RP;
-    sp[1] = fc_stick_unit(st->rc.rc_us[1]) * FC_RATE_MAX_RP;
+    /* T-092/1b: канал PITCH — как в Betaflight и на реальном пульте:
+     * высокий стик (вперёд/от себя) = нос вниз (отрицательный +y FRD). */
+    sp[1] = -fc_stick_unit(st->rc.rc_us[1]) * FC_RATE_MAX_RP;
     sp[2] = fc_stick_unit(st->rc.rc_us[3]) * FC_RATE_MAX_YAW;
 
     float axis_out[3];

@@ -229,6 +229,26 @@ void cb_step_internal(cb_world* w, const cb_actuation* act, const cb_ext_wrench*
     float g = d->gravity_m_s2;
     if (!(g > 0.0f) || !mt_is_finite(g)) g = 9.80665f;
 
+    /* T-092: роторное ротационное демпфирование (demпфер винтов). В
+     * physics_model.md §5.2 принято ∂ω̇/∂ω ≈ 8 1/с для 5" рамы; в реализации
+     * член отсутствовал, из-за чего rate-контур не имел естественного
+     * затухания и дефолтные PID Betaflight (yaw I=80) давали автоколебание.
+     * Момент ∝ тяге (исчезает без вращения винтов, ~8 1/с на висении). */
+    if (rotors) {
+        float sw = 0.0f;
+        for (uint32_t i = 0; i < CB_MAX_MOTORS; i++) sw += w->thrust_eff_n[i];
+        float weight = w->mass * g;
+        float ratio = 0.0f;
+        if (weight > 1.0e-6f && mt_is_finite(sw) && sw > 0.0f) ratio = sw / weight;
+        if (ratio > 1.5f) ratio = 1.5f;
+        float damp = 8.0f * ratio;
+        if (mt_is_finite(damp) && damp > 0.0f) {
+            M_body.x -= damp * w->inertia[0] * w->omega.x;
+            M_body.y -= damp * w->inertia[4] * w->omega.y;
+            M_body.z -= damp * w->inertia[8] * w->omega.z;
+        }
+    }
+
     /* translational: semi-implicit Euler */
     mt_vec3 a_body = cb_v3_scale(F_body, w->inv_mass);
     mt_vec3 a_world_kin = mt_frd_to_world(w->rot, a_body);

@@ -303,8 +303,9 @@ static void test_tune_params(void) {
     t.pid_kd[0] = 0.0008f;
     t.pid_kd[1] = 0.0008f;
     t.pid_kd[2] = 0.0005f;
-    t.pid_kff[0] = 0.03f;
-    t.pid_kff[1] = 0.03f;
+    /* T-092: дефолт kff для roll/pitch = 0 (нулевое поле tune => дефолт). */
+    t.pid_kff[0] = 0.0f;
+    t.pid_kff[1] = 0.0f;
     t.pid_kff[2] = 0.02f;
     t.gyro_lpf_hz = 200.0f;
     t.gyro_lpf_q = 0.70710678f;
@@ -478,7 +479,8 @@ static void test_rate_setpoint_sign(void) {
         fc_outputs op;
         run_fixed(cp, 0u, 1500u, 1500u, 2000u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &op);
         float dpitch = moment_pitch(&op);
-        CHECK(dpitch > 0.05f, "positive pitch setpoint -> positive pitch moment");
+        /* T-092/1b: высокий стик PITCH = нос вниз (-y FRD), момент -pitch. */
+        CHECK(dpitch < -0.05f, "high pitch stick -> nose down (negative pitch moment)");
     }
     fc_ctx* cy = fc_create(&cfg, NULL);
     if (cy) {
@@ -547,10 +549,10 @@ static void test_mixer_independence(void) {
     }
     c = fc_create(&cfg, NULL);
     if (c) {
-        /* pitch+ */
+        /* pitch high stick -> nose down (T-092/1b): negative pitch moment */
         run_fixed(c, 0u, 1500u, 1500u, 2000u, 1500u, 2000u, 0.0f, 0.0f, 0.0f, 200u, &o);
         float mx = moment_roll(&o), my = moment_pitch(&o), mz = moment_yaw(&o);
-        CHECK(my > 0.05f, "FC pure pitch: My > 0");
+        CHECK(my < -0.05f, "FC pure pitch stick high: My < 0");
         CHECK(mx > -0.01f && mx < 0.01f, "FC pure pitch: Mx ~ 0");
         CHECK(mz > -0.01f && mz < 0.01f, "FC pure pitch: Mz ~ 0");
         fc_destroy(c);

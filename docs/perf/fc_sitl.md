@@ -231,3 +231,31 @@ CMake/Ninja, Python 3.12.4; `-DMT_FC_BACKEND=betaflight` (`bf-src` = submodule 4
 **Bench (`test_fc_sitl_bf_bench`, `clock()/CLOCKS_PER_SEC`, N=100000):** `bf_armed_pid` 0.690,
 `bf_msp_crsf_rpm` 1.180, `bf_osd_bb` 0.990, `bf_imu_noise` 2.200 мкс/тик (checks=28/28);
 бюджет C4 ≤60 мкс/тик соблюдён с большим запасом.
+
+
+---
+
+## T-092 — управление полётом (2026-12-19)
+
+**Окружение:** Windows 10 x64, Release/Ninja; cleanroom — GCC 16.2.0 MinGW, betaflight — clang-cl
+19.1.7 + lld-link; сборки `build-t092-clean`/`build-t092-bf` (ASCII temp).
+
+**Bench (локально):**
+- cleanroom `test_fc_sitl` BENCH `fc_step`, 1 000 000 тиков: High 8k ≈ 0.11 мкс/тик, Medium 4k ≈ 0.07,
+  Low 2k ≈ 0.05 (изменение тайминга в пределах шума загрузки; бюджет C4 ≤60 мкс/тик — запас >500×).
+- Betaflight `test_fc_sitl_bf_bench` (N=100000, checks=28/28): `bf_armed_pid` 0.690,
+  `bf_msp_crsf_rpm` 1.190, `bf_osd_bb` 1.010, `bf_imu_noise` 2.100 мкс/тик.
+
+**Функциональные замеры (T-092, `flight_control_e2e`, 75 проверок в каждой сборке; стик 1700 мкс = 0.4):**
+- cleanroom: roll 3.239 рад/с (цель 3.2), pitch −3.240 (цель −3.2), yaw 1.830 (цель 2.0); rms установившегося
+  режима 0.022/0.023/0.041 рад/с; наклон 3.137/3.138/1.705 рад против 3.200/3.200/2.000; после отпускания
+  |ω|<0.11 рад/с.
+- betaflight: roll 2.177 (цель 2.164), pitch −2.176 (−2.164), yaw 2.174 (2.164); rms 0.006/0.005/0.050;
+  наклон 2.124/2.124/2.096 против 2.164; после отпускания |ω|<0.015 рад/с.
+- До исправления: cleanroom roll mean 2.775, пик 8.23, post_rms 1.79; BF (дефолт 45/80 или патч 20/20)
+  yaw mean 1.58, пик 5.13, post_rms 2.34; полный стик yaw 2000 — runaway disarm.
+
+**Тесты/гейты:** cleanroom `ctest -LE slow` 54/54 PASS; betaflight 62/62 PASS; `check_deps` OK (14),
+`check_mojibake` OK (640), `check_flags` OK (30 gcc / 140 clang-cl), `check_symbols --platform windows`
+OK (9/63143 и 10/144302 инстр.). `hover_fc`/`hover_bf` 60 с: финальные хеши `0x6a8aa9167f7804fd` /
+`0x9de6277f64abd453`; повторная генерация/прогон бит-в-бит.

@@ -282,6 +282,22 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `check_mojibake`, `check_flags`, `check_symbols` — OK на обеих сборках;
   `git diff --check` чисто. A-001/A-007 — см. `docs/handoff/ui_layer.md` §8.
 
+---
+
+## T-092 — управление полётом: дефолты cleanroom, PITCH, e2e PP4 (2026-12-19)
+
+- `fc_cleanroom.c`: `kff` по умолчанию для roll/pitch = 0 (yaw 0.02); `kp/ki/kd` без изменений.
+- PITCH в обеих сборках — как Betaflight/реальный пульт: высокий стик (вперёд) = нос вниз; в
+  `fc_betaflight.c` инверсия PITCH убрана, в `fc_cleanroom.c` `sp[1]` отрицается. `mt_app.c` (HID/клавиатура/
+  `rc_frame_to_fc`) не менялся; калибровочные подсказки HID — зона T-099.
+- Betaflight: патч 0019 (yaw PID 20/20) удалён — штатные PID 4.5.1; корневая причина автоколебаний —
+  отсутствие роторного демпфирования в `core_body` — исправлена в `cb_integrator.c` (ADR-039).
+- E2E: добавлен `flight_control_e2e` (`tests/unit/test_flight_control_e2e.c`, 75 проверок в каждой
+  сборке) — стики → желаемые по рейтам vs фактические угловые скорости/наклон; в `mt_app`-сценариях
+  поведение не ломалось (см. `docs/handoff/fc_sitl.md` T-092, `docs/perf/fc_sitl.md`).
+
+---
+
 ### T-093 (2026-12-19, HR-002-2b: периодический фриз)
 
 - **Корень фриза:** `ui_hid_name_refresh()` (`src/ui/ui_calib.c`), вызываемая из

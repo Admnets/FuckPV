@@ -594,7 +594,7 @@ static void test_crsf_rx(void) {
     CHECK(moment_roll(&out) > 0.10f, "CRSF roll stick right -> left motors higher");
     rc = make_rc(1500u, 1500u, 1700u, 1500u, 2000u);
     run_ticks(c, &t, &rc, 400u, &out);
-    CHECK(moment_pitch(&out) > 0.10f, "CRSF pitch stick high -> front motors higher");
+    CHECK(moment_pitch(&out) < -0.10f, "CRSF pitch stick high -> rear motors higher (nose down)");
     rc = make_rc(1500u, 1500u, 1500u, 1700u, 2000u);
     run_ticks(c, &t, &rc, 400u, &out);
     CHECK(moment_yaw(&out) > 0.05f, "CRSF yaw stick right -> FR+RL higher");

@@ -592,14 +592,13 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     st->vbat = bf_sanitize(c, s->vbat_v);
     st->ibat = bf_sanitize(c, s->ibat_a);
 
-    /* RC: AETR в порядке Betaflight; PITCH инвертируется к семантике ADR-024
-     * (высокий стик = нос вверх, как cleanroom); arm_lock удерживает AUX1
+    /* RC: AETR в порядке Betaflight. T-092/1b: канал PITCH передаётся без
+     * инверсии — нативный Betaflight и реальный пульт используют одно и то же
+     * соглашение: высокий стик (вперёд) = нос вниз. arm_lock удерживает AUX1
      * в низком положении до явного low после рассинхрона тика. */
     uint16_t rc_bf[16];
     for (int i = 0; i < 16; i++) rc_bf[i] = bf_clamp_rc(st->rc.rc_us[i]);
     {
-        uint16_t pitch = bf_clamp_rc(st->rc.rc_us[1]);
-        rc_bf[1] = (uint16_t)(3000u - pitch);
         uint16_t aux = bf_clamp_rc(st->rc.rc_us[FC_AUX_ARM_CH]);
         if (st->arm_lock) {
             if (aux <= FC_AUX_ARM_LOW) st->arm_lock = 0u;

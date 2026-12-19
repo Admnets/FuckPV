@@ -709,6 +709,30 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME fc_sitl_unit COMMAND test_fc_sitl)
 
+  # T-092 / HR-002-PP4: e2e-проверка управления полётом (стики -> рейты/наклон)
+  # для обеих сборок: детерминированный прогон cp_step + fc_step с идеальным IMU.
+  add_executable(test_flight_control_e2e
+    tests/unit/test_flight_control_e2e.c
+    src/app/mt_sim_fc.c
+    src/app/mt_default_desc.c)
+  target_include_directories(test_flight_control_e2e PRIVATE src/app src/core/math)
+  target_link_libraries(test_flight_control_e2e PRIVATE fc_sitl core_physics core_math)
+  set_target_properties(test_flight_control_e2e PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(NOT MSVC)
+    target_link_libraries(test_flight_control_e2e PRIVATE m)
+  endif()
+  if(MT_WERROR)
+    target_compile_options(test_flight_control_e2e PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  if(MT_FC_BACKEND STREQUAL "cleanroom")
+    target_compile_definitions(test_flight_control_e2e PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+  elseif(MT_FC_BACKEND STREQUAL "betaflight")
+    target_compile_definitions(test_flight_control_e2e PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+  endif()
+  add_test(NAME flight_control_e2e COMMAND test_flight_control_e2e)
+
   if(MT_FC_BACKEND STREQUAL "betaflight")
     add_executable(test_fc_sitl_bf_smoke tests/unit/test_fc_sitl_bf_smoke.c)
     target_link_libraries(test_fc_sitl_bf_smoke PRIVATE fc_sitl core_math)
