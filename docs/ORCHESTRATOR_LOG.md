@@ -1154,3 +1154,12 @@
 - decisions: AUDIT-009 = промежуточный аудит перед HR-002 (закрытие HR-001, T-088/CI, регрессы UI/FC/OSD/HID, актуальность сборки/снимков/доков); AUDIT-010 = финальный аудит Stage 4 после HR-002; BLOCKER/MAJOR AUDIT-009 исправить до HR-002; запуск AUDIT-009 — по отдельному указанию PO
 - next: Запустить AUDIT-009 (T3 read-only) по указанию PO; после устранения BLOCKER/MAJOR провести HR-002; затем AUDIT-010
 - refs: AUDIT-009; AUDIT-010; HR-002; T-088; L-122
+
+## L-124 — 2026-12-19 — Запланирована T-089: performance-тесты на реальной GeForce 9600 GT перед AUDIT-010
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запланирована задача T-089 на perf-тесты реальной видеокарты NVIDIA GeForce 9600 GT перед финальным аудитом AUDIT-010; закреплены команды, метрики, бюджеты, требования к доказательствам и запрет подмены/ослабления
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; план сверен с docs/perf/mt_app.md, Stage 3/4 бюджетами и STATUS; код/замеры не выполнялись
+- decisions: T-089 planned: T-088 done, после HR-002 и до AUDIT-010; измерять mt_app stage4/race_ring + stage4-bando (1280x720, vsync0/1, cleanroom) и mt_gl_smoke --bench (synthetic/race_ring/bando, 640x360/1280x720) на реальной 9600 GT; фиксировать GPU/драйвер/ОС/CPU, FPS/ms frame, p95/p99, DC/tris/VRAM/GL; результаты в docs/perf/mt_app.md; пороги не ослаблять, другой GPU не подменять; при недоступности карты — блокер; при провале — честный отчёт и отдельная оптимизация; AUDIT-010 зависит от T-089
+- next: Запустить AUDIT-009 по указанию PO; затем HR-002; затем T-089 на 9600 GT; затем AUDIT-010
+- refs: T-089; T-088; HR-002; AUDIT-009; AUDIT-010; L-123
