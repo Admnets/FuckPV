@@ -1,0 +1,142 @@
+{
+  "researcher": "Deep Researcher",
+  "date": "2026-12-20",
+  "task": "T-103 (HR-002-PP6)",
+  "repo_commit": "8a7cf80",
+  "environment": {
+    "os": "Windows 10/11 x64 (PowerShell 5.1)",
+    "cpu": "AMD Ryzen 5 3600 6C/12T",
+    "ram_gb": 16,
+    "cmake": "4.5.0",
+    "ninja": "1.13.2",
+    "python": "3.12.4",
+    "mingw_gcc": "C:/ProgramData/mingw64/mingw64/bin/gcc.exe",
+    "clang_cl_23": "C:/Program Files/LLVM/bin/clang-cl.exe (clang version 23.1.3, target x86_64-pc-windows-msvc)",
+    "clang_cl_19": "C:/Temp/llvm-19.1.7/clang+llvm-19.1.7-x86_64-pc-windows-msvc/bin/clang-cl.exe (clang version 19.1.7)",
+    "msvc": "VS2022 Professional MSVC 14.32.31326, Windows SDK 10.0.19041.0",
+    "ccache_installed": false,
+    "sccache_installed": false
+  },
+  "rr_core": {
+    "file": "src/render/rr_core.c",
+    "lines": 6748,
+    "bytes_on_disk": 248539,
+    "function": "static rr_status post_update_lut(float k1, float k2) at lines 5203-5237; outer loop lines 5208-5226 (256 iterations), inner Newton loop lines 5213-5221 (6 iterations, unrolled before loop-vectorize)",
+    "call_site": "rr_render_frame line 6390",
+    "build_t095_bf_evidence": {
+      "compiler": "clang-cl 23.1.3, /O2",
+      "ninja_log_rows": 539,
+      "missing_object": "CMakeFiles/render_retro.dir/src/render/rr_core.c.obj",
+      "temp_file": "rr_core.c-a9a35d90.obj.tmp (0 bytes)",
+      "only_missing_object_vs_hr002": true
+    },
+    "build_hr002_t091_evidence": {
+      "compiler": "clang-cl 23.1.3",
+      "build_ninja_rr_core_flags_end": "/O1 (only rr_core.c.obj block)",
+      "compile_commands_rr_core_flags_end": "/O2",
+      "hr002_build_ninja_mtime": "2026-12-19 18:42:10",
+      "hr002_cmake_cache_mtime": "2026-12-19 17:33:53",
+      "t091_build_ninja_mtime": "2026-12-19 19:09:24",
+      "t091_cmake_cache_mtime": "2026-12-19 19:09:11",
+      "rr_core_obj_ms": {"hr002": 718, "t091": 831}
+    },
+    "build_t092_t093_19_1_7": {
+      "rr_core_obj_ms": {"t092_bf": 1600, "t093_bf": 1187},
+      "flags_end": "/O2"
+    },
+    "controlled_experiments_full_file": [
+      {"name": "c23_O1", "compiler": "clang-cl 23.1.3", "flags": "/O1 + strict-FP", "result": "rc=0, 0.63 s, obj 173942 B"},
+      {"name": "c23_O2", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP", "result": "TIMEOUT after 30 s"},
+      {"name": "c19_O2", "compiler": "clang-cl 19.1.7", "flags": "/O2 + strict-FP", "result": "rc=0, 0.84 s, obj 202602 B"},
+      {"name": "c19_O1", "compiler": "clang-cl 19.1.7", "flags": "/O1 + strict-FP", "result": "rc=0, 0.67 s"},
+      {"name": "c23_novec", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + /clang:-fno-vectorize", "result": "rc=0, 0.73 s (повторный замер 0.77 s)"},
+      {"name": "c23_noslp", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + /clang:-fno-slp-vectorize", "result": "TIMEOUT after 15 s"},
+      {"name": "c23_nounroll", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + /clang:-fno-unroll-loops", "result": "rc=0, 0.73 s"},
+      {"name": "c23_noinline", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + /clang:-fno-inline", "result": "TIMEOUT after 20 s"},
+      {"name": "c23_nopasses", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + /clang:-Xclang /clang:-disable-llvm-passes", "result": "rc=0, 0.32 s"},
+      {"name": "rr_pragma_both_O2", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + pragma vectorize(disable) interleave(disable) before 256-loop", "result": "rc=0, 0.78 s, obj 199250 B"},
+      {"name": "rr_pragma_O2", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + pragma vectorize(disable) only", "result": "TIMEOUT after 15 s"},
+      {"name": "rr_interleave_O2", "compiler": "clang-cl 23.1.3", "flags": "/O2 + strict-FP + pragma interleave(disable) only", "result": "TIMEOUT after 15 s"}
+    ],
+    "opt_bisect": {
+      "total_bisect_instances_observed": 16550,
+      "with_fno_inline": {"first_failing_N": 14066, "pass": "loop-vectorize", "function": "post_update_lut", "N_minus_1_time_s": 0.72},
+      "normal_O2": {"first_failing_N": 13906, "pass": "loop-vectorize", "function": "rr_render_frame", "N_minus_1_time_s": 0.83}
+    },
+    "minimal_repro": {
+      "file": "research-07-exp/min_lut.c (~50 lines, same loop; array non-static to avoid dead-store elimination)",
+      "results": [
+        {"variant": "c23 strict /O2", "result": "TIMEOUT 10 s; also TIMEOUT 90 s"},
+        {"variant": "c23 strict /O1", "result": "rc=0, 0.03 s"},
+        {"variant": "c19 strict /O2", "result": "rc=0, 0.04 s"},
+        {"variant": "c23 plain /O2 (no strict flags, no /FI)", "result": "rc=0, 0.04 s"},
+        {"variant": "c23 /O2 only /FI mt_fp_strict.h", "result": "TIMEOUT 6 s"},
+        {"variant": "c23 /O2 only /clang:-ffp-contract=off", "result": "TIMEOUT 6 s"},
+        {"variant": "c23 /O2 any single other strict flag", "result": "rc=0, 0.04 s each"},
+        {"variant": "c23 /O2 strict + -fno-vectorize", "result": "rc=0, 0.03 s"},
+        {"variant": "c23 /O2 strict + -fno-unroll-loops", "result": "rc=0, 0.03 s"},
+        {"variant": "c23 /O2 strict + pragma vectorize(disable) interleave(disable)", "result": "rc=0, 0.03 s"},
+        {"variant": "c23 /O2 strict + pragma vectorize(disable) only", "result": "TIMEOUT 8 s"},
+        {"variant": "c23 /O2 strict + pragma interleave(disable) only", "result": "TIMEOUT 8 s"}
+      ],
+      "wg_pragma_guard": {
+        "unguarded_gcc_wall_wextra_werror": "error: ignoring '#pragma clang loop' [-Werror=unknown-pragmas], rc=1",
+        "unguarded_msvc_w4_wx": "warning C4068: unknown pragma 'clang' -> error C2220, rc=1",
+        "guarded_if_clang_gcc": "rc=0",
+        "guarded_if_clang_msvc": "rc=0"
+      }
+    }
+  },
+  "local_builds_from_ninja_logs": {
+    "build-t095-clean2": {"config": "MinGW GCC Release cleanroom SDL ON", "tasks": 416, "unique_tasks": 416, "cpu_sum_s": 227.5, "wall_span_s": 57.5, "SDL3": {"tasks": 267, "cpu_s": 166.0}, "mt_obj_s": 54.3, "link_lib_s": 3.7, "tests_tools_cpu_s": 26.9},
+    "build-win-final": {"config": "MinGW GCC Release cleanroom SDL ON", "tasks_all_rows": 460, "unique_tasks": 416, "clean_run_cpu_s": 195.0, "clean_run_span_s": 49.4, "SDL3_cpu_s": 144.2},
+    "build-t091-bf": {"config": "clang-cl 23.1.3 betaflight SDL ON rr_core /O1 manual", "tasks": 555, "unique_tasks": 555, "cpu_sum_s": 98.8, "wall_span_s": 24.8, "SDL3": {"tasks": 268, "cpu_s": 60.7}, "fc_sitl_bf": {"tasks": 110, "cpu_s": 8.4}, "tests_tools_cpu_s": 12.9},
+    "build-hr002-bf": {"config": "clang-cl 23.1.3 betaflight SDL ON rr_core /O1 manual", "rows": 702, "unique": 555, "cpu_all_s": 117.9, "run1": {"tasks": 532, "cpu_s": 97.6, "span_s": 27.0}, "run2_after_reconfigure": {"tasks": 135, "cpu_s": 15.0, "span_s": 3.5, "betaflight_recompiled": 109, "betaflight_extra_cpu_s": 8.1}},
+    "build-t095-bf": {"config": "clang-cl 23.1.3 betaflight SDL ON fresh /O2, aborted on rr_core.c", "tasks": 539, "cpu_sum_s": 86.9, "wall_span_s": 23.3, "SDL3_cpu_s": 53.8, "fc_sitl_bf_cpu_s": 7.6},
+    "build-t092-bf": {"config": "clang-cl 19.1.7 betaflight SDL ON", "rows": 726, "unique": 559, "extra_rows": 167, "duplicates": {"betaflight_outputs": 106, "betaflight_extra_cpu_s": 16.1}},
+    "build-t088-msvc": {"config": "MSVC cl Release cleanroom SDL ON", "rows": 352, "unique": 351, "cpu_sum_s": 177.5, "SDL3_cpu_s": 142.5},
+    "build-wasm-final": {"config": "Emscripten Release cleanroom", "tasks": 120, "cpu_sum_s": 84.9, "wall_span_s": 21.6, "mt_compile_cpu_s": 23.7, "emcc_link_other_cpu_s": 58.3}
+  },
+  "temp_measurements": {
+    "fresh_configure_cleanroom_gcc_sdl": {"time_s": 58.5, "sdl_add_subdirectory_s": 57.4},
+    "warm_configure_cleanroom_gcc_sdl": {"time_s": 1.2},
+    "fresh_configure_cleanroom_gcc_nosdl": {"time_s": 1.1},
+    "fresh_configure_betaflight_clangcl_sdl": {"time_s": 16.5},
+    "warm_configure_betaflight_clangcl_sdl": {"time_s": 5.2},
+    "prepare_betaflight_alone": {"run1_s": 3.07, "run2_s": 4.15, "bf_src_size_mb": 147.1, "files": 3820, "patches": 22, "patch_targets": 30},
+    "nosdl_build": {"config": "MinGW GCC Release cleanroom MT_ENABLE_SDL=OFF", "tasks": 150, "cpu_s": 58.4, "wall_s": 8.99, "jobs": 8, "ctest_LE_slow_real_s": 47.1, "mt_app_gl_smoke": "Skipped"},
+    "betaflight_reconfigure_invalidation": {"fc_sitl_bf_build_s": 2.29, "tasks": 115, "no_change_build_s": 0.99, "after_warm_reconfigure_rebuilt_objects": 106, "after_warm_reconfigure_time_s": 2.22},
+    "sdl_trim_options": {"options": "SDL_GPU=OFF SDL_RENDER=OFF SDL_AUDIO=OFF SDL_CAMERA=OFF SDL_HAPTIC=OFF SDL_DIALOG=OFF", "tasks": 261, "cpu_s": 54.4, "baseline_clang_cl_sdl_cpu_s": 60.7, "configure_s": 12.8}
+  },
+  "ci": {
+    "ci_run": {
+      "id": 50527928371,
+      "ref": "main 8a7cf80",
+      "checkout_submodules": false,
+      "jobs": {
+        "linux-x64": {"wall_s": 92, "configure_s": 3, "build_s": 13, "tests_s": 59},
+        "windows-msvc": {"wall_s": 102, "configure_s": 11, "build_s": 15, "tests_s": 54},
+        "wasm-node": {"wall_s": 128, "configure_s": 4, "build_s": 19, "tests_s": 51},
+        "linux-arm64": {"wall_s": 264, "build_s": 20, "tests_s": 221},
+        "linux-x64-slow": {"wall_s": 82, "build_s": 12, "tests_s": 47},
+        "llvmpipe-smoke": {"wall_s": 49, "configure_s": 3, "build_s": 13}
+      },
+      "sdl_warning": "third_party/SDL не найден (submodule не инициализирован): platform_hid собирается с виртуальным бэкендом"
+    },
+    "betaflight_run": {
+      "id": 50527928385,
+      "llvm_version": "clang version 20.1.8 / LLD 20.1.8 (unpinned)",
+      "jobs": {
+        "betaflight-desktop": {"wall_s": 64, "build_s": 14, "tests_s": 25, "submodule_init_s": 5},
+        "betaflight-windows": {"wall_s": 102, "configure_s": 11, "build_s": 17, "tests_s": 39, "submodule_init_s": 7, "sdl_missing_warning": true}
+      }
+    }
+  },
+  "commands": {
+    "compile_full_rr_core": "clang-cl /nologo -D_CRT_SECURE_NO_WARNINGS -I<repo>/include -I<repo>/src/core/math -I<repo>/src/app -I<repo>/src/render -I<exp>/shaders /clang:-Wno-unused-but-set-global /Ob2 /DNDEBUG /std:c17 /W4 /WX /FI<repo>/cmake/mt_fp_strict.h /clang:-ffp-contract=off /clang:-fno-fast-math /clang:-fno-unsafe-math-optimizations /clang:-fno-associative-math /clang:-fno-reciprocal-math /clang:-fno-finite-math-only /clang:-fno-math-errno /clang:-fno-strict-aliasing /clang:-fno-lto /O2 /Fo<out.obj> /Fd<out.pdb> -c -- <repo>/src/render/rr_core.c  (в окружении vcvars64)",
+    "opt_bisect": "добавить -mllvm -opt-bisect-limit=N; бинарный поиск N между 1 и 16550",
+    "emit_ir_before_pass": "clang-cl ... /O2 -mllvm -opt-bisect-limit=14065 /clang:-emit-llvm /clang:-S -- src/render/rr_core.c",
+    "prepare_betaflight": "cmake -DBF_SUBMODULE_DIR=<repo>/third_party/betaflight -DBF_SRC_DIR=<temp>/bf-src -DBF_PATCH_DIR=<repo>/src/fc_sitl/patches -DPython3_EXECUTABLE=C:/Python312/python.exe -P <repo>/src/fc_sitl/bf_host/prepare_betaflight.cmake",
+    "ci_logs": "gh run view 50527928371 --json jobs; gh run view --job 155907679723 --log"
+  }
+}
