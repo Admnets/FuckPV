@@ -721,6 +721,105 @@ static void test_calibration(void) {
     CHECK(hid_close() == 0);
 }
 
+static void test_calibration_all_axes(void) {
+    hid_profile p;
+    hid_report_layout layout;
+    hid_calibration c;
+    hid_raw_sample r;
+    mt_input_sample raw;
+    float out[16];
+    int i;
+
+    hid__default_profile(&p);
+    hid__default_layout(&layout);
+    hid_calibration_begin(&c);
+    /* центр всех осей */
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 1024;
+    hid_calibration_update(&c, &r);
+    hid_calibration_capture_center(&c, &r);
+    /* минимумы и максимумы всех 4 осей */
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    hid_calibration_update(&c, &r);
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 2047;
+    hid_calibration_update(&c, &r);
+    /* направления по одной оси (roll right, pitch up, thr up, yaw right) */
+    for (i = 0; i < 4; i++) {
+        memset(&r, 0, sizeof(r));
+        r.axis_count = 8u;
+        r.axis_raw[i] = 2047;
+        hid_calibration_update(&c, &r);
+    }
+    CHECK(c.samples == 7u);
+    CHECK(c.has_center == 1u);
+    CHECK(hid_calibration_finish(&c, &layout, &p) == 0);
+    for (i = 0; i < 4; i++) {
+        CHECK(p.min[i] <= -0.999f && p.max[i] >= 0.999f);
+        CHECK(feq(p.center[i], (1024.0f / 2047.0f) * 2.0f - 1.0f, 1e-4f));
+    }
+    /* apply_profile: центр -> 0, край/направление -> ±1 по всем осям */
+    memset(&raw, 0, sizeof(raw));
+    for (i = 0; i < 4; i++)
+        raw.ch[i] = (1024.0f / 2047.0f) * 2.0f - 1.0f;
+    hid_apply_profile(&p, &raw, out);
+    for (i = 0; i < 4; i++)
+        CHECK(feq(out[i], 0.0f, 0.02f));
+    for (i = 0; i < 4; i++) {
+        int j;
+        for (j = 0; j < 4; j++)
+            raw.ch[j] = (j == i) ? 1.0f : 0.0f;
+        hid_apply_profile(&p, &raw, out);
+        CHECK(out[i] > 0.98f && out[(i + 1) & 3] < 0.02f);
+    }
+}
+
+static void test_layout_override_non_hidapi(void) {
+    hid_profile p;
+    hid_report_layout layout;
+    hid_device_config cfg;
+    hid_raw_sample r;
+    mt_input_tick_sample s;
+    int i;
+
+    hid__default_profile(&p);
+    hid__default_layout(&layout);
+    layout.axis_count = 4u;
+    for (i = 0; i < 4; i++) {
+        layout.axis[i].logical_min = 100;
+        layout.axis[i].logical_max = 900;
+    }
+    p.layout = layout;
+    CHECK(hid_set_profile(&p) == 0);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.struct_size = sizeof(cfg);
+    cfg.backend = HID_BACKEND_REPLAY;
+    cfg.poll_hz = 1000;
+    cfg.channels = 8;
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    r.button_count = 24u;
+    r.report_len = 19u;
+    r.axis_raw[0] = 100; /* logical_min -> -1 */
+    r.axis_raw[1] = 900; /* logical_max -> +1 */
+    r.axis_raw[2] = 500;
+    r.axis_raw[3] = 500;
+    r.tick_hint = 7000u;
+    CHECK(hid_inject_sample(&r) == 0);
+    CHECK(hid_tick_begin(7000, &s) == 0);
+    CHECK(feq(s.ch[0], -1.0f, 0.02f));
+    CHECK(feq(s.ch[1], 1.0f, 0.02f));
+    CHECK(s.ch[2] > -0.01f && s.ch[2] < 0.01f);
+    CHECK(s.ch[3] > -0.01f && s.ch[3] < 0.01f);
+    CHECK(hid_close() == 0);
+}
+
 static void test_replay(void) {
     float ch[HID_MAX_CHANNELS];
     mt_input_tick_sample s;
@@ -879,6 +978,7 @@ static void test_enumerate_and_lifecycle(void) {
     CHECK(devs[0].report_len == 19u);
     CHECK(devs[0].poll_hz_max == 1000u);
     CHECK(strcmp(devs[0].path, "virtual://edgetx-classic") == 0);
+    CHECK(strcmp(devs[0].product, "Virtual EdgeTX Joystick (Classic)") == 0);
     CHECK(hid_enumerate(NULL, 0) == 1);
 #else
     for (i = 0; i < n; i++) {
@@ -915,6 +1015,8 @@ int main(void) {
     test_descriptor_parse();
     test_tick_policy();
     test_calibration();
+    test_calibration_all_axes();
+    test_layout_override_non_hidapi();
     test_replay();
     test_keyboard_and_status();
     test_enumerate_and_lifecycle();

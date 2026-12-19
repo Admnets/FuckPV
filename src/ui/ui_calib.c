@@ -12,6 +12,114 @@ static void ui_return_from_sub(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick)
     (void)ui_go(ctx, st, target, tick);
 }
 
+/* ------------------------------------------------------------------ device name */
+
+static void ui_cal_cat(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (!dst || cap == 0u)
+        return;
+    n = strlen(dst);
+    while (src && *src && n + 1u < cap)
+        dst[n++] = *src++;
+    dst[n] = '\0';
+}
+
+static void ui_cal_cat_hex4(char *dst, size_t cap, uint16_t v) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t n;
+    if (!dst || cap == 0u)
+        return;
+    n = strlen(dst);
+    if (n + 4u >= cap)
+        return;
+    dst[n++] = hex[(v >> 12) & 0xFu];
+    dst[n++] = hex[(v >> 8) & 0xFu];
+    dst[n++] = hex[(v >> 4) & 0xFu];
+    dst[n++] = hex[v & 0xFu];
+    dst[n] = '\0';
+}
+
+void ui_hid_name_refresh(struct ui_ctx *ctx, mt_tick_t tick) {
+    hid_device_info devs[8];
+    hid_status st;
+    const hid_profile *p;
+    int n;
+    int i;
+    int best = -1;
+    if (!ctx)
+        return;
+    if (ctx->hid_name_next_tick != 0u && tick < ctx->hid_name_next_tick)
+        return;
+    ctx->hid_name_next_tick = tick + (2u * MT_TICK_HZ);
+    ctx->hid_device_name[0] = '\0';
+    memset(&st, 0, sizeof(st));
+    st.struct_size = (uint32_t)sizeof(st);
+    hid_get_status(&st);
+    if (st.backend == (uint8_t)HID_BACKEND_AUTO || !st.connected ||
+        st.backend == (uint8_t)HID_BACKEND_KEYBOARD || st.backend == (uint8_t)HID_BACKEND_WEBHID ||
+        st.backend == (uint8_t)HID_BACKEND_GAMEPAD)
+        return;
+    memset(devs, 0, sizeof(devs));
+    n = hid_enumerate(devs, 8);
+    if (n <= 0)
+        return;
+    if (n > 8)
+        n = 8;
+    p = hid_get_profile();
+    for (i = 0; i < n; i++) {
+        if (st.backend == (uint8_t)HID_BACKEND_HIDAPI &&
+            devs[i].backend != (uint8_t)HID_BACKEND_HIDAPI)
+            continue;
+        if (st.backend == (uint8_t)HID_BACKEND_SDL_JOYSTICK &&
+            devs[i].backend != (uint8_t)HID_BACKEND_SDL_JOYSTICK)
+            continue;
+        if (st.backend == (uint8_t)HID_BACKEND_REPLAY &&
+            devs[i].backend != (uint8_t)HID_BACKEND_REPLAY)
+            continue;
+        if (p) {
+            if (p->vendor_id != 0u && devs[i].vendor_id != p->vendor_id)
+                continue;
+            if (p->product_id != 0u && devs[i].product_id != p->product_id)
+                continue;
+            if (p->usage_page != 0u && devs[i].usage_page != 0u &&
+                devs[i].usage_page != p->usage_page)
+                continue;
+            if (p->usage != 0u && devs[i].usage != 0u && devs[i].usage != p->usage)
+                continue;
+        }
+        best = i;
+        break;
+    }
+    if (best < 0) {
+        for (i = 0; i < n; i++) {
+            if (st.backend == (uint8_t)HID_BACKEND_HIDAPI &&
+                devs[i].backend != (uint8_t)HID_BACKEND_HIDAPI)
+                continue;
+            if (st.backend == (uint8_t)HID_BACKEND_SDL_JOYSTICK &&
+                devs[i].backend != (uint8_t)HID_BACKEND_SDL_JOYSTICK)
+                continue;
+            if (st.backend == (uint8_t)HID_BACKEND_REPLAY &&
+                devs[i].backend != (uint8_t)HID_BACKEND_REPLAY)
+                continue;
+            if (devs[i].usage_page == 1u && (devs[i].usage == 4u || devs[i].usage == 5u)) {
+                best = i;
+                break;
+            }
+        }
+    }
+    if (best < 0)
+        return;
+    if (devs[best].product[0] != '\0')
+        ui_cal_cat(ctx->hid_device_name, sizeof(ctx->hid_device_name), devs[best].product);
+    else
+        ui_cal_cat(ctx->hid_device_name, sizeof(ctx->hid_device_name), "HID");
+    ui_cal_cat(ctx->hid_device_name, sizeof(ctx->hid_device_name), " (");
+    ui_cal_cat_hex4(ctx->hid_device_name, sizeof(ctx->hid_device_name), devs[best].vendor_id);
+    ui_cal_cat(ctx->hid_device_name, sizeof(ctx->hid_device_name), ":");
+    ui_cal_cat_hex4(ctx->hid_device_name, sizeof(ctx->hid_device_name), devs[best].product_id);
+    ui_cal_cat(ctx->hid_device_name, sizeof(ctx->hid_device_name), ")");
+}
+
 /* ------------------------------------------------------------------ settings */
 
 ui_result ui_settings_set_and_apply(struct ui_ctx *ctx, ui_state *st, ui_settings *s,
@@ -61,8 +169,13 @@ static int ui_clamp_int(int v, int lo, int hi) {
 
 void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, mt_tick_t tick) {
     ui_settings s;
+    ui_row_meta meta;
+    char tmp[8];
     int changed = 0;
     if (!ctx || !st || dir == 0)
+        return;
+    ui_settings_row_get(ctx, st, (int)st->tab, row, tmp, sizeof(tmp), &meta);
+    if (meta.disabled || meta.action || !meta.arrows)
         return;
     s = ctx->settings;
     switch (st->tab) {
@@ -94,7 +207,7 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
             break;
         case 6:
             ctx->cfg.flags ^= UI_CFG_NO_ANIM;
-            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1106u,
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1006u,
                           (ctx->cfg.flags & UI_CFG_NO_ANIM) ? 1u : 0u, tick);
             st->state_rev++;
             return;
@@ -102,26 +215,80 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
             break;
         }
         break;
-    case 1: /* GFX (static in MVP) */
+    case 1: /* GFX: interactive UI-local graphics options (T-085 / HR-001-08) */
+        switch (row) {
+        case 0:
+            ctx->gfx_res_idx = (uint8_t)(((int)ctx->gfx_res_idx + 4 + (dir > 0 ? 1 : -1)) % 4);
+            changed = 2;
+            break;
+        case 1:
+            ctx->gfx_window_mode =
+                (uint8_t)(((int)ctx->gfx_window_mode + 3 + (dir > 0 ? 1 : -1)) % 3);
+            changed = 2;
+            break;
+        case 2:
+            ctx->gfx_quality = (uint8_t)(((int)ctx->gfx_quality + 3 + (dir > 0 ? 1 : -1)) % 3);
+            changed = 2;
+            break;
+        case 3:
+            ctx->gfx_vsync = ctx->gfx_vsync ? 0u : 1u;
+            changed = 2;
+            break;
+        case 4:
+            ctx->gfx_hud = ctx->gfx_hud ? 0u : 1u;
+            changed = 2;
+            break;
+        case 5:
+            ctx->gfx_osd = ctx->gfx_osd ? 0u : 1u;
+            changed = 2;
+            break;
+        case 6:
+            ctx->a11y_osd_readable = ctx->a11y_osd_readable ? 0u : 1u;
+            changed = 2;
+            break;
+        case 7:
+            ctx->gfx_cam_profile =
+                (uint8_t)(((int)ctx->gfx_cam_profile + 5 + (dir > 0 ? 1 : -1)) % 5);
+            changed = 2;
+            break;
+        case 8:
+            ctx->a11y_scanlines = ctx->a11y_scanlines ? 0u : 1u;
+            changed = 2;
+            break;
+        case 9:
+            ctx->a11y_crt = (uint8_t)(((int)ctx->a11y_crt + 3 + (dir > 0 ? 1 : -1)) % 3);
+            changed = 2;
+            break;
+        default:
+            break;
+        }
+        if (changed == 2) {
+            st->dirty = 1u;
+            st->flags |= UI_STATE_FLAG_DIRTY;
+        }
         break;
     case 2: /* INPUT */
         switch (row) {
-        case 0:
-            break;
         case 1:
             s.stick_mode = (uint8_t)(((int)s.stick_mode + (dir > 0 ? 1 : 3)) & 3);
             changed = 1;
-            break;
-        case 2:
-            break;
-        case 3:
             break;
         case 4:
             s.deadzone_permille = (uint8_t)((int)s.deadzone_permille + dir * 5);
             changed = 1;
             break;
-        case 5:
+        case 5: {
+            int nv = (int)ctx->trim_us + dir * 25;
+            if (nv < 1450)
+                nv = 1450;
+            if (nv > 1550)
+                nv = 1550;
+            if ((int16_t)nv != ctx->trim_us) {
+                ctx->trim_us = (int16_t)nv;
+                changed = 2;
+            }
             break;
+        }
         case 6:
             s.repeat_delay_ms = (uint16_t)((int)s.repeat_delay_ms + dir * 25);
             changed = 1;
@@ -215,53 +382,130 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
 }
 
 void ui_settings_activate(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tick_t tick) {
+    ui_row_meta meta;
+    char tmp[8];
     if (!ctx || !st)
         return;
-    if (st->tab == 2 && row == 2) {
-        ui_request(ctx, st, UI_REQ_CALIBRATION_BEGIN, tick);
-        (void)ui_go(ctx, st, UI_SCREEN_CALIBRATION, tick);
+    ui_settings_row_get(ctx, st, (int)st->tab, row, tmp, sizeof(tmp), &meta);
+    if (meta.disabled)
+        return;
+    if (meta.action) {
+        if (st->tab == 2 && row == 2) {
+            ui_request(ctx, st, UI_REQ_CALIBRATION_BEGIN, tick);
+            (void)ui_go(ctx, st, UI_SCREEN_CALIBRATION, tick);
+            return;
+        }
+        if (st->tab == 2 && row == 3) {
+            (void)ui_go(ctx, st, UI_SCREEN_BINDINGS, tick);
+            return;
+        }
+        if (st->tab == 5 && row == 4) {
+            ctx->licenses_scroll =
+                (uint8_t)((ctx->licenses_scroll >= 2u) ? 0u : (ctx->licenses_scroll + 1u));
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1504u, ctx->licenses_scroll, tick);
+            st->state_rev++;
+            return;
+        }
+        if (st->tab == 5 && row == 5) {
+            ui_settings d;
+            (void)ui_settings_defaults(&d);
+            (void)ui_settings_set_and_apply(ctx, st, &d, tick);
+            ctx->a11y_osd_readable = 1u;
+            ctx->a11y_flicker_reduce = 1u;
+            ctx->a11y_scanlines = 0u;
+            ctx->a11y_crt = 0u;
+            ctx->a11y_flashes = 1u;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1505u, 0u, tick);
+            st->state_rev++;
+            return;
+        }
+        if (st->tab == 5 && row == 6) {
+            (void)ui_open_modal(ctx, st, UI_MODAL_CONFIRM_QUIT_APP, tick);
+            return;
+        }
         return;
     }
-    if (st->tab == 2 && row == 3) {
-        (void)ui_go(ctx, st, UI_SCREEN_BINDINGS, tick);
-        return;
-    }
-    if (st->tab == 5 && row == 4) {
-        ctx->licenses_scroll = (uint8_t)((ctx->licenses_scroll + 1u) % 16u);
-        ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1504u, ctx->licenses_scroll, tick);
-        st->state_rev++;
-        return;
-    }
-    if (st->tab == 5 && row == 5) {
-        ui_settings d;
-        (void)ui_settings_defaults(&d);
-        (void)ui_settings_set_and_apply(ctx, st, &d, tick);
-        ctx->a11y_osd_readable = 1u;
-        ctx->a11y_flicker_reduce = 1u;
-        ctx->a11y_scanlines = 0u;
-        ctx->a11y_crt = 0u;
-        ctx->a11y_flashes = 1u;
-        ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1505u, 0u, tick);
-        st->state_rev++;
-        return;
-    }
-    if (st->tab == 5 && row == 6) {
-        (void)ui_open_modal(ctx, st, UI_MODAL_CONFIRM_QUIT_APP, tick);
-        return;
-    }
-    if (st->tab == 3 && row == 6)
-        return; /* post-MVP */
-    if (st->tab == 3 && row == 7)
-        return; /* post-MVP */
-    /* value/toggle rows: Enter acts like Right */
-    {
-        int action_row = (st->tab == 2 && (row == 2 || row == 3)) || (st->tab == 5 && row >= 4);
-        if (!action_row)
-            ui_settings_step(ctx, st, row, 1, tick);
-    }
+    if (meta.arrows)
+        ui_settings_step(ctx, st, row, 1, tick);
+}
+
+void ui_settings_apply_action(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tick_t tick) {
+    ui_settings_activate(ctx, st, row, tick);
 }
 
 /* ------------------------------------------------------------------ calibration */
+
+#define UI_CAL_LIVE_CAP 16
+#define UI_CAL_EDGE_SPAN 1.2f
+#define UI_CAL_DIR_THRESHOLD 0.85f
+
+static float ui_cal_norm_axis(int32_t raw, int32_t lmin, int32_t lmax) {
+    int64_t den = (int64_t)lmax - (int64_t)lmin;
+    float x;
+    if (den <= 0)
+        return 0.0f;
+    x = ((float)((int64_t)raw - (int64_t)lmin) / (float)den) * 2.0f - 1.0f;
+    if (x < -1.0f)
+        x = -1.0f;
+    if (x > 1.0f)
+        x = 1.0f;
+    return x;
+}
+
+static uint32_t ui_cal_popcount4(uint8_t m) {
+    uint32_t c = 0u;
+    m &= 0x0Fu;
+    while (m) {
+        c += (uint32_t)(m & 1u);
+        m >>= 1;
+    }
+    return c;
+}
+
+int ui_cal_next_dir(const struct ui_ctx *ctx) {
+    int c;
+    if (!ctx)
+        return -1;
+    for (c = 0; c < 4; c++) {
+        if ((ctx->cal_dir_done & (uint8_t)(1u << c)) == 0u)
+            return c;
+    }
+    return -1;
+}
+
+/* Живые значения каналов для мастера калибровки: линейная нормализация raw по
+ * logical_min/max из раскладки профиля (без кривых/калибровки). Это не зависит от
+ * hid_get_last_sample(), который в CALIBRATION не обновляется (hid_tick_begin выключен). */
+static void ui_cal_live_from_raw(const struct ui_ctx *ctx, const hid_raw_sample *r, float out[4]) {
+    const hid_profile *p;
+    int c;
+    p = ctx->cal_have_profile ? &ctx->cal_profile : hid_get_profile();
+    for (c = 0; c < 4; c++) {
+        int src = c;
+        int32_t lmin = 0;
+        int32_t lmax = 2047;
+        int32_t raw;
+        if (p && p->src_axis[c] != 0xFFu && p->src_axis[c] < HID_MAX_AXES)
+            src = (int)p->src_axis[c];
+        if (p && src < (int)p->layout.axis_count &&
+            p->layout.axis[src].logical_max > p->layout.axis[src].logical_min) {
+            lmin = p->layout.axis[src].logical_min;
+            lmax = p->layout.axis[src].logical_max;
+        }
+        raw = (src < (int)r->axis_count) ? r->axis_raw[src] : lmin;
+        out[c] = ui_cal_norm_axis(raw, lmin, lmax);
+    }
+}
+
+static void ui_cal_reset_edges(struct ui_ctx *ctx) {
+    memset(ctx->cal_edge_seen, 0, sizeof(ctx->cal_edge_seen));
+    memset(ctx->cal_edge_min, 0, sizeof(ctx->cal_edge_min));
+    memset(ctx->cal_edge_max, 0, sizeof(ctx->cal_edge_max));
+    ctx->cal_capture_mask = 0u;
+    ctx->cal.samples = 0u;
+    memset(ctx->cal.min, 0, sizeof(ctx->cal.min));
+    memset(ctx->cal.max, 0, sizeof(ctx->cal.max));
+}
 
 static void ui_cal_reset_step(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) {
     ctx->cal_step = step;
@@ -271,11 +515,9 @@ static void ui_cal_reset_step(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) 
     if (step < UI_CAL_STEP_COUNT)
         ctx->cal_status[step] = 0u;
     if (step == 2u)
-        ctx->cal_capture_mask = 0u;
-    else if (step == 3u) {
-        ctx->cal_thr_min = 1.0f;
-        ctx->cal_thr_max = -1.0f;
-    }
+        ui_cal_reset_edges(ctx);
+    else if (step == 3u)
+        ctx->cal_dir_done = 0u;
 }
 
 static void ui_cal_mark_done(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) {
@@ -298,11 +540,18 @@ void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ctx->cal_timeout = 0u;
     ctx->cal_step_tick = tick;
     ctx->cal_capture_mask = 0u;
-    ctx->cal_thr_min = 1.0f;
-    ctx->cal_thr_max = -1.0f;
+    ctx->cal_dir_done = 0u;
+    ctx->cal_last_raw_tick = 0u;
     ctx->cal_drift_permille = 0;
     ctx->cal_have_raw = 0u;
     ctx->cal_prev_step_emit = 0u;
+    memset(ctx->cal_edge_seen, 0, sizeof(ctx->cal_edge_seen));
+    memset(ctx->cal_edge_min, 0, sizeof(ctx->cal_edge_min));
+    memset(ctx->cal_edge_max, 0, sizeof(ctx->cal_edge_max));
+    memset(ctx->hid_ch, 0, sizeof(ctx->hid_ch));
+    ctx->hid_connected = 0u;
+    ctx->hid_name_next_tick = 0u;
+    ui_hid_name_refresh(ctx, tick);
     memset(&ctx->cal_last_raw, 0, sizeof(ctx->cal_last_raw));
     memset(&ctx->cal, 0, sizeof(ctx->cal));
     hid_calibration_begin(&ctx->cal);
@@ -373,7 +622,8 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         break;
     case 3:
         ui_cal_mark_done(ctx, 3u, tick);
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 2u, 2u, tick);
+        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 3u, ui_cal_popcount4(ctx->cal_dir_done),
+                      tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     case 4:
@@ -384,8 +634,16 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         int rc = 0;
         hid_profile prof;
         hid_report_layout layout;
-        prof = ctx->cal_profile;
-        layout = ctx->cal_profile.layout;
+        const hid_profile *cur = hid_get_profile();
+        if (ctx->cal_have_profile)
+            prof = ctx->cal_profile;
+        else if (cur)
+            prof = *cur;
+        else
+            memset(&prof, 0, sizeof(prof));
+        if (prof.layout.axis_count == 0u && cur)
+            prof.layout = cur->layout;
+        layout = prof.layout;
         rc = hid_calibration_finish(&ctx->cal, &layout, &prof);
         if (rc == 0)
             rc = hid_set_profile(&prof);
@@ -419,10 +677,9 @@ void ui_calibration_retry(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
             ctx->cal.has_center = 0u;
             memset(ctx->cal.center, 0, sizeof(ctx->cal.center));
         } else if (ctx->cal_step == 2u) {
-            ctx->cal_capture_mask = 0u;
+            ui_cal_reset_edges(ctx);
         } else if (ctx->cal_step == 3u) {
-            ctx->cal_thr_min = 1.0f;
-            ctx->cal_thr_max = -1.0f;
+            ctx->cal_dir_done = 0u;
         }
     }
     ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, ctx->cal_step, 0u, tick);
@@ -440,69 +697,80 @@ void ui_calibration_cancel(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
 
 void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *in,
                            mt_tick_t tick) {
-    hid_raw_sample raws[4];
+    hid_raw_sample raws[UI_CAL_LIVE_CAP];
     int n, i;
-    float maxdev = 0.0f;
-    if (!ctx || !st || !in)
+    (void)in;
+    if (!ctx || !st)
         return;
-    n = hid_poll_raw(raws, 4);
+    n = hid_poll_raw(raws, UI_CAL_LIVE_CAP);
     /* tests stubs may return negative / zero; clamp */
     if (n < 0)
         n = 0;
-    if (n > 4)
-        n = 4;
+    if (n > (int)UI_CAL_LIVE_CAP)
+        n = (int)UI_CAL_LIVE_CAP;
     for (i = 0; i < n; i++) {
-        ctx->cal_last_raw = raws[i];
+        float live[4];
+        float maxdev = 0.0f;
+        int c;
+        const hid_raw_sample *r = &raws[i];
+        ctx->cal_last_raw = *r;
         ctx->cal_have_raw = 1u;
-        if (ctx->cal_running && ctx->cal_step >= 1u && ctx->cal_step <= 3u) {
-            hid_calibration_update(&ctx->cal, &raws[i]);
+        ctx->cal_last_raw_tick = tick;
+        ctx->hid_connected = 1u;
+        ui_cal_live_from_raw(ctx, r, live);
+        for (c = 0; c < 4; c++) {
+            float av;
+            ctx->hid_ch[c] = live[c];
+            av = (live[c] < 0.0f) ? -live[c] : live[c];
+            if (av > maxdev)
+                maxdev = av;
         }
-    }
-    if (!ctx->cal_running)
-        return;
-    if (in->hid) {
-        int a;
-        for (a = 0; a < 4; a++) {
-            float v = in->hid->ch[a];
-            if (v < 0.0f)
-                v = -v;
-            if (v > maxdev)
-                maxdev = v;
-        }
+        if (ctx->cal_running && ctx->cal_step >= 1u && ctx->cal_step <= 3u)
+            hid_calibration_update(&ctx->cal, r);
+        if (!ctx->cal_running)
+            continue;
         ctx->cal_drift_permille = (int16_t)(maxdev * 1000.0f);
-        if (ctx->cal_step == 1u) {
-            /* center drift shown live; update on capture */
-        } else if (ctx->cal_step == 2u) {
+        if (ctx->cal_step == 2u && ctx->cal_status[2] == 0u) {
             uint8_t mask = 0u;
-            if (in->hid->ch[0] > 0.85f || in->hid->ch[0] < -0.85f)
-                mask |= 1u;
-            if (in->hid->ch[1] > 0.85f || in->hid->ch[1] < -0.85f)
-                mask |= 2u;
-            if (in->hid->ch[2] > 0.85f || in->hid->ch[2] < -0.85f)
-                mask |= 4u;
-            if (in->hid->ch[3] > 0.85f || in->hid->ch[3] < -0.85f)
-                mask |= 8u;
-            if (mask != ctx->cal_capture_mask) {
-                uint32_t cnt = 0u;
-                uint8_t m = mask;
-                ctx->cal_capture_mask = mask;
-                while (m) {
-                    cnt += (m & 1u);
-                    m >>= 1;
+            uint32_t cnt;
+            for (c = 0; c < 4; c++) {
+                if (ctx->cal_edge_seen[c] == 0u) {
+                    ctx->cal_edge_min[c] = live[c];
+                    ctx->cal_edge_max[c] = live[c];
+                    ctx->cal_edge_seen[c] = 1u;
+                } else {
+                    if (live[c] < ctx->cal_edge_min[c])
+                        ctx->cal_edge_min[c] = live[c];
+                    if (live[c] > ctx->cal_edge_max[c])
+                        ctx->cal_edge_max[c] = live[c];
                 }
+                if (ctx->cal_edge_max[c] - ctx->cal_edge_min[c] >= UI_CAL_EDGE_SPAN)
+                    mask |= (uint8_t)(1u << c);
+            }
+            if (mask != ctx->cal_capture_mask) {
+                ctx->cal_capture_mask = mask;
+                cnt = ui_cal_popcount4(mask);
                 ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, cnt, tick);
                 if (cnt == 4u)
                     ui_cal_mark_done(ctx, 2u, tick);
             }
-        } else if (ctx->cal_step == 3u) {
-            float t = in->hid->ch[2];
-            if (t < ctx->cal_thr_min)
-                ctx->cal_thr_min = t;
-            if (t > ctx->cal_thr_max)
-                ctx->cal_thr_max = t;
-            if (ctx->cal_thr_max - ctx->cal_thr_min > 0.85f)
-                ui_cal_mark_done(ctx, 3u, tick);
+        } else if (ctx->cal_step == 3u && ctx->cal_status[3] == 0u) {
+            int d = ui_cal_next_dir(ctx);
+            if (d >= 0 && ctx->hid_ch[d] >= UI_CAL_DIR_THRESHOLD) {
+                uint32_t cnt;
+                ctx->cal_dir_done |= (uint8_t)(1u << d);
+                cnt = ui_cal_popcount4(ctx->cal_dir_done);
+                ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, (uint32_t)d, cnt, tick);
+                if (cnt == 4u)
+                    ui_cal_mark_done(ctx, 3u, tick);
+            }
         }
+    }
+    if (!ctx->cal_running)
+        return;
+    if (n == 0 && ctx->hid_connected && ctx->cal_have_raw && tick > ctx->cal_last_raw_tick &&
+        tick - ctx->cal_last_raw_tick > (MT_TICK_HZ / 2u)) {
+        ctx->hid_connected = 0u;
     }
     if (ctx->cal_timeout == 0u && ctx->cal_step < UI_CAL_STEP_COUNT &&
         ctx->cal_status[ctx->cal_step] == 0u && tick >= ctx->cal_step_tick &&
@@ -527,6 +795,9 @@ void ui_bindings_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ctx->detect_hold_started = 0u;
     ctx->detect_sw_index = 0u;
     ctx->detect_pending_aux = 0xFFu;
+    ctx->detect_conflict_aux = 0xFFu;
+    ctx->detect_conflict_func = 0xFFu;
+    ctx->detect_conflict_reason = 0u;
 }
 
 static uint8_t ui_binding_channel_used(const ui_state *st, const ui_ctx *ctx, uint8_t func,
@@ -542,10 +813,48 @@ static uint8_t ui_binding_channel_used(const ui_state *st, const ui_ctx *ctx, ui
     return 0u;
 }
 
+static uint8_t ui_binding_channel_owner(const ui_ctx *ctx, uint8_t func, uint8_t aux) {
+    uint32_t i;
+    for (i = 0u; i < UI_BINDING_COUNT; i++) {
+        if (i == func)
+            continue;
+        if (ctx->bindings[i].set && ctx->bindings[i].aux == aux)
+            return (uint8_t)i;
+    }
+    return 0xFFu;
+}
+
 static void ui_binding_apply_pending(ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
-    ui_binding *b = &ctx->bindings[ctx->detect_func];
-    uint8_t dir = ctx->detect_dir;
+    ui_binding *b;
+    uint8_t dir;
     uint8_t pos = 1u;
+    uint8_t other;
+    if (!ctx || ctx->detect_func >= UI_BINDING_COUNT)
+        return;
+    if (ctx->detect_pending_aux == 0xFFu) {
+        /* no valid channel detected: do not assign */
+        ctx->detect_active = 0u;
+        ctx->detect_conflict = 0u;
+        ctx->detect_timeout = 0u;
+        ctx->detect_hold_started = 0u;
+        ctx->detect_seen = 0u;
+        ctx->detect_conflict_reason = 0u;
+        if (st)
+            st->state_rev++;
+        return;
+    }
+    b = &ctx->bindings[ctx->detect_func];
+    dir = ctx->detect_dir;
+    /* replacement: clear the previous owner of the same channel */
+    other = ui_binding_channel_owner(ctx, ctx->detect_func, ctx->detect_pending_aux);
+    if (other < UI_BINDING_COUNT) {
+        ctx->bindings[other].set = 0u;
+        ctx->bindings[other].aux = 0xFFu;
+        ctx->bindings[other].positions = 2u;
+        ctx->bindings[other].lo = 0u;
+        ctx->bindings[other].hi = 0u;
+        ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + other, 6u, tick);
+    }
     if (dir == 2u) {
         b->lo = 1700u;
         b->hi = 2100u;
@@ -570,6 +879,9 @@ static void ui_binding_apply_pending(ui_ctx *ctx, ui_state *st, mt_tick_t tick) 
     ctx->detect_timeout = 0u;
     ctx->detect_hold_started = 0u;
     ctx->detect_seen = 0u;
+    ctx->detect_conflict_reason = 0u;
+    ctx->detect_conflict_aux = 0xFFu;
+    ctx->detect_conflict_func = 0xFFu;
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, b->aux, tick);
     if (st)
         st->state_rev++;
@@ -587,6 +899,9 @@ void ui_bindings_start_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) 
     ctx->detect_seen = 0u;
     ctx->detect_hold_started = 0u;
     ctx->detect_pending_aux = 0xFFu;
+    ctx->detect_conflict_aux = 0xFFu;
+    ctx->detect_conflict_func = 0xFFu;
+    ctx->detect_conflict_reason = 0u;
     ctx->detect_start_tick = tick;
     ctx->detect_change_tick = tick;
     ctx->detect_prev_switches = 0u;
@@ -602,6 +917,9 @@ void ui_bindings_cancel_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick)
     ctx->detect_timeout = 0u;
     ctx->detect_hold_started = 0u;
     ctx->detect_seen = 0u;
+    ctx->detect_conflict_reason = 0u;
+    ctx->detect_conflict_aux = 0xFFu;
+    ctx->detect_conflict_func = 0xFFu;
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 2u, tick);
     if (st)
         st->state_rev++;
@@ -611,7 +929,10 @@ void ui_bindings_confirm(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     if (!ctx || !st)
         return;
     if (ctx->detect_conflict) {
-        ui_binding_apply_pending(ctx, st, tick);
+        if (ctx->detect_conflict_reason == 2u || ctx->detect_conflict_aux == 0xFFu)
+            ui_bindings_start_detect(ctx, st, tick);
+        else
+            ui_binding_apply_pending(ctx, st, tick);
         return;
     }
     ui_bindings_start_detect(ctx, st, tick);
@@ -625,6 +946,9 @@ void ui_bindings_clear(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ctx->detect_active = 0u;
     ctx->detect_conflict = 0u;
     ctx->detect_timeout = 0u;
+    ctx->detect_conflict_reason = 0u;
+    ctx->detect_conflict_aux = 0xFFu;
+    ctx->detect_conflict_func = 0xFFu;
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + st->focus, 3u, tick);
     st->state_rev++;
 }
@@ -694,6 +1018,9 @@ void ui_bindings_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *
         ctx->detect_active = 0u;
         ctx->detect_timeout = 1u;
         ctx->detect_conflict = 0u;
+        ctx->detect_conflict_reason = 0u;
+        ctx->detect_conflict_aux = 0xFFu;
+        ctx->detect_conflict_func = 0xFFu;
         ctx->detect_hold_started = 0u;
         ctx->detect_seen = 0u;
         ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 4u, tick);
@@ -752,6 +1079,17 @@ void ui_bindings_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *
             if (ctx->detect_pending_aux == 0xFFu ||
                 ui_binding_channel_used(st, ctx, ctx->detect_func, ctx->detect_pending_aux)) {
                 ctx->detect_conflict = 1u;
+                ctx->detect_conflict_aux = ctx->detect_pending_aux;
+                if (ctx->detect_pending_aux == 0xFFu) {
+                    ctx->detect_conflict_reason = 2u;
+                    ctx->detect_conflict_func = 0xFFu;
+                } else {
+                    ctx->detect_conflict_reason = 1u;
+                    ctx->detect_conflict_func =
+                        ui_binding_channel_owner(ctx, ctx->detect_func, ctx->detect_pending_aux);
+                    if (ctx->detect_conflict_func >= UI_BINDING_COUNT)
+                        ctx->detect_conflict_func = 0xFFu;
+                }
                 ctx->detect_active = 0u;
                 ctx->detect_hold_started = 0u;
                 ctx->detect_seen = 0u;

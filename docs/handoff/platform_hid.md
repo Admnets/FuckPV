@@ -154,3 +154,23 @@
   `third_party/SDL` (submodule), `presets/input_profile_elrs.json`,
   `docs/handoff/platform_hid.md`, `docs/perf/platform_hid.md`; минимальные правки
   `CMakeLists.txt` и `scripts/check_flags.py`.
+
+## 7. T-087 — HID/калибровка по HR-001 (2026-12-19, общий срез с T-085)
+
+- **Дескриптор HIDAPI:** в `hid_open()` для `HID_BACKEND_HIDAPI` приоритет — реальный report
+  descriptor устройства (EdgeTX Classic/Advanced и др.), затем `profile.layout` override;
+  для остальных бэкендов — override профиля, иначе EdgeTX Classic по умолчанию.
+  При ошибке разбора дескриптора HIDAPI используется override профиля/дефолт (открытие
+  не падает только из-за нераспознанного дескриптора).
+- **Имя устройства:** виртуальный источник отдаёт `Virtual EdgeTX Joystick (Classic)`;
+  desktop/HIDAPI — product из `hid_enumerate`; UI показывает `product (VID:PID)`.
+- **Калибровка:** `hid_calibration_*` применяет min/max/center по всем 8 осям раскладки;
+  профиль после калибровки даёт центр≈0 и края ±1 по всем каналам.
+- **Тесты (`tests/unit/test_platform_hid.c`):** `test_calibration_all_axes` (центр, min/max,
+  направления roll/pitch/thr/yaw, `hid_calibration_finish`, `hid_apply_profile`),
+  `test_layout_override_non_hidapi` (override профиля для REPLAY: logical_min/max 100..900 →
+  −1..+1), проверка product имени виртуального устройства. `platform_hid_unit` — 816
+  проверок в SDL-сборке (virtual-only — больше, ветка клавиатуры), 0 failures.
+- **Отклонения:** живой HIDAPI-путь (реальный дескриптор Radiomaster Pocket) в среде без
+  пульта не проверялся; приоритет дескриптора покрыт разбором дескриптора и unit-тестами
+  профиля/override, но не интеграционным тестом с реальным устройством.

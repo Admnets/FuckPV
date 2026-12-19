@@ -811,6 +811,19 @@ ui_ctx *ui_create(const ui_config *cfg, const mt_alloc *alloc) {
     ctx->bindings[7].lo = 0u;
     ctx->bindings[7].hi = 0u;
     ctx->bindings[7].set = 0u;
+    ctx->gfx_res_idx = 0u;
+    ctx->gfx_window_mode = 0u;
+    ctx->gfx_quality = 1u;
+    ctx->gfx_vsync = 1u;
+    ctx->gfx_hud = 1u;
+    ctx->gfx_osd = 1u;
+    ctx->gfx_cam_profile = 0u;
+    ctx->trim_us = 1500;
+    ctx->settings_parent = UI_SCREEN_MAIN;
+    ctx->settings_saved = 0u;
+    ctx->detect_conflict_aux = 0xFFu;
+    ctx->detect_conflict_func = 0xFFu;
+    ctx->detect_conflict_reason = 0u;
     for (i = 0u; i < UI_SCREEN_COUNT; i++)
         ctx->focus_retained[i] = 0u;
     ui_input_reset(ctx);
@@ -849,6 +862,8 @@ void ui_input_reset(ui_ctx *ctx) {
     ctx->prev_back = 0u;
     ctx->prev_buttons = 0u;
     ctx->pointer_connected = 0u;
+    ctx->hover_id = 0u;
+    ctx->last_hover_id = 0u;
     {
         int i;
         for (i = 0; i < 4; i++) {

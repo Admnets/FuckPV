@@ -314,21 +314,44 @@ static const scen_key g_keys_settings[] = {
     {37, MT_APP_KEY_RIGHT, 0},    {40, MT_APP_KEY_BACK, 1},     {41, MT_APP_KEY_BACK, 0}};
 
 static const scen_key g_keys_calib[] = {
-    {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
-    {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_TAB_NEXT, 1}, {13, MT_APP_KEY_TAB_NEXT, 0},
-    {16, MT_APP_KEY_TAB_NEXT, 1}, {17, MT_APP_KEY_TAB_NEXT, 0}, {20, MT_APP_KEY_DOWN, 1},
-    {21, MT_APP_KEY_DOWN, 0},     {22, MT_APP_KEY_DOWN, 1},     {23, MT_APP_KEY_DOWN, 0},
-    {24, MT_APP_KEY_CONFIRM, 1},  {25, MT_APP_KEY_CONFIRM, 0},  {28, MT_APP_KEY_CONFIRM, 1},
-    {29, MT_APP_KEY_CONFIRM, 0},  {34, MT_APP_KEY_CONFIRM, 1},  {35, MT_APP_KEY_CONFIRM, 0},
-    {40, MT_APP_KEY_CONFIRM, 1},  {41, MT_APP_KEY_CONFIRM, 0},  {46, MT_APP_KEY_CONFIRM, 1},
-    {47, MT_APP_KEY_CONFIRM, 0},  {52, MT_APP_KEY_CONFIRM, 1},  {53, MT_APP_KEY_CONFIRM, 0},
-    {58, MT_APP_KEY_CONFIRM, 1},  {59, MT_APP_KEY_CONFIRM, 0},  {62, MT_APP_KEY_TAB_NEXT, 1},
-    {63, MT_APP_KEY_TAB_NEXT, 0}, {64, MT_APP_KEY_TAB_NEXT, 1}, {65, MT_APP_KEY_TAB_NEXT, 0},
-    {66, MT_APP_KEY_DOWN, 1},     {67, MT_APP_KEY_DOWN, 0},     {68, MT_APP_KEY_DOWN, 1},
-    {69, MT_APP_KEY_DOWN, 0},     {70, MT_APP_KEY_DOWN, 1},     {71, MT_APP_KEY_DOWN, 0},
-    {72, MT_APP_KEY_CONFIRM, 1},  {73, MT_APP_KEY_CONFIRM, 0},  {82, MT_APP_KEY_CONFIRM, 1},
-    {83, MT_APP_KEY_CONFIRM, 0},  {88, MT_APP_KEY_BACK, 1},     {89, MT_APP_KEY_BACK, 0},
-    {92, MT_APP_KEY_BACK, 1},     {93, MT_APP_KEY_BACK, 0}};
+    {5, MT_APP_KEY_DOWN, 1},
+    {6, MT_APP_KEY_DOWN, 0},
+    {7, MT_APP_KEY_CONFIRM, 1},
+    {8, MT_APP_KEY_CONFIRM, 0},
+    {12, MT_APP_KEY_TAB_NEXT, 1},
+    {13, MT_APP_KEY_TAB_NEXT, 0},
+    {16, MT_APP_KEY_TAB_NEXT, 1},
+    {17, MT_APP_KEY_TAB_NEXT, 0},
+    {20, MT_APP_KEY_DOWN, 1},
+    {21, MT_APP_KEY_DOWN, 0},
+    {22, MT_APP_KEY_DOWN, 1},
+    {23, MT_APP_KEY_DOWN, 0},
+    {24, MT_APP_KEY_CONFIRM, 1},
+    {25, MT_APP_KEY_CONFIRM, 0},
+    {28, MT_APP_KEY_CONFIRM, 1},
+    {29, MT_APP_KEY_CONFIRM, 0},
+    {34, MT_APP_KEY_CONFIRM, 1},
+    {35, MT_APP_KEY_CONFIRM, 0},
+    {40, MT_APP_KEY_CONFIRM, 1},
+    {41, MT_APP_KEY_CONFIRM, 0},
+    {46, MT_APP_KEY_CONFIRM, 1},
+    {47, MT_APP_KEY_CONFIRM, 0},
+    {52, MT_APP_KEY_CONFIRM, 1},
+    {53, MT_APP_KEY_CONFIRM, 0},
+    {58, MT_APP_KEY_CONFIRM, 1},
+    {59, MT_APP_KEY_CONFIRM, 0},
+    /* T-085: после калибровки настройки возвращаются на ту же вкладку «Ввод» и пункт
+     * «Калибровка» (focus=2), поэтому для перехода к привязкам достаточно одного DOWN. */
+    {66, MT_APP_KEY_DOWN, 1},
+    {67, MT_APP_KEY_DOWN, 0},
+    {72, MT_APP_KEY_CONFIRM, 1},
+    {73, MT_APP_KEY_CONFIRM, 0},
+    {82, MT_APP_KEY_CONFIRM, 1},
+    {83, MT_APP_KEY_CONFIRM, 0},
+    {88, MT_APP_KEY_BACK, 1},
+    {89, MT_APP_KEY_BACK, 0},
+    {92, MT_APP_KEY_BACK, 1},
+    {93, MT_APP_KEY_BACK, 0}};
 
 static const scen_key g_keys_input[] = {
     {5, MT_APP_KEY_DOWN, 1},        {6, MT_APP_KEY_DOWN, 0},        {7, MT_APP_KEY_UP, 1},
@@ -1177,20 +1200,19 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
         a[i] = 1024;
     if (ctx->opt.scenario == SCEN_CALIB) {
         if (ctx->uist.screen == UI_SCREEN_CALIBRATION) {
-            for (s = 0; s < 4; s++) {
+            /* center, min, max, roll+/pitch+/thr+/yaw+, center: закрывает шаги
+             * 1 (центр), 2 (края всех осей) и 3 (направления); последний сэмпл — центр. */
+            for (s = 0; s < 8; s++) {
                 for (i = 0; i < (int)HID_MAX_AXES; i++)
                     a[i] = 1024;
-                if (s == 0) {
-                    for (i = 0; i < 4; i++)
-                        a[i] = 2047;
-                } else if (s == 1) {
+                if (s == 1) {
                     for (i = 0; i < 4; i++)
                         a[i] = 0;
                 } else if (s == 2) {
-                    a[0] = 2047;
-                    a[1] = 0;
-                    a[2] = 2047;
-                    a[3] = 0;
+                    for (i = 0; i < 4; i++)
+                        a[i] = 2047;
+                } else if (s >= 3 && s <= 6) {
+                    a[s - 3] = 2047;
                 }
                 raw_fill(&r, a);
                 r.tick_hint = (uint32_t)ctx->app_tick;
@@ -1253,12 +1275,10 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
 static void app_ui_hid_sample(app_ctx *ctx, int frame_no, mt_input_sample *out) {
     memset(out, 0, sizeof(*out));
     if (ctx->opt.scenario == SCEN_CALIB && ctx->uist.screen == UI_SCREEN_CALIBRATION) {
-        float v = (frame_no & 1) ? -0.9f : 0.9f;
+        /* Как у реального устройства: последний tick-сэмпл в CALIBRATION устарел
+         * (hid_tick_begin выключен), живой мастер обязан брать значения из hid_poll_raw. */
+        (void)frame_no;
         out->connected = 1u;
-        out->ch[0] = v;
-        out->ch[1] = v;
-        out->ch[2] = v;
-        out->ch[3] = v;
         return;
     }
     if (ctx->opt.scenario == SCEN_CALIB && ctx->uist.screen == UI_SCREEN_BINDINGS) {

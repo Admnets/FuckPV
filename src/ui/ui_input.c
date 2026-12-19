@@ -82,23 +82,91 @@ void ui_tab_set(struct ui_ctx *ctx, ui_state *st, uint8_t new_tab, mt_tick_t tic
     ui_tips_refresh_focus(ctx, st, tick);
 }
 
+static void ui_focus_step_clamped(struct ui_ctx *ctx, ui_state *st, int delta, mt_tick_t tick) {
+    int n;
+    if (!ctx || !st || st->focus_count == 0u || delta == 0)
+        return;
+    n = (int)st->focus + delta;
+    if (n < 0)
+        n = 0;
+    if (n >= (int)st->focus_count)
+        n = (int)st->focus_count - 1;
+    if ((uint16_t)n != st->focus)
+        ui_focus_set(ctx, st, (uint16_t)n, tick);
+}
+
+static void ui_licenses_scroll_step(struct ui_ctx *ctx, ui_state *st, int delta, mt_tick_t tick) {
+    int ns;
+    if (!ctx || !st)
+        return;
+    ns = (int)ctx->licenses_scroll + delta;
+    if (ns < 0)
+        ns = 0;
+    if (ns > 2)
+        ns = 2;
+    if (ns != (int)ctx->licenses_scroll) {
+        ctx->licenses_scroll = (uint8_t)ns;
+        st->state_rev++;
+        ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1504u, (uint32_t)ns, tick);
+    }
+}
+
+void ui_scroll_action(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int dir, int page,
+                      uint8_t from_track, mt_tick_t tick) {
+    (void)from_track;
+    if (!ctx || !st || dir == 0)
+        return;
+    if (scroll_id == UI_SCROLL_LICENSES) {
+        ui_licenses_scroll_step(ctx, st, dir * (page ? 2 : 1), tick);
+        return;
+    }
+    if (scroll_id == UI_SCROLL_SETTINGS) {
+        int step = (page && st->visible_rows > 2u) ? ((int)st->visible_rows - 1) : 1;
+        ui_focus_step_clamped(ctx, st, dir * step, tick);
+        return;
+    }
+}
+
 void ui_wheel_step(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t tick) {
     if (!ctx || !st || dir == 0)
         return;
-    if (st->screen == UI_SCREEN_SETTINGS && st->tab == 5) {
-        int ns = (int)ctx->licenses_scroll + dir;
-        if (ns < 0)
-            ns = 0;
-        if (ns > 15)
-            ns = 15;
-        if (ns != (int)ctx->licenses_scroll) {
-            ctx->licenses_scroll = (uint8_t)ns;
-            st->state_rev++;
-            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1504u, (uint32_t)ns, tick);
+    dir = (dir > 0) ? 1 : -1;
+    if (st->screen == UI_SCREEN_SETTINGS) {
+        if (ctx->pointer_connected) {
+            float mx = (float)ctx->tip_mouse_x;
+            float my = (float)ctx->tip_mouse_y;
+            if (st->tab == 5 && mx >= 740.0f && mx <= 1192.0f && my >= 146.0f && my <= 446.0f) {
+                ui_licenses_scroll_step(ctx, st, dir, tick);
+                return;
+            }
+            if (mx >= 92.0f && mx <= 708.0f && my >= 146.0f && my <= 454.0f) {
+                ui_focus_step_clamped(ctx, st, dir, tick);
+                return;
+            }
+            return;
         }
+        ui_focus_step_clamped(ctx, st, dir, tick);
         return;
     }
-    ui_focus_move(ctx, st, dir, tick);
+    if (st->screen == UI_SCREEN_LEVELS) {
+        if (ctx->pointer_connected && (float)ctx->tip_mouse_x < 450.0f) {
+            int n = (int)st->preset_cursor + dir;
+            if (n < 0)
+                n = 0;
+            if (n > 2)
+                n = 2;
+            if ((uint32_t)n != st->preset_cursor) {
+                st->preset_cursor = (uint32_t)n;
+                st->state_rev++;
+                ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2101u, (uint32_t)n, tick);
+            }
+            return;
+        }
+        ui_focus_step_clamped(ctx, st, dir, tick);
+        return;
+    }
+    if (st->focus_count > 0u)
+        ui_focus_step_clamped(ctx, st, dir, tick);
 }
 
 /* ------------------------------------------------------------------ modal */
@@ -145,73 +213,6 @@ void ui_modal_content_info(ui_modal m, const char **title_key, const char **body
         *hint_key = h;
 }
 
-static int ui_wrap_line_count(struct ui_ctx *ctx, const char *text, float width_virtual,
-                              int small) {
-    int strike = ui_strike_index(ctx ? ctx->scale : 1.0f, small);
-    float max_phys = width_virtual * (ctx ? ctx->scale : 1.0f);
-    size_t len, pos = 0u;
-    uint32_t line_w = 0u;
-    uint32_t space_adv = 0u;
-    int lines = 1;
-    int has_line = 0;
-    uint32_t spacing = (uint32_t)ui_font_strike(strike)->letter_spacing_px;
-    uint32_t adv_space = 4u;
-    {
-        int gi = ui_glyph_lookup(strike, 32u);
-        if (gi >= 0)
-            adv_space = (uint32_t)ui_font_strike(strike)->advance[gi];
-    }
-    (void)space_adv;
-    if (!text || text[0] == '\0')
-        return 0;
-    len = strlen(text);
-    while (pos < len) {
-        size_t start = pos;
-        uint32_t cp;
-        uint32_t word_w = 0u;
-        uint32_t ng = 0u;
-        uint32_t prev_adv = 0u;
-        int is_space = (text[pos] == ' ');
-        if (is_space) {
-            while (pos < len && text[pos] == ' ')
-                pos++;
-            if (has_line)
-                line_w += adv_space + (ng ? spacing : 0u);
-            continue;
-        }
-        while (pos < len && text[pos] != ' ') {
-            cp = ui_utf8_decode(text, len, &pos);
-            {
-                int gi = ui_glyph_lookup(strike, cp);
-                uint32_t adv = (gi >= 0) ? (uint32_t)ui_font_strike(strike)->advance[gi] : 4u;
-                if (ng > 0u)
-                    word_w += spacing;
-                word_w += adv;
-                ng++;
-            }
-            (void)prev_adv;
-        }
-        (void)start;
-        if (has_line && (float)(line_w + adv_space + spacing + word_w) > max_phys) {
-            lines++;
-            line_w = word_w;
-        } else {
-            if (has_line)
-                line_w += adv_space + spacing;
-            line_w += word_w;
-            has_line = 1;
-        }
-        if ((float)line_w > max_phys) {
-            /* long word: count extra wrapped lines approximately */
-            while ((float)line_w > max_phys) {
-                lines++;
-                line_w -= (uint32_t)(max_phys > 1.0f ? max_phys : 1.0f);
-            }
-        }
-    }
-    return lines;
-}
-
 uint32_t ui_modal_line_count(const struct ui_ctx *ctx, ui_state *st) {
     const char *tk, *bk, *hk;
     int n = 0;
@@ -221,8 +222,8 @@ uint32_t ui_modal_line_count(const struct ui_ctx *ctx, ui_state *st) {
         return 1u;
     ui_modal_content_info((ui_modal)st->modal, &tk, &bk, &hk);
     n += 1; /* title */
-    n += ui_wrap_line_count((struct ui_ctx *)ctx, ui_tr(ctx, bk), 500.0f, 0);
-    n += ui_wrap_line_count((struct ui_ctx *)ctx, ui_tr(ctx, hk), 500.0f, 1);
+    n += ui_text_wrap_lines(ctx, ui_tr(ctx, bk), 500.0f, 0);
+    n += ui_text_wrap_lines(ctx, ui_tr(ctx, hk), 500.0f, 1);
     if (n < 0)
         n = 0;
     if (n > 255)
@@ -312,6 +313,7 @@ ui_result ui_close_modal(ui_ctx *ctx, ui_state *st, uint8_t confirm, mt_tick_t t
 ui_result ui_go(ui_ctx *ctx, ui_state *st, ui_screen screen, mt_tick_t tick) {
     ui_screen from;
     const ui_screen_info *info;
+    int restore_settings = 0;
     if (!ctx || !st)
         return UI_ERR_INVALID;
     if ((int)screen < 0 || (int)screen >= (int)UI_SCREEN_COUNT)
@@ -321,6 +323,22 @@ ui_result ui_go(ui_ctx *ctx, ui_state *st, ui_screen screen, mt_tick_t tick) {
         ui_state_sync_meta(ctx, st);
         return UI_OK;
     }
+    /* T-085: remember the exact settings tab/row across calibration/bindings. */
+    if (from == UI_SCREEN_SETTINGS &&
+        (screen == UI_SCREEN_CALIBRATION || screen == UI_SCREEN_BINDINGS)) {
+        ui_screen parent = st->prev_screen;
+        if (parent == UI_SCREEN_SETTINGS || parent == UI_SCREEN_CALIBRATION ||
+            parent == UI_SCREEN_BINDINGS)
+            parent = UI_SCREEN_MAIN;
+        ctx->settings_parent = parent;
+        ctx->settings_tab = st->tab;
+        ctx->settings_focus = st->focus;
+        ctx->settings_scroll = st->scroll;
+        ctx->settings_saved = 1u;
+    } else if (screen == UI_SCREEN_SETTINGS && ctx->settings_saved &&
+               (from == UI_SCREEN_CALIBRATION || from == UI_SCREEN_BINDINGS)) {
+        restore_settings = 1;
+    }
     ctx->focus_retained[from] = st->focus;
     ctx->focus_valid[from] = 1u;
     st->prev_screen = from;
@@ -328,12 +346,20 @@ ui_result ui_go(ui_ctx *ctx, ui_state *st, ui_screen screen, mt_tick_t tick) {
     st->modal = (uint8_t)UI_MODAL_NONE;
     st->flags &= ~UI_STATE_FLAG_MODAL_OPEN;
     st->modal_text_lines = 0u;
-    st->tab = 0u;
-    st->scroll = 0u;
-    st->focus =
-        (ctx->focus_valid[screen] && ctx->focus_retained[screen] < ui_focus_count_for(screen, 0u))
-            ? ctx->focus_retained[screen]
-            : 0u;
+    if (restore_settings) {
+        st->tab = ctx->settings_tab;
+        st->scroll = ctx->settings_scroll;
+        st->focus = ctx->settings_focus;
+        st->prev_screen = ctx->settings_parent;
+        ctx->settings_saved = 0u;
+    } else {
+        st->tab = 0u;
+        st->scroll = 0u;
+        st->focus = (ctx->focus_valid[screen] &&
+                     ctx->focus_retained[screen] < ui_focus_count_for(screen, 0u))
+                        ? ctx->focus_retained[screen]
+                        : 0u;
+    }
     st->state_rev++;
     st->screen_enter_tick = tick;
     st->last_input_tick = tick;
@@ -401,10 +427,8 @@ void ui_tip_show(struct ui_ctx *ctx, const ui_hit *hit, uint8_t reason, mt_tick_
     ctx->tip_anchor_y = hit->y;
     ctx->tip_anchor_w = hit->w;
     ctx->tip_anchor_h = hit->h;
-    ctx->tip_mouse_x = 0;
-    ctx->tip_mouse_y = 0;
     if (ctx->pointer_connected) {
-        /* base position is the pointer at open time for hover (follows mouse) */
+        /* base position is the pointer at open time for hover (follows mouse 1:1) */
         ctx->tip_base_x = (float)ctx->tip_mouse_x;
         ctx->tip_base_y = (float)ctx->tip_mouse_y + 18.0f;
         ctx->tip_start_mx = (float)ctx->tip_mouse_x;
@@ -427,12 +451,12 @@ void ui_tips_refresh_focus(struct ui_ctx *ctx, const ui_state *st, mt_tick_t tic
         return;
     if (ctx->tip_suppressed)
         return;
-    if (ctx->pointer_connected && ctx->hover_id != 0u)
+    /* T-085: with a mouse pointer only the element strictly under the cursor may show a tip. */
+    if (ctx->pointer_connected)
         return;
     for (i = 0u; i < ctx->hit_count; i++) {
         const ui_hit *h = &ctx->hits[i];
-        if ((h->kind == UI_HIT_ROW || h->kind == UI_HIT_BUTTON || h->kind == UI_HIT_ACTION) &&
-            h->focus_row == st->focus && (h->has_tip || h->ellipsis)) {
+        if (h->focus_row == st->focus && (h->has_tip || h->ellipsis)) {
             found = h;
             break;
         }
@@ -478,10 +502,78 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, m
             ui_tab_set(ctx, st, (uint8_t)hit->aux, tick);
         return;
     }
-    if (hit->focus_row < st->focus_count) {
-        ui_focus_set(ctx, st, hit->focus_row, tick);
+    if (hit->kind == UI_HIT_SCROLL) {
+        int dir = hit->aux;
+        int page = 0;
+        if (dir == 0) {
+            float my = (float)ctx->tip_mouse_y;
+            dir = (my < hit->y + hit->h * 0.5f) ? -1 : 1;
+            page = 1;
+        }
+        ui_scroll_action(ctx, st, (uint8_t)hit->row, dir, page, 0u, tick);
+        return;
     }
-    if (hit->kind == UI_HIT_ROW || hit->kind == UI_HIT_BUTTON || hit->kind == UI_HIT_ACTION) {
+    if (hit->kind == UI_HIT_ARROW) {
+        if (st->screen == UI_SCREEN_SETTINGS) {
+            if (hit->focus_row < st->focus_count)
+                ui_focus_set(ctx, st, hit->focus_row, tick);
+            ui_settings_step(ctx, st, hit->row, hit->aux, tick);
+        }
+        return;
+    }
+    if (hit->kind == UI_HIT_ACTION) {
+        if (st->screen == UI_SCREEN_SETTINGS) {
+            if (hit->focus_row < st->focus_count)
+                ui_focus_set(ctx, st, hit->focus_row, tick);
+            ui_settings_activate(ctx, st, hit->row, tick);
+            return;
+        }
+        if (st->screen == UI_SCREEN_BINDINGS) {
+            ui_bindings_confirm(ctx, st, tick);
+            return;
+        }
+        if (st->screen == UI_SCREEN_LEVELS) {
+            if (hit->row < st->focus_count)
+                ui_focus_set(ctx, st, hit->row, tick);
+            (void)ui_handle_key_press(ctx, st, UI_KEY_CONFIRM, 0u, UI_SRC_POINTER, tick);
+            return;
+        }
+        if (hit->focus_row < st->focus_count)
+            ui_focus_set(ctx, st, hit->focus_row, tick);
+        (void)ui_handle_key_press(ctx, st, UI_KEY_CONFIRM, 0u, UI_SRC_POINTER, tick);
+        return;
+    }
+    if (hit->kind == UI_HIT_ROW) {
+        if (st->screen == UI_SCREEN_LEVELS) {
+            if (hit->aux == 1) {
+                /* preset card: select only, no start (HR-001-01 / T-086 split) */
+                if (hit->row < 3u && st->preset_cursor != (uint32_t)hit->row) {
+                    st->preset_cursor = (uint32_t)hit->row;
+                    st->state_rev++;
+                    ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2101u, (uint32_t)hit->row, tick);
+                }
+            } else if (hit->focus_row < st->focus_count) {
+                ui_focus_set(ctx, st, hit->focus_row, tick);
+            }
+            return;
+        }
+        if (hit->focus_row < st->focus_count)
+            ui_focus_set(ctx, st, hit->focus_row, tick);
+        if (st->screen == UI_SCREEN_SETTINGS || st->screen == UI_SCREEN_BINDINGS)
+            return; /* select only; arrows/buttons perform the action */
+        (void)ui_handle_key_press(ctx, st, UI_KEY_CONFIRM, 0u, UI_SRC_POINTER, tick);
+        return;
+    }
+    if (hit->kind == UI_HIT_BUTTON) {
+        if (hit->focus_row < st->focus_count) {
+            if (st->screen == UI_SCREEN_CALIBRATION || st->screen == UI_SCREEN_RESULTS) {
+                /* focus row is the button index */
+                if (hit->focus_row != st->focus)
+                    ui_focus_set(ctx, st, hit->focus_row, tick);
+            } else {
+                ui_focus_set(ctx, st, hit->focus_row, tick);
+            }
+        }
         (void)ui_handle_key_press(ctx, st, UI_KEY_CONFIRM, 0u, UI_SRC_POINTER, tick);
     }
 }
@@ -493,6 +585,8 @@ static void ui_pointer_process(ui_ctx *ctx, ui_state *st, const ui_pointer *p, m
         return;
     if (!p->connected) {
         ctx->pointer_connected = 0u;
+        ctx->hover_id = 0u;
+        ctx->last_hover_id = 0u;
         if (ctx->tip_visible && ctx->tip_reason == 0u)
             ui_tip_hide(ctx, 0u);
         st->hover_id = 0u;
@@ -503,29 +597,32 @@ static void ui_pointer_process(ui_ctx *ctx, ui_state *st, const ui_pointer *p, m
     ctx->tip_mouse_x = p->x_px;
     ctx->tip_mouse_y = p->y_px;
     hit = ui_hit_at(ctx, (float)p->x_px, (float)p->y_px);
+    if (hit && st->modal != (uint8_t)UI_MODAL_NONE && st->modal != (uint8_t)UI_MODAL_ERROR_BANNER &&
+        hit->kind != UI_HIT_BUTTON)
+        hit = NULL; /* blocking modal: only its buttons are interactive */
     if (hit) {
         uint32_t new_hover = hit->id;
+        ctx->hover_id = new_hover;
         st->hover_id = new_hover;
         if (new_hover != ctx->last_hover_id) {
             ctx->tip_suppressed = 0u;
             if (hit->has_tip || hit->ellipsis)
                 ui_tip_show(ctx, hit, 0u, tick);
-            else if (ctx->tip_visible && ctx->tip_reason == 0u)
+            else if (ctx->tip_visible)
                 ui_tip_hide(ctx, 0u);
             ctx->last_hover_id = new_hover;
         } else if ((hit->has_tip || hit->ellipsis) && !ctx->tip_visible && !ctx->tip_suppressed) {
             ui_tip_show(ctx, hit, 0u, tick);
         }
     } else {
-        if (ctx->last_hover_id != 0u) {
+        ctx->hover_id = 0u;
+        st->hover_id = 0u;
+        if (ctx->last_hover_id != 0u || ctx->tip_visible) {
             ctx->last_hover_id = 0u;
             ctx->tip_suppressed = 0u;
-            if (ctx->tip_visible && ctx->tip_reason == 0u)
+            if (ctx->tip_visible)
                 ui_tip_hide(ctx, 0u);
-            if (!ctx->tip_visible && ctx->pointer_connected)
-                ui_tips_refresh_focus(ctx, st, tick);
         }
-        st->hover_id = 0u;
     }
     left_rise = (uint8_t)((p->buttons & 1u) && !(ctx->prev_buttons & 1u));
     right_rise = (uint8_t)((p->buttons & 2u) && !(ctx->prev_buttons & 2u));
@@ -535,7 +632,7 @@ static void ui_pointer_process(ui_ctx *ctx, ui_state *st, const ui_pointer *p, m
     if (right_rise)
         (void)ui_handle_key_press(ctx, st, UI_KEY_BACK, 0u, UI_SRC_POINTER, tick);
     if (p->wheel != 0)
-        ui_wheel_step(ctx, st, p->wheel > 0 ? 1 : -1, tick);
+        ui_wheel_step(ctx, st, p->wheel > 0 ? -1 : 1, tick);
     (void)left_fall;
     ctx->prev_buttons = p->buttons;
 }
@@ -776,6 +873,7 @@ ui_result ui_update(ui_ctx *ctx, ui_state *st, const ui_input_frame *in) {
         st->flags |= UI_STATE_FLAG_PAD_CONNECTED;
     else
         st->flags &= ~UI_STATE_FLAG_PAD_CONNECTED;
+    ui_hid_name_refresh(ctx, tick);
     /* window focus auto-pause in flight */
     if (!in->window_focus && st->screen == UI_SCREEN_FLIGHT && !st->cms_active &&
         st->modal == (uint8_t)UI_MODAL_NONE) {
@@ -816,10 +914,11 @@ ui_result ui_update(ui_ctx *ctx, ui_state *st, const ui_input_frame *in) {
     } else {
         st->modal_text_lines = 0u;
     }
+    if (ctx->licenses_scroll > 2u)
+        ctx->licenses_scroll = 2u;
     /* publish retained state */
     st->stick_mode = ctx->settings.stick_mode;
     st->show_stick_indicators = ctx->settings.show_stick_indicators;
-    st->hover_id = st->hover_id;
     st->tip_id = ctx->tip_id;
     st->tip_visible = ctx->tip_visible;
     st->tip_reason = ctx->tip_reason;

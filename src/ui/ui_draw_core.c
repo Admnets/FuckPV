@@ -132,17 +132,26 @@ void ui_d_dotted_hline(ui_ctx *ctx, float xv, float yv, float wv, uint32_t color
 
 void ui_d_dotted_rect(ui_ctx *ctx, float xv, float yv, float wv, float hv, uint32_t color,
                       uint32_t layer) {
-    ui_d_dotted_hline(ctx, xv, yv, wv, color, layer);
-    ui_d_dotted_hline(ctx, xv, yv + hv - 1.0f, wv, color, layer);
-    {
-        float y = yv;
-        while (y < yv + hv) {
-            float seg = (y + 2.0f <= yv + hv) ? 2.0f : (yv + hv - y);
-            ui_d_vline(ctx, xv, y, seg, 1.0f, color, layer);
-            ui_d_vline(ctx, xv + wv - 1.0f, y, seg, 1.0f, color, layer);
-            y += 8.0f;
-        }
+    float x = xv;
+    float y = yv;
+    while (x < xv + wv) {
+        ui_d_hline(ctx, x, yv, 1.0f, 1.0f, color, layer);
+        ui_d_hline(ctx, x, yv + hv - 1.0f, 1.0f, 1.0f, color, layer);
+        x += 4.0f;
     }
+    while (y < yv + hv) {
+        ui_d_vline(ctx, xv, y, 1.0f, 1.0f, color, layer);
+        ui_d_vline(ctx, xv + wv - 1.0f, y, 1.0f, 1.0f, color, layer);
+        y += 4.0f;
+    }
+}
+
+uint32_t ui_d_col_alpha(uint32_t c, uint8_t a) {
+    return (c & 0x00FFFFFFu) | ((uint32_t)a << 24);
+}
+
+int ui_hit_hovered(const ui_ctx *ctx, uint32_t id) {
+    return ctx && id != 0u && ctx->hover_id == id;
 }
 
 /* ------------------------------------------------------------------ text */
@@ -270,23 +279,30 @@ float ui_d_text_clip(ui_ctx *ctx, float xv, float yv, float maxwv, const char *t
     return wvirt;
 }
 
-int ui_d_wrap_count(ui_ctx *ctx, const char *text, float maxwv, int small) {
-    int strike;
-    float max_phys;
-    size_t len, pos = 0u;
-    uint32_t line_w = 0u;
-    int has_line = 0;
-    int lines = 0;
-    if (!ctx || !text || text[0] == '\0')
-        return 0;
-    strike = ui_strike_index(ctx->scale, small);
-    max_phys = maxwv * ctx->scale;
+/* Shared greedy wrap engine: produces one line per call into out (NUL-terminated), without
+ * allocations.  ui_d_wrap_count/ui_text_wrap_lines and ui_d_text_wrap use the same engine, so
+ * box heights and actual wrapped text always agree (T-085). */
+static int ui_wrap_next_line(const ui_ctx *ctx, const char *text, float maxwv, int small,
+                             size_t *io_pos, char *out, size_t cap, size_t *out_len) {
+    int strike = ui_strike_index(ctx->scale, small);
+    float max_phys = maxwv * ctx->scale;
+    uint32_t spacing = (uint32_t)ui_font_strike(strike)->letter_spacing_px;
+    uint32_t space_adv = 4u;
+    size_t len = strlen(text);
+    size_t pos = *io_pos;
+    size_t lpos = 0u;
+    uint32_t cur = 0u;
+    int has = 0;
+    int gi = ui_glyph_lookup(strike, 32u);
+    if (gi >= 0)
+        space_adv = (uint32_t)ui_font_strike(strike)->advance[gi];
     if (max_phys < 1.0f)
         max_phys = 1.0f;
-    len = strlen(text);
+    if (out && cap > 0u)
+        out[0] = '\0';
     while (pos < len) {
-        size_t ws = pos, we;
-        uint32_t ww = 0u;
+        size_t ws, we;
+        uint32_t ww;
         while (pos < len && text[pos] == ' ')
             pos++;
         if (pos >= len)
@@ -297,126 +313,135 @@ int ui_d_wrap_count(ui_ctx *ctx, const char *text, float maxwv, int small) {
         we = pos;
         ww = ui_text_advance_phys(strike, text + ws, we - ws);
         if ((float)ww > max_phys) {
-            /* hard-break long token */
-            size_t p2 = ws;
-            uint32_t cur = 0u;
-            while (p2 < we) {
-                size_t old = p2;
-                uint32_t cp = ui_utf8_decode(text, we, &p2);
-                int gi = ui_glyph_lookup(strike, cp);
-                uint32_t adv = gi >= 0 ? (uint32_t)ui_font_strike(strike)->advance[gi] : 4u;
-                if (cur > 0u && (float)(cur + adv) > max_phys) {
-                    lines++;
-                    cur = 0u;
-                }
-                cur += adv;
-                (void)old;
+            size_t gp = ws;
+            if (has) {
+                if (out && cap > 0u && lpos < cap)
+                    out[lpos] = '\0';
+                *io_pos = ws;
+                *out_len = lpos;
+                return 1;
             }
-            if (cur > 0u) {
-                if (has_line)
-                    lines++;
-                lines++;
-                has_line = 0;
-                line_w = 0u;
+            while (gp < we) {
+                size_t gstart = gp;
+                uint32_t cp = ui_utf8_decode(text, we, &gp);
+                int gidx = ui_glyph_lookup(strike, cp);
+                uint32_t adv = gidx >= 0 ? (uint32_t)ui_font_strike(strike)->advance[gidx]
+                                         : (uint32_t)(ui_font_strike(strike)->cell_w / 2);
+                if (adv == 0u)
+                    adv = 4u;
+                if (has && (float)(cur + spacing + adv) > max_phys) {
+                    if (out && cap > 0u && lpos < cap)
+                        out[lpos] = '\0';
+                    *io_pos = gstart;
+                    *out_len = lpos;
+                    return 1;
+                }
+                if (has)
+                    cur += spacing;
+                cur += adv;
+                if (out && lpos + (gp - gstart) + 1u < cap) {
+                    memcpy(out + lpos, text + gstart, gp - gstart);
+                    lpos += gp - gstart;
+                }
+                has = 1;
             }
             continue;
         }
-        if (has_line && (float)(line_w + 4u + (uint32_t)ui_font_strike(strike)->letter_spacing_px +
-                                ww) > max_phys) {
-            lines++;
-            line_w = ww;
-        } else {
-            if (has_line)
-                line_w += 4u + (uint32_t)ui_font_strike(strike)->letter_spacing_px;
-            else {
-                line_w = ww;
-                has_line = 1;
-            }
-            line_w += 0u;
+        if (has && (float)(cur + spacing + space_adv + spacing + ww) > max_phys) {
+            if (out && cap > 0u && lpos < cap)
+                out[lpos] = '\0';
+            *io_pos = ws;
+            *out_len = lpos;
+            return 1;
         }
+        if (has) {
+            cur += spacing + space_adv + spacing;
+            if (out && lpos + 1u < cap)
+                out[lpos++] = ' ';
+        }
+        cur += ww;
+        if (out && lpos + (we - ws) + 1u < cap) {
+            memcpy(out + lpos, text + ws, we - ws);
+            lpos += we - ws;
+        }
+        has = 1;
     }
-    if (has_line)
-        lines++;
-    return lines;
+    if (out && cap > 0u && lpos < cap)
+        out[lpos] = '\0';
+    *io_pos = pos;
+    *out_len = lpos;
+    return has;
+}
+
+int ui_text_wrap_lines(const ui_ctx *ctx, const char *text, float maxwv, int small) {
+    char line[512];
+    size_t pos = 0u;
+    size_t l = 0u;
+    int n = 0;
+    if (!ctx || !text || text[0] == '\0')
+        return 0;
+    while (ui_wrap_next_line(ctx, text, maxwv, small, &pos, line, sizeof(line), &l)) {
+        n++;
+        if (pos == 0u)
+            break;
+    }
+    return n;
+}
+
+int ui_d_wrap_count(ui_ctx *ctx, const char *text, float maxwv, int small) {
+    return ui_text_wrap_lines(ctx, text, maxwv, small);
 }
 
 float ui_d_text_wrap(ui_ctx *ctx, float xv, float yv, float maxwv, const char *text, int small,
                      uint32_t color, uint32_t layer, int bold) {
     char line[512];
-    size_t lpos = 0u;
-    int strike;
-    float max_phys;
-    size_t len, pos = 0u;
+    size_t pos = 0u;
+    size_t l = 0u;
     float y = yv;
     float lh = small ? 18.0f : 22.0f;
     if (!ctx || !text || text[0] == '\0')
         return 0.0f;
-    strike = ui_strike_index(ctx->scale, small);
-    max_phys = maxwv * ctx->scale;
-    if (max_phys < 1.0f)
-        max_phys = 1.0f;
-    len = strlen(text);
-    while (pos < len) {
-        size_t ws, we, t;
-        uint32_t ww, curw;
-        while (pos < len && text[pos] == ' ')
-            pos++;
-        if (pos >= len)
-            break;
-        ws = pos;
-        while (pos < len && text[pos] != ' ')
-            pos++;
-        we = pos;
-        ww = ui_text_advance_phys(strike, text + ws, we - ws);
-        curw = lpos > 0u ? ui_text_advance_phys(strike, line, lpos) : 0u;
-        if ((float)ww > max_phys) {
-            /* flush current line, then hard-break token */
-            if (lpos > 0u) {
-                ui_text_emit(ctx, ui_phys_x(ctx, xv), ui_phys_y(ctx, y), line, lpos, small, color,
-                             layer, bold);
-                y += lh;
-                lpos = 0u;
-            }
-            t = ws;
-            while (t < we) {
-                size_t old = t;
-                uint32_t cp = ui_utf8_decode(text, we, &t);
-                int gi = ui_glyph_lookup(strike, cp);
-                uint32_t adv = gi >= 0 ? (uint32_t)ui_font_strike(strike)->advance[gi] : 4u;
-                uint32_t cw = lpos > 0u ? ui_text_advance_phys(strike, line, lpos) : 0u;
-                if (lpos > 0u && (float)(cw + adv) > max_phys) {
-                    ui_text_emit(ctx, ui_phys_x(ctx, xv), ui_phys_y(ctx, y), line, lpos, small,
-                                 color, layer, bold);
-                    y += lh;
-                    lpos = 0u;
-                }
-                if (lpos + (t - old) < sizeof(line) - 2u) {
-                    memcpy(line + lpos, text + old, t - old);
-                    lpos += t - old;
-                }
-            }
-            continue;
-        }
-        if (lpos > 0u && (float)(curw + 4u + (uint32_t)ui_font_strike(strike)->letter_spacing_px +
-                                 ww) > max_phys) {
-            ui_text_emit(ctx, ui_phys_x(ctx, xv), ui_phys_y(ctx, y), line, lpos, small, color,
-                         layer, bold);
-            y += lh;
-            lpos = 0u;
-        }
-        if (lpos > 0u && lpos + 1u < sizeof(line))
-            line[lpos++] = ' ';
-        if (lpos + (we - ws) < sizeof(line) - 2u) {
-            memcpy(line + lpos, text + ws, we - ws);
-            lpos += we - ws;
-        }
-    }
-    if (lpos > 0u) {
-        ui_text_emit(ctx, ui_phys_x(ctx, xv), ui_phys_y(ctx, y), line, lpos, small, color, layer,
-                     bold);
+    while (ui_wrap_next_line(ctx, text, maxwv, small, &pos, line, sizeof(line), &l)) {
+        if (l > 0u)
+            ui_text_emit(ctx, ui_phys_x(ctx, xv), ui_phys_y(ctx, y), line, l, small, color, layer,
+                         bold);
         y += lh;
+        if (pos == 0u)
+            break;
     }
     return y - yv;
+}
+
+float ui_d_text_clip_align(ui_ctx *ctx, float xv, float yv, float wv, float maxwv, const char *text,
+                           int small, uint32_t color, uint32_t layer, int bold, int align,
+                           uint32_t underline_color, uint8_t *out_truncated) {
+    char tmp[512];
+    int strike;
+    uint8_t trunc = 0u;
+    float tw;
+    float x = xv;
+    float maxw = maxwv;
+    if (out_truncated)
+        *out_truncated = 0u;
+    if (!ctx || !text || text[0] == '\0')
+        return 0.0f;
+    if (maxw > wv)
+        maxw = wv;
+    if (maxw < 1.0f)
+        maxw = 1.0f;
+    strike = ui_strike_index(ctx->scale, small);
+    ui_utf8_copy_trunc(strike, text, tmp, sizeof(tmp), maxw * ctx->scale, &trunc);
+    tw = ui_d_text_width_virtual(ctx, tmp, small);
+    if (align == 1)
+        x = xv + (wv - tw) * 0.5f;
+    else if (align == 2)
+        x = xv + wv - tw;
+    if (x < xv)
+        x = xv;
+    ui_d_text_clip(ctx, x, yv, maxw, tmp, small, color, layer, bold, underline_color, NULL);
+    if (out_truncated)
+        *out_truncated = trunc;
+    return tw;
 }
 
 /* ------------------------------------------------------------------ widgets */
@@ -489,12 +514,25 @@ void ui_d_header(ui_ctx *ctx, const ui_state *st, const char *title_key, const c
     ui_d_hline(ctx, 64.0f, 75.0f, 1152.0f, 1.0f, UI_COL_LINE, UI_LAYER_HEADER);
 }
 
-void ui_d_hintbar(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in, const char *const *keys,
-                  const char *const *labels, int n) {
+static void ui_d_hintbar_impl(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in,
+                              const char *const *keys, const char *const *labels, int n,
+                              int flight) {
     int i;
     float total = 0.0f;
-    float gap = 26.0f;
+    float gap = flight ? 16.0f : 26.0f;
     float x;
+    float bx = flight ? 32.0f : 64.0f;
+    float by = flight ? 674.0f : 640.0f;
+    float bw = flight ? 1216.0f : 1152.0f;
+    float bh = flight ? 30.0f : 44.0f;
+    float key_y = flight ? (by + 5.0f) : 650.0f;
+    float key_h = flight ? 20.0f : 24.0f;
+    float text_y = flight ? (by + 6.0f) : 653.0f;
+    uint32_t bar_col = flight ? ui_d_col_alpha(UI_COL_HINTBAR, 0x80) : UI_COL_HINTBAR;
+    uint32_t key_bg = flight ? ui_d_col_alpha(UI_COL_BG2, 0x90) : UI_COL_BG2;
+    uint32_t key_line = flight ? ui_d_col_alpha(UI_COL_LINE2, 0xb0) : UI_COL_LINE2;
+    uint32_t key_fg = flight ? ui_d_col_alpha(UI_COL_OK, 0xd8) : UI_COL_OK;
+    uint32_t lbl_fg = flight ? ui_d_col_alpha(UI_COL_HI, 0xc8) : UI_COL_HI;
     int draw = 0;
     if (!ctx || !st || !in || n <= 0)
         return;
@@ -506,43 +544,63 @@ void ui_d_hintbar(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in, const 
     if (!draw)
         return;
     for (i = 0; i < n; i++) {
-        float kw = ui_d_text_width_virtual(ctx, keys[i], 1) + 12.0f;
-        if (kw < 24.0f)
-            kw = 24.0f;
+        float kw = ui_d_text_width_virtual(ctx, keys[i], 1) + (flight ? 10.0f : 12.0f);
+        if (kw < (flight ? 20.0f : 24.0f))
+            kw = flight ? 20.0f : 24.0f;
         total += kw + 6.0f + ui_d_text_width_virtual(ctx, ui_tr(ctx, labels[i]), 1);
         if (i + 1 < n)
             total += gap;
     }
-    if (total > 1132.0f) {
-        gap = 12.0f;
+    if (total > bw - 20.0f) {
+        gap = flight ? 8.0f : 12.0f;
         total = 0.0f;
         for (i = 0; i < n; i++) {
-            float kw = ui_d_text_width_virtual(ctx, keys[i], 1) + 12.0f;
-            if (kw < 24.0f)
-                kw = 24.0f;
+            float kw = ui_d_text_width_virtual(ctx, keys[i], 1) + (flight ? 10.0f : 12.0f);
+            if (kw < (flight ? 20.0f : 24.0f))
+                kw = flight ? 20.0f : 24.0f;
             total += kw + 6.0f + ui_d_text_width_virtual(ctx, ui_tr(ctx, labels[i]), 1);
             if (i + 1 < n)
                 total += gap;
         }
     }
-    x = 64.0f + (1152.0f - total) * 0.5f;
-    ui_d_quad(ctx, 64.0f, 640.0f, 1152.0f, 44.0f, UI_COL_HINTBAR, UI_LAYER_HINT);
-    ui_d_outline(ctx, 64.0f, 640.0f, 1152.0f, 44.0f, 1.0f, UI_COL_LINE, UI_LAYER_HINT + 1u);
+    x = bx + (bw - total) * 0.5f;
+    if (x < bx + 6.0f)
+        x = bx + 6.0f;
+    ui_d_quad(ctx, bx, by, bw, bh, bar_col, UI_LAYER_HINT);
+    ui_d_outline(ctx, bx, by, bw, bh, 1.0f,
+                 flight ? ui_d_col_alpha(UI_COL_LINE, 0x80) : UI_COL_LINE, UI_LAYER_HINT + 1u);
     for (i = 0; i < n; i++) {
         const char *k = keys[i];
         const char *lb = ui_tr(ctx, labels[i]);
-        float kw = ui_d_text_width_virtual(ctx, k, 1) + 12.0f;
-        if (kw < 24.0f)
-            kw = 24.0f;
+        float kw = ui_d_text_width_virtual(ctx, k, 1) + (flight ? 10.0f : 12.0f);
+        float lw = ui_d_text_width_virtual(ctx, lb, 1);
+        if (kw < (flight ? 20.0f : 24.0f))
+            kw = flight ? 20.0f : 24.0f;
+        if (x + kw > bx + bw - 6.0f)
+            break;
         if (k && k[0]) {
-            ui_d_quad(ctx, x, 650.0f, kw, 24.0f, UI_COL_BG2, UI_LAYER_HINT + 2u);
-            ui_d_outline(ctx, x, 650.0f, kw, 24.0f, 1.0f, UI_COL_LINE2, UI_LAYER_HINT + 3u);
-            ui_d_text_align(ctx, x, 653.0f, kw, k, 1, UI_COL_OK, UI_LAYER_HINT + 4u, 0, 1);
+            ui_d_quad(ctx, x, key_y, kw, key_h, key_bg, UI_LAYER_HINT + 2u);
+            ui_d_outline(ctx, x, key_y, kw, key_h, 1.0f, key_line, UI_LAYER_HINT + 3u);
+            ui_d_text_clip_align(ctx, x, key_y + (flight ? 1.0f : 2.0f), kw, kw - 4.0f, k, 1,
+                                 key_fg, UI_LAYER_HINT + 4u, 0, 1, 0u, NULL);
         }
         x += kw + 6.0f;
-        ui_d_text(ctx, x, 653.0f, lb, 1, UI_COL_HI, UI_LAYER_HINT + 4u, 0);
-        x += ui_d_text_width_virtual(ctx, lb, 1) + gap;
+        if (x + lw > bx + bw - 6.0f)
+            lw = bx + bw - 6.0f - x;
+        if (lw > 0.0f)
+            ui_d_text_clip(ctx, x, text_y, lw, lb, 1, lbl_fg, UI_LAYER_HINT + 4u, 0, 0u, NULL);
+        x += lw + gap;
     }
+}
+
+void ui_d_hintbar(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in, const char *const *keys,
+                  const char *const *labels, int n) {
+    ui_d_hintbar_impl(ctx, st, in, keys, labels, n, 0);
+}
+
+void ui_d_hintbar_flight(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in,
+                         const char *const *keys, const char *const *labels, int n) {
+    ui_d_hintbar_impl(ctx, st, in, keys, labels, n, 1);
 }
 
 void ui_d_tag(ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color, int small,
@@ -565,33 +623,47 @@ void ui_d_tag(ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color,
 }
 
 float ui_d_button(ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
-                  int focused) {
+                  int focused, int hovered) {
     if (focused) {
         ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_AMBER, UI_LAYER_CONTENT);
+        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, hovered ? UI_COL_HI : UI_COL_AMBER,
+                     UI_LAYER_CONTENT + 1u);
+        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
+                             0, UI_COL_BG, UI_LAYER_CONTENT + 1u, 1, 1, UI_COL_BG, NULL);
+    } else if (hovered) {
+        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_PANEL2, UI_LAYER_CONTENT);
         ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
-        ui_d_text_align(ctx, xv, yv + (hv - 22.0f) * 0.5f, wv, text, 0, UI_COL_BG,
-                        UI_LAYER_CONTENT + 1u, 1, 1);
+        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
+                             0, UI_COL_HI, UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
     } else {
         ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_BG2, UI_LAYER_CONTENT);
         ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
-        ui_d_text_align(ctx, xv, yv + (hv - 22.0f) * 0.5f, wv, text, 0, UI_COL_HI,
-                        UI_LAYER_CONTENT + 1u, 0, 1);
+        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
+                             0, UI_COL_HI, UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
     }
     return wv;
 }
 
 void ui_d_menu_row(ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
-                   const char *hint, const char *index, int focused, int disabled) {
+                   const char *hint, const char *index, int focused, int disabled,
+                   uint32_t hit_id) {
     uint32_t fg = UI_COL_HI;
     uint32_t dim = UI_COL_DIM;
     uint32_t cur = UI_COL_OK;
+    int hovered = ui_hit_hovered(ctx, hit_id);
     if (focused) {
         ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_AMBER, UI_LAYER_CONTENT);
         fg = UI_COL_BG;
         dim = UI_COL_BG;
         cur = UI_COL_BG;
+    } else if (hovered && !disabled) {
+        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_PANEL2, UI_LAYER_CONTENT);
+        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
+        fg = UI_COL_HI;
+        cur = UI_COL_AMBER;
     } else if (disabled) {
         fg = UI_COL_DIM;
+        dim = UI_COL_DIM;
         cur = UI_COL_LINE2;
     }
     if (focused)
@@ -599,17 +671,43 @@ void ui_d_menu_row(ui_ctx *ctx, float xv, float yv, float wv, float hv, const ch
     if (index)
         ui_d_text(ctx, xv + 32.0f, yv + (hv - 22.0f) * 0.5f, index, 1, dim, UI_LAYER_CONTENT + 1u,
                   0);
-    ui_d_text(ctx, xv + 72.0f, yv + (hv - 22.0f) * 0.5f, text, 0, fg, UI_LAYER_CONTENT + 1u, 0);
-    if (hint && hint[0])
-        ui_d_text_align(ctx, xv, yv + (hv - 18.0f) * 0.5f, wv - 12.0f, hint, 1, dim,
-                        UI_LAYER_CONTENT + 1u, 0, 2);
+    {
+        float tx = xv + 72.0f;
+        float hw = (hint && hint[0]) ? ui_d_text_width_virtual(ctx, hint, 1) : 0.0f;
+        float maxw = wv - 72.0f - 24.0f - (hw > 0.0f ? hw + 14.0f : 0.0f);
+        if (maxw < 30.0f)
+            maxw = 30.0f;
+        ui_d_text_clip(ctx, tx, yv + (hv - 22.0f) * 0.5f, maxw, text, 0, fg, UI_LAYER_CONTENT + 1u,
+                       0, 0u, NULL);
+    }
+    if (hint && hint[0]) {
+        float maxw = wv - 72.0f - 24.0f;
+        if (maxw > 20.0f)
+            ui_d_text_clip_align(ctx, xv, yv + (hv - 18.0f) * 0.5f, wv - 44.0f, maxw, hint, 1, dim,
+                                 UI_LAYER_CONTENT + 1u, 0, 2, 0u, NULL);
+    }
+    if (!disabled) {
+        ui_d_text_align(ctx, xv, yv + (hv - 18.0f) * 0.5f, wv - 8.0f, "→", (hv >= 32.0f) ? 0 : 1,
+                        focused ? fg : (hovered ? UI_COL_AMBER : dim), UI_LAYER_CONTENT + 1u, 0, 2);
+    }
 }
 
 void ui_d_kv(ui_ctx *ctx, float xv, float yv, float wv, const char *key, const char *value,
              uint32_t value_color, int small) {
     float y = yv + (small ? 4.0f : 2.0f);
-    ui_d_text(ctx, xv, y, key, small, UI_COL_DIM, UI_LAYER_CONTENT, 0);
-    ui_d_text_align(ctx, xv, y, wv, value, small, value_color, UI_LAYER_CONTENT, 0, 2);
+    float kw = ui_d_text_width_virtual(ctx, key, small);
+    float maxk = wv * 0.55f;
+    if (maxk < 40.0f)
+        maxk = 40.0f;
+    ui_d_text_clip(ctx, xv, y, maxk, key, small, UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u, NULL);
+    {
+        float vx = xv + (kw > maxk ? maxk : kw) + 8.0f;
+        float maxv = xv + wv - vx;
+        if (maxv < 20.0f)
+            maxv = 20.0f;
+        ui_d_text_clip_align(ctx, vx, y, maxv, maxv, value, small, value_color, UI_LAYER_CONTENT, 0,
+                             2, 0u, NULL);
+    }
     ui_d_dotted_hline(ctx, xv, yv + (small ? 25.0f : 29.0f), wv, UI_COL_LINE, UI_LAYER_CONTENT);
 }
 
@@ -630,16 +728,24 @@ float ui_d_note_box(ui_ctx *ctx, float xv, float yv, float wv, const char *title
     return h;
 }
 
-void ui_d_scrollbar(ui_ctx *ctx, float xv, float yv, float hv, uint16_t scroll, uint16_t visible,
-                    uint16_t total) {
+void ui_d_scrollbar(ui_ctx *ctx, float xv, float yv, float wv, float hv, uint16_t scroll,
+                    uint16_t visible, uint16_t total, uint32_t id_base, uint8_t scroll_id) {
     float top, bottom, track_h, thumb_h, pos;
-    if (!ctx || total <= visible || hv < 32.0f)
+    int hover_up, hover_down, hover_track;
+    if (!ctx || total <= visible || hv < 40.0f || wv < 12.0f)
         return;
-    ui_d_quad(ctx, xv, yv, 16.0f, hv, UI_COL_BG2, UI_LAYER_CONTENT);
-    ui_d_outline(ctx, xv, yv, 16.0f, hv, 1.0f, UI_COL_LINE, UI_LAYER_CONTENT + 1u);
-    ui_d_text_align(ctx, xv, yv + 1.0f, 16.0f, "↑", 1, UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0, 1);
-    ui_d_text_align(ctx, xv, yv + hv - 17.0f, 16.0f, "↓", 1, UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0,
-                    1);
+    hover_up = ui_hit_hovered(ctx, id_base + 0u);
+    hover_down = ui_hit_hovered(ctx, id_base + 1u);
+    hover_track = ui_hit_hovered(ctx, id_base + 2u);
+    ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_BG2, UI_LAYER_CONTENT);
+    ui_d_outline(ctx, xv, yv, wv, hv, 1.0f,
+                 (hover_up || hover_down || hover_track) ? UI_COL_LINE2 : UI_COL_LINE,
+                 UI_LAYER_CONTENT + 1u);
+    ui_d_text_clip_align(ctx, xv, yv + 1.0f, wv, wv, "↑", 1, hover_up ? UI_COL_AMBER : UI_COL_DIM,
+                         UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
+    ui_d_text_clip_align(ctx, xv, yv + hv - 19.0f, wv, wv, "↓", 1,
+                         hover_down ? UI_COL_AMBER : UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
+                         NULL);
     top = yv + 16.0f;
     bottom = yv + hv - 16.0f;
     track_h = bottom - top;
@@ -654,8 +760,31 @@ void ui_d_scrollbar(ui_ctx *ctx, float xv, float yv, float hv, uint16_t scroll, 
         float max_scroll = (float)(total - visible);
         pos = (max_scroll > 0.0f) ? (float)scroll / max_scroll : 0.0f;
     }
-    ui_d_quad(ctx, xv + 3.0f, top + (track_h - thumb_h) * pos, 10.0f, thumb_h, UI_COL_OK,
-              UI_LAYER_CONTENT + 2u);
+    if (pos < 0.0f)
+        pos = 0.0f;
+    if (pos > 1.0f)
+        pos = 1.0f;
+    {
+        float ty = top + (track_h - thumb_h) * pos;
+        if (ty < top)
+            ty = top;
+        if (ty + thumb_h > bottom)
+            ty = bottom - thumb_h;
+        ui_d_quad(ctx, xv + 3.0f, ty, wv - 6.0f, thumb_h, hover_track ? UI_COL_AMBER : UI_COL_OK,
+                  UI_LAYER_CONTENT + 2u);
+    }
+    if (id_base != 0u) {
+        ui_hit *h;
+        h = ui_d_hit(ctx, id_base + 0u, UI_HIT_SCROLL, (uint16_t)scroll_id, -1, 0u, xv, yv, wv,
+                     16.0f);
+        (void)h;
+        h = ui_d_hit(ctx, id_base + 1u, UI_HIT_SCROLL, (uint16_t)scroll_id, 1, 0u, xv,
+                     yv + hv - 16.0f, wv, 16.0f);
+        (void)h;
+        h = ui_d_hit(ctx, id_base + 2u, UI_HIT_SCROLL, (uint16_t)scroll_id, 0, 0u, xv, top, wv,
+                     track_h);
+        (void)h;
+    }
 }
 
 ui_hit *ui_d_hit(ui_ctx *ctx, uint32_t id, uint16_t kind, uint16_t row, int16_t aux,
@@ -703,21 +832,14 @@ void ui_d_hit_full(ui_hit *hit, const char *full_text, int ellipsis) {
     hit->ellipsis = ellipsis ? 1u : 0u;
 }
 
-float ui_d_tip_icon(ui_ctx *ctx, float xv, float yv, int small, uint32_t color,
-                    const char *tip_text) {
+float ui_d_tip_icon(ui_ctx *ctx, float xv, float yv, int small, uint32_t color, int hovered) {
     float sz = small ? 18.0f : 22.0f;
+    uint32_t col = hovered ? UI_COL_AMBER : color;
     if (!ctx)
         return sz;
-    ui_d_dotted_rect(ctx, xv, yv, sz, sz, color, UI_LAYER_CONTENT + 2u);
-    ui_d_text_align(ctx, xv, yv + (sz - (small ? 18.0f : 22.0f)) * 0.5f, sz, "?", small, color,
-                    UI_LAYER_CONTENT + 3u, 0, 1);
-    {
-        ui_hit *h = ui_d_hit(ctx, 0u, UI_HIT_TIP, 0u, 0, 0u, xv, yv, sz, sz);
-        if (h) {
-            ui_d_hit_tip(h, tip_text);
-            h->tip_id = h->id;
-        }
-    }
+    ui_d_dotted_rect(ctx, xv, yv, sz, sz, col, UI_LAYER_CONTENT + 2u);
+    ui_d_text_clip_align(ctx, xv, yv, sz, sz, "?", small, col, UI_LAYER_CONTENT + 3u, 0, 1, 0u,
+                         NULL);
     return sz;
 }
 
@@ -758,10 +880,6 @@ void ui_d_icon(ui_ctx *ctx, float xv, float yv, float size, int icon_index, uint
 
 /* ------------------------------------------------------------------ overlays */
 
-static uint32_t ui_col_alpha(uint32_t c, uint8_t a) {
-    return (c & 0x00FFFFFFu) | ((uint32_t)a << 24);
-}
-
 void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     const char *tk = NULL, *bk = NULL, *hk = NULL;
     const char *title;
@@ -774,13 +892,13 @@ void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     if (st->modal == (uint8_t)UI_MODAL_ERROR_BANNER) {
         ui_d_quad(ctx, 64.0f, 596.0f, 1152.0f, 32.0f, UI_COL_BG2, UI_LAYER_MODAL);
         ui_d_outline(ctx, 64.0f, 596.0f, 1152.0f, 32.0f, 1.0f, UI_COL_ERR, UI_LAYER_MODAL + 1u);
-        ui_d_tag(ctx, 72.0f, 602.0f, "UI_MODAL_ERROR_BANNER", UI_COL_ERR, 1, 0);
-        ui_d_text(ctx, 290.0f, 602.0f, ui_tr(ctx, "modal.error_banner"), 1, UI_COL_ERR,
-                  UI_LAYER_MODAL + 1u, 0);
-        ui_d_text(ctx, 660.0f, 602.0f, ui_tr(ctx, "err.level_missing"), 1, UI_COL_DIM,
-                  UI_LAYER_MODAL + 1u, 0);
-        ui_d_text_align(ctx, 64.0f, 602.0f, 1132.0f, ui_tr(ctx, "modal.banner_note"), 1, UI_COL_HI,
-                        UI_LAYER_MODAL + 1u, 0, 2);
+        ui_d_tag(ctx, 72.0f, 602.0f, "UE", UI_COL_ERR, 1, 0);
+        ui_d_text_clip(ctx, 120.0f, 602.0f, 300.0f, ui_tr(ctx, "modal.error_banner"), 1, UI_COL_ERR,
+                       UI_LAYER_MODAL + 1u, 0, 0u, NULL);
+        ui_d_text_clip(ctx, 430.0f, 602.0f, 220.0f, ui_tr(ctx, "err.level_missing"), 1, UI_COL_DIM,
+                       UI_LAYER_MODAL + 1u, 0, 0u, NULL);
+        ui_d_text_clip_align(ctx, 660.0f, 602.0f, 540.0f, 540.0f, ui_tr(ctx, "modal.banner_note"),
+                             1, UI_COL_HI, UI_LAYER_MODAL + 1u, 0, 2, 0u, NULL);
         {
             ui_hit *h =
                 ui_d_hit(ctx, 0x5000u, UI_HIT_ACTION, 0u, 0, 0u, 64.0f, 596.0f, 1152.0f, 32.0f);
@@ -794,35 +912,46 @@ void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     hint = ui_tr(ctx, hk);
     body_lines = ui_d_wrap_count(ctx, body, 500.0f, 0);
     hint_lines = ui_d_wrap_count(ctx, hint, 500.0f, 1);
-    h = 8.0f + 22.0f + 6.0f + (float)body_lines * 22.0f + 6.0f + (float)hint_lines * 18.0f + 10.0f +
+    h = 8.0f + 22.0f + 6.0f + (float)body_lines * 22.0f + 6.0f + (float)hint_lines * 18.0f + 12.0f +
         42.0f + 16.0f;
     if (h < 160.0f)
         h = 160.0f;
+    if (h > 648.0f)
+        h = 648.0f;
     x = (1280.0f - w) * 0.5f;
     y = (720.0f - h) * 0.5f;
     if (y < 36.0f)
         y = 36.0f;
+    if (y + h > 720.0f - 36.0f)
+        y = 720.0f - 36.0f - h;
     ui_d_quad(ctx, 0.0f, 0.0f, 1280.0f, 720.0f, UI_COL_VEIL, UI_LAYER_VEIL);
     ui_d_quad(ctx, x, y, w, h, UI_COL_PANEL, UI_LAYER_MODAL);
     ui_d_outline(ctx, x, y, w, h, 1.0f, UI_COL_AMBER, UI_LAYER_MODAL + 1u);
     ui_d_outline(ctx, x + 3.0f, y + 3.0f, w - 6.0f, h - 6.0f, 1.0f, UI_COL_LINE,
                  UI_LAYER_MODAL + 1u);
     cy = y + 8.0f;
-    ui_d_text(ctx, x + 18.0f, cy, title, 0, UI_COL_AMBER, UI_LAYER_MODAL + 2u, 1);
+    ui_d_text_clip(ctx, x + 18.0f, cy, 524.0f, title, 0, UI_COL_AMBER, UI_LAYER_MODAL + 2u, 1, 0u,
+                   NULL);
     cy += 22.0f + 6.0f;
     if (body_lines > 0) {
-        cy +=
+        float used =
             ui_d_text_wrap(ctx, x + 18.0f, cy, 500.0f, body, 0, UI_COL_HI, UI_LAYER_MODAL + 2u, 0);
+        cy += used;
     }
     cy += 6.0f;
     if (hint_lines > 0) {
-        cy +=
+        float used =
             ui_d_text_wrap(ctx, x + 18.0f, cy, 500.0f, hint, 1, UI_COL_DIM, UI_LAYER_MODAL + 2u, 0);
+        cy += used;
     }
     {
         float bw = (w - 36.0f - 12.0f) * 0.5f;
         float by = y + h - 16.0f - 42.0f;
         const char *ok_text = ui_tr(ctx, "modal.yes");
+        if (by < cy + 8.0f)
+            by = cy + 8.0f;
+        if (by + 42.0f > y + h - 8.0f)
+            by = y + h - 8.0f - 42.0f;
         if (st->modal == (uint8_t)UI_MODAL_CONFIRM_EXIT_FLIGHT)
             ok_text = ui_tr(ctx, "modal.yes_exit");
         else if (st->modal == (uint8_t)UI_MODAL_CONFIRM_RESTART)
@@ -831,8 +960,10 @@ void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
             ok_text = ui_tr(ctx, "modal.delete_ok");
         else if (st->modal == (uint8_t)UI_MODAL_CONFIRM_QUIT_APP)
             ok_text = ui_tr(ctx, "modal.quit_ok");
-        ui_d_button(ctx, x + 18.0f, by, bw, 42.0f, ui_tr(ctx, "modal.no"), st->dialog_choice == 0u);
-        ui_d_button(ctx, x + 18.0f + bw + 12.0f, by, bw, 42.0f, ok_text, st->dialog_choice == 1u);
+        ui_d_button(ctx, x + 18.0f, by, bw, 42.0f, ui_tr(ctx, "modal.no"), st->dialog_choice == 0u,
+                    ui_hit_hovered(ctx, 0x5100u));
+        ui_d_button(ctx, x + 18.0f + bw + 12.0f, by, bw, 42.0f, ok_text, st->dialog_choice == 1u,
+                    ui_hit_hovered(ctx, 0x5101u));
         ui_d_hit(ctx, 0x5100u, UI_HIT_BUTTON, 0u, 0, 0u, x + 18.0f, by, bw, 42.0f);
         ui_d_hit(ctx, 0x5101u, UI_HIT_BUTTON, 1u, 1, 0u, x + 18.0f + bw + 12.0f, by, bw, 42.0f);
         (void)in;
@@ -887,12 +1018,12 @@ void ui_d_cms_banner(ui_ctx *ctx, const ui_state *st) {
         return;
     if (a > 255u)
         a = 255u;
-    ui_d_quad(ctx, 460.0f, 82.0f, 360.0f, 30.0f, ui_col_alpha(UI_COL_BG2, (uint8_t)a),
+    ui_d_quad(ctx, 460.0f, 82.0f, 360.0f, 30.0f, ui_d_col_alpha(UI_COL_BG2, (uint8_t)a),
               UI_LAYER_CMS);
-    ui_d_outline(ctx, 460.0f, 82.0f, 360.0f, 30.0f, 1.0f, ui_col_alpha(UI_COL_AMBER, (uint8_t)a),
+    ui_d_outline(ctx, 460.0f, 82.0f, 360.0f, 30.0f, 1.0f, ui_d_col_alpha(UI_COL_AMBER, (uint8_t)a),
                  UI_LAYER_CMS + 1u);
     ui_d_text_align(ctx, 460.0f, 87.0f, 360.0f, ui_tr(ctx, "osd.sticks_fc"), 1,
-                    ui_col_alpha(UI_COL_AMBER, (uint8_t)a), UI_LAYER_CMS + 1u, 0, 1);
+                    ui_d_col_alpha(UI_COL_AMBER, (uint8_t)a), UI_LAYER_CMS + 1u, 0, 1);
 }
 
 void ui_d_debug(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {

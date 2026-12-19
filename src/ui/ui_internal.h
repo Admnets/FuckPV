@@ -49,7 +49,26 @@
 #define UI_COL_HUDPLATE UI_RGBA(0x05, 0x0a, 0x0c, 0xd6)
 #define UI_COL_OSD_FRAME UI_RGBA(0x05, 0x0a, 0x0c, 0x48)
 
-typedef enum { UI_HIT_ROW = 0, UI_HIT_BUTTON, UI_HIT_TAB, UI_HIT_TIP, UI_HIT_ACTION } ui_hit_kind;
+typedef enum {
+    UI_HIT_ROW = 0,
+    UI_HIT_BUTTON,
+    UI_HIT_TAB,
+    UI_HIT_TIP,
+    UI_HIT_ACTION,
+    UI_HIT_ARROW,
+    UI_HIT_SCROLL
+} ui_hit_kind;
+
+/* T-085: scrollbar containers (ui_hit.row for UI_HIT_SCROLL). */
+#define UI_SCROLL_SETTINGS 1u
+#define UI_SCROLL_LICENSES 2u
+
+typedef struct {
+    int arrows;   /* 1 = value row with <- / -> zones */
+    int action;   /* 1 = action row (right arrow / confirm) */
+    int disabled; /* 1 = read-only/inactive */
+    const char *tip_key;
+} ui_row_meta;
 
 typedef struct {
     uint32_t id;
@@ -160,10 +179,15 @@ struct ui_ctx {
     hid_profile cal_profile;
     uint8_t cal_have_profile;
     uint8_t cal_capture_mask;
-    float cal_thr_min;
-    float cal_thr_max;
+    uint8_t cal_edge_seen[4];
+    float cal_edge_min[4];
+    float cal_edge_max[4];
+    uint8_t cal_dir_done;
+    mt_tick_t cal_last_raw_tick;
     int16_t cal_drift_permille;
     uint8_t cal_prev_step_emit;
+    char hid_device_name[96];
+    mt_tick_t hid_name_next_tick;
 
     /* bindings / auto-detect */
     ui_binding bindings[UI_BINDING_COUNT];
@@ -195,6 +219,28 @@ struct ui_ctx {
     uint8_t a11y_crt;
     uint8_t a11y_flashes;
     uint8_t licenses_scroll;
+
+    /* T-085: interactive GFX tab state (UI-local; no public contract change). */
+    uint8_t gfx_res_idx;
+    uint8_t gfx_window_mode;
+    uint8_t gfx_quality;
+    uint8_t gfx_vsync;
+    uint8_t gfx_hud;
+    uint8_t gfx_osd;
+    uint8_t gfx_cam_profile;
+    int16_t trim_us;
+
+    /* T-085: return to the same settings tab/focus after sub-screens. */
+    ui_screen settings_parent;
+    uint8_t settings_saved;
+    uint8_t settings_tab;
+    uint16_t settings_focus;
+    uint16_t settings_scroll;
+
+    /* T-085: binding conflict details (AUX channel and reason). */
+    uint8_t detect_conflict_aux;
+    uint8_t detect_conflict_func;
+    uint8_t detect_conflict_reason; /* 0 none, 1 channel busy, 2 channel unknown */
 
     /* baseline facade */
     mt_tick_t facade_tick;
@@ -277,6 +323,8 @@ void ui_settings_activate(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tic
 /* calibration/bindings frame update (ui_calib.c) */
 void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *in,
                            mt_tick_t tick);
+void ui_hid_name_refresh(struct ui_ctx *ctx, mt_tick_t tick);
+int ui_cal_next_dir(const struct ui_ctx *ctx);
 void ui_bindings_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *in, mt_tick_t tick);
 
 /* key handling (ui_keys.c) */
@@ -290,5 +338,14 @@ void ui_tab_menu_labels(int menu, const char **keys, int *count);
 
 /* shortcuts to current settings row labels/values */
 int ui_settings_row_count(int tab);
+const char *ui_settings_row_title_key(int tab, uint16_t row);
+void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, uint16_t row,
+                         char *buf, size_t cap, ui_row_meta *meta);
+int ui_settings_row_is_action(const struct ui_ctx *ctx, const ui_state *st, int tab, uint16_t row);
+void ui_settings_apply_action(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tick_t tick);
+void ui_wheel_scroll(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t tick);
+void ui_scroll_action(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int dir, int page,
+                      uint8_t from_track, mt_tick_t tick);
+int ui_text_wrap_lines(const struct ui_ctx *ctx, const char *text, float maxwv, int small);
 
 #endif

@@ -186,3 +186,18 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - `check_deps` OK (14), `check_flags` OK (30, обе сборки),
   `check_symbols --platform windows` OK (9 библиотек, 62 439 инструкций),
   `check_mojibake` OK (638 файлов, 128 бинарных), `clang-format --dry-run` OK.
+
+### T-085 + T-087 (2026-12-19, общий срез UI/HID)
+
+- Сценарий `calib` (`g_keys_calib`) обновлён под возврат настроек на ту же вкладку/пункт:
+  после калибровки не нужно заново листать вкладки — один `DOWN` до «Привязок» и `CONFIRM`.
+- Синтетическая HID-калибровка подаёт 8 сэмплов: центр, все минимумы, все максимумы,
+  направления roll+/pitch+/thr+/yaw+, центр — этап 4 закрывает все 4 оси.
+- `app_ui_hid_sample` в CALIBRATION не подсовывает устаревший `in->hid` (мастер берёт raw
+  через `hid_poll_raw`); `app_inject_frame_hid` формирует полный набор осей.
+- `tests/tooling/test_mt_app.py`: e2e calib проверяет открытие/возврат калибровки и
+  привязок, 4 калиброванных канала в экспортированном JSON (min/max/center), перезагрузку
+  профиля; проверок e2e — 102.
+- Проверки: default 53/53 PASS, virtual-only 52/52 PASS, гейты PASS (см. `ui_layer.md` §7).
+- Отклонения: реальный Radiomaster Pocket не проверялся; `settings_ui.json` не хранит
+  UI-local GFX-настройки (см. `ui_layer.md` §7).

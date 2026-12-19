@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import struct
@@ -353,6 +354,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("CAL_COMPLETED result=0" in out, "e2e calib: wizard did not complete ok")
     chk.check("REQUEST bits=0x000a0000" in out, "e2e calib: SAVE|SAVE_HID_PROFILE req")
     chk.check("HID_PROFILE_SAVED" in out and "ok=1" in out, "e2e calib: profile save failed")
+    chk.check("SCREEN from=settings to=calibration" in out, "e2e calib: calibration not opened")
+    chk.check("SCREEN from=calibration to=settings" in out, "e2e calib: calibration back")
     chk.check("SCREEN from=settings to=bindings" in out, "e2e calib: bindings not opened")
     chk.check("SCREEN from=bindings to=settings" in out, "e2e calib: bindings back")
     chk.check("hid_profile_saved=1" in out, "e2e calib: summary profile saved != 1")
@@ -360,6 +363,22 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     pcontent = hid_out.read_text(encoding="utf-8") if hid_out.exists() else ""
     for needle in ('"format_version": 1', '"layout_override"', '"switches"', '"arm"'):
         chk.check(needle in pcontent, f"e2e calib: profile missing {needle}")
+    chk.check("CAL_STEP step=3 status=2" not in out, "e2e calib: step 3 error")
+    try:
+        pj = json.loads(pcontent)
+        chans = pj["profile"]["channels"]
+    except Exception as exc:  # noqa: BLE001
+        chans = []
+        chk.check(False, f"e2e calib: profile JSON invalid: {exc}")
+    chk.check(len([c for c in chans if c.get("channel", -1) in (0, 1, 2, 3)]) == 4,
+              "e2e calib: 4 axis channels exported")
+    for c in chans:
+        if c.get("channel", -1) not in (0, 1, 2, 3):
+            continue
+        chk.check(c.get("min", 1) <= 5 and c.get("max", -1) >= 2040,
+                  f"e2e calib: channel {c.get('channel')} min/max not calibrated")
+        chk.check(1015 <= c.get("center", -1) <= 1033,
+                  f"e2e calib: channel {c.get('channel')} center not captured")
     r = run([app, "--headless", "--frames", "2", "--no-save",
              "--hid-profile", str(hid_out)], work, timeout=60)
     chk.check(r.returncode == 0, f"e2e calib: profile reload rc={r.returncode}: {r.stderr.strip()}")

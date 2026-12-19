@@ -1681,11 +1681,10 @@ int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
         return rc;
     }
 
-    /* Раскладка: приоритет — profile.layout (override), иначе descriptor устройства. */
-    if (p->layout.axis_count > 0u) {
-        layout = p->layout;
-        have_layout = 1;
-    } else if (backend == HID_BACKEND_HIDAPI) {
+    /* Раскладка: для HIDAPI приоритет — реальный descriptor устройства (EdgeTX
+     * Classic/Advanced и др. пульты), затем profile.layout override; для остальных
+     * бэкендов — profile.layout override или EdgeTX Classic по умолчанию. */
+    if (backend == HID_BACKEND_HIDAPI) {
         uint8_t desc[4096];
         int dlen = hid__be_get_report_descriptor(desc, (int)sizeof(desc));
         hid_report_layout parsed;
@@ -1693,12 +1692,13 @@ int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
             parsed.axis_count > 0u) {
             layout = parsed;
             have_layout = 1;
-        } else {
-            hid__be_close();
-            hid__backend_event(HID_EVT_OPEN_FAILED);
-            return -(int)MT_ERR_CONFIG;
         }
-    } else {
+    }
+    if (!have_layout && p->layout.axis_count > 0u) {
+        layout = p->layout;
+        have_layout = 1;
+    }
+    if (!have_layout && backend != HID_BACKEND_HIDAPI) {
         hid__default_layout(&layout);
         have_layout = 1;
     }

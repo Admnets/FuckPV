@@ -38,7 +38,14 @@ static const char *ui_mode_str(uint8_t mode) {
     }
 }
 
-static const char *ui_row_title_key(int tab, uint16_t row) {
+static const char *ui_s2_device_label(const struct ui_ctx *ctx, const ui_state *st) {
+    if ((st->flags & UI_STATE_FLAG_PAD_CONNECTED) && ctx->hid_device_name[0] != '\0')
+        return ctx->hid_device_name;
+    return ui_tr(ctx, (st->flags & UI_STATE_FLAG_PAD_CONNECTED) ? "preset.input_hid"
+                                                                : "preset.input_keyboard");
+}
+
+const char *ui_settings_row_title_key(int tab, uint16_t row) {
     static const char *t_ui[7] = {"set.lang",  "set.units",    "set.hud_scale", "set.osd_alpha",
                                   "set.hints", "set.show_fps", "set.anim"};
     static const char *t_gfx[10] = {"set.resolution", "set.window_mode",    "set.quality",
@@ -74,32 +81,56 @@ static const char *ui_row_title_key(int tab, uint16_t row) {
     }
 }
 
-typedef struct {
-    int arrows;
-    int disabled;
-    int action;
-    const char *tip_key;
-} ui_row_meta;
+static const char *ui_gfx_res_str(uint8_t idx) {
+    switch (idx % 4u) {
+    case 0u:
+        return "1280×720";
+    case 1u:
+        return "1600×900";
+    case 2u:
+        return "1920×1080";
+    default:
+        return "2560×1440";
+    }
+}
 
-static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, uint16_t row,
-                             char *buf, size_t cap, ui_row_meta *meta) {
+static const char *ui_gfx_cam_key(uint8_t idx) {
+    switch (idx % 5u) {
+    case 0u:
+        return "set.cam_p1";
+    case 1u:
+        return "set.cam_p2";
+    case 2u:
+        return "set.cam_p3";
+    case 3u:
+        return "set.cam_p4";
+    default:
+        return "set.cam_p5";
+    }
+}
+
+void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, uint16_t row,
+                         char *buf, size_t cap, ui_row_meta *meta) {
     const ui_settings *s = &ctx->settings;
-    buf[0] = '\0';
-    meta->arrows = 1;
-    meta->disabled = 0;
+    if (buf && cap > 0u)
+        buf[0] = '\0';
+    if (!meta)
+        return;
+    meta->arrows = 0;
     meta->action = 0;
+    meta->disabled = 0;
     meta->tip_key = NULL;
+    if (!buf || cap == 0u)
+        return;
     switch (tab) {
     case 0:
+        meta->arrows = 1;
         switch (row) {
         case 0:
-            ui_s2_cat(buf, cap, ui_tr(ctx, s->lang == 1u ? "app.lang" : "app.lang"));
-            buf[0] = '\0';
             ui_s2_cat(buf, cap, s->lang == 1u ? "EN" : "RU");
             break;
         case 1:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->units ? "set.units_aviation" : "set.units_metric"));
-            meta->arrows = 0;
             break;
         case 2:
             ui_s2_cat_int(buf, cap, (int32_t)s->hud_scale_pct);
@@ -111,40 +142,43 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
             break;
         case 4:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_hints ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 5:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_fps ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 6:
             ui_s2_cat(buf, cap,
                       ui_tr(ctx, (ctx->cfg.flags & UI_CFG_NO_ANIM) ? "set.off" : "set.on"));
-            meta->arrows = 0;
             break;
         default:
+            meta->arrows = 0;
             break;
         }
         break;
     case 1:
+        meta->arrows = 1;
         switch (row) {
         case 0:
-            ui_s2_cat(buf, cap, "1280×720");
+            ui_s2_cat(buf, cap, ui_gfx_res_str(ctx->gfx_res_idx));
             break;
-        case 1:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.viewport"));
+        case 1: {
+            static const char *wk[3] = {"set.viewport", "set.fullscreen", "set.borderless"};
+            ui_s2_cat(buf, cap, ui_tr(ctx, wk[ctx->gfx_window_mode % 3u]));
             break;
-        case 2:
-            ui_s2_cat(buf, cap, "MEDIUM");
+        }
+        case 2: {
+            static const char *qk[3] = {"set.qual_low", "set.qual_medium", "set.qual_high"};
+            ui_s2_cat(buf, cap, ui_tr(ctx, qk[ctx->gfx_quality % 3u]));
             break;
+        }
         case 3:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.on"));
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx_vsync ? "set.on" : "set.off"));
             break;
         case 4:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.on"));
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx_hud ? "set.on" : "set.off"));
             break;
         case 5:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.on"));
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx_osd ? "set.on" : "set.off"));
             break;
         case 6:
             ui_s2_cat(
@@ -152,61 +186,66 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
                 ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
             break;
         case 7:
-            ui_s2_cat(buf, cap, "P1 RATEL 2");
+            ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_cam_key(ctx->gfx_cam_profile)));
             break;
         case 8:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.on"));
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_scanlines ? "set.on" : "set.off"));
             break;
-        case 9:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.crt_low"));
-            break;
-        default:
+        case 9: {
+            const char *ck = "set.off";
+            if (ctx->a11y_crt == 1u)
+                ck = "set.crt_reduced";
+            else if (ctx->a11y_crt >= 2u)
+                ck = "set.crt_low";
+            ui_s2_cat(buf, cap, ui_tr(ctx, ck));
             break;
         }
-        meta->arrows = 0;
+        default:
+            meta->arrows = 0;
+            break;
+        }
         break;
     case 2:
         switch (row) {
         case 0:
-            ui_s2_cat(buf, cap,
-                      ui_tr(ctx, (st->flags & UI_STATE_FLAG_PAD_CONNECTED)
-                                     ? "preset.input_hid"
-                                     : "preset.input_keyboard"));
-            meta->arrows = 0;
+            ui_s2_cat(buf, cap, ui_s2_device_label(ctx, st));
             break;
         case 1:
             ui_s2_cat(buf, cap, ui_mode_str(s->stick_mode));
+            meta->arrows = 1;
             break;
         case 2:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.run"));
-            meta->arrows = 0;
             meta->action = 1;
             break;
         case 3:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.open"));
-            meta->arrows = 0;
             meta->action = 1;
             break;
         case 4:
             ui_s2_cat_int(buf, cap, ((int32_t)s->deadzone_permille + 5) / 10);
             ui_s2_cat(buf, cap, " %");
+            meta->arrows = 1;
             meta->tip_key = "set.deadzone_tip";
             break;
         case 5:
-            ui_s2_cat(buf, cap, "1500 · 1000–2000");
-            meta->arrows = 0;
+            ui_s2_cat_int(buf, cap, (int32_t)ctx->trim_us);
+            ui_s2_cat(buf, cap, " · 1000–2000");
+            meta->arrows = 1;
             break;
         case 6:
             ui_s2_cat_int(buf, cap, (int32_t)s->repeat_delay_ms);
             ui_s2_cat(buf, cap, " ms");
+            meta->arrows = 1;
             break;
         case 7:
             ui_s2_cat_int(buf, cap, (int32_t)s->repeat_rate_ms);
             ui_s2_cat(buf, cap, " ms");
+            meta->arrows = 1;
             break;
         case 8:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->invert_stick_y ? "set.on" : "set.off"));
-            meta->arrows = 0;
+            meta->arrows = 1;
             break;
         default:
             break;
@@ -216,10 +255,11 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
         switch (row) {
         case 0:
             ui_s2_cat(buf, cap, ui_tr(ctx, ui_preset_name_key(st->drone_preset_id)));
+            meta->arrows = 1;
             break;
         case 1:
-            ui_s2_cat(buf, cap, "P1 RATEL 2");
-            meta->arrows = 0;
+            ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_cam_key(ctx->gfx_cam_profile)));
+            meta->disabled = 1;
             break;
         case 2: {
             const char *tx = "27 dBm";
@@ -249,21 +289,16 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
             break;
         }
         case 6:
-            ui_s2_cat(buf, cap, ui_tr(ctx, "set.open_postmvp"));
-            meta->disabled = 1;
-            meta->arrows = 0;
-            meta->action = 1;
-            break;
         case 7:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.postmvp"));
             meta->disabled = 1;
-            meta->arrows = 0;
             break;
         default:
             break;
         }
         break;
     case 4:
+        meta->arrows = 1;
         switch (row) {
         case 0:
             ui_s2_cat(
@@ -272,16 +307,13 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
             break;
         case 1:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_flicker_reduce ? "set.on" : "set.off"));
-            meta->arrows = 0;
             meta->tip_key = "set.flicker_tip";
             break;
         case 2:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_scanlines ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 3:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_crt ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 4:
             ui_s2_cat_int(buf, cap, (int32_t)s->hud_scale_pct);
@@ -289,21 +321,19 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
             break;
         case 5:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_stick_indicators ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 6:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_flashes ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 7:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_hints ? "set.on" : "set.off"));
-            meta->arrows = 0;
             break;
         case 8:
             ui_s2_cat_int(buf, cap, (int32_t)s->osd_alpha_pct);
             ui_s2_cat(buf, cap, " %");
             break;
         default:
+            meta->arrows = 0;
             break;
         }
         break;
@@ -311,35 +341,28 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
         switch (row) {
         case 0:
             ui_s2_cat(buf, cap, "v0.1 MVP");
-            meta->arrows = 0;
             break;
         case 1:
             ui_s2_cat(buf, cap, "GL 2.1 / WebGL1");
-            meta->arrows = 0;
             break;
         case 2:
             ui_s2_cat(buf, cap, "Betaflight 4.5.1 SITL");
-            meta->arrows = 0;
             break;
         case 3:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.audio_off"));
-            meta->arrows = 0;
             meta->disabled = 1;
             break;
         case 4:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.open"));
-            meta->arrows = 0;
             meta->action = 1;
             break;
         case 5:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.run"));
-            meta->arrows = 0;
             meta->action = 1;
             meta->tip_key = "set.reset_tip";
             break;
         case 6:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.quit_action"));
-            meta->arrows = 0;
             meta->action = 1;
             break;
         default:
@@ -349,63 +372,151 @@ static void ui_setting_value(struct ui_ctx *ctx, const ui_state *st, int tab, ui
     default:
         break;
     }
+    if (meta->disabled) {
+        meta->arrows = 0;
+        meta->action = 0;
+    }
+}
+
+int ui_settings_row_is_action(const struct ui_ctx *ctx, const ui_state *st, int tab, uint16_t row) {
+    char b[8];
+    ui_row_meta meta;
+    ui_settings_row_get(ctx, st, tab, row, b, sizeof(b), &meta);
+    return meta.action && !meta.disabled;
 }
 
 static void ui_draw_setting_row(struct ui_ctx *ctx, const ui_state *st, int tab, uint16_t row,
-                                float x, float y, float w, float h, float scroll) {
+                                float x, float y, float w, float h) {
     char val[128];
+    char tmp_full[UI_FULL_TEXT_CAP];
     ui_row_meta meta;
     int focused = (st->focus == row);
-    uint32_t fg = focused ? UI_COL_BG : UI_COL_HI;
-    uint32_t dim = focused ? UI_COL_BG : UI_COL_DIM;
-    const char *key = ui_tr(ctx, ui_row_title_key(tab, row));
-    float kw;
+    uint32_t id_row = 0x3100u + (uint32_t)tab * 0x100u + row;
+    uint32_t id_la = 0x3400u + (uint32_t)tab * 0x100u + row * 2u;
+    uint32_t id_ra = id_la + 1u;
+    uint32_t id_act = 0x3600u + (uint32_t)tab * 0x100u + row;
+    uint32_t id_tip = 0x3800u + (uint32_t)tab * 0x100u + row;
+    int hover_row;
+    int hover_la;
+    int hover_ra;
+    int hover_act;
+    int hover_tip;
+    uint32_t fg;
+    uint32_t dim;
+    const char *key = ui_tr(ctx, ui_settings_row_title_key(tab, row));
     const char *tip_text = NULL;
-    uint8_t trunc = 0u;
+    float kw;
+    float tip_x = 0.0f, tip_y = 0.0f, tip_sz = 0.0f;
+    uint8_t tr_val = 0u, tr_key = 0u;
     ui_hit *hit;
-    ui_setting_value(ctx, st, tab, row, val, sizeof(val), &meta);
+    tmp_full[0] = '\0';
+    ui_settings_row_get(ctx, st, tab, row, val, sizeof(val), &meta);
+    hover_row = ui_hit_hovered(ctx, id_row);
+    hover_la = ui_hit_hovered(ctx, id_la);
+    hover_ra = ui_hit_hovered(ctx, id_ra);
+    hover_act = ui_hit_hovered(ctx, id_act);
+    hover_tip = ui_hit_hovered(ctx, id_tip);
+    fg = focused ? UI_COL_BG : (meta.disabled ? UI_COL_DIM : UI_COL_HI);
+    dim = focused ? UI_COL_BG : UI_COL_DIM;
     if (meta.disabled && !focused) {
         fg = UI_COL_DIM;
         dim = UI_COL_DIM;
     }
     if (focused) {
         ui_d_quad(ctx, x, y, w, h, UI_COL_AMBER, UI_LAYER_CONTENT);
+    } else if (hover_row && !meta.disabled) {
+        ui_d_quad(ctx, x, y, w, h, UI_COL_PANEL2, UI_LAYER_CONTENT);
+        ui_d_outline(ctx, x, y, w, h, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
     } else {
         ui_d_dotted_hline(ctx, x, y + h - 1.0f, w, UI_COL_LINE, UI_LAYER_CONTENT);
     }
-    ui_d_text(ctx, x + 10.0f, y + 11.0f, key, 0, fg, UI_LAYER_CONTENT + 1u, 0);
-    kw = ui_d_text_width_virtual(ctx, key, 0);
+    {
+        float label_max = meta.arrows ? 244.0f : (meta.action ? 300.0f : 200.0f);
+        if (meta.tip_key)
+            label_max = 236.0f;
+        kw = ui_d_text_clip(ctx, x + 10.0f, y + 11.0f, label_max, key, 0, fg, UI_LAYER_CONTENT + 1u,
+                            0, dim, &tr_key);
+        if (tr_key) {
+            size_t n = strlen(key);
+            if (n >= sizeof(tmp_full))
+                n = sizeof(tmp_full) - 1u;
+            memcpy(tmp_full, key, n);
+            tmp_full[n] = '\0';
+        }
+    }
     if (meta.tip_key) {
         tip_text = ui_tr(ctx, meta.tip_key);
-        ui_d_tip_icon(ctx, x + 10.0f + kw + 6.0f, y + 11.0f, 0, fg, tip_text);
+        tip_x = x + 10.0f + kw + 6.0f;
+        tip_y = y + 11.0f;
+        tip_sz = ui_d_tip_icon(ctx, tip_x, tip_y, 0, fg, hover_tip);
     }
     {
-        float val_end = x + w - (meta.arrows ? 80.0f : 10.0f);
-        float maxw = val_end - (x + 190.0f);
-        float vw = ui_d_text_width_virtual(ctx, val, 0);
-        float vx;
-        if (maxw < 40.0f)
-            maxw = 40.0f;
-        if (vw > maxw)
-            vx = val_end - maxw;
-        else
-            vx = val_end - vw;
-        ui_d_text_clip(ctx, vx, y + 11.0f, maxw, val, 0,
-                       meta.disabled && !focused ? UI_COL_DIM : fg, UI_LAYER_CONTENT + 1u, 0, dim,
-                       &trunc);
+        float la_x = x + 290.0f;
+        float ra_x = x + w - 32.0f;
         if (meta.arrows) {
-            ui_d_text(ctx, val_end + 6.0f, y + 14.0f, "←", 1, dim, UI_LAYER_CONTENT + 1u, 0);
-            ui_d_text(ctx, x + w - 20.0f, y + 14.0f, "→", 1, dim, UI_LAYER_CONTENT + 1u, 0);
+            ui_d_text_clip_align(ctx, la_x, y + 13.0f, 28.0f, 28.0f, "←", 1,
+                                 hover_la ? UI_COL_AMBER : dim, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
+                                 NULL);
+            ui_d_text_clip_align(ctx, ra_x, y + 13.0f, 28.0f, 28.0f, "→", 1,
+                                 hover_ra ? UI_COL_AMBER : dim, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
+                                 NULL);
+            {
+                float vx = la_x + 32.0f;
+                float vw = ra_x - vx - 4.0f;
+                if (vw < 30.0f)
+                    vw = 30.0f;
+                ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0,
+                                     meta.disabled && !focused ? UI_COL_DIM : fg,
+                                     UI_LAYER_CONTENT + 1u, 0, 1, dim, &tr_val);
+            }
+        } else if (meta.action) {
+            float vx = x + 320.0f;
+            float vw = ra_x - vx - 4.0f;
+            if (vw < 40.0f)
+                vw = 40.0f;
+            if (hover_act && !focused)
+                ui_d_outline(ctx, x + w - 252.0f, y + 4.0f, 244.0f, h - 8.0f, 1.0f, UI_COL_AMBER,
+                             UI_LAYER_CONTENT + 1u);
+            ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0,
+                                 focused ? fg : (hover_act ? UI_COL_AMBER : fg),
+                                 UI_LAYER_CONTENT + 1u, 0, 1, dim, &tr_val);
+            ui_d_text_clip_align(ctx, ra_x, y + 13.0f, 28.0f, 28.0f, "→", 1,
+                                 hover_act ? UI_COL_AMBER : dim, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
+                                 NULL);
+        } else {
+            float vx = x + 220.0f;
+            float vw = x + w - 12.0f - vx;
+            if (vw < 40.0f)
+                vw = 40.0f;
+            ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0,
+                                 meta.disabled && !focused ? UI_COL_DIM : fg, UI_LAYER_CONTENT + 1u,
+                                 0, 2, dim, &tr_val);
         }
-        (void)scroll;
     }
-    hit =
-        ui_d_hit(ctx, 0x3100u + (uint32_t)tab * 0x100u + row, UI_HIT_ROW, row, 0, row, x, y, w, h);
+    hit = ui_d_hit(ctx, id_row, UI_HIT_ROW, row, 0, row, x, y, w, h);
     if (hit) {
-        if (trunc)
+        if (tr_val)
             ui_d_hit_full(hit, val, 1);
-        if (tip_text)
+        else if (tr_key)
+            ui_d_hit_full(hit, tmp_full, 1);
+    }
+    if (meta.arrows) {
+        float la_x = x + 290.0f;
+        float ra_x = x + w - 32.0f;
+        hit = ui_d_hit(ctx, id_la, UI_HIT_ARROW, row, -1, row, la_x, y, 28.0f, h);
+        (void)hit;
+        hit = ui_d_hit(ctx, id_ra, UI_HIT_ARROW, row, 1, row, ra_x, y, 28.0f, h);
+        (void)hit;
+    } else if (meta.action) {
+        hit = ui_d_hit(ctx, id_act, UI_HIT_ACTION, row, 0, row, x + w - 252.0f, y, 244.0f, h);
+        (void)hit;
+    }
+    if (tip_text) {
+        hit = ui_d_hit(ctx, id_tip, UI_HIT_TIP, row, 0, row, tip_x, tip_y, tip_sz, tip_sz);
+        if (hit) {
             ui_d_hit_tip(hit, tip_text);
+            hit->tip_id = id_tip;
+        }
     }
 }
 
@@ -419,16 +530,24 @@ static void ui_draw_tabs_simple(struct ui_ctx *ctx, const ui_state *st, int menu
         const char *lab = ui_tr(ctx, tabs[i]);
         float tw = ui_d_text_width_virtual(ctx, lab, 1);
         float w = tw + 20.0f;
+        int on = (st->tab == (uint8_t)i);
+        int hov = ui_hit_hovered(ctx, hit_base + (uint32_t)i);
         if (w < 40.0f)
             w = 40.0f;
         if (x + w > 1214.0f)
             break;
-        if (st->tab == (uint8_t)i) {
+        if (on) {
             ui_d_quad(ctx, x, y, w, tab_h, UI_COL_AMBER, UI_LAYER_HEADER + 1u);
-            ui_d_text_align(ctx, x, y + 4.0f, w, lab, 1, UI_COL_BG, UI_LAYER_HEADER + 2u, 0, 1);
+            ui_d_text_clip_align(ctx, x, y + 4.0f, w, w - 4.0f, lab, 1, UI_COL_BG,
+                                 UI_LAYER_HEADER + 2u, 0, 1, 0u, NULL);
         } else {
-            ui_d_outline(ctx, x, y, w, tab_h, 1.0f, UI_COL_LINE, UI_LAYER_HEADER + 1u);
-            ui_d_text_align(ctx, x, y + 4.0f, w, lab, 1, UI_COL_DIM, UI_LAYER_HEADER + 2u, 0, 1);
+            if (hov)
+                ui_d_quad(ctx, x, y, w, tab_h, UI_COL_BG2, UI_LAYER_HEADER);
+            ui_d_outline(ctx, x, y, w, tab_h, 1.0f, hov ? UI_COL_AMBER : UI_COL_LINE,
+                         UI_LAYER_HEADER + 1u);
+            ui_d_text_clip_align(ctx, x, y + 4.0f, w, w - 4.0f, lab, 1,
+                                 hov ? UI_COL_HI : UI_COL_DIM, UI_LAYER_HEADER + 2u, 0, 1, 0u,
+                                 NULL);
         }
         ui_d_hit(ctx, hit_base + (uint32_t)i, UI_HIT_TAB, 0u, (int16_t)i, 0u, x, y, w, tab_h);
         x += w + 6.0f;
@@ -472,11 +591,11 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
         if (row >= total_rows)
             break;
         ui_draw_setting_row(ctx, st, tab, (uint16_t)row, 92.0f, row_y + (float)i * 44.0f, 600.0f,
-                            44.0f, (float)st->scroll);
+                            44.0f);
     }
     if (total_rows > visible) {
-        ui_d_scrollbar(ctx, 700.0f, row_y, (float)visible * 44.0f, st->scroll, (uint16_t)visible,
-                       (uint16_t)total_rows);
+        ui_d_scrollbar(ctx, 700.0f, row_y, 16.0f, (float)visible * 44.0f, st->scroll,
+                       (uint16_t)visible, (uint16_t)total_rows, 0x3A00u, UI_SCROLL_SETTINGS);
     }
     if (tab == 5) {
         static const char *lic[10] = {"FuckPV — GPL-3.0-or-later",
@@ -492,18 +611,21 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
         float x = 740.0f;
         float y = 146.0f;
         float w = 452.0f;
+        uint8_t lscroll = ctx->licenses_scroll;
+        if (lscroll > 2u)
+            lscroll = 2u;
         ui_d_well(ctx, x, y, w, 300.0f);
         ui_d_text(ctx, x + 12.0f, y + 10.0f, ui_tr(ctx, "set.sys_lic_title"), 1, UI_COL_CYAN,
                   UI_LAYER_CONTENT, 0);
         for (i = 0; i < 8; i++) {
-            int li = (int)ctx->licenses_scroll + i;
+            int li = (int)lscroll + i;
             if (li >= 10)
                 break;
             ui_d_text_clip(ctx, x + 12.0f, y + 38.0f + (float)i * 26.0f, w - 40.0f, lic[li], 1,
                            UI_COL_HI, UI_LAYER_CONTENT, 0, 0u, NULL);
         }
-        if (ctx->licenses_scroll > 0u || 10 > 8)
-            ui_d_scrollbar(ctx, x + w - 20.0f, y + 34.0f, 258.0f, ctx->licenses_scroll, 8u, 10u);
+        ui_d_scrollbar(ctx, x + w - 20.0f, y + 34.0f, 16.0f, 258.0f, lscroll, 8u, 10u, 0x3B00u,
+                       UI_SCROLL_LICENSES);
         ui_d_note_box(ctx, 740.0f, 462.0f, 452.0f, ui_tr(ctx, note_titles[tab]),
                       ui_tr(ctx, note_bodies[tab]));
     } else if (tab == 2) {
@@ -523,8 +645,8 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             ui_d_outline(ctx, x + 12.0f, yy, kw, 22.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
             ui_d_text_align(ctx, x + 12.0f, yy + 2.0f, kw, bk[i], 1, UI_COL_OK, UI_LAYER_CONTENT, 0,
                             1);
-            ui_d_text(ctx, x + 12.0f + kw + 8.0f, yy + 2.0f, ui_tr(ctx, bl[i]), 1, UI_COL_HI,
-                      UI_LAYER_CONTENT, 0);
+            ui_d_text_clip(ctx, x + 12.0f + kw + 8.0f, yy + 2.0f, w - 24.0f - kw - 12.0f,
+                           ui_tr(ctx, bl[i]), 1, UI_COL_HI, UI_LAYER_CONTENT, 0, 0u, NULL);
         }
         ui_d_note_box(ctx, 740.0f, y + hbox + 12.0f, 452.0f, ui_tr(ctx, "set.input_note_title"),
                       ui_tr(ctx, "set.input_note"));
@@ -542,14 +664,24 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
 void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     static const char *keys[4] = {"↑↓", "Enter", "Q/E", "Esc"};
     static const char *labels[4] = {"hint.select", "hint.confirm", "hint.step", "hint.cancel"};
-    static const char *step_keys[6] = {"cal.device",   "cal.center",   "cal.extremes",
-                                       "cal.throttle", "cal.deadzone", "cal.verify"};
+    static const char *step_keys[6] = {"cal.device",     "cal.center",   "cal.extremes",
+                                       "cal.directions", "cal.deadzone", "cal.verify"};
     static const char *inst_keys[6] = {"cal.device_inst",   "cal.center_inst",
-                                       "cal.extremes_inst", "cal.throttle_inst",
+                                       "cal.extremes_inst", "cal.directions_inst",
                                        "cal.deadzone_inst", "cal.verify_inst"};
+    static const char *dir_keys[4] = {"cal.dir_roll_right", "cal.dir_pitch_up",
+                                      "cal.dir_throttle_up", "cal.dir_yaw_right"};
     static const char *btn_keys[4] = {"cal.next", "cal.back", "cal.retry", "cal.cancel"};
     int step = ctx->cal_step < 6u ? (int)ctx->cal_step : 0;
     int i;
+    int active_dir = (step == 3) ? ui_cal_next_dir(ctx) : -1;
+    const char *inst_key = inst_keys[step];
+    if (step == 3) {
+        if (active_dir >= 0 && active_dir < 4)
+            inst_key = dir_keys[active_dir];
+        else
+            inst_key = "cal.dir_done";
+    }
     char buf[96], right[96];
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
     int mode = st->stick_mode;
@@ -577,9 +709,7 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         }
     }
     right[0] = '\0';
-    ui_s2_cat(right, sizeof(right),
-              ui_tr(ctx, (st->flags & UI_STATE_FLAG_PAD_CONNECTED) ? "preset.input_hid"
-                                                                   : "preset.input_keyboard"));
+    ui_s2_cat(right, sizeof(right), ui_s2_device_label(ctx, st));
     ui_s2_cat(right, sizeof(right), " · ");
     ui_s2_cat(right, sizeof(right), ui_mode_str(st->stick_mode));
     ui_d_header(ctx, st, "cal.title", step_keys[step], right);
@@ -626,17 +756,21 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
 
     ui_d_panel(ctx, 420.0f, 98.0f, 500.0f, 524.0f);
     ui_d_text(ctx, 444.0f, 116.0f, ui_tr(ctx, step_keys[step]), 1, UI_COL_OK, UI_LAYER_CONTENT, 0);
-    ui_d_text_wrap(ctx, 444.0f, 146.0f, 452.0f, ui_tr(ctx, inst_keys[step]), 1, UI_COL_HI,
-                   UI_LAYER_CONTENT, 0);
+    ui_d_text_wrap(ctx, 444.0f, 146.0f, 452.0f, ui_tr(ctx, inst_key), 1,
+                   (step == 3 && active_dir >= 0) ? UI_COL_AMBER : UI_COL_HI, UI_LAYER_CONTENT, 0);
+    if (step == 3) {
+        ui_d_text_clip(ctx, 444.0f, 188.0f, 452.0f, ui_tr(ctx, "cal.directions_inst"), 1,
+                       UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u, NULL);
+    }
     {
         int throttle_left = (mode == 0 || mode == 2) ? 1 : 0;
         float ldy = throttle_left ? (ly * 0.5f + 0.5f) : ly;
         float rdy = throttle_left ? ry : (ry * 0.5f + 0.5f);
         ui_d_stickbox(ctx, 460.0f, 238.0f, 1, lx, ldy, throttle_left, ui_tr(ctx, "flight.hud_left"),
-                      0, ui_tr(ctx, step == 2 ? "flight.edge" : "flight.armed"));
+                      0, ui_tr(ctx, step == 2 ? "flight.edge" : "flight.armed"), NULL, 1);
         ui_d_stickbox(ctx, 760.0f, 238.0f, 1, rx, rdy, !throttle_left,
                       ui_tr(ctx, "flight.hud_right"), 1,
-                      ui_tr(ctx, step == 2 ? "flight.corner" : "flight.armed"));
+                      ui_tr(ctx, step == 2 ? "flight.corner" : "flight.armed"), NULL, 1);
     }
     {
         static const char *chnames[4] = {"ROLL", "PITCH", "YAW", "THR"};
@@ -650,7 +784,14 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
                 norm = -1.0f;
             if (norm > 1.0f)
                 norm = 1.0f;
-            ui_d_text(ctx, 444.0f, y + 1.0f, chnames[i], 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
+            {
+                uint32_t lcol = UI_COL_DIM;
+                if (step == 3 && i == active_dir)
+                    lcol = UI_COL_AMBER;
+                else if (step == 2 && i < 4 && (ctx->cal_capture_mask & (1u << i)) == 0u)
+                    lcol = UI_COL_AMBER;
+                ui_d_text(ctx, 444.0f, y + 1.0f, chnames[i], 1, lcol, UI_LAYER_CONTENT, 0);
+            }
             ui_d_well(ctx, 512.0f, y, 320.0f, 14.0f);
             ui_d_vline(ctx, 512.0f + 160.0f, y, 14.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
             if (norm >= 0.0f)
@@ -661,7 +802,8 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
                           UI_COL_CYAN, UI_LAYER_CONTENT + 1u);
             buf[0] = '\0';
             ui_s2_cat_int(buf, sizeof(buf), (int32_t)(1500.0f + v * 500.0f));
-            ui_d_text(ctx, 842.0f, y + 1.0f, buf, 1, UI_COL_HI, UI_LAYER_CONTENT, 0);
+            ui_d_text_clip(ctx, 842.0f, y + 1.0f, 64.0f, buf, 1, UI_COL_HI, UI_LAYER_CONTENT, 0, 0u,
+                           NULL);
         }
     }
     ui_d_text_wrap(ctx, 444.0f, 520.0f, 452.0f, ui_tr(ctx, "cal.hint_edge"), 1, UI_COL_DIM,
@@ -670,14 +812,12 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
     ui_d_panel(ctx, 936.0f, 98.0f, 280.0f, 524.0f);
     ui_d_text(ctx, 960.0f, 116.0f, ui_tr(ctx, "cal.verify_title"), 1, UI_COL_OK, UI_LAYER_CONTENT,
               0);
-    ui_d_kv(ctx, 960.0f, 152.0f, 232.0f, ui_tr(ctx, "cal.device"),
-            ui_tr(ctx, (st->flags & UI_STATE_FLAG_PAD_CONNECTED) ? "preset.input_hid"
-                                                                 : "preset.input_keyboard"),
+    ui_d_kv(ctx, 960.0f, 152.0f, 232.0f, ui_tr(ctx, "cal.device"), ui_s2_device_label(ctx, st),
             UI_COL_HI, 1);
     ui_d_kv(ctx, 960.0f, 184.0f, 232.0f, ui_tr(ctx, "flight.mode"), ui_mode_str(st->stick_mode),
             UI_COL_HI, 1);
     {
-        uint8_t m = ctx->cal_capture_mask;
+        uint8_t m = (step == 3) ? ctx->cal_dir_done : ctx->cal_capture_mask;
         int cnt = 0;
         while (m) {
             cnt += (m & 1);
@@ -686,7 +826,8 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         buf[0] = '\0';
         ui_s2_cat_int(buf, sizeof(buf), cnt);
         ui_s2_cat(buf, sizeof(buf), " / 4");
-        ui_d_kv(ctx, 960.0f, 216.0f, 232.0f, ui_tr(ctx, "cal.captured"), buf,
+        ui_d_kv(ctx, 960.0f, 216.0f, 232.0f,
+                ui_tr(ctx, (step == 3) ? "cal.directions" : "cal.captured"), buf,
                 (cnt >= 4) ? UI_COL_OK : UI_COL_HI, 1);
     }
     {
@@ -695,8 +836,14 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
                   UI_LAYER_CONTENT, 0);
         {
             float kw = ui_d_text_width_virtual(ctx, ui_tr(ctx, "cal.center_drift"), 1);
-            ui_d_tip_icon(ctx, 960.0f + kw + 6.0f, 248.0f, 1, UI_COL_DIM,
-                          ui_tr(ctx, "cal.center_drift_tip"));
+            float tsz = ui_d_tip_icon(ctx, 960.0f + kw + 6.0f, 248.0f, 1, UI_COL_DIM,
+                                      ui_hit_hovered(ctx, 0x8200u));
+            ui_hit *th =
+                ui_d_hit(ctx, 0x8200u, UI_HIT_TIP, 0u, 0, 0u, 960.0f + kw + 6.0f, 248.0f, tsz, tsz);
+            if (th) {
+                ui_d_hit_tip(th, ui_tr(ctx, "cal.center_drift_tip"));
+                th->tip_id = 0x8200u;
+            }
         }
         (void)ui_fmt_fixed(buf, sizeof(buf), drift_pct, 1);
         {
@@ -718,7 +865,7 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
     for (i = 0; i < 4; i++) {
         float y = 340.0f + (float)i * 46.0f;
         ui_d_button(ctx, 956.0f, y, 240.0f, 38.0f, ui_tr(ctx, btn_keys[i]),
-                    st->focus == (uint16_t)i);
+                    st->focus == (uint16_t)i, ui_hit_hovered(ctx, 0x8100u + (uint32_t)i));
         ui_d_hit(ctx, 0x8100u + (uint32_t)i, UI_HIT_BUTTON, (uint16_t)i, 0, (uint16_t)i, 956.0f, y,
                  240.0f, 38.0f);
     }
@@ -730,7 +877,7 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
 /* ------------------------------------------------------------------ BINDINGS */
 
 void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
-    static const char *keys[4] = {"↑↓", "Enter", "Del", "Esc"};
+    static const char *keys[4] = {"↑↓", "Enter/→", "Del", "Esc"};
     static const char *labels[4] = {"hint.select", "hint.assign", "hint.clear", "hint.cancel"};
     static const char *fn_keys[8] = {"bind.arm",      "bind.prearm",  "bind.mode",
                                      "bind.flip",     "bind.beeper",  "bind.vtx_pit",
@@ -740,26 +887,33 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                                         "bind.postmvp", "set.postmvp"};
     int i;
     uint32_t sel = st->focus < UI_BINDING_COUNT ? st->focus : 0u;
-    char buf[128], buf2[64];
+    char buf[160], buf2[80];
     ui_d_header(ctx, st, "bind.title", "bind.subtitle", ui_tr(ctx, "bind.range"));
     ui_d_panel(ctx, 64.0f, 98.0f, 680.0f, 524.0f);
     ui_d_text(ctx, 92.0f, 116.0f, ui_tr(ctx, "bind.functions"), 1, UI_COL_OK, UI_LAYER_CONTENT, 0);
     ui_d_text(ctx, 92.0f + ui_d_text_width_virtual(ctx, ui_tr(ctx, "bind.functions"), 1) + 8.0f,
               116.0f, "/ BIND", 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
-    ui_d_text(ctx, 92.0f, 150.0f, ui_tr(ctx, "bind.function"), 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
-    ui_d_text(ctx, 420.0f, 150.0f, ui_tr(ctx, "bind.channel"), 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
-    ui_d_text(ctx, 500.0f, 150.0f, ui_tr(ctx, "bind.range_hdr"), 1, UI_COL_DIM, UI_LAYER_CONTENT,
-              0);
-    ui_d_text(ctx, 620.0f, 150.0f, ui_tr(ctx, "bind.stage"), 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
+    ui_d_text_clip(ctx, 92.0f, 150.0f, 300.0f, ui_tr(ctx, "bind.function"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0, 0u, NULL);
+    ui_d_text_clip(ctx, 420.0f, 150.0f, 70.0f, ui_tr(ctx, "bind.channel"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0, 0u, NULL);
+    ui_d_text_clip(ctx, 500.0f, 150.0f, 110.0f, ui_tr(ctx, "bind.range_hdr"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0, 0u, NULL);
+    ui_d_text_clip(ctx, 620.0f, 150.0f, 80.0f, ui_tr(ctx, "bind.stage"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0, 0u, NULL);
     ui_d_dotted_hline(ctx, 92.0f, 176.0f, 624.0f, UI_COL_LINE, UI_LAYER_CONTENT);
     for (i = 0; i < 8; i++) {
         float y = 184.0f + (float)i * 40.0f;
         int focused = ((int)sel == i);
+        int hov = ui_hit_hovered(ctx, 0x9100u + (uint32_t)i);
         uint32_t fg = focused ? UI_COL_BG : UI_COL_HI;
         uint32_t dim = focused ? UI_COL_BG : UI_COL_DIM;
         const ui_binding *b = &ctx->bindings[i];
         if (focused) {
             ui_d_quad(ctx, 88.0f, y, 630.0f, 36.0f, UI_COL_AMBER, UI_LAYER_CONTENT);
+        } else if (hov) {
+            ui_d_quad(ctx, 88.0f, y, 630.0f, 36.0f, UI_COL_PANEL2, UI_LAYER_CONTENT);
+            ui_d_outline(ctx, 88.0f, y, 630.0f, 36.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
         } else if (i % 2 == 0) {
             ui_d_quad(ctx, 88.0f, y, 630.0f, 36.0f, UI_COL_BG2, UI_LAYER_CONTENT);
         }
@@ -769,12 +923,14 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             buf[0] = '\0';
             ui_s2_cat(buf, sizeof(buf), "AUX ");
             ui_s2_cat_int(buf, sizeof(buf), (int32_t)b->aux + 1);
-            ui_d_text(ctx, 420.0f, y + 8.0f, buf, 1, fg, UI_LAYER_CONTENT + 1u, 0);
+            ui_d_text_clip(ctx, 420.0f, y + 8.0f, 70.0f, buf, 1, fg, UI_LAYER_CONTENT + 1u, 0, 0u,
+                           NULL);
             buf2[0] = '\0';
             ui_s2_cat_int(buf2, sizeof(buf2), (int32_t)b->lo);
             ui_s2_cat(buf2, sizeof(buf2), "–");
             ui_s2_cat_int(buf2, sizeof(buf2), (int32_t)b->hi);
-            ui_d_text(ctx, 500.0f, y + 8.0f, buf2, 1, fg, UI_LAYER_CONTENT + 1u, 0);
+            ui_d_text_clip(ctx, 500.0f, y + 8.0f, 110.0f, buf2, 1, fg, UI_LAYER_CONTENT + 1u, 0, 0u,
+                           NULL);
         } else {
             ui_d_text(ctx, 420.0f, y + 8.0f, "—", 1, dim, UI_LAYER_CONTENT + 1u, 0);
             ui_d_text(ctx, 500.0f, y + 8.0f, "—", 1, dim, UI_LAYER_CONTENT + 1u, 0);
@@ -809,41 +965,86 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
     ui_d_kv(ctx, 784.0f, 182.0f, 408.0f, ui_tr(ctx, "bind.channel"), buf, UI_COL_HI, 1);
     {
         float dx = 784.0f, dy = 216.0f, dw = 408.0f, dh = 150.0f;
+        int btn_hover = ui_hit_hovered(ctx, 0x9200u);
         ui_d_well(ctx, dx, dy, dw, dh);
         if (ctx->detect_conflict) {
-            ui_d_text(ctx, dx + 12.0f, dy + 12.0f, ui_tr(ctx, "bind.conflict"), 1, UI_COL_ERR,
-                      UI_LAYER_CONTENT, 0);
+            const uint8_t aux = ctx->detect_conflict_aux;
+            const uint8_t cf = ctx->detect_conflict_func;
+            buf[0] = '\0';
+            if (ctx->detect_conflict_reason == 2u || aux == 0xFFu) {
+                ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, "bind.conflict_none"));
+            } else {
+                ui_s2_cat(buf, sizeof(buf), "AUX ");
+                ui_s2_cat_int(buf, sizeof(buf), (int32_t)aux + 1);
+                ui_s2_cat(buf, sizeof(buf), " — ");
+                ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, "bind.busy_reason"));
+                ui_s2_cat(buf, sizeof(buf), " ");
+                if (cf < UI_BINDING_COUNT)
+                    ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, fn_keys[cf]));
+                if (cf < UI_BINDING_COUNT && ctx->bindings[cf].set) {
+                    ui_s2_cat(buf, sizeof(buf), " (");
+                    ui_s2_cat_int(buf, sizeof(buf), (int32_t)ctx->bindings[cf].lo);
+                    ui_s2_cat(buf, sizeof(buf), "–");
+                    ui_s2_cat_int(buf, sizeof(buf), (int32_t)ctx->bindings[cf].hi);
+                    ui_s2_cat(buf, sizeof(buf), ")");
+                }
+            }
+            ui_d_text_wrap(ctx, dx + 12.0f, dy + 8.0f, dw - 24.0f, buf, 1, UI_COL_ERR,
+                           UI_LAYER_CONTENT, 0);
+            ui_d_well(ctx, dx + 12.0f, dy + 44.0f, dw - 24.0f, 10.0f);
+            ui_d_quad(ctx, dx + 14.0f, dy + 46.0f, dw - 28.0f, 6.0f, UI_COL_ERR, UI_LAYER_CONTENT);
+            {
+                const char *blab = ui_tr(
+                    ctx, ctx->detect_conflict_reason == 2u ? "bind.retry" : "bind.confirm_replace");
+                ui_d_button(ctx, dx + 12.0f, dy + 78.0f, dw - 24.0f, 40.0f, blab, 1, btn_hover);
+                ui_d_hit(ctx, 0x9200u, UI_HIT_ACTION, 0u, 0, 0u, dx + 12.0f, dy + 78.0f, dw - 24.0f,
+                         40.0f);
+            }
         } else if (ctx->detect_timeout) {
-            ui_d_text(ctx, dx + 12.0f, dy + 12.0f, ui_tr(ctx, "bind.timeout"), 1, UI_COL_AMBER,
+            ui_d_text_wrap(ctx, dx + 12.0f, dy + 8.0f, dw - 24.0f, ui_tr(ctx, "bind.timeout"), 1,
+                           UI_COL_AMBER, UI_LAYER_CONTENT, 0);
+            ui_d_well(ctx, dx + 12.0f, dy + 44.0f, dw - 24.0f, 10.0f);
+            ui_d_button(ctx, dx + 12.0f, dy + 78.0f, dw - 24.0f, 40.0f, ui_tr(ctx, "bind.retry"), 0,
+                        btn_hover);
+            ui_d_hit(ctx, 0x9200u, UI_HIT_ACTION, 0u, 0, 0u, dx + 12.0f, dy + 78.0f, dw - 24.0f,
+                     40.0f);
+        } else if (ctx->detect_active) {
+            buf[0] = '\0';
+            ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, "bind.flip_switch"));
+            ui_s2_cat(buf, sizeof(buf), " ");
+            ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, fn_keys[sel]));
+            ui_d_text_wrap(ctx, dx + 12.0f, dy + 10.0f, dw - 24.0f, buf, 1, UI_COL_CYAN,
+                           UI_LAYER_CONTENT, 0);
+            ui_d_text(ctx, dx + 12.0f, dy + 34.0f, ui_tr(ctx, "bind.hold_hint"), 1, UI_COL_DIM,
                       UI_LAYER_CONTENT, 0);
+            ui_d_well(ctx, dx + 12.0f, dy + 62.0f, dw - 24.0f, 10.0f);
+            {
+                float fill = 0.0f;
+                if (in && in->tick >= ctx->detect_start_tick) {
+                    mt_tick_t el = in->tick - ctx->detect_start_tick;
+                    if (el > UI_DETECT_PROGRESS_TICKS)
+                        el = UI_DETECT_PROGRESS_TICKS;
+                    fill = (float)el / (float)UI_DETECT_PROGRESS_TICKS;
+                }
+                if (fill > 0.0f)
+                    ui_d_quad(ctx, dx + 14.0f, dy + 64.0f, (dw - 28.0f) * fill, 6.0f, UI_COL_AMBER,
+                              UI_LAYER_CONTENT);
+            }
+            ui_d_text_clip(ctx, dx + 12.0f, dy + 82.0f, dw - 24.0f, ui_tr(ctx, "bind.waiting"), 1,
+                           UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u, NULL);
         } else {
             buf[0] = '\0';
             ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, "bind.flip_switch"));
             ui_s2_cat(buf, sizeof(buf), " ");
             ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, fn_keys[sel]));
-            ui_d_text(ctx, dx + 12.0f, dy + 12.0f, buf, 1, UI_COL_CYAN, UI_LAYER_CONTENT, 0);
-        }
-        ui_d_text(ctx, dx + 12.0f, dy + 34.0f, ui_tr(ctx, "bind.hold_hint"), 1, UI_COL_DIM,
-                  UI_LAYER_CONTENT, 0);
-        ui_d_well(ctx, dx + 12.0f, dy + 62.0f, dw - 24.0f, 10.0f);
-        {
-            float fill = 0.0f;
-            if (ctx->detect_active && in && in->tick >= ctx->detect_start_tick) {
-                mt_tick_t el = in->tick - ctx->detect_start_tick;
-                if (el > UI_DETECT_PROGRESS_TICKS)
-                    el = UI_DETECT_PROGRESS_TICKS;
-                fill = (float)el / (float)UI_DETECT_PROGRESS_TICKS;
-            } else if (ctx->detect_conflict)
-                fill = 1.0f;
-            if (fill > 0.0f)
-                ui_d_quad(ctx, dx + 14.0f, dy + 64.0f, (dw - 28.0f) * fill, 6.0f,
-                          ctx->detect_conflict ? UI_COL_ERR : UI_COL_AMBER, UI_LAYER_CONTENT);
-        }
-        ui_d_text(ctx, dx + 12.0f, dy + 82.0f, ui_tr(ctx, "bind.waiting"), 1, UI_COL_DIM,
-                  UI_LAYER_CONTENT, 0);
-        if (ctx->detect_conflict) {
-            ui_d_text(ctx, dx + 12.0f, dy + 108.0f, ui_tr(ctx, "hint.confirm"), 1, UI_COL_ERR,
+            ui_d_text_wrap(ctx, dx + 12.0f, dy + 10.0f, dw - 24.0f, buf, 1, UI_COL_CYAN,
+                           UI_LAYER_CONTENT, 0);
+            ui_d_text(ctx, dx + 12.0f, dy + 40.0f, ui_tr(ctx, "bind.hold_hint"), 1, UI_COL_DIM,
                       UI_LAYER_CONTENT, 0);
+            ui_d_button(ctx, dx + 12.0f, dy + 78.0f, dw - 24.0f, 40.0f, ui_tr(ctx, "bind.assign"),
+                        0, btn_hover);
+            ui_d_hit(ctx, 0x9200u, UI_HIT_ACTION, 0u, 0, 0u, dx + 12.0f, dy + 78.0f, dw - 24.0f,
+                     40.0f);
         }
     }
     {
@@ -851,20 +1052,16 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
         for (i = 0; i < 4; i++) {
             float y = ay + (float)i * 30.0f;
             int used = 0;
-            int hi = 0;
             uint32_t k;
             for (k = 0u; k < UI_BINDING_COUNT; k++) {
                 if (ctx->bindings[k].set && ctx->bindings[k].aux == (uint8_t)i)
                     used = 1;
             }
-            if (ctx->detect_pending_aux == (uint8_t)i)
-                hi = 1;
-            (void)hi;
             buf[0] = '\0';
             ui_s2_cat(buf, sizeof(buf), "AUX");
             ui_s2_cat_int(buf, sizeof(buf), i + 1);
-            ui_d_text(ctx, ax, y + 1.0f, buf, 1, used ? UI_COL_CYAN : UI_COL_DIM, UI_LAYER_CONTENT,
-                      0);
+            ui_d_text_clip(ctx, ax, y + 1.0f, 64.0f, buf, 1, used ? UI_COL_CYAN : UI_COL_DIM,
+                           UI_LAYER_CONTENT, 0, 0u, NULL);
             ui_d_well(ctx, ax + 70.0f, y, 250.0f, 14.0f);
             if (used) {
                 uint32_t kk;
@@ -872,8 +1069,26 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                     if (ctx->bindings[kk].set && ctx->bindings[kk].aux == (uint8_t)i) {
                         float lo = (float)ctx->bindings[kk].lo;
                         float hi2 = (float)ctx->bindings[kk].hi;
-                        ui_d_quad(ctx, ax + 72.0f + (lo - 1000.0f) / 1000.0f * 246.0f, y + 2.0f,
-                                  (hi2 - lo) / 1000.0f * 246.0f, 10.0f, UI_COL_AMBER,
+                        float x0, x1;
+                        if (lo < 1000.0f)
+                            lo = 1000.0f;
+                        if (lo > 2100.0f)
+                            lo = 2100.0f;
+                        if (hi2 < lo)
+                            hi2 = lo;
+                        if (hi2 > 2100.0f)
+                            hi2 = 2100.0f;
+                        x0 = ax + 72.0f + (lo - 1000.0f) / 1100.0f * 246.0f;
+                        x1 = ax + 72.0f + (hi2 - 1000.0f) / 1100.0f * 246.0f;
+                        if (x0 < ax + 72.0f)
+                            x0 = ax + 72.0f;
+                        if (x1 > ax + 318.0f)
+                            x1 = ax + 318.0f;
+                        if (x1 < x0 + 2.0f)
+                            x1 = x0 + 2.0f;
+                        if (x1 > ax + 318.0f)
+                            x1 = ax + 318.0f;
+                        ui_d_quad(ctx, x0, y + 2.0f, x1 - x0, 10.0f, UI_COL_AMBER,
                                   UI_LAYER_CONTENT + 1u);
                         break;
                     }
@@ -881,15 +1096,22 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             }
             buf2[0] = '\0';
             if (used) {
+                int found = 0;
                 for (k = 0u; k < UI_BINDING_COUNT; k++) {
                     if (ctx->bindings[k].set && ctx->bindings[k].aux == (uint8_t)i) {
                         ui_s2_cat_int(buf2, sizeof(buf2), (int32_t)ctx->bindings[k].lo);
+                        ui_s2_cat(buf2, sizeof(buf2), "–");
+                        ui_s2_cat_int(buf2, sizeof(buf2), (int32_t)ctx->bindings[k].hi);
+                        found = 1;
                         break;
                     }
                 }
+                if (!found)
+                    ui_s2_cat(buf2, sizeof(buf2), "—");
             } else
                 ui_s2_cat(buf2, sizeof(buf2), "—");
-            ui_d_text(ctx, ax + 332.0f, y + 1.0f, buf2, 1, UI_COL_HI, UI_LAYER_CONTENT, 0);
+            ui_d_text_clip(ctx, ax + 332.0f, y + 1.0f, 76.0f, buf2, 1, UI_COL_HI, UI_LAYER_CONTENT,
+                           0, 0u, NULL);
         }
     }
     {
@@ -910,8 +1132,9 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             ui_s2_cat_int(buf, sizeof(buf), (int32_t)b->hi);
         } else
             ui_s2_cat(buf, sizeof(buf), "—");
-        ui_d_text_align(ctx, 784.0f, y, 408.0f, buf, 1,
-                        ctx->detect_conflict ? UI_COL_ERR : UI_COL_OK, UI_LAYER_CONTENT, 0, 2);
+        ui_d_text_clip_align(ctx, 784.0f, y, 408.0f, 408.0f, buf, 1,
+                             ctx->detect_conflict ? UI_COL_ERR : UI_COL_OK, UI_LAYER_CONTENT, 0, 2,
+                             0u, NULL);
     }
     ui_d_text_wrap(ctx, 784.0f, 552.0f, 408.0f, ui_tr(ctx, "bind.timeout_note"), 1, UI_COL_DIM,
                    UI_LAYER_CONTENT, 0);

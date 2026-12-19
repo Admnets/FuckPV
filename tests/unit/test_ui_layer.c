@@ -41,6 +41,8 @@ struct rr_draw_list {
     uint32_t overflow;
     uint32_t last_text_off;
     uint32_t last_text_len;
+    uint32_t cap_used;
+    char text_buf[RR_MAX_TEXT_BYTES + 1];
 };
 
 static struct rr_draw_list g_dl;
@@ -77,6 +79,12 @@ uint32_t rr_draw_list_text(struct rr_draw_list *dl, const char *utf8, size_t len
     off = dl->text_used;
     if (len > 0u && utf8) {
         dl->text_used += (uint32_t)len;
+        if (dl->cap_used + (uint32_t)len + 1u < (uint32_t)sizeof(dl->text_buf)) {
+            memcpy(dl->text_buf + dl->cap_used, utf8, len);
+            dl->cap_used += (uint32_t)len;
+            dl->text_buf[dl->cap_used++] = '\n';
+            dl->text_buf[dl->cap_used] = '\0';
+        }
     }
     dl->last_text_off = off;
     dl->last_text_len = (uint32_t)len;
@@ -93,7 +101,7 @@ static hid_profile g_profile;
 static int g_profile_present = 1;
 static int g_finish_rc = 0;
 static int g_raw_count = 0;
-static hid_raw_sample g_raws[4];
+static hid_raw_sample g_raws[32];
 static uint32_t g_eval_switches = 0u;
 static uint32_t g_calib_begin_calls = 0;
 static uint32_t g_calib_update_calls = 0;
@@ -102,6 +110,24 @@ static uint32_t g_calib_finish_calls = 0;
 static uint32_t g_set_profile_calls = 0;
 static int g_set_profile_rc = 0;
 static hid_profile g_last_set_profile;
+static hid_status g_hid_status;
+static hid_device_info g_hid_dev;
+static int g_hid_dev_count = 1;
+
+void hid_get_status(hid_status *out) {
+    if (out)
+        *out = g_hid_status;
+}
+
+int hid_enumerate(hid_device_info *out, int cap) {
+    int n;
+    if (!out || cap <= 0)
+        return g_hid_dev_count;
+    n = g_hid_dev_count < cap ? g_hid_dev_count : cap;
+    if (n > 0)
+        memcpy(out, &g_hid_dev, (size_t)n * sizeof(hid_device_info));
+    return n;
+}
 
 int hid_poll_raw(hid_raw_sample *out, int cap) {
     int n = g_raw_count;
@@ -256,6 +282,19 @@ static void reset_stubs(void) {
     memset(&g_profile, 0, sizeof(g_profile));
     g_profile_present = 1;
     g_finish_rc = 0;
+    memset(&g_hid_status, 0, sizeof(g_hid_status));
+    g_hid_status.struct_size = (uint32_t)sizeof(g_hid_status);
+    g_hid_status.connected = 1u;
+    g_hid_status.backend = (uint8_t)HID_BACKEND_HIDAPI;
+    g_hid_status.flags = HID_STATUS_HAS_SAMPLE;
+    memset(&g_hid_dev, 0, sizeof(g_hid_dev));
+    g_hid_dev.vendor_id = 0x1209u;
+    g_hid_dev.product_id = 0x4F54u;
+    g_hid_dev.usage_page = 1u;
+    g_hid_dev.usage = 5u;
+    g_hid_dev.backend = (uint8_t)HID_BACKEND_HIDAPI;
+    snprintf(g_hid_dev.product, sizeof(g_hid_dev.product), "%s", "Test Radio");
+    g_hid_dev_count = 1;
     g_raw_count = 0;
     memset(g_raws, 0, sizeof(g_raws));
     g_eval_switches = 0u;
@@ -307,7 +346,7 @@ static void update_tick(ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
 
 static void push_cal_raw(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
     hid_raw_sample *r;
-    if (g_raw_count >= 4)
+    if (g_raw_count >= (int)(sizeof(g_raws) / sizeof(g_raws[0])))
         return;
     r = &g_raws[g_raw_count++];
     memset(r, 0, sizeof(*r));
@@ -558,14 +597,14 @@ static void test_navigation_and_modals(void) {
     CHECK(events_contains(ev, n, UI_EVT_SCREEN_CHANGED, UI_SCREEN_MAIN),
           "SCREEN_CHANGED from MAIN");
     CHECK(st.focus_count == 2u, "LEVELS focus_count 2");
-    /* preset cursor */
-    tap_key(ctx, &st, UI_KEY_RIGHT, 110);
-    CHECK(st.preset_cursor == 1u, "LEVELS preset cursor right");
-    tap_key(ctx, &st, UI_KEY_LEFT, 120);
-    CHECK(st.preset_cursor == 0u, "LEVELS preset cursor left");
-    tap_key(ctx, &st, UI_KEY_RIGHT, 130);
-    /* start flight */
-    tap_key(ctx, &st, UI_KEY_CONFIRM, 140);
+    /* preset cursor (Q/E or TAB_NEXT/TAB_PREV); RIGHT is the start action (HR-001-20) */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 110);
+    CHECK(st.preset_cursor == 1u, "LEVELS preset cursor next");
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 120);
+    CHECK(st.preset_cursor == 0u, "LEVELS preset cursor prev");
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 130);
+    /* start flight by right arrow (action) */
+    tap_key(ctx, &st, UI_KEY_RIGHT, 140);
     CHECK(st.screen == UI_SCREEN_FLIGHT, "LEVELS confirm -> FLIGHT");
     CHECK((st.pending_request & UI_REQ_LOAD_LEVEL) != 0u, "request LOAD_LEVEL");
     CHECK((st.pending_request & UI_REQ_START_FLIGHT) != 0u, "request START_FLIGHT");
@@ -773,10 +812,11 @@ static void test_calibration_wizard(void) {
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u), "step 2 start event");
     CHECK_EQ_U(g_calib_center_calls, 1u, "capture_center called once");
     CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 1->2");
-    /* step 2 extremes: two corner samples, full normalized sticks */
+    /* step 2 extremes: two corner samples, full normalized sticks; in->hid устарел (0),
+     * живое значение обязано приходить из raw (HR-001-13). */
     push_cal_raw(0, 2047, 0, 2047);
     push_cal_raw(2047, 0, 2047, 0);
-    cal_update(ctx, &st, t, 0.9f, 0.9f, 0.9f, 0.9f);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
     t += 10;
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 4u), "extremes capture event");
@@ -793,12 +833,45 @@ static void test_calibration_wizard(void) {
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 0u), "step 3 start event");
     CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 2->3");
-    /* step 3 throttle min/max */
-    cal_update(ctx, &st, t, 0.0f, 0.0f, -1.0f, 0.0f);
-    t += 10;
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 1.0f, 0.0f);
+    {
+        ui_frame_in cfi;
+        make_frame(&cfi, t, 1280, 720);
+        CHECK(ui_build(ctx, &st, &cfi) == UI_OK, "build calibration directions");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit calibration directions");
+        rr_draw_list_end(&g_dl);
+        CHECK(strstr(g_dl.text_buf, "\xd0\x9f\xd0\xbe\xd1\x82\xd1\x8f\xd0\xbd\xd0\xb8"
+                                    "\xd1\x82\xd0\xb5 \xd0\xba\xd1\x80\xd0\xb5\xd0\xbd"
+                                    " \xd0\xb2\xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2\xd0\xbe") != NULL,
+              "calibration step 3 asks roll right");
+    }
+    /* step 3: направления всех 4 осей по очереди: крен вправо, тангаж вверх, газ вверх,
+     * рысканье вправо; in->hid устарел (0) — прогресс идёт по raw (HR-001-13/15). */
+    push_cal_raw(2047, 1024, 1024, 1024);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
     t += 10;
     n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u, 1u), "dir roll right captured");
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u),
+          "step 3 not done after roll only");
+    push_cal_raw(1024, 2047, 1024, 1024);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 2u), "dir pitch up captured");
+    push_cal_raw(1024, 1024, 2047, 1024);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 2u, 3u),
+          "dir throttle up captured");
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u),
+          "step 3 not done after 3 axes");
+    push_cal_raw(1024, 1024, 1024, 2047);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 3u, 4u), "dir yaw right captured");
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u), "step 3 auto done");
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
@@ -825,10 +898,15 @@ static void test_calibration_wizard(void) {
     CHECK_EQ_U(g_calib_finish_calls, 1u, "finish called once");
     CHECK_EQ_U(g_set_profile_calls, 1u, "calibrated profile applied");
     CHECK(g_last_set_profile.layout.axis_count == 4u, "calibrated profile keeps layout");
-    CHECK(g_last_set_profile.min[0] <= -0.999f && g_last_set_profile.max[0] >= 0.999f,
-          "calibrated min/max applied");
-    CHECK(g_last_set_profile.center[0] > -0.01f && g_last_set_profile.center[0] < 0.01f,
-          "calibrated center applied");
+    {
+        int ch;
+        for (ch = 0; ch < 4; ch++) {
+            CHECK(g_last_set_profile.min[ch] <= -0.999f && g_last_set_profile.max[ch] >= 0.999f,
+                  "calibrated min/max applied (all axes)");
+            CHECK(g_last_set_profile.center[ch] > -0.01f && g_last_set_profile.center[ch] < 0.01f,
+                  "calibrated center applied (all axes)");
+        }
+    }
     /* error path: no raw at center capture -> step status 2, no advance */
     g_finish_rc = -(int)MT_ERR_CONFIG;
     (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
@@ -1000,6 +1078,21 @@ static void test_bindings_screen(void) {
                 conflict = 1;
         }
         CHECK(conflict, "binding conflict detected");
+        /* HR-001-17: conflict shows AUX channel + owner + reason and a confirm button */
+        {
+            ui_frame_in bfi;
+            make_frame(&bfi, t, 1280, 720);
+            CHECK(ui_build(ctx, &st, &bfi) == UI_OK, "build bindings conflict");
+            (void)rr_draw_list_begin(RR_PASS_UI);
+            CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit bindings conflict");
+            rr_draw_list_end(&g_dl);
+            CHECK(strstr(g_dl.text_buf, "AUX 5") != NULL, "conflict shows AUX channel");
+            CHECK(strstr(g_dl.text_buf, "\xd0\xb7\xd0\xb0\xd0\xbd\xd1\x8f\xd1\x82") != NULL,
+                  "conflict shows busy reason (RU)");
+            CHECK(strstr(g_dl.text_buf, "\xd0\x9f\xd0\x9e\xd0\x94\xd0\xa2\xd0\x92\xd0\x95"
+                                        "\xd0\xa0\xd0\x94\xd0\x98\xd0\xa2\xd0\xac") != NULL,
+                  "conflict confirm-replace button drawn");
+        }
     }
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
@@ -1078,53 +1171,99 @@ static void test_tips_and_pointer(void) {
     CHECK(st.tip_visible == 0u, "Esc closes tooltip");
     n = poll_events(ctx, ev, 64);
     CHECK(events_contains(ev, n, UI_EVT_TIP_CLOSE, 0xFFFFFFFFu), "tip close event");
-    /* rebuild hits and hover the deadzone row */
+    /* rebuild hits and hover the deadzone row: row hover only, no tip (HR-001-11/21) */
     make_frame(&fi, 180, 1280, 720);
     CHECK(ui_build(ctx, &st, &fi) == UI_OK, "rebuild settings input");
     (void)poll_events(ctx, ev, 64);
     make_input(&inp, 190);
     inp.pointer.connected = 1u;
     inp.pointer.x_px = 200;
-    inp.pointer.y_px = 330;
+    inp.pointer.y_px = 340;
     (void)ui_update(ctx, &st, &inp);
-    CHECK(st.hover_id != 0u, "pointer hover id");
-    CHECK(st.tip_visible == 1u && st.tip_reason == 0u, "hover tip visible reason=0");
-    n = poll_events(ctx, ev, 64);
-    CHECK(events_contains(ev, n, UI_EVT_TIP_OPEN, 0xFFFFFFFFu), "hover tip open event");
-    /* move pointer within row: window follows (build hash changes) */
-    make_frame(&fi, 200, 1280, 720);
-    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build tip at pos1");
+    CHECK(st.hover_id != 0u, "pointer hover row id");
+    CHECK(st.tip_visible == 0u, "row hover does not open ? tooltip");
+    /* find the ? square inside row 4 and verify tooltip opens only strictly inside it */
     {
-        ui_build_stats s1, s2;
-        ui_build_stats_get(ctx, &s1);
-        make_input(&inp, 210);
-        inp.pointer.connected = 1u;
-        inp.pointer.x_px = 230;
-        inp.pointer.y_px = 340;
-        (void)ui_update(ctx, &st, &inp);
-        make_frame(&fi, 220, 1280, 720);
-        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build tip at pos2");
-        ui_build_stats_get(ctx, &s2);
-        CHECK(s1.hash != s2.hash, "tooltip follows mouse (hash changed)");
+        int tip_x = -1;
+        int x;
+        mt_tick_t tt = 200;
+        for (x = 120; x <= 500; x += 2) {
+            make_input(&inp, tt++);
+            inp.pointer.connected = 1u;
+            inp.pointer.x_px = x;
+            inp.pointer.y_px = 340;
+            (void)ui_update(ctx, &st, &inp);
+            if (st.tip_visible == 1u && st.tip_reason == 0u) {
+                tip_x = x;
+                break;
+            }
+        }
+        CHECK(tip_x >= 0, "hover ? square opens tooltip");
+        if (tip_x >= 0) {
+            CHECK(st.tip_id != 0u, "hover tip id set");
+            n = poll_events(ctx, ev, 64);
+            CHECK(events_contains(ev, n, UI_EVT_TIP_OPEN, 0xFFFFFFFFu), "hover tip open event");
+            /* leaving the square hides the tip while row stays hovered */
+            make_input(&inp, tt + 5);
+            inp.pointer.connected = 1u;
+            inp.pointer.x_px = 120;
+            inp.pointer.y_px = 340;
+            (void)ui_update(ctx, &st, &inp);
+            CHECK(st.tip_visible == 0u && st.hover_id != 0u, "leave ? square hides hover tip");
+        }
     }
-    /* leave row -> hover tip hidden */
-    make_input(&inp, 230);
+    /* leave row -> hover id cleared */
+    make_input(&inp, 260);
     inp.pointer.connected = 1u;
     inp.pointer.x_px = 1200;
     inp.pointer.y_px = 700;
     (void)ui_update(ctx, &st, &inp);
-    CHECK((st.tip_visible == 0u || st.tip_reason == 1u) && st.hover_id == 0u,
-          "hover leave hides hover tip");
-    /* click toggles tip icon? click row activates (deadzone value changed) */
-    make_input(&inp, 240);
+    CHECK(st.tip_visible == 0u && st.hover_id == 0u, "hover leave clears hover_id");
+    (void)poll_events(ctx, ev, 64);
+    /* click on row selects only; value changes only by arrow clicks (HR-001-07) */
+    make_input(&inp, 270);
     inp.pointer.connected = 1u;
     inp.pointer.x_px = 200;
-    inp.pointer.y_px = 330;
+    inp.pointer.y_px = 340;
     inp.pointer.buttons = 1u;
     (void)ui_update(ctx, &st, &inp);
     n = poll_events(ctx, ev, 64);
-    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u),
-          "click row acts as confirm (+step)");
+    CHECK(!events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u),
+          "click row does not change value");
+    make_input(&inp, 271);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 340;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    (void)poll_events(ctx, ev, 64);
+    /* right arrow zone of row 4: x = 92+600-32 .. +28, y = 322..366 */
+    make_input(&inp, 272);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 670;
+    inp.pointer.y_px = 340;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u, 1u),
+          "click right arrow increments value");
+    make_input(&inp, 273);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 670;
+    inp.pointer.y_px = 340;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    (void)poll_events(ctx, ev, 64);
+    /* left arrow zone: x = 92+290 .. +28 */
+    make_input(&inp, 274);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 400;
+    inp.pointer.y_px = 340;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u, (uint32_t)-1),
+          "click left arrow decrements value");
     ui_destroy(ctx);
 }
 
@@ -1282,10 +1421,10 @@ static void test_build_all_screens_and_golden(void) {
     }
     /* golden hashes (record mode if 0) */
     {
-        static const uint64_t g_main = 0x65c10e09e59006aeULL, g_set_input = 0x73fd9eb03719e4deULL,
-                              g_flight = 0xe40a23e1fbb9d316ULL, g_cal = 0xd0b00ae76a85392aULL,
-                              g_bind = 0xd2af084b62a5c7edULL, g_modal = 0xf0cef4d08c6e79bfULL,
-                              g_640 = 0xb867792940cd8a8cULL;
+        static const uint64_t g_main = 0xe17640913529ac6fULL, g_set_input = 0xe67c8ee8a2221396ULL,
+                              g_flight = 0x1d25d4c0d50f1666ULL, g_cal = 0xcb8a0f5b06aeb6ccULL,
+                              g_bind = 0x21bea4763e367259ULL, g_modal = 0x5148b2d1efbd9f25ULL,
+                              g_640 = 0x918158b8fbf098b5ULL;
         ui_state_init(ctx, &st);
         make_frame(&fi, 1000, 1280, 720);
         (void)ui_build(ctx, &st, &fi);
@@ -1806,6 +1945,279 @@ static void test_garage_and_presets(void) {
     (void)json;
 }
 
+static void test_device_name_display(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_input_frame inp;
+    ui_frame_in fi;
+    mt_tick_t t = 9000;
+    reset_stubs();
+    setup_cal_profile();
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, t);
+    t += 10;
+    st.tab = 2u;
+    make_input(&inp, t);
+    inp.pad_connected = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build settings input device name");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit settings device name");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "Test Radio (1209:4F54)") != NULL,
+          "Input device shows product and VID:PID");
+    snprintf(g_hid_dev.product, sizeof(g_hid_dev.product), "%s", "Radiomaster Pocket");
+    t += 2u * MT_TICK_HZ + 10u;
+    make_input(&inp, t);
+    inp.pad_connected = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build settings radio name");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit settings radio name");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "Radiomaster Pocket (1209:4F54)") != NULL,
+          "Input device shows Radiomaster Pocket");
+    (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
+    t += 10;
+    make_input(&inp, t);
+    inp.pad_connected = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build calibration device name");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit calibration device name");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "Radiomaster Pocket (1209:4F54)") != NULL,
+          "Calibration shows device name");
+    g_hid_dev.product[0] = '\0';
+    t += 2u * MT_TICK_HZ + 10u;
+    make_input(&inp, t);
+    inp.pad_connected = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build settings vid pid fallback");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit settings vid pid fallback");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "HID (1209:4F54)") != NULL, "device name falls back to VID:PID");
+    ui_destroy(ctx);
+}
+
+static void test_hr001_ui_fixes(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[128];
+    ui_build_stats s1, s2;
+    uint32_t n;
+    ui_input_frame inp;
+    ui_frame_in fi;
+    int i;
+
+    /* HR-001-08: GFX tab actually switches values and marks dirty. */
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 100);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 102);
+    CHECK(st.tab == 1u, "GFX tab selected");
+    make_frame(&fi, 104, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build GFX tab");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit GFX initial");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "1280\xc3\x97"
+                                "720") != NULL,
+          "GFX initial resolution");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 106);
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1100u), "GFX res step event");
+    CHECK((st.flags & UI_STATE_FLAG_DIRTY) != 0u, "GFX change sets dirty");
+    make_frame(&fi, 108, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build GFX res step");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit GFX res step");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "1600\xc3\x97"
+                                "900") != NULL,
+          "GFX resolution changes");
+    tap_key(ctx, &st, UI_KEY_DOWN, 110);
+    CHECK(st.focus == 1u, "GFX focus window mode row");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 112);
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1101u), "GFX window mode event");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 113); /* back to 0 from borderless */
+    /* RIGHT arrow performs action rows (HR-001-20) and return keeps same tab/focus
+     * (HR-001-16). */
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 120);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 122);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 124);
+    tap_key(ctx, &st, UI_KEY_DOWN, 126);
+    tap_key(ctx, &st, UI_KEY_DOWN, 128);
+    CHECK(st.tab == 2u && st.focus == 2u, "INPUT calibration row focused");
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_RIGHT, 130);
+    CHECK(st.screen == UI_SCREEN_CALIBRATION, "RIGHT opens calibration action");
+    CHECK((st.pending_request & UI_REQ_CALIBRATION_BEGIN) != 0u, "RIGHT requests calibration");
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_BACK, 132);
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "calibration cancel returns to settings");
+    CHECK(st.tab == 2u && st.focus == 2u, "return keeps INPUT tab/calibration focus");
+    tap_key(ctx, &st, UI_KEY_DOWN, 134);
+    CHECK(st.focus == 3u, "focus bindings row");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 136);
+    CHECK(st.screen == UI_SCREEN_BINDINGS, "RIGHT opens bindings action");
+    tap_key(ctx, &st, UI_KEY_BACK, 138);
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "bindings back returns to settings");
+    CHECK(st.tab == 2u && st.focus == 3u, "return keeps INPUT tab/bindings focus");
+    tap_key(ctx, &st, UI_KEY_BACK, 140);
+    CHECK(st.screen == UI_SCREEN_MAIN, "Esc from settings leaves to MAIN (no trap)");
+    st.pending_request = 0u;
+
+    /* HR-001-09/19: wheel scrolls the pane under the cursor and is not inverted;
+     * HR-001-12: licenses scroll is clamped to its window bounds. */
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 200);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 202);
+    CHECK(st.tab == 1u, "scroll test GFX tab");
+    make_frame(&fi, 204, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build settings for wheel");
+    for (i = 0; i < 3; i++)
+        tap_key(ctx, &st, UI_KEY_DOWN, 206 + (mt_tick_t)i * 2);
+    CHECK(st.focus == 3u, "focus row 3 before wheel");
+    make_input(&inp, 215);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 300;
+    inp.pointer.y_px = 200;
+    inp.pointer.wheel = 1; /* wheel up -> focus moves up (not inverted) */
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.focus == 2u, "wheel up scrolls settings up");
+    inp.pointer.wheel = -1;
+    inp.tick = 216;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.focus == 3u, "wheel down scrolls settings down");
+    /* wheel over licences pane scrolls licences, not settings focus */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 220);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 222);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 224);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 226);
+    CHECK(st.tab == 5u, "SYS tab");
+    make_frame(&fi, 228, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build SYS tab");
+    (void)poll_events(ctx, ev, 128);
+    make_input(&inp, 230);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 900;
+    inp.pointer.y_px = 250;
+    inp.pointer.wheel = -1;
+    (void)ui_update(ctx, &st, &inp);
+    inp.tick = 231;
+    (void)ui_update(ctx, &st, &inp);
+    inp.tick = 232;
+    (void)ui_update(ctx, &st, &inp); /* clamped at max 2 */
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x1504u, 2u),
+          "licenses wheel reaches scroll 2");
+    CHECK(st.focus == 0u, "licenses wheel does not move settings focus");
+    make_frame(&fi, 234, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build SYS tab scrolled");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit SYS tab scrolled");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "UI_API v2") != NULL, "licenses last line visible at scroll 2");
+    /* scrollbar down-arrow click inside its bounds moves focus; outside does nothing */
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 236);
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 238);
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 240);
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 242);
+    CHECK(st.tab == 1u && st.focus == 0u, "back to GFX list focus 0");
+    make_frame(&fi, 244, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build GFX list for scrollbar");
+    make_input(&inp, 246);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 705;
+    inp.pointer.y_px = 448; /* down arrow inside 700..716 x 438..454 */
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.focus == 1u, "scrollbar down arrow moves focus");
+    inp.tick = 247;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    inp.tick = 248;
+    inp.pointer.x_px = 705;
+    inp.pointer.y_px = 500; /* below settings panel/scrollbar */
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.focus == 1u, "click outside scrollbar does not scroll");
+    inp.pointer.buttons = 0u;
+
+    /* HR-001-21: hover visuals/id on interactive elements (MAIN rows). */
+    ui_state_init(ctx, &st);
+    make_input(&inp, 298);
+    inp.pointer.connected = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, 300, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build MAIN without pointer");
+    ui_build_stats_get(ctx, &s1);
+    make_input(&inp, 302);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 220; /* MAIN row 1 (y=202..242, x=92..596), not focused */
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.hover_id != 0u, "pointer hover sets hover_id on MAIN row");
+    make_frame(&fi, 304, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build MAIN hovered row");
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s1.hash != s2.hash, "hover changes MAIN frame visuals");
+    /* leave -> hover cleared, hash back to base */
+    inp.tick = 306;
+    inp.pointer.x_px = 1200;
+    inp.pointer.y_px = 700;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.hover_id == 0u, "hover cleared on leave");
+    make_frame(&fi, 308, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build MAIN after leave");
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s1.hash == s2.hash, "hover leave restores base visuals");
+
+    /* HR-001-05/06: flight HUD has compact strips, armed/THR text, no OSD stub text. */
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 400);
+    {
+        mt_input_sample hid;
+        memset(&hid, 0, sizeof(hid));
+        hid.connected = 1u;
+        hid.ch[2] = 0.25f;
+        make_input(&inp, 402);
+        inp.hid = &hid;
+        (void)ui_update(ctx, &st, &inp);
+    }
+    make_frame(&fi, 404, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build FLIGHT HUD");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit FLIGHT HUD");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "THR: ") != NULL, "flight HUD shows THR percent");
+    CHECK(strstr(g_dl.text_buf, "OSD 30\xc3\x97"
+                                "16") == NULL,
+          "flight OSD stub text removed");
+    CHECK(strstr(g_dl.text_buf, "DISARMED") != NULL || strstr(g_dl.text_buf, "ARMED") != NULL,
+          "flight HUD shows armed/disarmed text");
+
+    /* HR-001-04: pause modal buttons fit and are emitted inside the modal. */
+    (void)ui_go(ctx, &st, UI_SCREEN_PAUSE, 500);
+    CHECK(ui_open_modal(ctx, &st, UI_MODAL_CONFIRM_EXIT_FLIGHT, 502) == UI_OK,
+          "open exit modal from pause");
+    make_frame(&fi, 504, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build pause modal");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit pause modal");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "\xd0\x9e\xd0\xa2\xd0\x9c\xd0\x95\xd0\x9d\xd0\x90") != NULL ||
+              strstr(g_dl.text_buf, "CANCEL") != NULL,
+          "modal cancel button visible");
+    ui_destroy(ctx);
+}
+
 int main(void) {
     reset_stubs();
     test_header_contract();
@@ -1814,6 +2226,8 @@ int main(void) {
     test_state_settings();
     test_navigation_and_modals();
     test_settings_navigation();
+    test_device_name_display();
+    test_hr001_ui_fixes();
     test_calibration_wizard();
     test_bindings_screen();
     test_tips_and_pointer();

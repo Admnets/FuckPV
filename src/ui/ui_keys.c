@@ -295,7 +295,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_focus_move(ctx, st, -1, tick);
         else if (key == UI_KEY_DOWN)
             ui_focus_move(ctx, st, 1, tick);
-        else if (key == UI_KEY_CONFIRM)
+        else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT)
             ui_activate_row(ctx, st, tick);
         else if (key == UI_KEY_BACK)
             (void)ui_open_modal(ctx, st, UI_MODAL_CONFIRM_QUIT_APP, tick);
@@ -305,8 +305,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_focus_move(ctx, st, -1, tick);
         else if (key == UI_KEY_DOWN)
             ui_focus_move(ctx, st, 1, tick);
-        else if (key == UI_KEY_LEFT || key == UI_KEY_TAB_PREV || key == UI_KEY_RIGHT ||
-                 key == UI_KEY_TAB_NEXT) {
+        else if (key == UI_KEY_LEFT || key == UI_KEY_TAB_PREV || key == UI_KEY_TAB_NEXT) {
             int delta = (key == UI_KEY_LEFT || key == UI_KEY_TAB_PREV) ? -1 : 1;
             int n = (int)st->preset_cursor + delta;
             if (n < 0)
@@ -318,7 +317,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
                 st->state_rev++;
                 ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2101u, (uint32_t)n, tick);
             }
-        } else if (key == UI_KEY_CONFIRM)
+        } else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT)
             ui_activate_row(ctx, st, tick);
         else if (key == UI_KEY_BACK)
             ui_return_prev(ctx, st, tick, UI_SCREEN_MAIN);
@@ -355,7 +354,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_focus_move(ctx, st, -1, tick);
         else if (key == UI_KEY_DOWN)
             ui_focus_move(ctx, st, 1, tick);
-        else if (key == UI_KEY_CONFIRM)
+        else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT)
             ui_activate_row(ctx, st, tick);
         else if (key == UI_KEY_BACK || key == UI_KEY_PAUSE) {
             ui_request(ctx, st, UI_REQ_RESUME_FLIGHT, tick);
@@ -378,9 +377,12 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_focus_move(ctx, st, 1, tick);
         else if (key == UI_KEY_LEFT)
             ui_settings_step(ctx, st, st->focus, -1, tick);
-        else if (key == UI_KEY_RIGHT)
-            ui_settings_step(ctx, st, st->focus, 1, tick);
-        else if (key == UI_KEY_TAB_PREV)
+        else if (key == UI_KEY_RIGHT) {
+            if (ui_settings_row_is_action(ctx, st, (int)st->tab, st->focus))
+                ui_settings_activate(ctx, st, st->focus, tick);
+            else
+                ui_settings_step(ctx, st, st->focus, 1, tick);
+        } else if (key == UI_KEY_TAB_PREV)
             ui_tab_cycle(ctx, st, -1, tick);
         else if (key == UI_KEY_TAB_NEXT)
             ui_tab_cycle(ctx, st, 1, tick);
@@ -408,7 +410,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_calibration_advance(ctx, st, -1, tick);
         else if (key == UI_KEY_TAB_NEXT)
             ui_calibration_advance(ctx, st, 1, tick);
-        else if (key == UI_KEY_CONFIRM)
+        else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT)
             ui_activate_row(ctx, st, tick);
         else if (key == UI_KEY_BACK)
             ui_calibration_cancel(ctx, st, tick);
@@ -418,7 +420,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_focus_move(ctx, st, -1, tick);
         else if (key == UI_KEY_DOWN)
             ui_focus_move(ctx, st, 1, tick);
-        else if (key == UI_KEY_CONFIRM) {
+        else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT) {
             if (ctx->detect_conflict)
                 ui_bindings_confirm(ctx, st, tick);
             else if (!ctx->detect_active)
@@ -442,7 +444,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_tab_cycle(ctx, st, -1, tick);
         else if (key == UI_KEY_TAB_NEXT)
             ui_tab_cycle(ctx, st, 1, tick);
-        else if (key == UI_KEY_CONFIRM)
+        else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT)
             ui_activate_row(ctx, st, tick);
         else if (key == UI_KEY_BACK)
             (void)ui_go(ctx, st, UI_SCREEN_MAIN, tick);
@@ -456,7 +458,7 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
             ui_tab_cycle(ctx, st, -1, tick);
         else if (key == UI_KEY_TAB_NEXT)
             ui_tab_cycle(ctx, st, 1, tick);
-        else if (key == UI_KEY_CONFIRM)
+        else if (key == UI_KEY_CONFIRM || key == UI_KEY_RIGHT)
             (void)ui_go(ctx, st, UI_SCREEN_LEVELS, tick);
         else if (key == UI_KEY_BACK)
             (void)ui_go(ctx, st, UI_SCREEN_MAIN, tick);
