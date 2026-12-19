@@ -1217,3 +1217,12 @@
 - decisions: T-092 полёт/PID/оси/PP4; T-093 фриз 2b; T-094 коллизии 2e + R 2g; T-095 OSD/рендер/уровни 2a/2d/2f; T-096 SNR 2c/Q3; T-097 UI-вёрстка/интерактив 8b–8h/8k/PP1/PP2; T-098 GFX/окно/Дрон-VTX A-002/8m/Q7/Q11–Q15; T-099 калибровка 8i/8l/Q5/Q10/Q11/Q15; T-100 привязки 8j/Q6; T-101 hot-plug HID PP3; T-102 Betaflight Configurator PP5/Q9; T-103 время сборки PP6; все planned, не запускать без указания PO; 8a закрыто без задачи
 - next: По указанию PO запустить задачи волнами; затем повторная проверка AUDIT-009, T-089, AUDIT-010
 - refs: HR-002; HR-002-ui.md; T-092…T-103; AUDIT-009; AUDIT-010; L-129
+
+## L-131 — 2026-12-19 — Запущена первая волна HR-002: T-092, T-093, T-095
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запустить ближайшие задачи HR-002: T-092 (полёт/PID/оси/PP4), T-093 (критический периодический фриз), T-095 (Betaflight OSD/рендер/зеркальные надписи); остальные T-094, T-096…T-103 не начинать
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only регистрация старта; код не менялся; запуск трёх субагентов параллельно
+- decisions: Волна 1: T-092 (fix/T-092-flight-control-pid-axes), T-093 (fix/T-093-periodic-freeze), T-095 (fix/T-095-osd-render-levels); T-094 блокирована до T-092; остальные задачи HR-002 остаются planned
+- next: Получить PR/отчёты по T-092/T-093/T-095; проверить дифф и CI; слить; обновить STATUS/журнал
+- refs: T-092; T-093; T-095; HR-002; L-130
