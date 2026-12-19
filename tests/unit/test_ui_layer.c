@@ -95,6 +95,13 @@ static int g_finish_rc = 0;
 static int g_raw_count = 0;
 static hid_raw_sample g_raws[4];
 static uint32_t g_eval_switches = 0u;
+static uint32_t g_calib_begin_calls = 0;
+static uint32_t g_calib_update_calls = 0;
+static uint32_t g_calib_center_calls = 0;
+static uint32_t g_calib_finish_calls = 0;
+static uint32_t g_set_profile_calls = 0;
+static int g_set_profile_rc = 0;
+static hid_profile g_last_set_profile;
 
 int hid_poll_raw(hid_raw_sample *out, int cap) {
     int n = g_raw_count;
@@ -106,23 +113,116 @@ int hid_poll_raw(hid_raw_sample *out, int cap) {
     return n;
 }
 void hid_calibration_begin(hid_calibration *c) {
+    g_calib_begin_calls++;
     if (c)
         memset(c, 0, sizeof(*c));
 }
 void hid_calibration_update(hid_calibration *c, const hid_raw_sample *r) {
-    (void)c;
-    (void)r;
+    int i;
+    int count;
+    if (!c || !r)
+        return;
+    if (r->flags & HID_RAW_FLAG_DISCONNECT)
+        return;
+    count = (int)r->axis_count;
+    if (count > (int)HID_MAX_AXES)
+        count = (int)HID_MAX_AXES;
+    if (c->samples == 0u) {
+        c->axis_count = (uint8_t)count;
+        for (i = 0; i < count; i++) {
+            c->min[i] = r->axis_raw[i];
+            c->max[i] = r->axis_raw[i];
+        }
+    } else {
+        if (count > (int)c->axis_count)
+            count = (int)c->axis_count;
+        for (i = 0; i < count; i++) {
+            if (r->axis_raw[i] < c->min[i])
+                c->min[i] = r->axis_raw[i];
+            if (r->axis_raw[i] > c->max[i])
+                c->max[i] = r->axis_raw[i];
+        }
+    }
+    c->samples++;
+    g_calib_update_calls++;
 }
 void hid_calibration_capture_center(hid_calibration *c, const hid_raw_sample *r) {
-    (void)c;
-    (void)r;
+    int i;
+    int count;
+    if (!c || !r)
+        return;
+    if (r->flags & HID_RAW_FLAG_DISCONNECT)
+        return;
+    count = (int)r->axis_count;
+    if (count > (int)HID_MAX_AXES)
+        count = (int)HID_MAX_AXES;
+    if (c->axis_count == 0u)
+        c->axis_count = (uint8_t)count;
+    if (count > (int)c->axis_count)
+        count = (int)c->axis_count;
+    for (i = 0; i < count; i++)
+        c->center[i] = r->axis_raw[i];
+    c->has_center = 1u;
+    g_calib_center_calls++;
+}
+static float stub_norm_axis(int32_t raw, int32_t lmin, int32_t lmax) {
+    float x;
+    int64_t den = (int64_t)lmax - (int64_t)lmin;
+    if (den <= 0)
+        return 0.0f;
+    x = ((float)((int64_t)raw - (int64_t)lmin) / (float)den) * 2.0f - 1.0f;
+    if (x < -1.0f)
+        x = -1.0f;
+    if (x > 1.0f)
+        x = 1.0f;
+    return x;
 }
 int hid_calibration_finish(const hid_calibration *c, const hid_report_layout *layout,
                            hid_profile *p) {
-    (void)c;
-    (void)layout;
-    (void)p;
-    return g_finish_rc;
+    int cidx;
+    int used = 0;
+    g_calib_finish_calls++;
+    if (g_finish_rc < 0)
+        return g_finish_rc;
+    if (!c || !layout || !p)
+        return -(int)MT_ERR_INVALID;
+    if (c->samples == 0u || !c->has_center || c->axis_count == 0u)
+        return -(int)MT_ERR_CONFIG;
+    if (layout->axis_count == 0u || layout->axis_count > HID_MAX_AXES)
+        return -(int)MT_ERR_CONFIG;
+    for (cidx = 0; cidx < (int)HID_MAX_CHANNELS; cidx++) {
+        int axis = (int)p->src_axis[cidx];
+        const hid_axis_field *a;
+        if (axis == 0xFF)
+            continue;
+        if (axis < 0 || axis >= (int)HID_MAX_AXES)
+            return -(int)MT_ERR_CONFIG;
+        if (axis >= (int)layout->axis_count || axis >= (int)c->axis_count)
+            return -(int)MT_ERR_CONFIG;
+        a = &layout->axis[axis];
+        if (a->logical_max <= a->logical_min)
+            return -(int)MT_ERR_CONFIG;
+        if (c->max[axis] <= c->min[axis])
+            return -(int)MT_ERR_CONFIG;
+        if (c->center[axis] < c->min[axis] || c->center[axis] > c->max[axis])
+            return -(int)MT_ERR_CONFIG;
+        p->min[cidx] = stub_norm_axis(c->min[axis], a->logical_min, a->logical_max);
+        p->max[cidx] = stub_norm_axis(c->max[axis], a->logical_min, a->logical_max);
+        p->center[cidx] = stub_norm_axis(c->center[axis], a->logical_min, a->logical_max);
+        used++;
+    }
+    if (used == 0)
+        return -(int)MT_ERR_CONFIG;
+    return 0;
+}
+int hid_set_profile(const hid_profile *p) {
+    g_set_profile_calls++;
+    if (g_set_profile_rc < 0)
+        return g_set_profile_rc;
+    if (!p)
+        return -(int)MT_ERR_INVALID;
+    g_last_set_profile = *p;
+    return 0;
 }
 const hid_profile *hid_get_profile(void) {
     return g_profile_present ? &g_profile : NULL;
@@ -159,6 +259,13 @@ static void reset_stubs(void) {
     g_raw_count = 0;
     memset(g_raws, 0, sizeof(g_raws));
     g_eval_switches = 0u;
+    g_calib_begin_calls = 0;
+    g_calib_update_calls = 0;
+    g_calib_center_calls = 0;
+    g_calib_finish_calls = 0;
+    g_set_profile_calls = 0;
+    g_set_profile_rc = 0;
+    memset(&g_last_set_profile, 0, sizeof(g_last_set_profile));
 }
 
 static mt_alloc test_allocator(void) {
@@ -198,6 +305,54 @@ static void update_tick(ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     (void)ui_update(ctx, st, &f);
 }
 
+static void push_cal_raw(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
+    hid_raw_sample *r;
+    if (g_raw_count >= 4)
+        return;
+    r = &g_raws[g_raw_count++];
+    memset(r, 0, sizeof(*r));
+    r->axis_count = 4u;
+    r->axis_raw[0] = a0;
+    r->axis_raw[1] = a1;
+    r->axis_raw[2] = a2;
+    r->axis_raw[3] = a3;
+}
+
+static void cal_update(ui_ctx *ctx, ui_state *st, mt_tick_t tick, float c0, float c1, float c2,
+                       float c3) {
+    mt_input_sample hid;
+    ui_input_frame f;
+    memset(&hid, 0, sizeof(hid));
+    hid.connected = 1u;
+    hid.ch[0] = c0;
+    hid.ch[1] = c1;
+    hid.ch[2] = c2;
+    hid.ch[3] = c3;
+    make_input(&f, tick);
+    f.hid = &hid;
+    (void)ui_update(ctx, st, &f);
+}
+
+static void setup_cal_profile(void) {
+    uint32_t i;
+    memset(&g_profile, 0, sizeof(g_profile));
+    g_profile.struct_size = (uint32_t)sizeof(g_profile);
+    g_profile.format_version = 1u;
+    g_profile.channel_count = 4u;
+    g_profile.layout.axis_count = 4u;
+    for (i = 0u; i < HID_MAX_CHANNELS; i++)
+        g_profile.src_axis[i] = 0xFFu;
+    for (i = 0u; i < 4u; i++) {
+        g_profile.layout.axis[i].usage = (uint16_t)(0x30u + i);
+        g_profile.layout.axis[i].bit_size = 16u;
+        g_profile.layout.axis[i].logical_min = 0;
+        g_profile.layout.axis[i].logical_max = 2047;
+        g_profile.src_axis[i] = (uint8_t)i;
+        g_profile.rate[i] = 1.0f;
+    }
+    g_profile_present = 1;
+}
+
 static uint32_t poll_events(ui_ctx *ctx, ui_event *out, uint32_t cap) {
     return ui_poll_events(ctx, out, cap);
 }
@@ -206,6 +361,15 @@ static int events_contains(ui_event *ev, uint32_t n, ui_event_type t, uint32_t a
     uint32_t i;
     for (i = 0u; i < n; i++) {
         if (ev[i].type == t && (a == 0xFFFFFFFFu || ev[i].a == a))
+            return 1;
+    }
+    return 0;
+}
+
+static int events_contains_ab(ui_event *ev, uint32_t n, ui_event_type t, uint32_t a, uint32_t b) {
+    uint32_t i;
+    for (i = 0u; i < n; i++) {
+        if (ev[i].type == t && ev[i].a == a && ev[i].b == b)
             return 1;
     }
     return 0;
@@ -555,12 +719,13 @@ static void test_settings_navigation(void) {
 
 static void test_calibration_wizard(void) {
     ui_state st;
-    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_ctx *ctx;
     ui_event ev[128];
     uint32_t n;
-    ui_input_frame f;
-    mt_input_sample hid;
     mt_tick_t t = 1000;
+    reset_stubs();
+    setup_cal_profile();
+    ctx = new_ctx_with_defaults(&st);
     /* settings -> INPUT -> calibration action (row 2) */
     tap_key(ctx, &st, UI_KEY_DOWN, t);
     t += 10;
@@ -584,83 +749,204 @@ static void test_calibration_wizard(void) {
     CHECK(st.pending_request != 0u, "request bits non-zero");
     st.pending_request = 0u;
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "calibration step 0 event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 0u), "calibration step 0 event");
+    CHECK_EQ_U(g_calib_begin_calls, 1u, "hid_calibration_begin once on enter");
     CHECK(st.focus_count == 4u, "calibration 4 buttons");
-    /* next step 0 -> 1 */
+    /* step 0 -> 1: no hid_calibration_begin */
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "step 0 done event");
-    /* step 1 center -> next */
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 1u), "step 0 done event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 0u), "step 1 start event");
+    CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 0->1");
+    /* step 1 center: feed raw sample, capture center, 1 -> 2 without begin */
+    push_cal_raw(1024, 1024, 1024, 1024);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
     t += 10;
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u), "capture center event");
-    /* step 2 extremes: feed full-range sticks via update */
-    memset(&hid, 0, sizeof(hid));
-    hid.connected = 1u;
-    hid.ch[0] = 1.0f;
-    hid.ch[1] = 1.0f;
-    hid.ch[2] = 1.0f;
-    hid.ch[3] = 1.0f;
-    make_input(&f, t);
-    f.hid = &hid;
-    (void)ui_update(ctx, &st, &f);
-    t += 10;
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u), "extremes capture event");
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10; /* next -> step 3 */
-    /* step 3 throttle min/max */
-    hid.ch[2] = -1.0f;
-    make_input(&f, t);
-    f.hid = &hid;
-    (void)ui_update(ctx, &st, &f);
-    t += 10;
-    hid.ch[2] = 1.0f;
-    make_input(&f, t);
-    f.hid = &hid;
-    (void)ui_update(ctx, &st, &f);
-    t += 10;
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10; /* step 4 */
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10; /* step 5 */
+    CHECK_EQ_U(g_calib_update_calls, 1u, "calibration update fed at step 1");
     (void)poll_events(ctx, ev, 128);
-    st.pending_request = 0u;
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10; /* finish/save */
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 1u), "step 1 done event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u, 4u), "capture center event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u), "step 2 start event");
+    CHECK_EQ_U(g_calib_center_calls, 1u, "capture_center called once");
+    CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 1->2");
+    /* step 2 extremes: two corner samples, full normalized sticks */
+    push_cal_raw(0, 2047, 0, 2047);
+    push_cal_raw(2047, 0, 2047, 0);
+    cal_update(ctx, &st, t, 0.9f, 0.9f, 0.9f, 0.9f);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 4u), "extremes capture event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 1u), "step 2 auto done");
+    /* completed step must not be overwritten by timeout */
+    t += 20u * MT_TICK_HZ + 10u;
+    update_tick(ctx, &st, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 2u),
+          "timeout does not overwrite completed step");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 0u), "step 3 start event");
+    CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 2->3");
+    /* step 3 throttle min/max */
+    cal_update(ctx, &st, t, 0.0f, 0.0f, -1.0f, 0.0f);
+    t += 10;
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 1.0f, 0.0f);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u), "step 3 auto done");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 4u, 0u), "step 4 start event");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 5u, 0u), "step 5 start event");
+    CHECK_EQ_U(g_calib_begin_calls, 1u, "begin still once after steps");
+    /* step 5 finish/save */
+    st.pending_request = 0u;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
     CHECK((st.pending_request & UI_REQ_CALIBRATION_SAVE) != 0u, "request CALIBRATION_SAVE");
     CHECK((st.pending_request & UI_REQ_SAVE_HID_PROFILE) != 0u, "request SAVE_HID_PROFILE");
     CHECK(st.screen == UI_SCREEN_SETTINGS, "calibration returns to settings");
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_COMPLETED, 0u), "calibration completed ok");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 5u, 1u), "step 5 done event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_COMPLETED, 0u, 0u),
+          "calibration completed ok");
+    CHECK_EQ_U(g_calib_begin_calls, 1u, "begin once for whole calibration");
+    CHECK_EQ_U(g_calib_finish_calls, 1u, "finish called once");
+    CHECK_EQ_U(g_set_profile_calls, 1u, "calibrated profile applied");
+    CHECK(g_last_set_profile.layout.axis_count == 4u, "calibrated profile keeps layout");
+    CHECK(g_last_set_profile.min[0] <= -0.999f && g_last_set_profile.max[0] >= 0.999f,
+          "calibrated min/max applied");
+    CHECK(g_last_set_profile.center[0] > -0.01f && g_last_set_profile.center[0] < 0.01f,
+          "calibrated center applied");
+    /* error path: no raw at center capture -> step status 2, no advance */
+    g_finish_rc = -(int)MT_ERR_CONFIG;
+    (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
+    t += 10;
+    CHECK_EQ_U(g_calib_begin_calls, 2u, "begin once per new session");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 2u),
+          "center capture without raw -> error");
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u),
+          "no advance on center error");
+    push_cal_raw(1024, 1024, 1024, 1024);
+    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 1u), "center captured after raw");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u), "step 2 after center retry");
+    push_cal_raw(0, 2047, 0, 2047);
+    push_cal_raw(2047, 0, 2047, 0);
+    cal_update(ctx, &st, t, 0.9f, 0.9f, 0.9f, 0.9f);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    st.pending_request = 0u;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 5u, 2u), "finish error event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_COMPLETED, 2u, 0u),
+          "calibration completed error");
+    CHECK(st.screen == UI_SCREEN_CALIBRATION, "finish error stays on wizard");
+    CHECK((st.pending_request & UI_REQ_CALIBRATION_SAVE) == 0u, "no save on finish error");
+    CHECK_EQ_U(g_calib_begin_calls, 2u, "begin not called on finish error");
+    CHECK_EQ_U(g_set_profile_calls, 1u, "profile not applied on finish error");
+    /* retry step 5 via Retry button, then finish ok */
+    g_finish_rc = 0;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    CHECK(st.focus == 2u, "focus retry button");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 5u, 0u), "retry resets step 5");
+    CHECK_EQ_U(g_calib_begin_calls, 2u, "retry does not call begin");
+    tap_key(ctx, &st, UI_KEY_UP, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_UP, t);
+    t += 10;
+    CHECK(st.focus == 0u, "focus next button");
+    st.pending_request = 0u;
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    CHECK((st.pending_request & UI_REQ_CALIBRATION_SAVE) != 0u, "save after retry");
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "returns to settings after retry");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_COMPLETED, 0u, 0u),
+          "completed ok after retry");
+    CHECK_EQ_U(g_calib_begin_calls, 2u, "begin still once after retry");
+    CHECK_EQ_U(g_set_profile_calls, 2u, "profile applied after retry");
     /* cancel path */
     (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
     t += 10;
+    CHECK_EQ_U(g_calib_begin_calls, 3u, "begin once per new session (cancel)");
     st.pending_request = 0u;
     (void)poll_events(ctx, ev, 128);
     tap_key(ctx, &st, UI_KEY_BACK, t);
     t += 10;
     CHECK((st.pending_request & UI_REQ_CALIBRATION_CANCEL) != 0u, "request CALIBRATION_CANCEL");
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "cancel returns to settings");
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_COMPLETED, 1u), "calibration completed cancel");
-    /* timeout 20 s */
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_COMPLETED, 1u, 0u),
+          "calibration completed cancel");
+    CHECK_EQ_U(g_calib_begin_calls, 3u, "cancel does not call begin");
+    /* timeout 20 s and retry */
     (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
     t += 10;
+    CHECK_EQ_U(g_calib_begin_calls, 4u, "begin once per new session (timeout)");
+    st.pending_request = 0u;
     (void)poll_events(ctx, ev, 128);
-    update_tick(ctx, &st, t + 20u * MT_TICK_HZ);
+    t += 20u * MT_TICK_HZ;
+    update_tick(ctx, &st, t);
+    t += 10;
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "timeout step event");
-    {
-        int found_err = 0;
-        uint32_t i;
-        for (i = 0u; i < n; i++) {
-            if (ev[i].type == UI_EVT_CALIBRATION_STEP && ev[i].a == 0u && ev[i].b == 2u)
-                found_err = 1;
-        }
-        CHECK(found_err, "timeout status=2 event");
-    }
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 2u), "timeout status=2 event");
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    CHECK(st.focus == 2u, "focus retry after timeout");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 0u), "retry step 0 event");
+    CHECK_EQ_U(g_calib_begin_calls, 4u, "retry after timeout does not call begin");
+    t += 10;
+    update_tick(ctx, &st, t);
+    n = poll_events(ctx, ev, 128);
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 2u), "timeout cleared by retry");
     ui_destroy(ctx);
 }
 

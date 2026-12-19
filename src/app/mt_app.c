@@ -27,7 +27,6 @@
 #include "mt_window_sdl.h"
 #include "rr_core.h"
 #include "rr_gl_loader.h"
-#include "ui_internal.h" /* T-076: shim для центра калибровки (см. app_calibration_shim) */
 #include "video_link.h"
 
 #include <math.h>
@@ -1555,21 +1554,6 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
     }
 }
 
-/* Временный shim к дефекту T-074 (ui_layer, вне зоны T-076): при переходе
- * шага калибровки 1 -> 2 ui_calibration_advance() вызывает hid_calibration_begin()
- * и стирает только что снятый центр. Восстанавливаем центр из последнего raw
- * (cal_last_raw) после ui_update, чтобы hid_calibration_finish() мог завершиться
- * и UI выставил UI_REQ_CALIBRATION_SAVE|UI_REQ_SAVE_HID_PROFILE. Удалить после
- * исправления src/ui/ui_calib.c. */
-static void app_calibration_shim(app_ctx *ctx) {
-    struct ui_ctx *u = ctx->ui;
-    if (!u || ctx->uist.screen != UI_SCREEN_CALIBRATION)
-        return;
-    if (u->cal_running && u->cal_step == 2u && !u->cal.has_center && u->cal_have_raw) {
-        hid_calibration_capture_center(&u->cal, &u->cal_last_raw);
-    }
-}
-
 static int app_build_ui_frame(app_ctx *ctx, int width, int height, int gl_ready, int *ui_present) {
     ui_frame_in fin;
     ui_result r;
@@ -1671,7 +1655,6 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         err_msg("MT-E-UI", "ui_update failed");
         return 0;
     }
-    app_calibration_shim(ctx);
     app_poll_ui_events(ctx);
     app_process_requests(ctx, gl_ready);
     app_poll_ui_events(ctx);

@@ -127,9 +127,12 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
    4+idx (AUX5/AUX6 для индексов 4/5), чтобы не трогать ARM (AUX1); точное сопоставление
    каналов — из `hid_profile.switches[].aux_channel` при наличии профиля.
 4. **Калибровка:** `hid_calibration_finish` вызывается с `hid_profile.layout` из
-   `hid_get_profile()`; если профиль ещё не загружен, ядро T-073 вернёт ошибку и мастер
-   покажет статус error (запросы `UI_REQ_CALIBRATION_SAVE`/`UI_REQ_SAVE_HID_PROFILE` — зона
-   T-076). Таймаут шага 20 с, захват краёв/газа — по нормализованным каналам `mt_input_sample`.
+   `hid_get_profile()` и при успехе применяет результат через `hid_set_profile` (T-084); если
+   профиль ещё не загружен, ядро T-073 вернёт ошибку и мастер покажет статус error (запросы
+   `UI_REQ_CALIBRATION_SAVE`/`UI_REQ_SAVE_HID_PROFILE` — зона T-076). Таймаут шага 20 с,
+   захват краёв/газа — по нормализованным каналам `mt_input_sample`. При ошибке шага (захват
+   центра без raw, `finish`/`hid_set_profile`) мастер остаётся активным: доступны «Повтор»,
+   «Назад», «Отмена».
 5. **Текстовые глифы:** `…`, `≤`, `×`, `°`, `←→`, стрелки и кириллица входят в атлас;
    при отсутствии глифа используется advance = cell_w/2 и fallback `...` для ellipsis.
 6. **Стики в CALIBRATION/BINDINGS** не управляют фокусом (используются для live/захвата);
@@ -155,3 +158,36 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
 - Тест: 0 аллокаций в `ui_update/ui_input_key/ui_build/ui_emit/ui_test_pressure`
   (счётчик `mt_alloc`), детерминизм `ui_build_hash` ×2, лимит `UI_MAX_CMDS` drop/strict,
   golden-хеши зафиксированы в тесте.
+
+## 6. T-084 — фикс калибровки (2026-12-19)
+
+- **Корень бага T-074:** `ui_calibration_advance()` при переходе шага 1→2 (и 0→1/2→3)
+  вызывал `hid_calibration_begin()`, стирая снятый на шаге 1 центр и накопленные min/max;
+  `hid_calibration_finish()` на шаге 5 падал (`has_center=0`), T-076 вынужден был держать
+  `app_calibration_shim`.
+- **Исправлено (`src/ui/ui_calib.c`):** `hid_calibration_begin()` вызывается ровно один раз
+  при входе в мастер (`ui_calibration_enter`); переходы 0..5 и `ui_calibration_retry()` его
+  не вызывают. min/max/center накапливаются в `ctx->cal` через `hid_calibration_update()`
+  (шаги 1..3) и `hid_calibration_capture_center()` (шаг 1, только при наличии raw-сэмпла,
+  иначе шаг 1 статус error 2 без перехода). `ui_calibration_next()` на шаге 5 применяет
+  профиль (`hid_set_profile`) и запрашивает `UI_REQ_CALIBRATION_SAVE|UI_REQ_SAVE_HID_PROFILE`;
+  при ошибке `finish`/`hid_set_profile` статус шага 5 = 2, `CALIBRATION_COMPLETED result=2`,
+  мастер остаётся активным для повтора/назад/отмены. Таймаут 20 с не перезаписывает уже
+  завершённый шаг (status 1) и сбрасывается повтором; при переходе на шаг 2/3 сбрасываются
+  `cal_capture_mask`/`cal_thr_min/max`; повтор шага 1 требует нового захвата центра.
+- **T-076:** из `src/app/mt_app.c` удалены `app_calibration_shim`, его вызов и include
+  `ui_internal.h`.
+- **Тесты:** `tests/unit/test_ui_layer.c` — faithful-заглушки `hid_calibration_*` /
+  `hid_set_profile` и расширенный `test_calibration_wizard` (0→1→2→3→4→5, `capture_center`,
+  `finish`, min/max/center, события `UI_EVT_CALIBRATION_STEP/CAPTURE/COMPLETED`, ошибка
+  захвата без raw, ошибка finish + повтор, отмена, таймаут + повтор, begin ровно 1 раз на
+  сессию); `ui_layer_unit` — 406 проверок. `tests/tooling/test_mt_app.py` — e2e calib без
+  shim проверяет шаги 0..5 (`CAL_STEP step=… status=…`), отсутствие status=2 и
+  `CAL_COMPLETED result=0`, сохранение профиля; `mt_app_e2e` — 90 проверок.
+- **Проверки T-084 (Windows GCC 16.2.0 MinGW, Release/Ninja, `C:\Temp\fpv-t084-build`):**
+  default SDL3 build — configure/build PASS, `ctest -LE slow -j4` **53/53 PASS**;
+  virtual-only (`-DMT_HID_VIRTUAL_ONLY=1`, `C:\Temp\fpv-t084-build-nosdl`) — build PASS,
+  `ctest -LE slow -j4` **52/52 PASS** (`mt_app_gl_smoke` SKIP 77);
+  `check_deps` OK (14 модулей), `check_flags` OK (30 файлов, gcc, обе сборки),
+  `check_symbols --platform windows` OK (9 библиотек, 62 439 инструкций),
+  `check_mojibake` OK (638 файлов, 128 бинарных), `clang-format --dry-run --Werror` OK.

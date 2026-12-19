@@ -340,6 +340,16 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e calib rc={r.returncode}: {r.stderr.strip()}")
     chk.check("REQUEST bits=0x00010000" in out, "e2e calib: CALIBRATION_BEGIN req")
+    for seq in ("CAL_STEP step=0 status=0", "CAL_STEP step=0 status=1",
+                "CAL_STEP step=1 status=0", "CAL_STEP step=1 status=1",
+                "CAL_STEP step=2 status=0", "CAL_STEP step=2 status=1",
+                "CAL_STEP step=3 status=0", "CAL_STEP step=3 status=1",
+                "CAL_STEP step=4 status=0", "CAL_STEP step=4 status=1",
+                "CAL_STEP step=5 status=0", "CAL_STEP step=5 status=1"):
+        chk.check(seq in out, f"e2e calib: missing '{seq}'")
+    chk.check("CAL_STEP step=1 status=2" not in out,
+              "e2e calib: step 1 error (center lost after 1->2)")
+    chk.check("CAL_STEP step=5 status=2" not in out, "e2e calib: finish error")
     chk.check("CAL_COMPLETED result=0" in out, "e2e calib: wizard did not complete ok")
     chk.check("REQUEST bits=0x000a0000" in out, "e2e calib: SAVE|SAVE_HID_PROFILE req")
     chk.check("HID_PROFILE_SAVED" in out and "ok=1" in out, "e2e calib: profile save failed")

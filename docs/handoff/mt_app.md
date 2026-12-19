@@ -113,11 +113,12 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - Настройки: `app_settings_load/save` (`settings_ui.json`), сбой/битый JSON →
   дефолты (`settings_lang=0`, `nan=0`); HID-профиль экспортируется при
   SAVE_HID_PROFILE и читается обратно `--hid-profile` (`hid_profile_loaded=1`).
-- Калибровка: `app_calibration_shim` — временный обход бага T-074
-  (`ui_calib.c` вне зоны T-076): для шага capture-center вызывает
-  `hid_calibration_capture_center` напрямую; `CAL_STEP`/`CAL_COMPLETED
-  result=0` в логе. Это отклонение зафиксировано для отдельной задачи в
-  `src/ui`.
+- Калибровка (T-084): `app_calibration_shim` удалён — баг T-074 исправлен в
+  `src/ui/ui_calib.c` (`hid_calibration_begin` вызывается один раз при входе в
+  мастер; центр и min/max сохраняются через шаги 1→2→…→5; на шаге 5 профиль
+  применяется `hid_set_profile` и сохраняется по `UI_REQ_CALIBRATION_SAVE |
+  UI_REQ_SAVE_HID_PROFILE`). В логе — `CAL_STEP`/`CAL_COMPLETED result=0`,
+  ошибочных `status=2` нет; `mt_app.c` больше не включает `ui_internal.h`.
 
 ## Окно, GL-контекст и рендер
 
@@ -141,22 +142,22 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 
 ## Отклонения / упрощения T-076
 
-1. `app_calibration_shim` (обход бага T-074 в `src/ui/ui_calib.c`:
-   `ui_calibration_advance` шаг 1→2 вызывает `hid_calibration_begin`) — вне
-   зоны T-076, вынесено в отдельную задачу по `src/ui`.
-2. `UI_REQ_SAVE_RECORDS` не реализуется (`RECORDS_SAVED ok=0 skipped=1`):
+1. `UI_REQ_SAVE_RECORDS` не реализуется (`RECORDS_SAVED ok=0 skipped=1`):
    запись рекордов полёта не входит в срез Stage 4.
-3. UI не pixel-perfect (масштаб/раскладка по `ui_layer`); OSD cleanroom-канва
+2. UI не pixel-perfect (масштаб/раскладка по `ui_layer`); OSD cleanroom-канва
    пустая (как в T-075), UI-текст отображается полностью.
-4. Реальные SDL-события resize/focus/close не автоматизированы в ctest;
+3. Реальные SDL-события resize/focus/close не автоматизированы в ctest;
    покрыты кодом и ручными GL-прогонами, headless/e2e покрывает сценарий
    целиком.
-5. Сборка без SDL (`-DMT_HID_VIRTUAL_ONLY=1`): окно → exit 2
+4. Сборка без SDL (`-DMT_HID_VIRTUAL_ONLY=1`): окно → exit 2
    `MT-E-GL-UNAVAILABLE`, `mt_app_gl_smoke` SKIP 77; headless/e2e и все
    остальные тесты проходят.
-6. В `src/render/rr_core.c` переформатированы только добавленные участки;
+5. В `src/render/rr_core.c` переформатированы только добавленные участки;
    предсуществующие clang-format-отклонения файла не трогались (чтобы не
    раздувать дифф).
+6. `app_calibration_shim` удалён в T-084 (фикс `ui_calib.c` принят);
+   `tests/tooling/test_mt_app.py` e2e расширен проверками шагов калибровки
+   (90 проверок).
 
 ## Проверки T-076 (локально, Windows GCC 16.2.0 MinGW, Release/Ninja)
 
@@ -174,3 +175,14 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - `clang-format` (LLVM 19.1.7): новые файлы и добавленные участки `rr_core.c`
   чистые; `--dry-run` по новым файлам rc=0.
 - Замеры — `docs/perf/mt_app.md`.
+
+### Перепроверка T-084 (2026-12-19, без `app_calibration_shim`)
+
+- Default SDL3 build (`C:\Temp\fpv-t084-build`): configure/build PASS;
+  `ctest -LE slow -j4`: **53/53 PASS** (`mt_app_e2e` 90 проверок,
+  `ui_layer_unit` 406 проверок).
+- Virtual-only (`C:\Temp\fpv-t084-build-nosdl`): build PASS;
+  `ctest -LE slow -j4`: **52/52 PASS** (`mt_app_gl_smoke` SKIP 77).
+- `check_deps` OK (14), `check_flags` OK (30, обе сборки),
+  `check_symbols --platform windows` OK (9 библиотек, 62 439 инструкций),
+  `check_mojibake` OK (638 файлов, 128 бинарных), `clang-format --dry-run` OK.

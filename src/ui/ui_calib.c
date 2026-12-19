@@ -270,6 +270,19 @@ static void ui_cal_reset_step(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) 
     ctx->cal_prev_step_emit = 0u;
     if (step < UI_CAL_STEP_COUNT)
         ctx->cal_status[step] = 0u;
+    if (step == 2u)
+        ctx->cal_capture_mask = 0u;
+    else if (step == 3u) {
+        ctx->cal_thr_min = 1.0f;
+        ctx->cal_thr_max = -1.0f;
+    }
+}
+
+static void ui_cal_mark_done(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) {
+    if (step < UI_CAL_STEP_COUNT && ctx->cal_status[step] != 1u) {
+        ctx->cal_status[step] = 1u;
+        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, step, 1u, tick);
+    }
 }
 
 void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
@@ -290,6 +303,7 @@ void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ctx->cal_drift_permille = 0;
     ctx->cal_have_raw = 0u;
     ctx->cal_prev_step_emit = 0u;
+    memset(&ctx->cal_last_raw, 0, sizeof(ctx->cal_last_raw));
     memset(&ctx->cal, 0, sizeof(ctx->cal));
     hid_calibration_begin(&ctx->cal);
     p = hid_get_profile();
@@ -312,13 +326,9 @@ void ui_calibration_advance(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t
     if (dir > 0) {
         if (ctx->cal_step + 1u < UI_CAL_STEP_COUNT) {
             uint8_t old = ctx->cal_step;
-            if (ctx->cal_status[old] == 0u)
-                ctx->cal_status[old] = 1u;
-            ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, old, 1u, tick);
+            ui_cal_mark_done(ctx, old, tick);
             ui_cal_reset_step(ctx, (uint8_t)(old + 1u), tick);
             ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, ctx->cal_step, 0u, tick);
-            if (ctx->cal_step <= 2u)
-                hid_calibration_begin(&ctx->cal);
         }
     } else {
         if (ctx->cal_step > 0u) {
@@ -337,19 +347,19 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     case 1: {
-        hid_raw_sample raw;
-        memset(&raw, 0, sizeof(raw));
-        if (ctx->cal_have_raw)
-            raw = ctx->cal_last_raw;
-        hid_calibration_capture_center(&ctx->cal, &raw);
-        ctx->cal_status[1] = 1u;
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 1u, 1u, tick);
+        if (!ctx->cal_have_raw || ctx->cal_last_raw.axis_count == 0u) {
+            ctx->cal_status[1] = 2u;
+            ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 1u, 2u, tick);
+            break;
+        }
+        hid_calibration_capture_center(&ctx->cal, &ctx->cal_last_raw);
+        ui_cal_mark_done(ctx, 1u, tick);
         ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 0u, 4u, tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     }
     case 2:
-        ctx->cal_status[2] = 1u;
+        ui_cal_mark_done(ctx, 2u, tick);
         count = 0u;
         {
             uint8_t m = ctx->cal_capture_mask;
@@ -358,19 +368,16 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
                 m >>= 1;
             }
         }
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 2u, 1u, tick);
         ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, count ? count : 4u, tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     case 3:
-        ctx->cal_status[3] = 1u;
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 3u, 1u, tick);
+        ui_cal_mark_done(ctx, 3u, tick);
         ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 2u, 2u, tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     case 4:
-        ctx->cal_status[4] = 1u;
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 4u, 1u, tick);
+        ui_cal_mark_done(ctx, 4u, tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     case 5: {
@@ -380,15 +387,15 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         prof = ctx->cal_profile;
         layout = ctx->cal_profile.layout;
         rc = hid_calibration_finish(&ctx->cal, &layout, &prof);
+        if (rc == 0)
+            rc = hid_set_profile(&prof);
         if (rc < 0) {
             ctx->cal_status[5] = 2u;
             ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 5u, 2u, tick);
             ui_emit_event(ctx, UI_EVT_CALIBRATION_COMPLETED, 2u, 0u, tick);
-            ctx->cal_running = 0u;
-            return;
+            break; /* stay running: user may retry/back/cancel */
         }
-        ctx->cal_status[5] = 1u;
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 5u, 1u, tick);
+        ui_cal_mark_done(ctx, 5u, tick);
         ui_request(ctx, st, UI_REQ_CALIBRATION_SAVE | UI_REQ_SAVE_HID_PROFILE, tick);
         ui_emit_event(ctx, UI_EVT_CALIBRATION_COMPLETED, 0u, 0u, tick);
         ctx->cal_running = 0u;
@@ -406,10 +413,18 @@ void ui_calibration_retry(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         return;
     ctx->cal_step_tick = tick;
     ctx->cal_timeout = 0u;
-    if (ctx->cal_step < UI_CAL_STEP_COUNT)
+    if (ctx->cal_step < UI_CAL_STEP_COUNT) {
         ctx->cal_status[ctx->cal_step] = 0u;
-    if (ctx->cal_step <= 2u)
-        hid_calibration_begin(&ctx->cal);
+        if (ctx->cal_step == 1u) {
+            ctx->cal.has_center = 0u;
+            memset(ctx->cal.center, 0, sizeof(ctx->cal.center));
+        } else if (ctx->cal_step == 2u) {
+            ctx->cal_capture_mask = 0u;
+        } else if (ctx->cal_step == 3u) {
+            ctx->cal_thr_min = 1.0f;
+            ctx->cal_thr_max = -1.0f;
+        }
+    }
     ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, ctx->cal_step, 0u, tick);
 }
 
@@ -417,6 +432,7 @@ void ui_calibration_cancel(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     if (!ctx || !st)
         return;
     ctx->cal_running = 0u;
+    ctx->cal_timeout = 0u;
     ui_request(ctx, st, UI_REQ_CALIBRATION_CANCEL, tick);
     ui_emit_event(ctx, UI_EVT_CALIBRATION_COMPLETED, 1u, 0u, tick);
     ui_return_from_sub(ctx, st, tick);
@@ -475,10 +491,8 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
                     m >>= 1;
                 }
                 ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, cnt, tick);
-                if (cnt == 4u && ctx->cal_status[2] == 0u) {
-                    ctx->cal_status[2] = 1u;
-                    ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 2u, 1u, tick);
-                }
+                if (cnt == 4u)
+                    ui_cal_mark_done(ctx, 2u, tick);
             }
         } else if (ctx->cal_step == 3u) {
             float t = in->hid->ch[2];
@@ -486,17 +500,15 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
                 ctx->cal_thr_min = t;
             if (t > ctx->cal_thr_max)
                 ctx->cal_thr_max = t;
-            if (ctx->cal_thr_max - ctx->cal_thr_min > 0.85f && ctx->cal_status[3] == 0u) {
-                ctx->cal_status[3] = 1u;
-                ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 3u, 1u, tick);
-            }
+            if (ctx->cal_thr_max - ctx->cal_thr_min > 0.85f)
+                ui_cal_mark_done(ctx, 3u, tick);
         }
     }
-    if (ctx->cal_timeout == 0u && tick >= ctx->cal_step_tick &&
+    if (ctx->cal_timeout == 0u && ctx->cal_step < UI_CAL_STEP_COUNT &&
+        ctx->cal_status[ctx->cal_step] == 0u && tick >= ctx->cal_step_tick &&
         tick - ctx->cal_step_tick >= UI_CAL_TIMEOUT_TICKS) {
         ctx->cal_timeout = 1u;
-        if (ctx->cal_step < UI_CAL_STEP_COUNT)
-            ctx->cal_status[ctx->cal_step] = 2u;
+        ctx->cal_status[ctx->cal_step] = 2u;
         ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, ctx->cal_step, 2u, tick);
     }
 }
