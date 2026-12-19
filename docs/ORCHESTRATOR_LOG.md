@@ -1181,3 +1181,12 @@
 - decisions: A-001/A-004/A-005/A-007 и handoff/perf (A-006) разрешены без PO и запускаются как T-090; A-002 (GFX UI-local) требует решения PO и НЕ запускается; A-003 пересборка/пересъёмка — T-091 после T-090; A-008 PENDING; HR-002 blocked; betaflight-сборка d2ed10b требует пересборки после T-090
 - next: Запустить T-090 субагенту; принять/слить; затем T-091 пересборка/пересъёмка; решение PO по A-002; повторная проверка AUDIT-009 до HR-002
 - refs: AUDIT-009; HR-002; T-088; T-090; T-091; L-125
+
+## L-127 — 2026-12-19 — T-090 принята (PR #87); запускается T-091 пересборка/пересъёмка HR-002
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить T-090 (не-PO фиксы AUDIT-009: A-001/A-004/A-005/A-006/A-007), подтвердить зелёные CI и локальные тесты; запустить T-091 (A-003) для пересборки cleanroom/betaflight и пересъёмки HR-002; A-002 остаётся на решении PO
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #87 CI: ci run 50484500504 success, betaflight-desktop 50484500559 success; локально по отчёту субагента cleanroom ctest 53/53 (ui_layer_unit 542, mt_app_e2e 140, gl_smoke 29), betaflight 59/59; check_deps/mojibake/flags/symbols OK; дифф ревью: только non-PO фиксы, A-002/A-003/A-008 не затронуты
+- decisions: T-090 done (71c0fec); T-091 in_progress — пересборка и пересъёмка с манифестом после T-090; A-002 (GFX UI-local) не трогать без решения PO; HR-002 остаётся blocked до T-091, решения PO по A-002 и повторной проверки
+- next: Запустить T-091 (сборка cleanroom+betaflight, пересъёмка output/hr-002, манифест), принять; затем доложить PO: AUDIT-009 FAIL, non-PO исправления закрыты, нужен выбор по A-002 и повторная проверка
+- refs: T-090; PR #87; 71c0fec; AUDIT-009; T-091; HR-002; L-126
