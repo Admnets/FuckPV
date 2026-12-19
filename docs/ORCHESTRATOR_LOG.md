@@ -1064,3 +1064,12 @@
 - decisions: T-076 запускается на main 3c212a3 (T-073/T-074/T-075 слиты); тестовые картинки в output/ (не коммитить)
 - next: Принять T-076, сгенерировать тестовые PNG в output/, затем AUDIT-009 по отдельному указанию PO
 - refs: T-076; T-073; T-074; T-075; L-112
+
+## L-114 — 2026-12-19 — T-076 принята: сценарий Stage 4 в mt_app; тестовые PNG в output
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принята и squash-merged PR #82 (T-076: сценарий меню → пресет → уровень → полёт → пауза/выход, HID→FC/RC, UI/OSD с 9 страйками, settings_ui.json, калибровка/биндинги, e2e 76 проверок; 34d7782); сгенерированы 9 тестовых PNG 1280×720 в output/ (не в репо); заведена T-084 на фикс ui_calib
+- files: src/app/{mt_app.c,app_settings.c/.h,app_ui_assets.c/.h}; src/platform/mt_window_sdl.c/.h; src/render/{rr_core.c,rr_ui_font.h}; CMakeLists.txt; tests/tooling/test_mt_app.py; docs/handoff/mt_app.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/t076-*.png (не коммитятся)
+- checks: ctest -LE slow -j4 -> 53/53 PASS (mt_app_e2e 76/0, gl smoke 19/0, smoke 30/0); virtual-only 52/52 (gl skip 77); check_deps/flags/symbols/mojibake/format PASS; output PNG 9 файлов с уникальными SHA-256
+- decisions: T-076 принята (D-43: ui_calib shim → T-084, UI_REQ_SAVE_RECORDS no-op, OSD cleanroom пустой, события resize/focus/close не автотестированы); T-084 заведена (не начинать без указания PO); T-076 закрыта; следующий гейт — AUDIT-009 по указанию PO
+- next: AUDIT-009 (независимый аудит Stage 4) по отдельному указанию PO; T-084 — отдельной задачей; Stage 4 задачи MVP закрыты
+- refs: PR #82 merge 34d7782; T-076; T-084; T-074; AUDIT-009; L-113
