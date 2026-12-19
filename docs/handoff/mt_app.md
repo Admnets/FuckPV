@@ -44,8 +44,11 @@ MAIN → LEVELS → пресет → уровень → FLIGHT (UI+OSD+стик�
   `src/ui`, линковка `ui_layer`, `platform_hid`, дефайны `MT_LEVELS_DIR`,
   `MT_ASSETS_UI_DIR`; ctest `mt_app_e2e`.
 - `tests/tooling/test_mt_app.py` — режимы `headless|gl|e2e`; `run_e2e()`
-  (6 блоков, 76 проверок): stage4, stage4-bando, settings (save/reload/corrupt),
-  input, calib/HID-profile, quit; GL-режим расширен stage4-проверками.
+  (8 блоков, 140 проверок): stage4, select/select-start, stage4-bando (без
+  `--frames` — проверяется дефолт 140), settings (save/reload/corrupt),
+  input, calib/HID-profile, quit; `--fc-backend cleanroom|betaflight|stub`
+  передаётся ctest из `${MT_FC_BACKEND}`; GL-режим расширен
+  stage4-проверками.
 - `docs/handoff/mt_app.md`, `docs/perf/mt_app.md`.
 
 ## CLI (`mt_app`)
@@ -54,7 +57,7 @@ MAIN → LEVELS → пресет → уровень → FLIGHT (UI+OSD+стик�
 mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
        [--width W] [--height H] [--frames N]
        [--headless | --smoke]
-       [--scenario none|stage4|stage4-bando|settings|calib|input|quit]
+       [--scenario none|stage4|stage4-bando|settings|calib|input|quit|select]
        [--settings <file>] [--no-save]
        [--hid-profile <file>] [--hid-profile-out <file>]
        [--input auto|synthetic|keyboard]
@@ -66,12 +69,14 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `--smoke` — без окна и GL (тот же сценарий/UI/HID/тик/OSD-контракт); в
   headless без явного `--settings` сохранение настроек отключено
   (`settings_source=disabled`).
-- `--scenario none|stage4|stage4-bando|settings|calib|input|quit` —
+- `--scenario none|stage4|stage4-bando|settings|calib|input|quit|select` —
   детерминированные таблицы клавиш по кадрам (`g_keys_*`): stage4 (140
-  кадров: MAIN→LEVELS→пресет→FLIGHT→PAUSE→модалка→MAIN), stage4-bando (90,
-  уровень `bando`), settings (50: вкладки/язык/единицы/HUD/режим стиков/BINDINGS),
-  calib (100: калибровка→бинд→сохранение профиля), input (80: навигация/язык/
-  OSD toggle/пауза), quit (30: модалка выхода и `QUIT_APP`).
+  кадров: MAIN→LEVELS→пресет→FLIGHT→PAUSE→модалка→MAIN), stage4-bando (140,
+  уровень `bando`: выбор 3" 10–25, полёт, PAUSE 98–99, выход из модалки
+  104–111, возврат в MAIN 114–117), settings (50: вкладки/язык/единицы/HUD/
+  режим стиков/BINDINGS), calib (100: калибровка→бинд→сохранение профиля),
+  input (80: навигация/язык/OSD toggle/пауза), quit (30: модалка выхода и
+  `QUIT_APP`), select (60: выбор без старта до кадра 49, явный CONFIRM на 50).
 - `--settings <file>` — путь `settings_ui.json` (по умолчанию
   `settings_ui.json`); `--no-save` — отключить запись (`UI_CFG_NO_SAVE`).
 - `--hid-profile <file>` / `--hid-profile-out <file>` — входной HID-профиль
@@ -231,7 +236,8 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   не тронут. В сводке `osd_cells`, `osd_hash`, `osd_seq`, `osd_frames`; GL-проверка
   `stage4 --osd-readable` находит 1480 точных OSD-пикселей `#F2F5FA` в кадре.
 - **Тесты:** `fc_sitl_unit` 346 проверок, `ui_layer_unit` 518, `mt_app_smoke` 54,
-  `mt_app_gl_smoke` 27 (PNG 691 678 Б), `mt_app_e2e` 129.
+  `mt_app_gl_smoke` 27 (PNG 691 678 Б), `mt_app_e2e` 129 на момент T-086
+  (после T-088 — 130, после T-090 — 140).
 - **Проверки T-086 (Windows GCC 16.2.0 MinGW, Release/Ninja):**
   default SDL3 (`C:\Temp\fpv-t086-main`) — `ctest -LE slow -j4` **53/53 PASS**;
   virtual-only (`C:\Temp\fpv-t086-main-nosdl`, `-DMT_HID_VIRTUAL_ONLY=1`) — **52/52
@@ -244,3 +250,34 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   (валидаторы/golden), посадка на опору выполняется в `mt_app`; пилотский дом для
   SNR = посаженная точка спавна. В окне реальный ручной прогон PO не выполнялся (GL
   проверен автоматическим SDL3/GL-прогоном + скриншот/пиксели).
+
+### T-088 + T-090 (2026-12-19, AUDIT-009 не-PO находки)
+
+- **T-088:** тайминги betaflight-сценариев приведены к реальному boot FC
+  (`MT_SIM_FC_BF_BOOT_TICKS=5200`, `ARM_TICKS=600`, `THROTTLE_TICK=5800`;
+  `mt_app.c` использует их в `app_inject_frame_hid`); в ctest для
+  `test_mt_app.py` добавлен `--fc-backend "${MT_FC_BACKEND}"` (cleanroom /
+  betaflight / stub) — тест выбирает пороги OSD по бэкенду.
+- **A-005 (T-090):** `scenario_default_frames(SCEN_STAGE4_BANDO)` увеличен
+  90 → 140, согласованно с `g_keys_bando` (PAUSE 98–99, модалка/выход
+  104–111, RIGHT/CONFIRM 114–117). e2e-блок `stage4-bando` запускается БЕЗ
+  `--frames` и проверяет `SCENARIO name=stage4-bando frames=140`, достижение
+  PAUSE, `MODAL_OPEN`/`MODAL_CLOSE`, возврат в MAIN.
+- **A-004 (T-090):** `flight_osd_ok` для betaflight сужен до измеренного
+  полётного диапазона `5..32` ячеек (в headless stage4/stage4-bando на кадрах
+  60..140 с `fc_armed=1` наблюдалось 5, 9 и 17 ячеек; в финальной сводке
+  кадра 140 — 9; boot-сплэш до взлёта — 101, исключён); cleanroom без
+  изменений (`>20`, фактически 50–52). Каждое OSD-проверочное место логирует
+  `osd_cells/osd_hash/osd_seq/osd_frames/osd`; в headless-e2e добавлены
+  проверки `osd_frames>0`, `osd_seq>0`, `osd=1` и `osd_hash!=0` для stage4 и
+  bando, в GL — `osd_seq>0`, `osd=1`.
+- **A-006 (T-090):** актуальные счётчики: `mt_app_e2e` — **140 проверок**
+  (cleanroom и betaflight), `mt_app_gl_smoke` — 29, `mt_app_smoke` — 54,
+  `ui_layer_unit` — 542.
+- **Проверки T-090:** cleanroom (`build-t090-clean`, GCC 16.2.0 MinGW,
+  Release/Ninja) `ctest -LE slow -j4` — **53/53 PASS**; betaflight
+  (`build-hr002-bf`, clang-cl+lld, Release) `ctest -LE "slow|level" -j4` —
+  **59/59 PASS** (включая `mt_app_gl_smoke` 29 на GL: betaflight
+  `osd_cells=17` в полёте, cleanroom `osd_cells=50`); гейты `check_deps`,
+  `check_mojibake`, `check_flags`, `check_symbols` — OK на обеих сборках;
+  `git diff --check` чисто. A-001/A-007 — см. `docs/handoff/ui_layer.md` §8.

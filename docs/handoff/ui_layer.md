@@ -199,8 +199,11 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   `ui_d_text_clip_align` / `ui_text_wrap_lines`, общий алгоритм переноса текста,
   `ui_d_scrollbar(..., id_base, scroll_id)` с hit-зонами `UI_HIT_SCROLL`, `UI_HIT_ARROW`,
   `UI_HIT_ACTION`, `ui_hit_hovered`, `ui_d_col_alpha`.
-- **HR-001-04:** `ui_d_modal` динамическая высота с ограничением по экрану; кнопки `ОК/Отмена`
-  всегда внутри панели и рисуются с клиппингом/ховером.
+- **HR-001-04 (T-090 / AUDIT-009 A-001):** `ui_d_modal` динамическая высота с ограничением по
+  экрану; кнопки `ОК/Отмена` всегда внутри панели, фон/рамка/текст/hover/focus рисуются через
+  `ui_d_button_layer` на слоях `UI_LAYER_MODAL+2/+3` (выше вуали 45 и панели 50; обычные кнопки
+  экранов остаются на `UI_LAYER_CONTENT`); тег `UE` баннера ошибки — через `ui_d_tag_layer` на
+  `UI_LAYER_MODAL+2`.
 - **HR-001-05/06:** верхняя/нижняя полосы полёта — компактные полупрозрачные плашки у краёв
   (`ui_d_hintbar_flight`), стики сдвинуты к центру (`160/1036`), подписи `L ГАЗ/РЫСК`/
   `R КРЕН/ТАНГАЖ` уменьшены/центрированы/отключаемы (`show_hints`/`COMPACT`), снизу
@@ -245,3 +248,27 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   `check_flags` OK (30, обе сборки), `check_symbols --platform windows` OK (9 библиотек,
   62 439 инструкций), `check_mojibake` OK (639 файлов, 128 бинарных);
   `clang-format --dry-run --Werror` (LLVM 19.1.7) по изменённым `.c/.h` — PASS.
+
+## 8. T-090 — не-PO находки AUDIT-009 (2026-12-19)
+
+- **A-001 (BLOCKER, HR-001-04):** добавлены `ui_d_button_layer` и `ui_d_tag_layer` с явным
+  слоем; в `ui_d_modal` кнопки `ОК/Отмена` (фон, рамка, текст, hover/focus) рисуются на
+  `UI_LAYER_MODAL+2/+3` (выше вуали `UI_LAYER_VEIL=45` и панели `UI_LAYER_MODAL=50`), тег `UE`
+  баннера ошибки — на `UI_LAYER_MODAL+2`. Обычные кнопки экранов не изменились
+  (`UI_LAYER_CONTENT`). Mock draw-list в `tests/unit/test_ui_layer.c` записывает команды и
+  текст; проверка HR-001-04 находит вуаль/панель, сверяет слои фона и текста обеих кнопок
+  относительно панели, цвета при фокусе и смену bg при ховере (а не только подстроку
+  «ОТМЕНА»); golden MODAL обновлён. `ui_layer_unit` — 542 проверки.
+- **A-007 (лицензии):** строка `JetBrains Mono` удалена из экрана «Licences and build»
+  (`src/ui/ui_draw_screens2.c`); список синхронизирован с фактическими компонентами:
+  `FuckPV — GPL-3.0-or-later`, `Betaflight 4.5.1 — GPL-3.0-or-later`,
+  `IBM Plex Sans — SIL OFL 1.1`, `SDL3 — zlib · own modules — MIT`,
+  `OFL-IBM-Plex.txt` (без TTF). Тест проверяет IBM Plex Sans/SDL3/GPL-3.0-or-later и
+  отсутствие JetBrains.
+- **Проверки:** cleanroom (`build-t090-clean`, Windows GCC 16.2.0 MinGW, Release/Ninja):
+  `ctest -LE slow -j4` **53/53 PASS** (`ui_layer_unit` 542, `mt_app_e2e` 140,
+  `mt_app_gl_smoke` 29, `mt_app_smoke` 54); betaflight (`build-hr002-bf`, clang-cl+lld,
+  Release): `ctest -LE "slow|level" -j4` **59/59 PASS**; `check_deps` OK (14),
+  `check_mojibake` OK (640 файлов, 128 бинарных), `check_flags` OK (30 gcc / 140 clang-cl),
+  `check_symbols --platform windows` OK (cleanroom 9 библиотек/63 228 инструкций; betaflight
+  10/139 400), `git diff --check` чисто. A-002 (GFX UI-local) не затрагивался.

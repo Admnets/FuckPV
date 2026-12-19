@@ -47,8 +47,12 @@ void ui_d_hintbar_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_
                          const char *const *keys, const char *const *labels, int n);
 void ui_d_tag(struct ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color, int small,
               int focused_bg);
+void ui_d_tag_layer(struct ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color,
+                    int small, int focused_bg, uint32_t layer);
 float ui_d_button(struct ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
                   int focused, int hovered);
+float ui_d_button_layer(struct ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
+                        int focused, int hovered, uint32_t layer);
 void ui_d_menu_row(struct ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
                    const char *hint, const char *index, int focused, int disabled, uint32_t hit_id);
 void ui_d_kv(struct ui_ctx *ctx, float xv, float yv, float wv, const char *key, const char *value,

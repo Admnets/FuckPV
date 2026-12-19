@@ -43,6 +43,9 @@ struct rr_draw_list {
     uint32_t last_text_len;
     uint32_t cap_used;
     char text_buf[RR_MAX_TEXT_BYTES + 1];
+    uint32_t rec_count;
+    rr_draw_cmd rec[RR_MAX_DRAW_CMDS];
+    char raw_text[RR_MAX_TEXT_BYTES + 1];
 };
 
 static struct rr_draw_list g_dl;
@@ -64,6 +67,8 @@ mt_status rr_draw_list_push(struct rr_draw_list *dl, const rr_draw_cmd *cmd) {
         dl->overflow++;
         return (mt_status)RR_ERR_BUDGET;
     }
+    if (dl->rec_count < RR_MAX_DRAW_CMDS)
+        dl->rec[dl->rec_count++] = *cmd;
     dl->count++;
     return (mt_status)RR_OK;
 }
@@ -79,6 +84,10 @@ uint32_t rr_draw_list_text(struct rr_draw_list *dl, const char *utf8, size_t len
     off = dl->text_used;
     if (len > 0u && utf8) {
         dl->text_used += (uint32_t)len;
+        if (off + (uint32_t)len <= RR_MAX_TEXT_BYTES) {
+            memcpy(dl->raw_text + off, utf8, len);
+            dl->raw_text[off + (uint32_t)len] = '\0';
+        }
         if (dl->cap_used + (uint32_t)len + 1u < (uint32_t)sizeof(dl->text_buf)) {
             memcpy(dl->text_buf + dl->cap_used, utf8, len);
             dl->cap_used += (uint32_t)len;
@@ -1423,7 +1432,7 @@ static void test_build_all_screens_and_golden(void) {
     {
         static const uint64_t g_main = 0xe17640913529ac6fULL, g_set_input = 0xe67c8ee8a2221396ULL,
                               g_flight = 0x1d25d4c0d50f1666ULL, g_cal = 0xcb8a0f5b06aeb6ccULL,
-                              g_bind = 0x21bea4763e367259ULL, g_modal = 0x5148b2d1efbd9f25ULL,
+                              g_bind = 0x21bea4763e367259ULL, g_modal = 0xec333c00be938e80ULL,
                               g_640 = 0x918158b8fbf098b5ULL;
         ui_state_init(ctx, &st);
         make_frame(&fi, 1000, 1280, 720);
@@ -2103,6 +2112,16 @@ static void test_hr001_ui_fixes(void) {
     CHECK(st.tab == 5u, "SYS tab");
     make_frame(&fi, 228, 1280, 720);
     CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build SYS tab");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit SYS tab");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "IBM Plex Sans") != NULL,
+          "licences list names the actual UI font IBM Plex Sans");
+    CHECK(strstr(g_dl.text_buf, "JetBrains") == NULL,
+          "licences list has no unused JetBrains Mono");
+    CHECK(strstr(g_dl.text_buf, "SDL3") != NULL, "licences list names SDL3 dependency");
+    CHECK(strstr(g_dl.text_buf, "GPL-3.0-or-later") != NULL,
+          "licences list shows GPL-3.0-or-later");
     (void)poll_events(ctx, ev, 128);
     make_input(&inp, 230);
     inp.pointer.connected = 1u;
@@ -2203,7 +2222,9 @@ static void test_hr001_ui_fixes(void) {
     CHECK(strstr(g_dl.text_buf, "DISARMED") != NULL || strstr(g_dl.text_buf, "ARMED") != NULL,
           "flight HUD shows armed/disarmed text");
 
-    /* HR-001-04: pause modal buttons fit and are emitted inside the modal. */
+    /* HR-001-04 (T-090 / AUDIT-009 A-001): pause modal buttons must be emitted
+     * ABOVE the modal veil/panel (not on UI_LAYER_CONTENT under the panel), and
+     * focus/hover must change the emitted button commands. */
     (void)ui_go(ctx, &st, UI_SCREEN_PAUSE, 500);
     CHECK(ui_open_modal(ctx, &st, UI_MODAL_CONFIRM_EXIT_FLIGHT, 502) == UI_OK,
           "open exit modal from pause");
@@ -2215,6 +2236,162 @@ static void test_hr001_ui_fixes(void) {
     CHECK(strstr(g_dl.text_buf, "\xd0\x9e\xd0\xa2\xd0\x9c\xd0\x95\xd0\x9d\xd0\x90") != NULL ||
               strstr(g_dl.text_buf, "CANCEL") != NULL,
           "modal cancel button visible");
+    {
+        const uint32_t col_amber = 0xff4dc2ffu;  /* UI_COL_AMBER */
+        const uint32_t col_bg2 = 0xff151208u;    /* UI_COL_BG2 */
+        const uint32_t col_panel2 = 0xff2c2e0fu; /* UI_COL_PANEL2 */
+        uint32_t veil_layer = 0, panel_layer = 0;
+        int veil_ok = 0, panel_ok = 0;
+        int cancel_text_ok = 0, ok_text_ok = 0;
+        uint32_t cancel_text_layer = 0, ok_text_layer = 0;
+        int cancel_bg_ok = 0, ok_bg_ok = 0;
+        uint32_t cancel_bg_layer = 0, ok_bg_layer = 0;
+        uint32_t cancel_bg_color = 0, ok_bg_color = 0;
+        float cancel_x = 0.0f, cancel_y = 0.0f, ok_x = 0.0f;
+        uint32_t i;
+        for (i = 0; i < g_dl.rec_count; i++) {
+            const rr_draw_cmd *c = &g_dl.rec[i];
+            if (c->kind == (uint32_t)RR_CMD_QUAD) {
+                if (c->rect[0] <= 1.0f && c->rect[1] <= 1.0f && c->rect[2] >= 1279.0f &&
+                    c->rect[3] >= 719.0f) {
+                    veil_layer = c->layer;
+                    veil_ok = 1;
+                }
+                if (c->rect[2] > 559.0f && c->rect[2] < 561.0f && c->rect[3] > 100.0f &&
+                    c->layer > veil_layer) {
+                    panel_layer = c->layer;
+                    panel_ok = 1;
+                }
+                if (c->rect[3] > 41.0f && c->rect[3] < 43.0f && c->rect[2] > 255.0f &&
+                    c->rect[2] < 257.0f) {
+                    if (c->rect[0] < 500.0f) {
+                        cancel_x = c->rect[0];
+                        cancel_y = c->rect[1];
+                        cancel_bg_color = c->color;
+                        cancel_bg_layer = c->layer;
+                        cancel_bg_ok = 1;
+                    } else {
+                        ok_x = c->rect[0];
+                        ok_bg_color = c->color;
+                        ok_bg_layer = c->layer;
+                        ok_bg_ok = 1;
+                    }
+                }
+            }
+        }
+        CHECK(veil_ok, "modal veil quad emitted");
+        CHECK(panel_ok && panel_layer > veil_layer, "modal panel emitted above veil");
+        for (i = 0; i < g_dl.rec_count; i++) {
+            const rr_draw_cmd *c = &g_dl.rec[i];
+            const char *txt;
+            if (c->kind != (uint32_t)RR_CMD_TEXT || c->text_len == 0u)
+                continue;
+            if (c->text_offset + c->text_len > RR_MAX_TEXT_BYTES)
+                continue;
+            txt = g_dl.raw_text + c->text_offset;
+            {
+                static const char cancel_ru[] = "\xd0\x9e\xd0\xa2\xd0\x9c\xd0\x95\xd0\x9d"
+                                                "\xd0\x90";
+                static const char ok_ru[] = "\xd0\x94\xd0\x90, \xd0\x92\xd0\xab\xd0\x99"
+                                            "\xd0\xa2\xd0\x98";
+                if (strlen(cancel_ru) == (size_t)c->text_len &&
+                    !strncmp(txt, cancel_ru, strlen(cancel_ru))) {
+                    cancel_text_ok = 1;
+                    cancel_text_layer = c->layer;
+                } else if (strlen(ok_ru) == (size_t)c->text_len &&
+                           !strncmp(txt, ok_ru, strlen(ok_ru))) {
+                    ok_text_ok = 1;
+                    ok_text_layer = c->layer;
+                } else if (strlen("YES, EXIT") == (size_t)c->text_len &&
+                           !strncmp(txt, "YES, EXIT", strlen("YES, EXIT"))) {
+                    ok_text_ok = 1;
+                    ok_text_layer = c->layer;
+                } else if (strlen("CANCEL") == (size_t)c->text_len &&
+                           !strncmp(txt, "CANCEL", strlen("CANCEL"))) {
+                    cancel_text_ok = 1;
+                    cancel_text_layer = c->layer;
+                }
+            }
+        }
+        CHECK(cancel_text_ok && cancel_text_layer > panel_layer,
+              "modal CANCEL text layer above modal panel");
+        CHECK(ok_text_ok && ok_text_layer > panel_layer, "modal OK text layer above modal panel");
+        CHECK(cancel_bg_ok && cancel_bg_layer > panel_layer,
+              "modal CANCEL button bg layer above modal panel");
+        CHECK(ok_bg_ok && ok_bg_layer > panel_layer, "modal OK button bg layer above modal panel");
+        CHECK(cancel_bg_color == col_amber && ok_bg_color == col_bg2,
+              "modal default focus highlights CANCEL button");
+        CHECK(panel_ok && cancel_text_layer == panel_layer + 3u,
+              "modal button text drawn on UI_LAYER_MODAL+3");
+
+        /* Focus moves to OK: emitted button colours swap and frame hash changes. */
+        ui_build_stats_get(ctx, &s1);
+        tap_key(ctx, &st, UI_KEY_RIGHT, 506);
+        CHECK(st.dialog_choice == 1u, "modal focus moved to OK");
+        make_frame(&fi, 508, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build pause modal focused OK");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit pause modal focused OK");
+        rr_draw_list_end(&g_dl);
+        ui_build_stats_get(ctx, &s2);
+        CHECK(s2.hash != s1.hash, "modal focus change changes emitted frame");
+        {
+            uint32_t nv_ok = 0, nv_bg = 0;
+            int nv_okb = 0, nv_bgb = 0;
+            uint32_t i2;
+            for (i2 = 0; i2 < g_dl.rec_count; i2++) {
+                const rr_draw_cmd *c = &g_dl.rec[i2];
+                if (c->kind == (uint32_t)RR_CMD_QUAD && c->rect[3] > 41.0f &&
+                    c->rect[3] < 43.0f && c->rect[2] > 255.0f && c->rect[2] < 257.0f) {
+                    if (c->rect[0] < 500.0f) {
+                        nv_bg = c->color;
+                        nv_bgb = 1;
+                    } else {
+                        nv_ok = c->color;
+                        nv_okb = 1;
+                    }
+                }
+            }
+            CHECK(nv_okb && nv_bgb, "modal buttons emitted after focus change");
+            CHECK(nv_okb && nv_ok == col_amber && nv_bgb && nv_bg == col_bg2,
+                  "modal OK button highlighted after focus change");
+        }
+
+        /* Hover over the unfocused CANCEL button changes its emitted bg. */
+        make_frame(&fi, 510, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build pause modal before hover");
+        {
+            uint32_t hover_bg = ~col_bg2;
+            int hover_bg_ok = 0, hover_layer_ok = 0;
+            make_input(&inp, 512);
+            inp.pointer.connected = 1u;
+            inp.pointer.x_px = (int32_t)(cancel_x + 100.0f);
+            inp.pointer.y_px = (int32_t)(cancel_y + 21.0f);
+            (void)ui_update(ctx, &st, &inp);
+            make_frame(&fi, 514, 1280, 720);
+            CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build pause modal hovered");
+            (void)rr_draw_list_begin(RR_PASS_UI);
+            CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit pause modal hovered");
+            rr_draw_list_end(&g_dl);
+            {
+                uint32_t i3;
+                for (i3 = 0; i3 < g_dl.rec_count; i3++) {
+                    const rr_draw_cmd *c = &g_dl.rec[i3];
+                    if (c->kind == (uint32_t)RR_CMD_QUAD && c->rect[3] > 41.0f &&
+                        c->rect[3] < 43.0f && c->rect[2] > 255.0f && c->rect[2] < 257.0f &&
+                        c->rect[0] < 500.0f) {
+                        hover_bg = c->color;
+                        hover_bg_ok = 1;
+                        hover_layer_ok = c->layer > panel_layer;
+                    }
+                }
+            }
+            CHECK(hover_bg_ok && hover_layer_ok, "hovered CANCEL button emitted above panel");
+            CHECK(hover_bg_ok && hover_bg == col_panel2,
+                  "hover changes unfocused modal CANCEL button bg");
+        }
+        (void)ok_x;
+    }
     ui_destroy(ctx);
 }
 

@@ -89,9 +89,34 @@ PAUSE → модалка → MAIN; далее MAIN), пресеты/уровен
 - Контент OSD: `osd_cells` 45–52 непустых ячейки на кадр (5 строк телеметрии),
   `osd_seq` растёт по мере изменения времени/состояния.
 - Тесты/гейты T-086: default SDL3 `ctest -LE slow -j4` **53/53 PASS**
-  (`mt_app_smoke` 54, `mt_app_gl_smoke` 27, `mt_app_e2e` 129,
-  `fc_sitl_unit` 346, `ui_layer_unit` 518); virtual-only **52/52 PASS**
+  (`mt_app_smoke` 54, `mt_app_gl_smoke` 27, `mt_app_e2e` 129 на момент T-086
+  — после T-088/T-090 актуально 140, `fc_sitl_unit` 346, `ui_layer_unit` 518
+  — после T-090 актуально 542); virtual-only **52/52 PASS**
   (`mt_app_gl_smoke` SKIP 77); `check_deps` OK (14), `check_flags` OK (30, обе
   сборки), `check_symbols --platform windows` OK (9 библиотек, 63 228 инструкций),
   `check_mojibake` OK (639 файлов, 128 бинарных); GL-пиксельная проверка OSD:
   1480 точных пикселей `#F2F5FA` в кадре 640×360 (порог теста >100).
+
+## 5. T-090 (2026-12-19, информативно: `stage4-bando` и счётчики)
+
+- **Сценарий `stage4-bando` после T-088/T-090:** дефолт `--frames` увеличен
+  90 → 140; клавиши: PAUSE 98–99, выход из модалки 104–111, возврат в MAIN
+  114–117 (`g_keys_bando`, `src/app/mt_app.c`). Прежние 90 кадров не доходили
+  до паузы/модалки.
+- **GL, та же машина (GTX 1050 Ti, GCC 16.2.0 MinGW, Release/Ninja, сборка
+  `build-t090-clean`):** `mt_app --scenario stage4-bando --frames 600
+  --width 1280 --height 720 --vsync 0 --no-save` — два прогона:
+  **743,3 fps / 1,345 ms** и **748,5 fps / 1,336 ms**; `draw_calls` 528–533,
+  `triangles` 8306–8316, `vram_kb=9000`, `asset_vram=12 009 472` Б,
+  `fc_armed=1`, `osd_cells=46`, `nan=0`. Запас к бюджету 60 FPS (>16,6 мс)
+  более 12×.
+- **Headless:** `mt_app --headless --scenario stage4-bando --frames 600
+  --width 1280 --height 720 --no-save` — ~1,11 с процесса (с учётом
+  запуска/загрузки уровня и UI-ассетов), `ticks=74533`.
+- **Тесты T-090:** cleanroom `ctest -LE slow -j4` **53/53 PASS**
+  (`mt_app_smoke` 54, `mt_app_gl_smoke` 29, `mt_app_e2e` **140**,
+  `ui_layer_unit` 542); betaflight clang-cl `ctest -LE "slow|level" -j4`
+  **59/59 PASS** (`mt_app_e2e` 140, в headless OSD betaflight: `osd_cells=9`
+  в финале кадра 140, порог `5..32`; cleanroom `osd_cells=50..52`, порог
+  `>20`). Гейты `check_deps`/`check_mojibake`/`check_flags`/`check_symbols` —
+  OK на обеих сборках.

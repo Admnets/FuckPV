@@ -599,14 +599,14 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
     }
     if (tab == 5) {
         static const char *lic[10] = {"FuckPV — GPL-3.0-or-later",
-                                      "Betaflight 4.5.1 — GPL-3.0",
+                                      "Betaflight 4.5.1 — GPL-3.0-or-later",
                                       "IBM Plex Sans — SIL OFL 1.1",
-                                      "JetBrains Mono — SIL OFL 1.1",
+                                      "SDL3 — zlib · own modules — MIT",
                                       "ui_font_xs: 8 px, 191 glyphs, 256×128 R8",
                                       "ui_font_small: 12 px, 191 glyphs, 256×256 R8",
                                       "ui_font: 16 px, 191 glyphs, 512×256 R8",
                                       "ui_font_large: 24/32/48 px strikes R8 AA",
-                                      "TTF files are not shipped (LICENSES/)",
+                                      "TTF files are not shipped (OFL-IBM-Plex.txt)",
                                       "UI_API v2 · render_retro v0.6 · OSD 30×16"};
         float x = 740.0f;
         float y = 146.0f;

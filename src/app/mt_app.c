@@ -413,7 +413,7 @@ static int scenario_default_frames(app_scenario s) {
     case SCEN_STAGE4:
         return 140;
     case SCEN_STAGE4_BANDO:
-        return 90;
+        return 140;
     case SCEN_SETTINGS:
         return 50;
     case SCEN_CALIB:

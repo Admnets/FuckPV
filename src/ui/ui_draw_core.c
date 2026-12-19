@@ -603,8 +603,8 @@ void ui_d_hintbar_flight(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in,
     ui_d_hintbar_impl(ctx, st, in, keys, labels, n, 1);
 }
 
-void ui_d_tag(ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color, int small,
-              int focused_bg) {
+void ui_d_tag_layer(ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color, int small,
+                    int focused_bg, uint32_t layer) {
     float tw;
     float w;
     if (!ctx || !text)
@@ -612,36 +612,43 @@ void ui_d_tag(ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color,
     tw = ui_d_text_width_virtual(ctx, text, small);
     w = tw + 12.0f;
     if (focused_bg) {
-        ui_d_quad(ctx, xv, yv, w, small ? 20.0f : 24.0f, color, UI_LAYER_CONTENT);
-        ui_d_text(ctx, xv + 6.0f, yv + (small ? 1.0f : 1.0f), text, small, UI_COL_BG,
-                  UI_LAYER_CONTENT + 1u, 0);
+        ui_d_quad(ctx, xv, yv, w, small ? 20.0f : 24.0f, color, layer);
+        ui_d_text(ctx, xv + 6.0f, yv + (small ? 1.0f : 1.0f), text, small, UI_COL_BG, layer + 1u, 0);
     } else {
-        ui_d_outline(ctx, xv, yv, w, small ? 20.0f : 24.0f, 1.0f, color, UI_LAYER_CONTENT);
-        ui_d_text(ctx, xv + 6.0f, yv + (small ? 1.0f : 1.0f), text, small, color,
-                  UI_LAYER_CONTENT + 1u, 0);
+        ui_d_outline(ctx, xv, yv, w, small ? 20.0f : 24.0f, 1.0f, color, layer);
+        ui_d_text(ctx, xv + 6.0f, yv + (small ? 1.0f : 1.0f), text, small, color, layer + 1u, 0);
     }
+}
+
+void ui_d_tag(ui_ctx *ctx, float xv, float yv, const char *text, uint32_t color, int small,
+              int focused_bg) {
+    ui_d_tag_layer(ctx, xv, yv, text, color, small, focused_bg, UI_LAYER_CONTENT);
+}
+
+float ui_d_button_layer(ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
+                        int focused, int hovered, uint32_t layer) {
+    if (focused) {
+        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_AMBER, layer);
+        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, hovered ? UI_COL_HI : UI_COL_AMBER, layer + 1u);
+        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
+                             0, UI_COL_BG, layer + 1u, 1, 1, UI_COL_BG, NULL);
+    } else if (hovered) {
+        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_PANEL2, layer);
+        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_AMBER, layer + 1u);
+        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
+                             0, UI_COL_HI, layer + 1u, 0, 1, 0u, NULL);
+    } else {
+        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_BG2, layer);
+        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_LINE2, layer + 1u);
+        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
+                             0, UI_COL_HI, layer + 1u, 0, 1, 0u, NULL);
+    }
+    return wv;
 }
 
 float ui_d_button(ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
                   int focused, int hovered) {
-    if (focused) {
-        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_AMBER, UI_LAYER_CONTENT);
-        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, hovered ? UI_COL_HI : UI_COL_AMBER,
-                     UI_LAYER_CONTENT + 1u);
-        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
-                             0, UI_COL_BG, UI_LAYER_CONTENT + 1u, 1, 1, UI_COL_BG, NULL);
-    } else if (hovered) {
-        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_PANEL2, UI_LAYER_CONTENT);
-        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
-        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
-                             0, UI_COL_HI, UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
-    } else {
-        ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_BG2, UI_LAYER_CONTENT);
-        ui_d_outline(ctx, xv, yv, wv, hv, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
-        ui_d_text_clip_align(ctx, xv + 6.0f, yv + (hv - 22.0f) * 0.5f, wv - 12.0f, wv - 12.0f, text,
-                             0, UI_COL_HI, UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
-    }
-    return wv;
+    return ui_d_button_layer(ctx, xv, yv, wv, hv, text, focused, hovered, UI_LAYER_CONTENT);
 }
 
 void ui_d_menu_row(ui_ctx *ctx, float xv, float yv, float wv, float hv, const char *text,
@@ -892,7 +899,7 @@ void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     if (st->modal == (uint8_t)UI_MODAL_ERROR_BANNER) {
         ui_d_quad(ctx, 64.0f, 596.0f, 1152.0f, 32.0f, UI_COL_BG2, UI_LAYER_MODAL);
         ui_d_outline(ctx, 64.0f, 596.0f, 1152.0f, 32.0f, 1.0f, UI_COL_ERR, UI_LAYER_MODAL + 1u);
-        ui_d_tag(ctx, 72.0f, 602.0f, "UE", UI_COL_ERR, 1, 0);
+        ui_d_tag_layer(ctx, 72.0f, 602.0f, "UE", UI_COL_ERR, 1, 0, UI_LAYER_MODAL + 2u);
         ui_d_text_clip(ctx, 120.0f, 602.0f, 300.0f, ui_tr(ctx, "modal.error_banner"), 1, UI_COL_ERR,
                        UI_LAYER_MODAL + 1u, 0, 0u, NULL);
         ui_d_text_clip(ctx, 430.0f, 602.0f, 220.0f, ui_tr(ctx, "err.level_missing"), 1, UI_COL_DIM,
@@ -960,10 +967,12 @@ void ui_d_modal(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
             ok_text = ui_tr(ctx, "modal.delete_ok");
         else if (st->modal == (uint8_t)UI_MODAL_CONFIRM_QUIT_APP)
             ok_text = ui_tr(ctx, "modal.quit_ok");
-        ui_d_button(ctx, x + 18.0f, by, bw, 42.0f, ui_tr(ctx, "modal.no"), st->dialog_choice == 0u,
-                    ui_hit_hovered(ctx, 0x5100u));
-        ui_d_button(ctx, x + 18.0f + bw + 12.0f, by, bw, 42.0f, ok_text, st->dialog_choice == 1u,
-                    ui_hit_hovered(ctx, 0x5101u));
+        ui_d_button_layer(ctx, x + 18.0f, by, bw, 42.0f, ui_tr(ctx, "modal.no"),
+                          st->dialog_choice == 0u, ui_hit_hovered(ctx, 0x5100u),
+                          UI_LAYER_MODAL + 2u);
+        ui_d_button_layer(ctx, x + 18.0f + bw + 12.0f, by, bw, 42.0f, ok_text,
+                          st->dialog_choice == 1u, ui_hit_hovered(ctx, 0x5101u),
+                          UI_LAYER_MODAL + 2u);
         ui_d_hit(ctx, 0x5100u, UI_HIT_BUTTON, 0u, 0, 0u, x + 18.0f, by, bw, 42.0f);
         ui_d_hit(ctx, 0x5101u, UI_HIT_BUTTON, 1u, 1, 0u, x + 18.0f + bw + 12.0f, by, bw, 42.0f);
         (void)in;
