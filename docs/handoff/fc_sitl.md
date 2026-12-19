@@ -1760,3 +1760,29 @@ python tools/upload_osd_font.py font.mcm [--host 127.0.0.1] [--port 5761]
 - Визуальная проверка `mt_test_frames --level race_ring --camera start_spawn --width 640 --height 360
   --profile clean --osd`: фон OSD-глифов прозрачный (видео видно вокруг/внутри глифов), белые
   штрихи с чёрной обводкой, тёмных плашек 12×18 нет; OSD on/off различаются (проверка теста).
+
+---
+
+## T-086 — читаемый OSD в cleanroom-бэкенде (HR-001-03)
+
+**Состояние:** `src/fc_sitl/fc_cleanroom.c` формирует реальный `fc_osd_frame` (30×16,
+MAX7456 и MSP_DP одинаково) с частотой `cfg.osd.framerate_hz` (по умолчанию 12 Гц;
+blink-фаза 2 Гц сохранена). Строки телеметрии (только printable ASCII, `attr=0`,
+в 80% safe area рендерера: cols 3..26, rows 2..13):
+
+- row 2: `ARMED`/`DISARMED`/`FAILSAFE` + `ACRO` (режим cleanroom rate);
+- row 3: `BAT <V>V <A>A` (при отсутствии `VALID_VBAT/IBAT` — `--.-`);
+- row 4: `THR <0..100>%`;
+- row 5: `TIME MM:SS` (тики 8 кГц, 99:59 cap);
+- row 6: `R:<dps> P:<dps> Y:<dps>` (гироскоп deg/s, ±999 cap).
+
+`osd_seq` (`out->osd_seq`, `fc_state_hash`) инкрементируется при видимом изменении
+кадра и смене blink-фазы; стартовая канва после `fc_create`/`fc_reset` остаётся
+`0x20/attr 0` (как раньше). `fc_osd_font`/`fc_osd_upload_glyph`/`font_rev`,
+`fc_state_hash` (новых полей в хеш нет), контракт T-078 и betaflight-путь не менялись;
+рендерер (`rr_core.c`) правок не потребовал — его safe-area и OSD-проход уже рисуют
+непустые глифы. Детерминизм: одинаковый поток входов даёт одинаковые `ch/attr/seq`;
+`hover_fc` golden не затронут (OSD=NONE). Тесты: `test_osd_content` в
+`tests/unit/test_fc_sitl.c` (контент, arm/throttle/rates/time, safe area, MSP_DP,
+детерминизм), всего `fc_sitl_unit` 346 проверок. Проверки сборки/гейтов — см.
+`docs/handoff/mt_app.md` (T-086).

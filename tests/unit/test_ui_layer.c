@@ -2218,6 +2218,146 @@ static void test_hr001_ui_fixes(void) {
     ui_destroy(ctx);
 }
 
+/* T-086 (HR-001-01): клик по карточке уровня/пресета и клавиатурное
+ * перемещение только выбирают; старт полёта — отдельное явное действие. */
+static void test_hr001_levels_selection(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_frame_in fi;
+    ui_input_frame inp;
+    ui_event ev[64];
+    (void)poll_events(ctx, ev, 64);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 100); /* MAIN -> LEVELS */
+    CHECK(st.screen == UI_SCREEN_LEVELS, "HR-001-01: MAIN confirm -> LEVELS");
+    make_frame(&fi, 110, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "HR-001-01: build LEVELS");
+    (void)poll_events(ctx, ev, 64);
+    st.pending_request = 0u;
+
+    /* клик по карточке пресета 1 (y 286..408): только выбор пресета */
+    make_input(&inp, 120);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 320;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.preset_cursor == 1u, "HR-001-01: click preset card selects preset");
+    CHECK(st.screen == UI_SCREEN_LEVELS, "HR-001-01: click preset card stays LEVELS");
+    CHECK(st.pending_request == 0u, "HR-001-01: click preset card no request");
+    make_input(&inp, 121);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 320;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, 122, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "HR-001-01: rebuild after preset click");
+
+    /* клик по карточке уровня 1 (y 340..510): только фокус */
+    make_input(&inp, 130);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 700;
+    inp.pointer.y_px = 400;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.focus == 1u, "HR-001-01: click level card selects level");
+    CHECK(st.screen == UI_SCREEN_LEVELS, "HR-001-01: click level card stays LEVELS");
+    CHECK(st.pending_request == 0u, "HR-001-01: click level card no request");
+    make_input(&inp, 131);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 700;
+    inp.pointer.y_px = 400;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, 132, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "HR-001-01: rebuild after level click");
+
+    /* клик по карточке уровня 0 и пресета 2 */
+    make_input(&inp, 140);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 700;
+    inp.pointer.y_px = 200;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.focus == 0u && st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+          "HR-001-01: click level 0 selects only");
+    make_input(&inp, 141);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 700;
+    inp.pointer.y_px = 200;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, 142, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "HR-001-01: rebuild before preset2 click");
+    make_input(&inp, 150);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 460;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.preset_cursor == 2u && st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+          "HR-001-01: click preset 2 selects only");
+    make_input(&inp, 151);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 200;
+    inp.pointer.y_px = 460;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+
+    /* клавиатурное перемещение/смена пресета не стартует полёт */
+    tap_key(ctx, &st, UI_KEY_DOWN, 160);
+    CHECK(st.focus == 1u && st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+          "HR-001-01: keyboard DOWN selects level only");
+    tap_key(ctx, &st, UI_KEY_UP, 170);
+    CHECK(st.focus == 0u, "HR-001-01: keyboard UP moves focus");
+    tap_key(ctx, &st, UI_KEY_LEFT, 180);
+    CHECK(st.preset_cursor == 1u, "HR-001-01: keyboard LEFT changes preset");
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 190);
+    CHECK(st.preset_cursor == 2u, "HR-001-01: keyboard TAB_NEXT changes preset");
+    CHECK(st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+          "HR-001-01: keyboard selection stays LEVELS, no request");
+
+    /* явное действие: клик по кнопке «В ПОЛЁТ» выбранной карточки */
+    make_frame(&fi, 200, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "HR-001-01: rebuild before start action");
+    make_input(&inp, 201);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 1050;
+    inp.pointer.y_px = 170;
+    inp.pointer.buttons = 0u;
+    (void)ui_update(ctx, &st, &inp);
+    make_input(&inp, 202);
+    inp.pointer.connected = 1u;
+    inp.pointer.x_px = 1050;
+    inp.pointer.y_px = 170;
+    inp.pointer.buttons = 1u;
+    (void)ui_update(ctx, &st, &inp);
+    CHECK(st.screen == UI_SCREEN_FLIGHT, "HR-001-01: explicit start action -> FLIGHT");
+    CHECK((st.pending_request & (UI_REQ_LOAD_LEVEL | UI_REQ_START_FLIGHT)) ==
+              (UI_REQ_LOAD_LEVEL | UI_REQ_START_FLIGHT),
+          "HR-001-01: explicit start emits LOAD_LEVEL|START_FLIGHT");
+    CHECK(st.level_id == 0u && st.drone_preset_id == 2u,
+          "HR-001-01: start uses selected level/preset");
+    st.pending_request = 0u;
+    ui_destroy(ctx);
+
+    /* явное подтверждение Enter тоже стартует полёт */
+    ctx = new_ctx_with_defaults(&st);
+    (void)poll_events(ctx, ev, 64);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 300); /* MAIN -> LEVELS */
+    tap_key(ctx, &st, UI_KEY_DOWN, 310);
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 320);
+    CHECK(st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+          "HR-001-01: keyboard select before Enter stays LEVELS");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 330);
+    CHECK(st.screen == UI_SCREEN_FLIGHT, "HR-001-01: Enter confirm -> FLIGHT");
+    CHECK((st.pending_request & (UI_REQ_LOAD_LEVEL | UI_REQ_START_FLIGHT)) ==
+              (UI_REQ_LOAD_LEVEL | UI_REQ_START_FLIGHT),
+          "HR-001-01: Enter emits LOAD_LEVEL|START_FLIGHT");
+    st.pending_request = 0u;
+    ui_destroy(ctx);
+}
+
 int main(void) {
     reset_stubs();
     test_header_contract();
@@ -2225,6 +2365,7 @@ int main(void) {
     test_formatting_and_tr();
     test_state_settings();
     test_navigation_and_modals();
+    test_hr001_levels_selection();
     test_settings_navigation();
     test_device_name_display();
     test_hr001_ui_fixes();

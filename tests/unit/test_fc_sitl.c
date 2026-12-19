@@ -1002,6 +1002,158 @@ static void test_osd_bb_msp(void) {
     }
 }
 
+static int osd_row_has(const fc_osd_frame *f, int row, const char *needle) {
+    char tmp[FC_OSD_COLS + 1];
+    if (!f || row < 0 || row >= FC_OSD_ROWS)
+        return 0;
+    memcpy(tmp, f->ch[row], FC_OSD_COLS);
+    tmp[FC_OSD_COLS] = '\0';
+    return strstr(tmp, needle) != NULL;
+}
+
+static uint32_t osd_nonblank(const fc_osd_frame *f) {
+    uint32_t n = 0u;
+    if (!f)
+        return 0u;
+    for (int y = 0; y < FC_OSD_ROWS; y++)
+        for (int x = 0; x < FC_OSD_COLS; x++)
+            if (f->ch[y][x] != 0x20u && f->ch[y][x] != 0u)
+                n++;
+    return n;
+}
+
+static int osd_chars_valid(const fc_osd_frame *f) {
+    if (!f)
+        return 0;
+    for (int y = 0; y < FC_OSD_ROWS; y++)
+        for (int x = 0; x < FC_OSD_COLS; x++) {
+            uint8_t ch = f->ch[y][x];
+            if (ch != 0x20u && (ch < 0x21u || ch > 0x7Eu))
+                return 0;
+            if (f->attr[y][x] != 0u)
+                return 0;
+        }
+    return 1;
+}
+
+/* Рендерер OSD draw'ит 80% safe area SD: cols 3..26, rows 2..13. */
+static int osd_in_safe_area(const fc_osd_frame *f) {
+    if (!f)
+        return 0;
+    for (int y = 0; y < FC_OSD_ROWS; y++)
+        for (int x = 0; x < FC_OSD_COLS; x++)
+            if (f->ch[y][x] != 0x20u && f->ch[y][x] != 0u) {
+                if (y < 2 || y > 13 || x < 3 || x > 26)
+                    return 0;
+            }
+    return 1;
+}
+
+/* T-086 (HR-001-03): clean-room OSD реально заполняет кадр читаемой
+ * телеметрией (armed, газ, режим, время, батарея, темпы), детерминирован;
+ * весь контент — внутри safe area рендерера (cols 3..26, rows 2..13). */
+static void test_osd_content(void) {
+    fc_config cfg = make_cfg();
+    cfg.osd.mode = (uint8_t)FC_OSD_MODE_MAX7456;
+    fc_ctx *c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "osd content create");
+    if (!c)
+        return;
+    const fc_osd_frame *fr = fc_osd_get(c);
+    CHECK(fr != NULL, "osd content frame");
+    CHECK(fr != NULL && osd_nonblank(fr) == 0u, "osd canvas blank before first step");
+
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    fc_set_rc(c, &rc);
+    fc_sensors s = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+    fc_outputs o;
+    memset(&o, 0, sizeof(o));
+    fc_step(c, &s, &o);
+    CHECK(o.osd == fr && fr != NULL, "osd content out->osd");
+    CHECK(fr != NULL && osd_nonblank(fr) > 20u, "osd content drawn after first step");
+    CHECK(fr != NULL && osd_row_has(fr, 2, "DISARMED"), "osd row2 DISARMED");
+    CHECK(fr != NULL && osd_row_has(fr, 2, "ACRO"), "osd row2 mode ACRO");
+    CHECK(fr != NULL && osd_row_has(fr, 3, "BAT 22.2V 5.0A"), "osd row3 BAT 22.2V 5.0A");
+    CHECK(fr != NULL && osd_row_has(fr, 4, "THR 0%"), "osd row4 THR 0%");
+    CHECK(fr != NULL && osd_row_has(fr, 5, "TIME 00:00"), "osd row5 TIME 00:00");
+    CHECK(fr != NULL && osd_row_has(fr, 6, "R:0 P:0 Y:0"), "osd row6 rates 0");
+    CHECK(fr != NULL && osd_chars_valid(fr), "osd chars printable ASCII, attr 0");
+    CHECK(fr != NULL && osd_in_safe_area(fr), "osd content inside 80% safe area");
+    CHECK(fr != NULL && o.osd_seq > 0u, "osd seq advances on first draw");
+
+    uint32_t seq0 = o.osd_seq;
+    uint64_t t = 1u;
+    rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+    fc_set_rc(c, &rc);
+    for (; t <= 666u; t++) {
+        s = make_sensors(t, MT_DEG_TO_RAD * 100.0f, -MT_DEG_TO_RAD * 45.0f, 0.0f);
+        fc_step(c, &s, &o);
+    }
+    CHECK(fr != NULL && osd_row_has(fr, 2, "ARMED"), "osd row2 ARMED after arm");
+    CHECK(fr != NULL && osd_row_has(fr, 4, "THR 50%"), "osd row4 THR 50%");
+    CHECK(fr != NULL && osd_row_has(fr, 6, "R:100 P:-45 Y:0"), "osd row6 rates deg/s");
+    CHECK(fr != NULL && osd_in_safe_area(fr), "osd armed content in safe area");
+    CHECK(o.osd_seq > seq0, "osd seq advances when content changes");
+
+    for (; t <= 9000u; t++) {
+        s = make_sensors(t, 0.0f, 0.0f, 0.0f);
+        fc_step(c, &s, &o);
+    }
+    CHECK(fr != NULL && osd_row_has(fr, 5, "TIME 00:01"), "osd row5 TIME 00:01 at 1 s");
+    uint32_t seq1 = o.osd_seq;
+
+    /* Детерминизм: второй контекст с тем же потоком даёт тот же кадр/seq. */
+    fc_ctx *c2 = fc_create(&cfg, NULL);
+    CHECK(c2 != NULL, "osd content create 2");
+    if (c2) {
+        fc_outputs o2;
+        memset(&o2, 0, sizeof(o2));
+        rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+        fc_set_rc(c2, &rc);
+        s = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+        fc_step(c2, &s, &o2);
+        rc = make_rc(1500u, 1500u, 1500u, 1500u, 2000u);
+        fc_set_rc(c2, &rc);
+        for (t = 1u; t <= 9000u; t++) {
+            if (t <= 666u)
+                s = make_sensors(t, MT_DEG_TO_RAD * 100.0f, -MT_DEG_TO_RAD * 45.0f, 0.0f);
+            else
+                s = make_sensors(t, 0.0f, 0.0f, 0.0f);
+            fc_step(c2, &s, &o2);
+        }
+        const fc_osd_frame *fr2 = fc_osd_get(c2);
+        CHECK(fr2 != NULL && fr2->seq == fr->seq && o2.osd_seq == seq1, "osd deterministic seq");
+        CHECK(fr2 != NULL && memcmp(fr2->ch, fr->ch, sizeof(fr2->ch)) == 0 &&
+                  memcmp(fr2->attr, fr->attr, sizeof(fr2->attr)) == 0,
+              "osd deterministic canvas");
+        fc_destroy(c2);
+    }
+
+    /* MSP_DP в cleanroom также получает читаемую канву (та же телеметрия). */
+    {
+        fc_config cfg_dp = make_cfg();
+        cfg_dp.osd.mode = (uint8_t)FC_OSD_MODE_MSP_DP;
+        fc_ctx *cdp = fc_create(&cfg_dp, NULL);
+        CHECK(cdp != NULL, "osd msp dp content create");
+        if (cdp) {
+            const fc_osd_frame *fdp = fc_osd_get(cdp);
+            CHECK(fdp != NULL && osd_nonblank(fdp) == 0u, "osd msp dp blank before step");
+            rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+            fc_set_rc(cdp, &rc);
+            s = make_sensors(0u, 0.0f, 0.0f, 0.0f);
+            fc_outputs od;
+            memset(&od, 0, sizeof(od));
+            fc_step(cdp, &s, &od);
+            fdp = fc_osd_get(cdp);
+            CHECK(fdp != NULL && osd_nonblank(fdp) > 20u && osd_row_has(fdp, 2, "DISARMED"),
+                  "osd msp dp content after step");
+            CHECK(fdp != NULL && osd_in_safe_area(fdp), "osd msp dp content in safe area");
+            fc_destroy(cdp);
+        }
+    }
+    fc_destroy(c);
+}
+
 static void test_loop_rates(void) {
     const uint16_t rates[3] = { 2000u, 4000u, 8000u };
     for (int r = 0; r < 3; r++) {
@@ -1226,6 +1378,7 @@ int main(void) {
     test_determinism();
     test_tick_resync();
     test_osd_bb_msp();
+    test_osd_content();
     test_loop_rates();
     test_nan_inputs();
     test_imu_internal_determinism();

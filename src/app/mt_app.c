@@ -83,7 +83,8 @@ typedef enum {
     SCEN_SETTINGS,
     SCEN_CALIB,
     SCEN_INPUT,
-    SCEN_QUIT
+    SCEN_QUIT,
+    SCEN_SELECT
 } app_scenario;
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
@@ -179,6 +180,11 @@ typedef struct {
     int hid_connected_flag;
     int hid_profile_loaded;
     uint32_t ui_fps_est;
+    /* T-086: счётчики выбора/спавна/падений для e2e/GL-проверок */
+    uint32_t flight_starts;
+    uint32_t respawn_count;
+    uint32_t crash_count;
+    uint8_t was_crashed;
     /* указатель/фокус окна */
     uint8_t ptr_connected;
     int32_t ptr_x;
@@ -367,6 +373,16 @@ static const scen_key g_keys_quit[] = {{5, MT_APP_KEY_BACK, 1},     {6, MT_APP_K
                                        {9, MT_APP_KEY_RIGHT, 1},    {10, MT_APP_KEY_RIGHT, 0},
                                        {11, MT_APP_KEY_CONFIRM, 1}, {12, MT_APP_KEY_CONFIRM, 0}};
 
+/* T-086 (HR-001-01): выбор уровня/пресета клавиатурой без старта полёта
+ * (UP/DOWN/LEFT/TAB только меняют выбор); старт — только явным CONFIRM на 50. */
+static const scen_key g_keys_select[] = {
+    {10, MT_APP_KEY_CONFIRM, 1},  {11, MT_APP_KEY_CONFIRM, 0},  {14, MT_APP_KEY_DOWN, 1},
+    {15, MT_APP_KEY_DOWN, 0},     {18, MT_APP_KEY_UP, 1},       {19, MT_APP_KEY_UP, 0},
+    {22, MT_APP_KEY_TAB_NEXT, 1}, {23, MT_APP_KEY_TAB_NEXT, 0}, {26, MT_APP_KEY_DOWN, 1},
+    {27, MT_APP_KEY_DOWN, 0},     {30, MT_APP_KEY_TAB_PREV, 1}, {31, MT_APP_KEY_TAB_PREV, 0},
+    {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0}, {50, MT_APP_KEY_CONFIRM, 1},
+    {51, MT_APP_KEY_CONFIRM, 0}};
+
 static const char *scenario_name(app_scenario s) {
     switch (s) {
     case SCEN_STAGE4:
@@ -381,6 +397,8 @@ static const char *scenario_name(app_scenario s) {
         return "input";
     case SCEN_QUIT:
         return "quit";
+    case SCEN_SELECT:
+        return "select";
     default:
         return "none";
     }
@@ -400,6 +418,8 @@ static int scenario_default_frames(app_scenario s) {
         return 80;
     case SCEN_QUIT:
         return 30;
+    case SCEN_SELECT:
+        return 60;
     default:
         return 60;
     }
@@ -587,6 +607,15 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
         in.dshot_valid = 0x0Fu;
     }
     cp_step(s->world, &in, &s->st);
+    if ((s->st.flags & CP_STATE_FLAG_CRASHED) != 0u) {
+        if (!ctx->was_crashed)
+            ctx->crash_count++;
+        ctx->was_crashed = 1u;
+    } else {
+        ctx->was_crashed = 0u;
+    }
+    if ((s->st.flags & CP_STATE_FLAG_RESPAWNED) != 0u)
+        ctx->respawn_count++;
     mt_sim_fc_fill_sensors(&s->st, s->fc_tick, &fs);
     fc_step(s->fc, &fs, &s->fcout);
     s->have_out = 1;
@@ -787,6 +816,42 @@ static int scene_load_level_mem(app_ctx *ctx, const char *path, int gl_ready) {
     return 0;
 }
 
+/* T-086 (HR-001-02): дрон стартует на опоре (земле/площадке), а не в воздухе.
+ * SPWN уровней задаёт стартовую точку над землёй (altitude_agl_m); для физики
+ * центр корпуса ставится на высоту опоры под точкой спавна (raycast вниз по
+ * COLL уровня, fallback — ground_y_m пресета) + габарит корпуса/пропов.
+ * Ориентация (yaw) из SPWN сохраняется. */
+static mt_vec3 app_ground_spawn_pos(const app_ctx *ctx, const cp_desc *desc, mt_vec3 pos) {
+    float rest = desc->body.body_radius_m;
+    float support_y = desc->body.ground_y_m;
+    float org[3];
+    float dir[3];
+    rr_ray_hit hit;
+    mt_status rst;
+
+    if ((desc->body.collision_mask & CB_COL_PROPS) != 0u && desc->body.prop_hit_radius_m > rest) {
+        rest = desc->body.prop_hit_radius_m;
+    }
+    if (!(rest > 0.0f) || !f32_finite(rest))
+        rest = 0.05f;
+    org[0] = pos.x;
+    org[1] = pos.y + 0.05f;
+    org[2] = pos.z;
+    dir[0] = 0.0f;
+    dir[1] = -1.0f;
+    dir[2] = 0.0f;
+    memset(&hit, 0, sizeof(hit));
+    hit.struct_size = (uint32_t)sizeof(hit);
+    if (ctx->level) {
+        rst = rr_level_raycast(ctx->level, org, dir, 200.0f, &hit);
+        if (rst == MT_OK && hit.normal[1] > 0.9f && hit.t > 1.0e-4f && f32_finite(hit.point[1]) &&
+            hit.point[1] <= pos.y + 0.01f)
+            support_y = hit.point[1];
+    }
+    pos.y = support_y + rest;
+    return pos;
+}
+
 static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t err_cap) {
     cp_desc desc;
     cp_desc desc_sp;
@@ -819,21 +884,25 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
     if (mt_vl_home_from_mtlvl(ctx->level_bytes, ctx->level_size, MT_VL_SPAWN_ANY, &home) == MT_OK) {
         have_spawn = 1;
     }
-    if (have_spawn) {
-        desc_sp = desc;
-        desc_sp.spawn_pos = home.pos;
-        desc_sp.spawn_rot = home.rot;
-        if (cp_validate(&desc_sp, err, err_cap) == MT_OK) {
-            desc = desc_sp;
-        } else {
-            have_spawn = 0;
-        }
-    }
     if (!have_spawn) {
         if (mt_vl_home_from_cp_desc(&desc, &home) != MT_OK) {
             err_msg("MT-E-CONFIG", "cannot determine pilot home/spawn");
             return 1;
         }
+    }
+    {
+        mt_vec3 grounded = app_ground_spawn_pos(ctx, &desc, home.pos);
+        printf("mt_app: SPAWN level_y=%.3f drone_y=%.3f body_radius=%.3f grounded=1\n",
+               (double)home.pos.y, (double)grounded.y, (double)desc.body.body_radius_m);
+        home.pos = grounded;
+        desc_sp = desc;
+        desc_sp.spawn_pos = home.pos;
+        desc_sp.spawn_rot = home.rot;
+        if (cp_validate(&desc_sp, err, err_cap) != MT_OK) {
+            err_msg("MT-E-CONFIG", "grounded spawn invalid: %s", err);
+            return 1;
+        }
+        desc = desc_sp;
     }
     mt_sim_fc_default_config(&desc, desc.master_seed, &fcfg);
     fcfg.osd.mode = (uint8_t)FC_OSD_MODE_MAX7456;
@@ -881,6 +950,9 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
     ctx->sim.fc_tick = 0u;
     ctx->sim.tick_count = 0u;
     ctx->sim.nan_count = 0u;
+    ctx->respawn_count = 0u;
+    ctx->crash_count = 0u;
+    ctx->was_crashed = 0u;
     cp_get_state(ctx->sim.world, &ctx->sim.st);
     mt_vl_config_default(&ctx->scene.vl_cfg);
     mt_vl_config_apply_preset(&ctx->scene.vl_cfg, &ctx->scene.pvl);
@@ -1406,6 +1478,9 @@ static void app_reset_flight(app_ctx *ctx) {
     ctx->sim.fc_tick = 0u;
     ctx->sim.tick_count = 0u;
     ctx->sim.nan_count = 0u;
+    ctx->respawn_count = 0u;
+    ctx->crash_count = 0u;
+    ctx->was_crashed = 0u;
     mt_vl_state_init(&ctx->scene.vl_state);
     mt_cam_vib_init(&ctx->scene.vib);
     ctx->font_loaded = 0;
@@ -1434,6 +1509,8 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
            ui_screen_id(ctx->uist.screen));
 
     if (req & UI_REQ_LOAD_LEVEL) {
+        /* T-086 (HR-001-01): LOAD_LEVEL только загружает/выбирает уровень;
+         * полёт не стартует — старт только по явному UI_REQ_START_FLIGHT. */
         char buf[1024];
         if (resolve_level_by_id(ctx->uist.level_id, buf, sizeof(buf))) {
             int lrc = scene_load_level_mem(ctx, buf, gl_ready);
@@ -1467,6 +1544,7 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
         if (resolve_preset_by_id(ctx->uist.drone_preset_id, buf, sizeof(buf)) &&
             scene_rebind(ctx, buf, err, sizeof(err)) == 0) {
             ctx->flight_active = 1;
+            ctx->flight_starts++;
             printf("mt_app: FLIGHT_START level=%s preset=%s seed=0x%016llx\n",
                    ctx->level_path_storage, ctx->preset_path_storage,
                    (unsigned long long)ctx->desc.master_seed);
@@ -1564,6 +1642,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
     case SCEN_QUIT:
         keys = g_keys_quit;
         n = sizeof(g_keys_quit) / sizeof(g_keys_quit[0]);
+        break;
+    case SCEN_SELECT:
+        keys = g_keys_select;
+        n = sizeof(g_keys_select) / sizeof(g_keys_select[0]);
         break;
     default:
         break;
@@ -1691,19 +1773,20 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
 /* -------------------------------------------------------------- CLI/help */
 
 static void usage(FILE *out) {
-    fprintf(out, "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
-                 "              [--width W] [--height H] [--frames N]\n"
-                 "              [--headless | --smoke]\n"
-                 "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit]\n"
-                 "              [--settings <file>] [--no-save]\n"
-                 "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
-                 "              [--input auto|synthetic|keyboard]\n"
-                 "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
-                 "              [--osd-readable] [--throttle-us N] [--help]\n"
-                 "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
-                 "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
-                 "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
-                 "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
+    fprintf(out,
+            "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
+            "              [--width W] [--height H] [--frames N]\n"
+            "              [--headless | --smoke]\n"
+            "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|select]\n"
+            "              [--settings <file>] [--no-save]\n"
+            "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
+            "              [--input auto|synthetic|keyboard]\n"
+            "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
+            "              [--osd-readable] [--throttle-us N] [--help]\n"
+            "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
+            "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
+            "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
+            "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
 }
 
 static int resolve_preset_path(app_options *o) {
@@ -1740,6 +1823,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_INPUT;
     else if (strcmp(s, "quit") == 0)
         *out = SCEN_QUIT;
+    else if (strcmp(s, "select") == 0)
+        *out = SCEN_SELECT;
     else
         return 0;
     return 1;
@@ -1833,6 +1918,38 @@ static int setup_scene_all(app_ctx *ctx) {
     return 0;
 }
 
+static uint32_t osd_nonblank_cells(const fc_osd_frame *f) {
+    uint32_t n = 0u;
+    int r;
+    int c;
+    if (!f)
+        return 0u;
+    for (r = 0; r < FC_OSD_ROWS; r++) {
+        for (c = 0; c < FC_OSD_COLS; c++) {
+            if (f->ch[r][c] != 0x20u && f->ch[r][c] != 0u)
+                n++;
+        }
+    }
+    return n;
+}
+
+static uint64_t osd_frame_hash(const fc_osd_frame *f) {
+    uint64_t h = 1469598103934665603ull;
+    int r;
+    int c;
+    if (!f)
+        return 0ull;
+    for (r = 0; r < FC_OSD_ROWS; r++) {
+        for (c = 0; c < FC_OSD_COLS; c++) {
+            h ^= (uint64_t)f->ch[r][c];
+            h *= 1099511628211ull;
+            h ^= (uint64_t)f->attr[r][c];
+            h *= 1099511628211ull;
+        }
+    }
+    return h;
+}
+
 static void print_summary(app_ctx *ctx, const char *mode, int width, int height, int frames,
                           double fps, double ms, int vsync_eff) {
     int hid_connected = 0;
@@ -1844,43 +1961,55 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
             hid_connected = 1;
         }
     }
-    printf("mt_app: OK mode=%s level=%s preset=%s width=%d height=%d frames=%d ticks=%llu "
-           "sim_time_s=%.3f cp_hash=0x%016llx fc_hash=0x%016llx snr_db=%.2f osd_font_rev=%u "
-           "osd_font_loads=%u osd=%d nan=%u ",
-           mode, ctx->opt.level_path, ctx->opt.preset_path, width, height, frames,
-           (unsigned long long)ctx->sim.tick_count,
-           (double)ctx->sim.tick_count / (double)MT_TICK_HZ,
-           (unsigned long long)cp_state_hash(ctx->sim.world),
-           (unsigned long long)fc_state_hash(ctx->sim.fc), (double)ctx->last_snr_db,
-           (unsigned)ctx->last_font_rev, (unsigned)ctx->font_loads, ctx->font_loaded ? 1 : 0,
-           (unsigned)ctx->sim.nan_count);
+    {
+        const fc_osd_frame *ofr = ctx->sim.fc ? fc_osd_get(ctx->sim.fc) : NULL;
+        printf("mt_app: OK mode=%s level=%s preset=%s width=%d height=%d frames=%d ticks=%llu "
+               "sim_time_s=%.3f cp_hash=0x%016llx fc_hash=0x%016llx snr_db=%.2f osd_font_rev=%u "
+               "osd_font_loads=%u osd=%d osd_cells=%u osd_hash=0x%016llx osd_seq=%u osd_frames=%u "
+               "spawn_y=%.4f pos_x=%.4f pos_y=%.4f pos_z=%.4f vel_y=%.4f flight_starts=%u "
+               "respawns=%u crashes=%u nan=%u ",
+               mode, ctx->opt.level_path, ctx->opt.preset_path, width, height, frames,
+               (unsigned long long)ctx->sim.tick_count,
+               (double)ctx->sim.tick_count / (double)MT_TICK_HZ,
+               (unsigned long long)cp_state_hash(ctx->sim.world),
+               (unsigned long long)fc_state_hash(ctx->sim.fc), (double)ctx->last_snr_db,
+               (unsigned)ctx->last_font_rev, (unsigned)ctx->font_loads, ctx->font_loaded ? 1 : 0,
+               (unsigned)osd_nonblank_cells(ofr), (unsigned long long)osd_frame_hash(ofr),
+               (unsigned)(ofr ? ofr->seq : 0u), (unsigned)ctx->osd_frames,
+               (double)ctx->desc.spawn_pos.y, (double)ctx->sim.st.pose.pos.x,
+               (double)ctx->sim.st.pose.pos.y, (double)ctx->sim.st.pose.pos.z,
+               (double)ctx->sim.st.pose.vel.y, (unsigned)ctx->flight_starts,
+               (unsigned)ctx->respawn_count, (unsigned)ctx->crash_count,
+               (unsigned)ctx->sim.nan_count);
+    }
     if (strcmp(mode, "window") == 0) {
         printf("vsync=%d draw_calls=%u triangles=%u vram_kb=%u fps=%.2f frame_ms=%.3f ", vsync_eff,
                (unsigned)ctx->stats.draw_calls, (unsigned)ctx->stats.triangles,
                (unsigned)ctx->stats.vram_estimate_kb, fps, ms);
     }
-    printf("scenario=%s ui_screen=%s ui_cmds=%u ui_quads=%u ui_texts=%u ui_lines=%u "
-           "ui_text_bytes=%u ui_dropped=%u ui_hash=0x%016llx ui_requests=%u ui_quits=%u "
-           "ui_frames=%llu ui_overflows=%u ui_scale=%.2f assets=%d gl_assets=%d "
-           "asset_vram=%u settings_source=%s settings_lang=%u settings_units=%u "
-           "settings_hud=%u settings_osd=%u settings_stick_mode=%u settings_indicators=%u "
-           "settings_saved=%u hid_profile_saved=%u hid_profile_loaded=%u hid_mode=%s "
-           "hid_connected=%d fc_armed=%d rc_thr_us=%u rc_arm_us=%u\n",
-           scenario_name(ctx->opt.scenario), ui_screen_id(ctx->uist.screen),
-           (unsigned)ctx->ui_stats.cmds, (unsigned)ctx->ui_stats.quads,
-           (unsigned)ctx->ui_stats.texts, (unsigned)ctx->ui_stats.lines,
-           (unsigned)ctx->ui_stats.text_bytes, (unsigned)ctx->ui_stats.dropped,
-           (unsigned long long)ctx->ui_stats.hash, (unsigned)ctx->ui_requests,
-           (unsigned)ctx->ui_quits, (unsigned long long)ctx->ui_frames, (unsigned)ctx->ui_overflows,
-           ctx->ui ? (double)ui_ui_scale(ctx->ui) : 0.0, ctx->assets.files_ok,
-           ctx->assets.gl_uploaded, (unsigned)ctx->assets.vram_bytes,
-           settings_source_name(ctx->settings.source), (unsigned)ctx->settings.s.lang,
-           (unsigned)ctx->settings.s.units, (unsigned)ctx->settings.s.hud_scale_pct,
-           (unsigned)ctx->settings.s.osd_alpha_pct, (unsigned)ctx->settings.s.stick_mode,
-           (unsigned)ctx->settings.s.show_stick_indicators, (unsigned)ctx->settings.saves,
-           (unsigned)ctx->settings.hid_saves, ctx->hid_profile_loaded, hid_mode_name(ctx),
-           hid_connected, (ctx->sim.fcout.status_flags & FC_STATUS_ARMED) ? 1 : 0,
-           (unsigned)ctx->sim.rc.rc_us[2], (unsigned)ctx->sim.rc.rc_us[4]);
+    printf(
+        "scenario=%s ui_screen=%s ui_cmds=%u ui_quads=%u ui_texts=%u ui_lines=%u "
+        "ui_text_bytes=%u ui_dropped=%u ui_hash=0x%016llx ui_requests=%u ui_quits=%u "
+        "ui_frames=%llu ui_overflows=%u ui_preset=%u ui_focus=%u ui_scale=%.2f assets=%d "
+        "gl_assets=%d "
+        "asset_vram=%u settings_source=%s settings_lang=%u settings_units=%u "
+        "settings_hud=%u settings_osd=%u settings_stick_mode=%u settings_indicators=%u "
+        "settings_saved=%u hid_profile_saved=%u hid_profile_loaded=%u hid_mode=%s "
+        "hid_connected=%d fc_armed=%d rc_thr_us=%u rc_arm_us=%u\n",
+        scenario_name(ctx->opt.scenario), ui_screen_id(ctx->uist.screen),
+        (unsigned)ctx->ui_stats.cmds, (unsigned)ctx->ui_stats.quads, (unsigned)ctx->ui_stats.texts,
+        (unsigned)ctx->ui_stats.lines, (unsigned)ctx->ui_stats.text_bytes,
+        (unsigned)ctx->ui_stats.dropped, (unsigned long long)ctx->ui_stats.hash,
+        (unsigned)ctx->ui_requests, (unsigned)ctx->ui_quits, (unsigned long long)ctx->ui_frames,
+        (unsigned)ctx->ui_overflows, (unsigned)ctx->uist.preset_cursor, (unsigned)ctx->uist.focus,
+        ctx->ui ? (double)ui_ui_scale(ctx->ui) : 0.0, ctx->assets.files_ok, ctx->assets.gl_uploaded,
+        (unsigned)ctx->assets.vram_bytes, settings_source_name(ctx->settings.source),
+        (unsigned)ctx->settings.s.lang, (unsigned)ctx->settings.s.units,
+        (unsigned)ctx->settings.s.hud_scale_pct, (unsigned)ctx->settings.s.osd_alpha_pct,
+        (unsigned)ctx->settings.s.stick_mode, (unsigned)ctx->settings.s.show_stick_indicators,
+        (unsigned)ctx->settings.saves, (unsigned)ctx->settings.hid_saves, ctx->hid_profile_loaded,
+        hid_mode_name(ctx), hid_connected, (ctx->sim.fcout.status_flags & FC_STATUS_ARMED) ? 1 : 0,
+        (unsigned)ctx->sim.rc.rc_us[2], (unsigned)ctx->sim.rc.rc_us[4]);
 }
 
 /* --------------------------------------------------------------- main */

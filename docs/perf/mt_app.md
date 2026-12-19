@@ -77,3 +77,21 @@ PAUSE → модалка → MAIN; далее MAIN), пресеты/уровен
 - `clang-format` LLVM 19.1.7: новые файлы и добавленные участки — rc=0;
   предсуществующие отклонения `rr_core.c` вне добавленных участков не
   трогались.
+
+## 4. T-086 (2026-12-19, OSD-телеметрия cleanroom + спавн)
+
+- `mt_app --scenario stage4 --frames 600 --width 1280 --height 720 --vsync 0 --no-save`
+  (реальный GL, локальная сборка `C:\Temp\fpv-t086-main`): два прогона —
+  **769,7 fps / 1,299 ms** и **772,7 fps / 1,294 ms** (в T-076 с пустой OSD-канвой
+  было ~841 fps / 1,19 ms; разница — отрисовка ненулевых OSD-глифов и кадр 80/600).
+- Headless `--headless --scenario stage4 --frames 600 --width 1280 --height 720
+  --no-save` — ~1,0 с процесса (с учётом запуска и загрузки уровня/UI-ассетов).
+- Контент OSD: `osd_cells` 45–52 непустых ячейки на кадр (5 строк телеметрии),
+  `osd_seq` растёт по мере изменения времени/состояния.
+- Тесты/гейты T-086: default SDL3 `ctest -LE slow -j4` **53/53 PASS**
+  (`mt_app_smoke` 54, `mt_app_gl_smoke` 27, `mt_app_e2e` 129,
+  `fc_sitl_unit` 346, `ui_layer_unit` 518); virtual-only **52/52 PASS**
+  (`mt_app_gl_smoke` SKIP 77); `check_deps` OK (14), `check_flags` OK (30, обе
+  сборки), `check_symbols --platform windows` OK (9 библиотек, 63 228 инструкций),
+  `check_mojibake` OK (639 файлов, 128 бинарных); GL-пиксельная проверка OSD:
+  1480 точных пикселей `#F2F5FA` в кадре 640×360 (порог теста >100).

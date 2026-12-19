@@ -195,6 +195,183 @@ static uint16_t fc_cmd_to_dshot(float cmd) {
     return (uint16_t)v;
 }
 
+/* ------------------------------------------------------------------------- */
+/* OSD (T-086): читаемая телеметрия clean-room FC в кадре 30x16               */
+/* ------------------------------------------------------------------------- */
+
+/* Рендерер draw'ит 80% safe area SD: cols 3..26, rows 2..13 (см. rr_core.c
+ * osd_rebuild_vbo), поэтому весь контент размещается внутри неё. */
+#define FC_OSD_SAFE_COL0 3u
+#define FC_OSD_SAFE_COL1 27u
+
+typedef struct {
+    char *p;
+    int n;
+    int cap;
+} fc_sb;
+
+static void fc_sb_ch(fc_sb *b, char ch) {
+    if (b->n + 1 < b->cap)
+        b->p[b->n++] = ch;
+}
+
+static void fc_sb_str(fc_sb *b, const char *s) {
+    while (*s)
+        fc_sb_ch(b, *s++);
+}
+
+static void fc_sb_uint(fc_sb *b, uint32_t v, int min_digits) {
+    char tmp[12];
+    int n = 0;
+    if (v == 0u)
+        tmp[n++] = '0';
+    while (v > 0u && n < (int)sizeof(tmp)) {
+        tmp[n++] = (char)('0' + (int)(v % 10u));
+        v /= 10u;
+    }
+    while (n < min_digits && n < (int)sizeof(tmp))
+        tmp[n++] = '0';
+    while (n > 0)
+        fc_sb_ch(b, tmp[--n]);
+}
+
+static void fc_sb_int(fc_sb *b, int32_t v) {
+    if (v < 0) {
+        fc_sb_ch(b, '-');
+        fc_sb_uint(b, (uint32_t)(-v), 1);
+    } else {
+        fc_sb_uint(b, (uint32_t)v, 1);
+    }
+}
+
+static void fc_sb_fixed1(fc_sb *b, float v) {
+    if (!mt_is_finite(v))
+        v = 0.0f;
+    if (v > 9999.0f)
+        v = 9999.0f;
+    if (v < -9999.0f)
+        v = -9999.0f;
+    float scaled = v * 10.0f;
+    int32_t t = (int32_t)(scaled + (scaled >= 0.0f ? 0.5f : -0.5f));
+    if (t < 0) {
+        fc_sb_ch(b, '-');
+        t = -t;
+    }
+    fc_sb_uint(b, (uint32_t)(t / 10), 1);
+    fc_sb_ch(b, '.');
+    fc_sb_ch(b, (char)('0' + (int)((uint32_t)t % 10u)));
+}
+
+static int32_t fc_osd_deg_round(float rad_s) {
+    if (!mt_is_finite(rad_s))
+        return 0;
+    float v = rad_s * MT_RAD_TO_DEG;
+    if (v > 999.0f)
+        v = 999.0f;
+    if (v < -999.0f)
+        v = -999.0f;
+    return (int32_t)(v + (v >= 0.0f ? 0.5f : -0.5f));
+}
+
+static void fc_osd_text(uint8_t nch[][FC_OSD_COLS], uint32_t row, uint32_t col, uint32_t max_col,
+                        const char *s) {
+    uint32_t c = col;
+    if (row >= FC_OSD_ROWS)
+        return;
+    while (*s != '\0' && c < max_col && c < FC_OSD_COLS) {
+        nch[row][c] = (uint8_t)(unsigned char)*s;
+        c++;
+        s++;
+    }
+}
+
+/* Строки: armed/mode, батарея, газ, время, темпы. Детерминированно, без
+ * libm/аллокаций; вызывается с частотой osd.framerate_hz. */
+static void fc_osd_render(fc_ctx *c, const fc_sensors *s, const fc_state *st) {
+    uint8_t nch[FC_OSD_ROWS][FC_OSD_COLS];
+    uint8_t nattr[FC_OSD_ROWS][FC_OSD_COLS];
+    char line[FC_OSD_COLS + 1];
+    fc_sb b;
+    uint32_t max_col = FC_OSD_SAFE_COL1;
+
+    memset(nch, 0x20, sizeof(nch));
+    memset(nattr, 0, sizeof(nattr));
+    b.p = line;
+    b.n = 0;
+    b.cap = (int)sizeof(line);
+
+    /* row 2: armed + режим */
+    if (st->flight_mode == (uint8_t)FC_FLIGHT_MODE_FAILSAFE)
+        fc_osd_text(nch, 2u, FC_OSD_SAFE_COL0, max_col, "FAILSAFE");
+    else
+        fc_osd_text(nch, 2u, FC_OSD_SAFE_COL0, max_col, st->armed ? "ARMED" : "DISARMED");
+    fc_osd_text(nch, 2u, 23u, max_col, "ACRO");
+
+    /* row 3: батарея (напряжение/ток) */
+    fc_sb_str(&b, "BAT ");
+    if ((s->valid_mask & FC_SENSOR_VALID_VBAT) != 0u)
+        fc_sb_fixed1(&b, st->vbat);
+    else
+        fc_sb_str(&b, "--.-");
+    fc_sb_ch(&b, 'V');
+    fc_sb_ch(&b, ' ');
+    if ((s->valid_mask & FC_SENSOR_VALID_IBAT) != 0u)
+        fc_sb_fixed1(&b, st->ibat);
+    else
+        fc_sb_str(&b, "--.-");
+    fc_sb_ch(&b, 'A');
+    line[b.n] = '\0';
+    fc_osd_text(nch, 3u, FC_OSD_SAFE_COL0, max_col, line);
+
+    /* row 4: газ в процентах */
+    b.n = 0;
+    {
+        uint32_t pct =
+            (uint32_t)(fc_clampf(fc_throttle_unit(st->rc.rc_us[2]), 0.0f, 1.0f) * 100.0f + 0.5f);
+        if (pct > 100u)
+            pct = 100u;
+        fc_sb_str(&b, "THR ");
+        fc_sb_uint(&b, pct, 1);
+        fc_sb_ch(&b, '%');
+    }
+    line[b.n] = '\0';
+    fc_osd_text(nch, 4u, FC_OSD_SAFE_COL0, max_col, line);
+
+    /* row 5: время MM:SS (тики 8 кГц) */
+    b.n = 0;
+    {
+        uint32_t secs = (uint32_t)(st->tick_cur / 8000u);
+        uint32_t mins = secs / 60u;
+        uint32_t ss = secs % 60u;
+        if (mins > 99u)
+            mins = 99u;
+        fc_sb_str(&b, "TIME ");
+        fc_sb_uint(&b, mins, 2);
+        fc_sb_ch(&b, ':');
+        fc_sb_uint(&b, ss, 2);
+    }
+    line[b.n] = '\0';
+    fc_osd_text(nch, 5u, FC_OSD_SAFE_COL0, max_col, line);
+
+    /* row 6: темпы гироскопа, deg/s */
+    b.n = 0;
+    fc_sb_str(&b, "R:");
+    fc_sb_int(&b, fc_osd_deg_round(s->gyro_rad_s.x));
+    fc_sb_str(&b, " P:");
+    fc_sb_int(&b, fc_osd_deg_round(s->gyro_rad_s.y));
+    fc_sb_str(&b, " Y:");
+    fc_sb_int(&b, fc_osd_deg_round(s->gyro_rad_s.z));
+    line[b.n] = '\0';
+    fc_osd_text(nch, 6u, FC_OSD_SAFE_COL0, max_col, line);
+
+    if (memcmp(nch, c->osd.ch, sizeof(nch)) != 0 ||
+        memcmp(nattr, c->osd.attr, sizeof(nattr)) != 0) {
+        memcpy(c->osd.ch, nch, sizeof(nch));
+        memcpy(c->osd.attr, nattr, sizeof(nattr));
+        c->osd.seq++;
+    }
+}
+
 static void fc_disarm_state(fc_ctx* c) {
     fc_state* st = &c->st;
     st->armed = 0;
@@ -306,8 +483,9 @@ static void fc_init_state(fc_ctx* c) {
         if (c->cfg.osd.invert) flags |= FC_OSD_FLAG_INVERT;
         if (c->osd.cols > FC_OSD_COLS) flags |= FC_OSD_FLAG_HD;
         c->osd.flags = flags;
-        /* T-018: консистентная пустая канва (0x20/attr 0) для MAX7456 и
-         * MSP_DP; clean-room не рендерит контент OSD (ограничение web). */
+        /* T-018/T-086: стартовая канва 0x20/attr 0 для MAX7456 и MSP_DP;
+         * читаемая телеметрия (armed/газ/режим/время/батарея/темпы) рисуется
+         * в fc_step с частотой osd.framerate_hz. */
         if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE) {
             memset(c->osd.ch, 0x20, sizeof(c->osd.ch));
         }
@@ -671,29 +849,41 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         }
     }
 
-    /* OSD-кадр (без рендера контента; см. ограничения web). */
+    st->vbat = fc_sanitize(c, s->vbat_v);
+    st->ibat = fc_sanitize(c, s->ibat_a);
+
+    st->status_flags = 0u;
+    if (st->armed)
+        st->status_flags |= FC_STATUS_ARMED;
+    if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE && c->cfg.osd.los)
+        st->status_flags |= FC_STATUS_OSD_LOS;
+    st->flight_mode = st->armed ? (uint8_t)FC_FLIGHT_MODE_ARMED : (uint8_t)FC_FLIGHT_MODE_DISARMED;
+    if (!st->armed)
+        st->arming_flags = 1u;
+
+    /* OSD-кадр (T-086): blink-фаза 2 Гц + телеметрия на частоте framerate_hz. */
     {
         uint8_t phase = (uint8_t)((cur / 4000u) & 1u);
         if (phase != c->osd.blink_phase) {
             c->osd.blink_phase = phase;
             c->osd.seq++;
         }
+        if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE) {
+            uint32_t fr = c->cfg.osd.framerate_hz ? c->cfg.osd.framerate_hz : 12u;
+            uint32_t period;
+            if (fr > 60u)
+                fr = 60u;
+            period = 8000u / fr;
+            if (period == 0u)
+                period = 1u;
+            if (st->total_ticks <= 1u || (cur % (uint64_t)period) == 0u)
+                fc_osd_render(c, s, st);
+        }
         if (c->osd.seq != st->seq_seen) {
             st->seq_seen = c->osd.seq;
             st->osd_seq = c->osd.seq;
         }
     }
-
-    st->vbat = fc_sanitize(c, s->vbat_v);
-    st->ibat = fc_sanitize(c, s->ibat_a);
-
-    st->status_flags = 0u;
-    if (st->armed) st->status_flags |= FC_STATUS_ARMED;
-    if (c->cfg.osd.mode != (uint8_t)FC_OSD_MODE_NONE && c->cfg.osd.los)
-        st->status_flags |= FC_STATUS_OSD_LOS;
-    st->flight_mode = st->armed ? (uint8_t)FC_FLIGHT_MODE_ARMED
-                                : (uint8_t)FC_FLIGHT_MODE_DISARMED;
-    if (!st->armed) st->arming_flags = 1u;
 
     if (!out) return;
     out->dshot[0] = st->dshot[0];

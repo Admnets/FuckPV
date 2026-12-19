@@ -201,3 +201,46 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - Проверки: default 53/53 PASS, virtual-only 52/52 PASS, гейты PASS (см. `ui_layer.md` §7).
 - Отклонения: реальный Radiomaster Pocket не проверялся; `settings_ui.json` не хранит
   UI-local GFX-настройки (см. `ui_layer.md` §7).
+
+### T-086 (2026-12-19, HR-001-01/02/03)
+
+- **HR-001-01 (выбор без старта).** Поведение `ui_layer` уже click-only после T-085:
+  клик по карточке пресета/уровня только меняет `preset_cursor`/`focus`, клавиши
+  `UP/DOWN/LEFT/TAB_PREV/TAB_NEXT` — только выбор; `UI_REQ_LOAD_LEVEL` (без
+  `UI_REQ_START_FLIGHT`) полёт не стартует. Старт — только явный `CONFIRM`/`RIGHT`
+  или клик по кнопке «В ПОЛЁТ» выбранной карточки. В `mt_app.c` добавлен сценарий
+  `--scenario select` (выбор → проверка LEVELS без старта → `CONFIRM` на 50 кадре),
+  поля сводки `ui_preset`/`ui_focus`/`flight_starts` и e2e-проверки; в
+  `tests/unit/test_ui_layer.c` — unit-тест клика по карточкам/кнопке «Старт» и Enter.
+  `src/ui/*` не менялся.
+- **HR-001-02 (спавн).** `scene_rebind` после чтения `SPWN`/дома ставит центр корпуса
+  на опору: raycast вниз по `COLL` уровня (`rr_level_raycast`, fallback `ground_y_m`
+  пресета) + `max(body_radius_m, prop_hit_radius_m)`; ориентация yaw из `SPWN`
+  сохраняется. Данные уровней/пресетов и `SPWN` не менялись (golden/валидаторы
+  уровней не затронуты). Для `race_ring` (`SPWN.y=1.2`) и `bando` (`1.6`) дрон
+  стартует на `y≈0.085` (5"), `0.055` (3"), `0.110` (7") и не падает/не респавнится;
+  в сводке `SPAWN ... grounded=1`, `spawn_y`, `pos_*`, `vel_y`, `respawns`, `crashes`.
+  Проверено headless 3"/5"/7" + bando и 4-секундный полёт 7" (`pos_y=6.76`,
+  `vel_y=3.04`, `respawns=0`, `crashes=0`, `nan=0`), а также GL-кадром.
+- **HR-001-03 (OSD).** Причина заглушки — пустая cleanroom-канва (`0x20`) и
+  ранний UI-лейбл (убран в T-085); рендерер/контракт T-078/ADR-034/035 исправны
+  и не менялись. `fc_cleanroom.c` теперь рисует читаемую телеметрию в `fc_osd_frame`
+  (30×16) с частотой `osd.framerate_hz`: armed/mode, батарея V/A, газ %, время MM:SS,
+  темпы deg/s; весь контент в 80% safe area рендерера (cols 3..26, rows 2..13).
+  `osd_seq`/`out->osd_seq` обновляются при изменении/мигании (2 Гц); betaflight-путь
+  не тронут. В сводке `osd_cells`, `osd_hash`, `osd_seq`, `osd_frames`; GL-проверка
+  `stage4 --osd-readable` находит 1480 точных OSD-пикселей `#F2F5FA` в кадре.
+- **Тесты:** `fc_sitl_unit` 346 проверок, `ui_layer_unit` 518, `mt_app_smoke` 54,
+  `mt_app_gl_smoke` 27 (PNG 691 678 Б), `mt_app_e2e` 129.
+- **Проверки T-086 (Windows GCC 16.2.0 MinGW, Release/Ninja):**
+  default SDL3 (`C:\Temp\fpv-t086-main`) — `ctest -LE slow -j4` **53/53 PASS**;
+  virtual-only (`C:\Temp\fpv-t086-main-nosdl`, `-DMT_HID_VIRTUAL_ONLY=1`) — **52/52
+  PASS** (`mt_app_gl_smoke` SKIP 77); `check_deps` OK (14), `check_flags` OK (30, обе
+  сборки), `check_symbols --platform windows` OK (9 библиотек, 63 228 инструкций),
+  `check_mojibake` OK (639 файлов, 128 бинарных); clang-format LLVM 23.1.3 — добавленные
+  участки `mt_app.c`/`fc_cleanroom.c`/`test_fc_sitl.c` и `test_ui_layer.c` чистые,
+  предсуществующие отклонения файлов не трогались. Замеры — `docs/perf/mt_app.md`.
+- **Открытые вопросы/отклонения:** `SPWN` уровней остаётся с высотой `altitude_agl_m`
+  (валидаторы/golden), посадка на опору выполняется в `mt_app`; пилотский дом для
+  SNR = посаженная точка спавна. В окне реальный ручной прогон PO не выполнялся (GL
+  проверен автоматическим SDL3/GL-прогоном + скриншот/пиксели).

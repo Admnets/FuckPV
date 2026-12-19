@@ -22,6 +22,7 @@ import re
 import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 
@@ -55,6 +56,88 @@ def run(cmd: list[str], cwd: Path, timeout: int = 180) -> subprocess.CompletedPr
 def extract_field(out: str, name: str) -> str | None:
     m = re.search(rf"\b{re.escape(name)}=([^\s]+)", out)
     return m.group(1) if m else None
+
+
+def extract_float(out: str, name: str) -> float | None:
+    v = extract_field(out, name)
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
+def parse_png_rgb(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("bad PNG signature")
+    pos = 8
+    w = h = 0
+    idat = bytearray()
+    while pos + 12 <= len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        tag = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            w, h, depth, ctype, comp, filt, inter = struct.unpack(">IIBBBBB", chunk)
+            if depth != 8 or ctype != 2 or comp != 0 or filt != 0 or inter != 0:
+                raise ValueError(f"unexpected IHDR {w}x{h} depth={depth} ctype={ctype}")
+        elif tag == b"IDAT":
+            idat += chunk
+        elif tag == b"IEND":
+            break
+    raw = zlib.decompress(bytes(idat))
+    stride = w * 3
+    if len(raw) != h * (stride + 1):
+        raise ValueError("decompressed size mismatch")
+    pixels = bytearray()
+    prev = bytearray(stride)
+    off = 0
+    for _y in range(h):
+        ftype = raw[off]
+        off += 1
+        row = bytearray(raw[off:off + stride])
+        off += stride
+        if ftype == 1:
+            for i in range(3, stride):
+                row[i] = (row[i] + row[i - 3]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - 3] if i >= 3 else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - 3] if i >= 3 else 0
+                b = prev[i]
+                c = prev[i - 3] if i >= 3 else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"filter {ftype}")
+        pixels += row
+        prev = row
+    return w, h, bytes(pixels)
+
+
+def count_rgb_color(path: Path, rgb: tuple[int, int, int],
+                    box: tuple[int, int, int, int] | None = None) -> int:
+    w, h, pix = parse_png_rgb(path)
+    x0, y0, x1, y1 = box if box else (0, 0, w, h)
+    n = 0
+    for y in range(max(0, y0), min(h, y1)):
+        row = y * w * 3
+        for x in range(max(0, x0), min(w, x1)):
+            i = row + x * 3
+            if (pix[i], pix[i + 1], pix[i + 2]) == rgb:
+                n += 1
+    return n
 
 
 def check_png(path: Path) -> tuple[bool, int, int, int]:
@@ -95,6 +178,26 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     basic_out = r.stdout
     chk.check(extract_field(basic_out, "cp_hash") is not None, "headless basic: no cp_hash")
     chk.check(extract_field(basic_out, "fc_hash") is not None, "headless basic: no fc_hash")
+    # T-086: спавн на земле (не в воздухе), без падений/респавнов; OSD реальный.
+    chk.check(extract_field(basic_out, "respawns") == "0",
+              f"headless basic: respawns={extract_field(basic_out, 'respawns')}")
+    chk.check(extract_field(basic_out, "crashes") == "0",
+              f"headless basic: crashes={extract_field(basic_out, 'crashes')}")
+    chk.check(extract_field(basic_out, "flight_starts") == "0",
+              "headless basic: unexpected flight start")
+    chk.check("SPAWN " in basic_out and "grounded=1" in basic_out,
+              "headless basic: no grounded SPAWN log")
+    spawn_y = extract_float(basic_out, "spawn_y")
+    pos_y = extract_float(basic_out, "pos_y")
+    chk.check(spawn_y is not None and abs(spawn_y - 0.085) < 0.005,
+              f"headless basic: spawn_y={spawn_y} (want grounded ~0.085)")
+    chk.check(pos_y is not None and abs(pos_y - 0.085) < 0.03,
+              f"headless basic: pos_y={pos_y} (want resting ~0.085, not in air)")
+    chk.check((_num(basic_out, "osd_cells") or 0) > 20,
+              f"headless basic: osd_cells={extract_field(basic_out, 'osd_cells')}")
+    chk.check(extract_field(basic_out, "osd_hash") not in (None, "0x0000000000000000"),
+              "headless basic: osd_hash missing/zero")
+    chk.check((_num(basic_out, "osd_seq") or 0) > 0, "headless basic: osd_seq=0")
 
     # 2) Детерминизм: повторный прогон даёт те же хеши/тики.
     r2 = run([app, "--smoke", "--frames", "60", "--width", "640", "--height", "360",
@@ -104,17 +207,30 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         chk.check(extract_field(basic_out, field) == extract_field(r2.stdout, field),
                   f"determinism: {field} differs between runs")
 
-    # 3) Пресеты 3"/5"/7" и уровень bando.
-    for label, preset, lvl in (
-        ("3in", preset3, level),
-        ("7in", preset7, level),
-        ("bando", preset5, level_bando),
+    # 3) Пресеты 3"/5"/7" и уровень bando: спавн на земле для всех, OSD есть.
+    for label, preset, lvl, rest_y in (
+        ("3in", preset3, level, 0.055),
+        ("7in", preset7, level, 0.110),
+        ("bando", preset5, level_bando, 0.085),
     ):
-        rr = run([app, "--headless", "--frames", "20", "--width", "320", "--height", "180",
+        rr = run([app, "--headless", "--frames", "60", "--width", "320", "--height", "180",
                   "--level", lvl, "--preset", preset], work)
         chk.check(rr.returncode == 0, f"headless {label} rc={rr.returncode}: {rr.stderr.strip()}")
         chk.check("mt_app: OK" in rr.stdout and "nan=0" in rr.stdout,
                   f"headless {label}: bad summary")
+        chk.check(extract_field(rr.stdout, "respawns") == "0" and
+                  extract_field(rr.stdout, "crashes") == "0",
+                  f"headless {label}: respawn/crash on ground")
+        sy = extract_float(rr.stdout, "spawn_y")
+        py = extract_float(rr.stdout, "pos_y")
+        chk.check(sy is not None and abs(sy - rest_y) < 0.005,
+                  f"headless {label}: spawn_y={sy} want ~{rest_y}")
+        chk.check(py is not None and abs(py - rest_y) < 0.03,
+                  f"headless {label}: pos_y={py} want resting ~{rest_y}")
+        chk.check((_num(rr.stdout, "osd_cells") or 0) > 20,
+                  f"headless {label}: osd_cells empty")
+        chk.check(extract_field(rr.stdout, "osd_hash") not in (None, "0x0000000000000000"),
+                  f"headless {label}: osd_hash missing/zero")
 
     # 4) Ошибки аргументов/ввода/IO.
     bad_level = work / "bad_level.mtlvl"
@@ -186,6 +302,10 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(extract_field(r.stdout, "osd_font_rev") is not None,
               "gl smoke: no osd_font_rev")
     chk.check(extract_field(r.stdout, "gl_assets") == "1", "gl smoke: UI assets not uploaded")
+    chk.check((_num(r.stdout, "osd_cells") or 0) > 20,
+              f"gl smoke: osd_cells={extract_field(r.stdout, 'osd_cells')}")
+    chk.check(extract_field(r.stdout, "osd_hash") not in (None, "0x0000000000000000"),
+              "gl smoke: osd_hash missing/zero")
     ok, w, h, size = check_png(png)
     chk.check(ok, f"gl smoke: invalid PNG {png}")
     chk.check(ok and w == 640 and h == 360, f"gl smoke: PNG size {w}x{h}, want 640x360")
@@ -196,7 +316,7 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     if flight_png.exists():
         flight_png.unlink()
     rf = run([app, "--scenario", "stage4", "--frames", "80", "--width", "640",
-              "--height", "360", "--vsync", "0", "--no-save",
+              "--height", "360", "--vsync", "0", "--no-save", "--osd-readable",
               "--screenshot", str(flight_png), "--force"], work, timeout=240)
     if rf.returncode == 2:
         if os.environ.get("MT_APP_REQUIRE_GL") == "1":
@@ -211,10 +331,25 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(extract_field(rf.stdout, "ui_texts") not in (None, "0"),
               "gl stage4: UI text not emitted")
     chk.check(extract_field(rf.stdout, "gl_assets") == "1", "gl stage4: UI assets not uploaded")
+    chk.check((_num(rf.stdout, "osd_cells") or 0) > 20,
+              f"gl stage4: osd_cells={extract_field(rf.stdout, 'osd_cells')} (real OSD expected)")
+    chk.check(extract_field(rf.stdout, "osd_hash") not in (None, "0x0000000000000000"),
+              "gl stage4: osd_hash missing/zero (OSD placeholder?)")
+    chk.check((_num(rf.stdout, "osd_frames") or 0) > 0, "gl stage4: osd not uploaded to renderer")
+    chk.check(_num(rf.stdout, "flight_starts") == 1, "gl stage4: flight_starts != 1")
+    chk.check(_num(rf.stdout, "respawns") == 0, "gl stage4: respawn in flight")
     okf, wf, hf, sf = check_png(flight_png)
     chk.check(okf, f"gl stage4: invalid PNG {flight_png}")
     chk.check(okf and wf == 640 and hf == 360, f"gl stage4: PNG size {wf}x{hf}")
     chk.check(okf and sf > 5000, f"gl stage4: PNG too small ({sf} bytes)")
+    if okf:
+        try:
+            # OSD fg палитры (0xFFFAF5F2 -> RGB F2:F5:FA), readable overlay
+            # после grade: точные пиксели OSD в верхней части safe area.
+            n_osd_px = count_rgb_color(flight_png, (0xF2, 0xF5, 0xFA), (0, 0, 640, 240))
+            chk.check(n_osd_px > 100, f"gl stage4: OSD fg pixels={n_osd_px} (want >100)")
+        except Exception as exc:  # noqa: BLE001
+            chk.check(False, f"gl stage4: OSD pixel check failed: {exc}")
     if chk.failures:
         print(f"mt_app_test: FAIL (gl, {len(chk.failures)}/{chk.checks})", file=sys.stderr)
         return 1
@@ -266,6 +401,52 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               "e2e stage4: ui_hash missing/zero")
     chk.check(_num(out, "fc_armed") == 1, "e2e stage4: FC not armed in flight")
     chk.check(extract_field(out, "hid_connected") == "1", "e2e stage4: HID not connected")
+    chk.check(_num(out, "flight_starts") == 1, "e2e stage4: flight_starts != 1")
+    chk.check(_num(out, "respawns") == 0, "e2e stage4: respawn happened")
+    chk.check((_num(out, "osd_cells") or 0) > 20, "e2e stage4: osd_cells empty in flight")
+    chk.check(extract_field(out, "osd_hash") not in (None, "0x0000000000000000"),
+              "e2e stage4: osd_hash missing/zero")
+    chk.check("SPAWN " in out and "grounded=1" in out, "e2e stage4: no grounded SPAWN log")
+
+    # 1b) T-086 (HR-001-01): выбор пресета/уровня клавиатурой без старта полёта.
+    r = run([app, "--headless", "--scenario", "select", "--frames", "40",
+             "--width", "1280", "--height", "720", "--no-save"], work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e select rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=select" in out, "e2e select: no scenario log")
+    chk.check("SCREEN from=main to=levels" in out, "e2e select: main->levels")
+    chk.check("SCREEN from=levels to=flight" not in out,
+              "e2e select: selection started flight (levels->flight)")
+    chk.check("FLIGHT_START" not in out, "e2e select: FLIGHT_START on selection")
+    chk.check("REQUEST bits=" not in out, "e2e select: selection emitted start request")
+    chk.check("ui_screen=levels" in out, "e2e select: left LEVELS screen")
+    chk.check("ui_preset=2" in out and "ui_focus=1" in out,
+              "e2e select: keyboard selection did not change preset/level")
+    chk.check(_num(out, "flight_starts") == 0, "e2e select: flight_starts != 0")
+    chk.check(_num(out, "ui_requests") == 0, "e2e select: ui_requests != 0")
+
+    # 1c) явное подтверждение запускает полёт (bando + 7") и он не падает/респавнится.
+    r = run([app, "--headless", "--scenario", "select", "--frames", "300",
+             "--width", "1280", "--height", "720", "--no-save"], work, timeout=180)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e select-start rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCREEN from=levels to=flight" in out, "e2e select-start: no flight")
+    chk.check(out.count("FLIGHT_START") == 1, "e2e select-start: FLIGHT_START count != 1")
+    chk.check("bando.mtlvl" in out and "drone_7_longrange.json" in out,
+              "e2e select-start: selected level/preset not applied")
+    chk.check("ui_screen=flight" in out, "e2e select-start: not in FLIGHT")
+    chk.check(_num(out, "respawns") == 0 and _num(out, "crashes") == 0,
+              "e2e select-start: respawn/crash during flight")
+    chk.check("nan=0" in out, "e2e select-start: nan != 0")
+    sy = extract_float(out, "spawn_y")
+    pos_y = extract_float(out, "pos_y")
+    vel_y = extract_float(out, "vel_y")
+    chk.check(sy is not None and abs(sy - 0.11) < 0.005,
+              f"e2e select-start: spawn_y={sy} (want grounded ~0.11 for 7\")")
+    chk.check(pos_y is not None and pos_y > 0.5,
+              f"e2e select-start: pos_y={pos_y} did not take off / fell")
+    chk.check(vel_y is not None and abs(vel_y) < 100.0,
+              f"e2e select-start: vel_y={vel_y} non-finite")
 
     # 2) stage4-bando: выбор пресета 3" и уровня bando через UI.
     r = run([app, "--headless", "--scenario", "stage4-bando", "--frames", "90",
@@ -278,6 +459,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("MODAL_CLOSE modal=2 choice=1" in out, "e2e bando: exit modal not confirmed")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e bando: nan/dropped")
     chk.check("ui_screen=main" in out, "e2e bando: did not return to MAIN")
+    chk.check(_num(out, "flight_starts") == 1, "e2e bando: flight_starts != 1")
+    chk.check((_num(out, "osd_cells") or 0) > 20, "e2e bando: osd_cells empty")
 
     # 3) settings: сохранение и загрузка settings_ui.json.
     settings = work / "settings_ui.json"
