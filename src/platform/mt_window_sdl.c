@@ -161,8 +161,69 @@ void mt_app_window_drawable_size(const mt_app_window *w, int *out_w, int *out_h)
         *out_h = hh;
 }
 
+static uint8_t map_sdl_key(SDL_Keycode key, SDL_Keymod mod) {
+    switch (key) {
+    case SDLK_UP:
+    case SDLK_W:
+        return (uint8_t)MT_APP_KEY_UP;
+    case SDLK_DOWN:
+    case SDLK_S:
+        return (uint8_t)MT_APP_KEY_DOWN;
+    case SDLK_LEFT:
+    case SDLK_A:
+        return (uint8_t)MT_APP_KEY_LEFT;
+    case SDLK_RIGHT:
+    case SDLK_D:
+        return (uint8_t)MT_APP_KEY_RIGHT;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+    case SDLK_SPACE:
+        return (uint8_t)MT_APP_KEY_CONFIRM;
+    case SDLK_ESCAPE:
+    case SDLK_BACKSPACE:
+        return (uint8_t)MT_APP_KEY_BACK;
+    case SDLK_P:
+        return (uint8_t)MT_APP_KEY_PAUSE;
+    case SDLK_R:
+        return (uint8_t)MT_APP_KEY_RESTART;
+    case SDLK_Q:
+        return (uint8_t)MT_APP_KEY_TAB_PREV;
+    case SDLK_E:
+        return (uint8_t)MT_APP_KEY_TAB_NEXT;
+    case SDLK_TAB:
+        return (uint8_t)((mod & SDL_KMOD_SHIFT) ? MT_APP_KEY_TAB_PREV : MT_APP_KEY_TAB_NEXT);
+    case SDLK_DELETE:
+        return (uint8_t)MT_APP_KEY_DELETE;
+    case SDLK_PAGEUP:
+        return (uint8_t)MT_APP_KEY_PAGE_UP;
+    case SDLK_PAGEDOWN:
+        return (uint8_t)MT_APP_KEY_PAGE_DOWN;
+    case SDLK_L:
+        return (uint8_t)MT_APP_KEY_LANG;
+    case SDLK_O:
+        return (uint8_t)MT_APP_KEY_OSD_TOGGLE;
+    case SDLK_F3:
+        return (uint8_t)MT_APP_KEY_DEBUG;
+    default:
+        return (uint8_t)MT_APP_KEY_UNKNOWN;
+    }
+}
+
+static uint8_t map_buttons(SDL_MouseButtonFlags mask) {
+    uint8_t b = 0u;
+    if (mask & SDL_BUTTON_LMASK)
+        b |= 1u;
+    if (mask & SDL_BUTTON_RMASK)
+        b |= 2u;
+    if (mask & SDL_BUTTON_MMASK)
+        b |= 4u;
+    return b;
+}
+
 void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
     SDL_Event e;
+    float mx = 0.0f;
+    float my = 0.0f;
     if (!out)
         return;
     memset(out, 0, sizeof(*out));
@@ -193,12 +254,61 @@ void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
             out->restored = 1u;
             break;
         case SDL_EVENT_KEY_DOWN:
-            if (!e.key.repeat && e.key.key == SDLK_ESCAPE) {
-                out->key_escape = 1u;
+        case SDL_EVENT_KEY_UP: {
+            uint8_t code = map_sdl_key(e.key.key, e.key.mod);
+            if (code != (uint8_t)MT_APP_KEY_UNKNOWN &&
+                out->key_count < (uint8_t)MT_APP_MAX_KEYS_PER_POLL) {
+                mt_app_key_event *ke = &out->keys[out->key_count++];
+                ke->code = code;
+                ke->pressed = (e.type == SDL_EVENT_KEY_DOWN) ? 1u : 0u;
+                ke->repeat = (e.type == SDL_EVENT_KEY_DOWN && e.key.repeat) ? 1u : 0u;
             }
+            break;
+        }
+        case SDL_EVENT_MOUSE_MOTION:
+            out->pointer_connected = 1u;
+            out->pointer_moved = 1u;
+            out->pointer_x = (int32_t)e.motion.x;
+            out->pointer_y = (int32_t)e.motion.y;
+            out->pointer_buttons = map_buttons(e.motion.state);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            out->pointer_connected = 1u;
+            out->pointer_x = (int32_t)e.button.x;
+            out->pointer_y = (int32_t)e.button.y;
+            out->pointer_moved = 1u;
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (e.wheel.y > 0.0f)
+                out->pointer_wheel = 1;
+            else if (e.wheel.y < 0.0f)
+                out->pointer_wheel = -1;
             break;
         default:
             break;
+        }
+    }
+    if (out->pointer_connected == 0u) {
+        SDL_MouseButtonFlags mask = SDL_GetMouseState(&mx, &my);
+        int ww = 0;
+        int wh = 0;
+        int dw = 0;
+        int dh = 0;
+        float sx;
+        float sy;
+        out->pointer_connected = 1u;
+        out->pointer_buttons = map_buttons(mask);
+        out->pointer_x = (int32_t)mx;
+        out->pointer_y = (int32_t)my;
+        if (SDL_GetWindowSize(w->win, &ww, &wh) && ww > 0 && wh > 0) {
+            dw = ww;
+            dh = wh;
+            (void)SDL_GetWindowSizeInPixels(w->win, &dw, &dh);
+            sx = (float)dw / (float)ww;
+            sy = (float)dh / (float)wh;
+            out->pointer_x = (int32_t)(mx * sx);
+            out->pointer_y = (int32_t)(my * sy);
         }
     }
 }

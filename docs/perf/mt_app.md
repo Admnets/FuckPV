@@ -1,74 +1,79 @@
-# perf: mt_app — полный кадр и CPU-цепочка (T-075)
+# perf: mt_app — полный кадр, UI/HID и CPU-цепочка (T-076)
 
-**Стенд:** Windows x64, Intel Core i5-7500 (как в предыдущих замерах Stage 3/4),
-GPU **NVIDIA GeForce GTX 1050 Ti** (в этой среде; RX 550/8600 GT не
-использовались), драйвер NVIDIA 581.57, GL 4.6.0 Compatibility / GLSL 4.60,
+**Стенд:** Windows x64, Intel Core i5-7500 (как в T-075), GPU **NVIDIA GeForce
+GTX 1050 Ti**, драйвер NVIDIA 581.57, GL 4.6.0 Compatibility / GLSL 4.60,
 GCC 16.2.0 (MinGW w64), Release/Ninja, SDL3 3.4.22 (static `libSDL3.a`),
-сборка `C:\Temp\fpv-t075-build` вне репозитория.
+сборка `C:\Temp\fpv-t076-build` вне репозитория.
 
-**Методика:** `mt_app --frames N --width W --height H --vsync 0|1 --level
-levels/race_ring/race_ring.mtlvl --preset presets/drone_5_freestyle.json`
-(5" freestyle, спавн `race_ring`). Приложение само печатает
-`fps=... frame_ms=...` как среднее по интервалам между кадрами (первый кадр
-включает ленивое создание post-ресурсов; для `N=600` его вклад <0.2 %).
-`vsync=0` — swap interval 0 (без ожидания кадроразвёртки): это throughput
-цикла «симуляция + `rr_render_frame` CPU/GL-submit + swap», а не `glFinish`
-GPU-время; `vsync=1` — реальный pacing окна (`vsync=1` подтверждён в
-`mt_app`, `SDL_GL_SetSwapInterval(1)`). Сцена — `race_ring` (27 draw calls,
-≈6 400 треугольников в кадре на этом ракурсе); `RR_QUALITY_MEDIUM`, 3 прохода
-(оптика → OSD → VTX → грейд/display), `video_link` с динамическим SNR
-(~71–103 дБ у спавна), OSD вкл. (cleanroom — пустая канва, шрифт загружен).
+## 1. Stage 4: сценарий + UI/OSD/ассеты (T-076)
 
-## 1. Оконный цикл (реальный GL, полноэкранный кадр приложения)
+**Методика:** `mt_app --scenario stage4 --frames 600 --width W --height H
+--vsync 0 --no-save` (140 кадров сценария: MAIN → LEVELS → пресет → FLIGHT →
+PAUSE → модалка → MAIN; далее MAIN), пресеты/уровень по умолчанию, UI-ассеты
+загружены, HID synthetic, OSD-контракт T-078. `frame_ms` — среднее по
+интервалам между кадрами, включая `ui_build`/`ui_emit`, тик 8 кГц, камеру,
+`video_link` и `rr_render_frame` (как в T-075, без `glFinish`).
 
-| Разрешение | Режим | Прогоны (fps / ms) | Медиана |
-|---|---|---:|---:|
-| 640×360 | `--vsync 0`, 600 кадров | 3096.6 / 0.323; 3023.6 / 0.331; 3145.0 / 0.318 | **3096.6 fps / 0.323 ms** |
-| 1280×720 | `--vsync 0`, 600 кадров | 1977.1 / 0.506; 1893.0 / 0.528; 2227.7 / 0.449 | **1977 fps / 0.506 ms** |
-| 1920×1080 | `--vsync 0`, 300 кадров | 1177.7 / 0.849; 1095.6 / 0.913 | **1137 fps / 0.881 ms** (среднее 2 прогонов) |
-| 1280×720 | `--vsync 1`, 120 кадров | 60.47 fps / 16.536 ms | **60.5 fps** (pacing дисплея) |
-| 640×360 | `--vsync 1`, 60 кадров | 60.26 fps / 16.594 ms | **60.3 fps** (pacing дисплея) |
-
-- Бюджет C3 (60+ FPS на 1280×720 при классе GT 8600 GT) на GTX 1050 Ti
-  выполнен с большим запасом: полный цикл без vsync — **0,45–0,53 мс** на
-  720p (≈1900–2200 FPS), с vsync — ровные 60 FPS. Физический GPU класса
-  8600 GT не проверялся (оговорка сохраняется); структура кадра та же
-  (3 fullscreen-прохода + сцена/OSD, draw_calls=27, triangles≈6462).
-- `draw_calls`/`triangles` в 640×360/720p/1080p: 26–27 / 6394–6462 (различие
-  из-за анимации/времени кадра; лимит ≤250 DC / ≤150k tris соблюдён).
-- VRAM: `rr_stats.vram_estimate_kb` = 2250 КБ (640×360), 9000 КБ (1280×720),
-  20250 КБ (1920×1080) — базовый scene RT (2×RGBA8+D16, 10 Б/пиксель). С
-  учётом ленивого postB (ADR-035, 4 Б/пиксель) фактическое потребление RT с
-  постом ≈ 14 Б/пиксель: 3,15 МиБ / 12,6 МиБ / 28,4 МиБ; SDL3 текстур не
-  создаёт (вклад в VRAM 0), `rr_stats` postB не включает (как в T-081).
-  Бюджет VRAM ≤64 МБ текстур не затронут.
-
-## 2. CPU-часть без GL (headless smoke, 8 кГц тик + камера/video_link/кадр)
-
-`mt_app --headless --frames N --width 1280 --height 720` (тот же пресет и
-уровень; без окна и GL; на кадр приходится `N`×~133 тика 8 кГц):
-
-| Прогон | Время процесса | На 60-Гц кадр |
+| Разрешение | Прогоны (fps / ms) | Медиана |
 |---|---:|---:|
-| 600 кадров (80 000 тиков) | 418.1 мс | — |
-| 6 000 кадров (800 000 тиков) | 4 181.7 мс | **0,697 мс/кадр** (≈4,7 мкс на тик с учётом камеры/`video_link`/валидации) |
+| 1280×720 | 832.1 / 1.202; 861.8 / 1.160; 841.1 / 1.189 | **841 fps / 1.189 ms** |
+| 640×360 | 872.3 / 1.146; 830.7 / 1.204 | **~850 fps / 1.18 ms** |
 
-- В оконном цикле при 60 FPS к CPU-стоимости тика/кадра добавляется
-  ~0,5 мс на 720p (полный кадр без vsync); суммарно <1,2 мс на 60-Гц кадр —
-  запас к 16,67 мс >14×. `fc_step`/`cp_step`/`rr_render_frame` — без аллокаций
-  в горячем пути (по контрактам модулей).
-- `--headless` не заменяет GPU-рендер: он проверяет загрузку пресета/уровня,
-  8 кГц тик `cp_step+fc_step`, камеру, `mt_vl_update`, OSD-контракт и
-  конечность полей кадра; реальный GL-прогон — `mt_app_gl_smoke`/секция 1.
+- С UI/HID-сценарием цикл на 1280×720 идёт ~1,16–1,20 мс (≈840 FPS), т.е.
+  запас к бюджету 60 FPS (16,67 мс) >13×; по сравнению с T-075 (0,45–0,53 мс
+  без UI) добавка ~0,6–0,7 мс/кадр — это `ui_build/ui_emit`, обработка UI-команд
+  в `RR_PASS_UI`, HID-тик и загрузка/рисование UI-страйков.
+- Кадр FLIGHT 1280×720 (кадр 80): `draw_calls=102`, `triangles=5422`,
+  `rr_stats.vram_kb=9000` (базовый RT); UI за кадр: `ui_cmds=92`,
+  `ui_quads=74`, `ui_texts=18`, `ui_text_bytes=314`, `ui_dropped=0`,
+  `ui_overflows=0`.
+- VRAM ассетов UI: `asset_vram=12 009 472` Б (≈11,45 МиБ) — RGBA8-конверсия
+  9 R8-страйков шрифта + `ui_panels.rgba` (128×32) + `ui_icons.rgba` (128×128);
+  на диске R8/RGBA4444 компактнее. С учётом RT (9000 КБ) и ленивого postB
+  (4 Б/пиксель, ≈3,5 МиБ на 720p) суммарно ≈24 МиБ — бюджет ≤64 МБ текстур
+  соблюдён. `headless`/virtual-only: `gl_assets=0`, `asset_vram=0`.
+- `vsync=1` не перемерялся отдельно в T-076; pacing окна обеспечивается тем же
+  `SDL_GL_SetSwapInterval(1)` (T-075: ~60,5 FPS на 1280×720).
+- Headless Stage 4: `mt_app --headless --scenario stage4 --frames 600
+  --width 1280 --height 720 --no-save` — 600 кадров (≈80 000 тиков + UI/HID)
+  за ~912 мс процесса (≈1,5 мс/кадр с учётом запуска/загрузки; в T-075 без
+  UI/HID было 418 мс за 600 кадров ≈0,70 мс/кадр). В headless нет GL-рендера
+  UI, но `ui_build/ui_emit`, сценарий, HID и OSD-контракт выполняются.
+- Аллокаций в горячем пути нет: UI-ассеты загружаются один раз, `ui_build/
+  ui_emit` работают в арене `ui_layer`, скриншотный PNG-буфер только при
+  `--screenshot`.
 
-## 3. Тесты/гейты этой машины
+## 2. T-075 (справочно): полный кадр без UI
 
-- `ctest --test-dir C:\Temp\fpv-t075-build --output-on-failure -LE slow -j 4`:
-  **52/52 PASS** (`mt_app_smoke` 30 проверок, `mt_app_gl_smoke` 10 проверок,
-  PNG 640×360 = 691 678 Б; `render_golden_test`, `render_stress_scene_test`,
-  `render_retro_post_gl_test`, `det_*` без изменений).
-- `check_deps.py` OK (14); `check_flags.py` OK (30, gcc); `check_symbols.py
-  --platform windows` OK (9 библиотек, 61 853 инструкции); `check_mojibake.py`
-  OK (626 файлов).
-- Сборка без SDL (`-DMT_HID_VIRTUAL_ONLY=1`): `mt_app --headless` PASS,
-  оконный запуск — exit 2 `MT-E-GL-UNAVAILABLE`.
+**Методика:** `mt_app --frames 600 --width W --height H --vsync 0` (без
+сценария/UI; 3 прохода оптика → OSD → VTX → грейд/display).
+
+| Разрешение | Режим | Медиана |
+|---|---|---:|
+| 640×360 | `--vsync 0`, 600 кадров | **3096.6 fps / 0.323 ms** |
+| 1280×720 | `--vsync 0`, 600 кадров | **1977 fps / 0.506 ms** |
+| 1920×1080 | `--vsync 0`, 300 кадров | **1137 fps / 0.881 ms** |
+| 1280×720 | `--vsync 1`, 120 кадров | **60.5 fps** (pacing дисплея) |
+| 640×360 | `--vsync 1`, 60 кадров | **60.3 fps** (pacing дисплея) |
+
+- Без UI: `draw_calls` 26–27, `triangles≈6462`, VRAM RT 2250/9000/20250 КБ
+  (640×360/720p/1080p) + postB.
+- Headless T-075: 600 кадров — 418,1 мс; 6000 кадров — 4 181,7 мс
+  (0,697 мс/кадр), без UI/HID-сценария.
+
+## 3. Тесты/гейты этой машины (T-076)
+
+- Default build (SDL3, `C:\Temp\fpv-t076-build`): `ctest -LE slow -j4` —
+  **53/53 PASS** (`mt_app_smoke` 30 проверок, `mt_app_gl_smoke` 19 проверок,
+  `mt_app_e2e` 76 проверок; PNG 640×360 = 691 678 Б; `render_golden_test`,
+  `render_stress_scene_test`, `render_retro_post_gl_test`, `det_*` без
+  изменений).
+- Virtual-only (`-DMT_HID_VIRTUAL_ONLY=1`, `C:\Temp\fpv-t076-build-nosdl`):
+  `ctest -LE slow -j4` — **52/52 PASS**, `mt_app_gl_smoke` SKIP 77.
+- `check_deps.py` OK (14 модулей; WARN по отсутствующим `src/audio` и
+  `src/platform/fs` — пропущены); `check_flags.py` OK (30, gcc);
+  `check_symbols.py --platform windows` OK (9 библиотек, 62 439 инструкций);
+  `check_mojibake.py` OK (633 файла, 128 бинарных пропущено).
+- `clang-format` LLVM 19.1.7: новые файлы и добавленные участки — rc=0;
+  предсуществующие отклонения `rr_core.c` вне добавленных участков не
+  трогались.

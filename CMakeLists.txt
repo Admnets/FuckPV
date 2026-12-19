@@ -554,15 +554,19 @@ if(NOT EMSCRIPTEN)
   add_executable(mt_app
     src/app/mt_app.c
     src/app/mt_preset.c
-    src/app/mt_sim_fc.c)
-  target_include_directories(mt_app PRIVATE src/app src/render src/platform)
+    src/app/mt_sim_fc.c
+    src/app/app_settings.c
+    src/app/app_ui_assets.c)
+  target_include_directories(mt_app PRIVATE src/app src/render src/platform src/ui)
   target_link_libraries(mt_app PRIVATE render_retro video_link camera
-    core_physics fc_sitl core_math mt_api mt_window_sdl)
+    core_physics fc_sitl core_math mt_api mt_window_sdl ui_layer platform_hid)
   target_compile_definitions(mt_app PRIVATE
     _CRT_SECURE_NO_WARNINGS
     MT_DEFAULT_LEVEL="${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
     MT_DEFAULT_PRESET="${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_5_freestyle.json"
-    MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+    MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets"
+    MT_LEVELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/levels"
+    MT_ASSETS_UI_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/ui")
   if(MT_FC_BACKEND STREQUAL "cleanroom")
     target_compile_definitions(mt_app PRIVATE MT_FC_BACKEND_CLEANROOM=1)
   elseif(MT_FC_BACKEND STREQUAL "betaflight")
@@ -1220,6 +1224,15 @@ if(MT_BUILD_TESTS)
               --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
               --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_gl_smoke_work")
     set_tests_properties(mt_app_gl_smoke PROPERTIES SKIP_RETURN_CODE 77)
+    # T-076: e2e headless сценарии Stage 4 (UI/HID/настройки/калибровка).
+    add_test(NAME mt_app_e2e
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_mt_app.py"
+              --mode e2e
+              --app "$<TARGET_FILE:mt_app>"
+              --level "${CMAKE_CURRENT_SOURCE_DIR}/levels/race_ring/race_ring.mtlvl"
+              --level-bando "${CMAKE_CURRENT_SOURCE_DIR}/levels/bando/bando.mtlvl"
+              --presets-dir "${CMAKE_CURRENT_SOURCE_DIR}/presets"
+              --workdir "${CMAKE_CURRENT_BINARY_DIR}/mt_app_e2e_work")
   endif()
 
   add_test(NAME check_symbols_selftest
@@ -1278,7 +1291,7 @@ if(MT_BUILD_TESTS)
       "mtool_mtlvl=30" "mtool_mtlvl_1_1=20" "mtool_mtlvl_t063=15" "mtool_gen_texture_test=20"
       "mtool_lightmap_test=20" "render_golden_test=35" "mt_gl_smoke_test=15"
       "mt_test_frames_test=25"
-      "mt_app_smoke=20" "mt_app_gl_smoke=25"
+      "mt_app_smoke=20" "mt_app_gl_smoke=25" "mt_app_e2e=30"
       "mtool_preview_test=12" "mtool_gen_mesh_test=10"
       "render_stress_scene_test=6")
     string(REPLACE "=" ";" _kv "${_cost}")

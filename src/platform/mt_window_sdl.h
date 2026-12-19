@@ -1,7 +1,8 @@
 /* mt_window_sdl.h — приватное видимое окно/GL-контекст/события на SDL3
- * для mt_app (T-075, ADR-037). Не публичный заголовок include/mt_api.
+ * для mt_app (T-075, ADR-037; T-076: клавиши/указатель для ui_layer).
+ * Не публичный заголовок include/mt_api.
  *
- * При сборке без SD3 (submodule не инициализирован / MT_HID_VIRTUAL_ONLY=1)
+ * При сборке без SDL3 (submodule не инициализирован / MT_HID_VIRTUAL_ONLY=1)
  * реализуется заглушка: mt_app_sdl_available() == 0, создание окна/контекста
  * возвращает MT_ERR_CONFIG, headless-путь mt_app продолжает работать.
  */
@@ -19,15 +20,51 @@ extern "C" {
 typedef struct mt_app_window mt_app_window;
 typedef struct mt_app_gl mt_app_gl;
 
+/* Нейтральные коды клавиш (SDL-независимые; mt_app маппит в ui_key). */
+typedef enum {
+    MT_APP_KEY_UNKNOWN = 0,
+    MT_APP_KEY_UP,
+    MT_APP_KEY_DOWN,
+    MT_APP_KEY_LEFT,
+    MT_APP_KEY_RIGHT,
+    MT_APP_KEY_CONFIRM,
+    MT_APP_KEY_BACK,
+    MT_APP_KEY_PAUSE,
+    MT_APP_KEY_RESTART,
+    MT_APP_KEY_TAB_PREV,
+    MT_APP_KEY_TAB_NEXT,
+    MT_APP_KEY_DELETE,
+    MT_APP_KEY_PAGE_UP,
+    MT_APP_KEY_PAGE_DOWN,
+    MT_APP_KEY_LANG,
+    MT_APP_KEY_OSD_TOGGLE,
+    MT_APP_KEY_DEBUG
+} mt_app_key_code;
+
+typedef struct {
+    uint8_t code;    /* mt_app_key_code */
+    uint8_t pressed; /* 1 = key down, 0 = key up */
+    uint8_t repeat;  /* 1 = OS auto-repeat */
+} mt_app_key_event;
+
+#define MT_APP_MAX_KEYS_PER_POLL 64u
+
 /* События одного опроса SDL3; ненулевое поле = событие произошло. */
 typedef struct {
     uint8_t quit;         /* SDL_EVENT_QUIT / WM close requested */
     uint8_t resize;       /* изменён размер окна/пикселей */
     uint8_t focus_lost;   /* окно потеряло фокус (пауза симуляции) */
     uint8_t focus_gained; /* окно получило фокус */
-    uint8_t key_escape;   /* нажата Esc (без автоповтора) */
     uint8_t minimized;    /* окно свёрнуто */
     uint8_t restored;     /* окно восстановлено */
+    /* T-076: клавиатура и указатель (в порядке поступления). */
+    uint8_t key_count;
+    mt_app_key_event keys[MT_APP_MAX_KEYS_PER_POLL];
+    uint8_t pointer_connected;
+    int32_t pointer_x, pointer_y; /* координаты в пикселях drawable */
+    uint8_t pointer_buttons;      /* бит0 ЛКМ, бит1 ПКМ, бит2 СКМ */
+    int8_t pointer_wheel;         /* накопленный знак колеса за опрос */
+    uint8_t pointer_moved;
 } mt_app_events;
 
 /* 1 — SDL3-ветка собрана, 0 — заглушка. */

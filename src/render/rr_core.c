@@ -14,6 +14,7 @@
 #include "rr_internal.h"
 #include "rr_level_internal.h"
 #include "rr_shader.h"
+#include "rr_ui_font.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -2971,6 +2972,7 @@ mt_status rr_init(const rr_config* cfg) {
 }
 
 void rr_shutdown(void) {
+    rr__ui_font_reset();
     if (!g_initialized) {
         rr__draw_list_reset();
         g_draw_overflow_pending = 0u;
@@ -5807,6 +5809,166 @@ static void frame_ui_flush(rr_frame_ctx* ctx, uint32_t cells) {
     ctx->batches++;
 }
 
+/* T-076: UI font strikes (R8 atlases uploaded by mt_app). Private extension:
+ * RR_CMD_TEXT with material != 0 uses the registered strike metrics; material
+ * 0 keeps the legacy OSD-atlas text path and existing golden results. */
+#define RR_UI_FONT_MAX 16
+static rr_ui_font_strike g_ui_fonts[RR_UI_FONT_MAX];
+static int g_ui_font_count = 0;
+
+int rr__ui_font_register(const rr_ui_font_strike *strikes, int count) {
+    int i;
+    if (!strikes || count < 0 || count > RR_UI_FONT_MAX) {
+        rr__set_error("rr__ui_font_register: invalid table");
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        const rr_ui_font_strike *s = &strikes[i];
+        if (s->texture == 0u || s->atlas_w <= 0 || s->atlas_h <= 0 || s->cell_w <= 0 ||
+            s->cell_h <= 0 || !s->charset || s->charset_count == 0u || !s->advance || !s->col ||
+            !s->row) {
+            rr__set_error("rr__ui_font_register: invalid strike %d", i);
+            return -1;
+        }
+    }
+    g_ui_font_count = count;
+    for (i = 0; i < count; i++)
+        g_ui_fonts[i] = strikes[i];
+    rr__clear_error();
+    return 0;
+}
+
+void rr__ui_font_reset(void) {
+    g_ui_font_count = 0;
+}
+
+static const rr_ui_font_strike *ui_font_find(mt_id_t tex) {
+    int i;
+    if (tex == 0u)
+        return NULL;
+    for (i = 0; i < g_ui_font_count; i++) {
+        if (g_ui_fonts[i].texture == tex)
+            return &g_ui_fonts[i];
+    }
+    return NULL;
+}
+
+static int ui_font_glyph(const rr_ui_font_strike *s, uint32_t cp) {
+    int lo = 0;
+    int hi = (int)s->charset_count - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        uint32_t c = s->charset[mid];
+        if (c == cp)
+            return mid;
+        if (c < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return -1;
+}
+
+static void ui_font_quad(uint32_t cell, float x, float y, float w, float h, float u0, float v0,
+                         float u1, float v1, const float col[4]) {
+    static const int order[6] = {0, 1, 2, 0, 2, 3};
+    float xs[4] = {x, x + w, x + w, x};
+    float ys[4] = {y, y, y + h, y + h};
+    float us[4] = {u0, u1, u1, u0};
+    float vs[4] = {v0, v0, v1, v1};
+    int k;
+    for (k = 0; k < 6; k++) {
+        int q = order[k];
+        ui_set_vert(cell * 6u, (uint32_t)k, xs[q], ys[q], us[q], vs[q], col);
+    }
+}
+
+static uint32_t ui_font_utf8(const char *text, uint32_t off, uint32_t len, uint32_t *p) {
+    uint32_t i = *p;
+    uint32_t b0 = (uint8_t)text[off + i];
+    uint32_t cp = b0;
+    uint32_t step = 1u;
+    if (b0 >= 0xF0u && i + 3u < len) {
+        cp = ((b0 & 0x07u) << 18) | (((uint32_t)(uint8_t)text[off + i + 1u] & 0x3Fu) << 12) |
+             (((uint32_t)(uint8_t)text[off + i + 2u] & 0x3Fu) << 6) |
+             ((uint32_t)(uint8_t)text[off + i + 3u] & 0x3Fu);
+        step = 4u;
+    } else if (b0 >= 0xE0u && i + 2u < len) {
+        cp = ((b0 & 0x0Fu) << 12) | (((uint32_t)(uint8_t)text[off + i + 1u] & 0x3Fu) << 6) |
+             ((uint32_t)(uint8_t)text[off + i + 2u] & 0x3Fu);
+        step = 3u;
+    } else if (b0 >= 0xC0u && i + 1u < len) {
+        cp = ((b0 & 0x1Fu) << 6) | ((uint32_t)(uint8_t)text[off + i + 1u] & 0x3Fu);
+        step = 2u;
+    }
+    *p = i + step;
+    return cp;
+}
+
+static rr_status ui_emit_font_text(rr_frame_ctx *ctx, const rr_draw_cmd *cmd,
+                                   const rr_ui_font_strike *fs, rr_gl_uint tex, const char *text,
+                                   const float col[4], rr_shader_program **cur_prog,
+                                   int *cur_variant, int *attr_mode, float vw, float vh) {
+    uint32_t off = cmd->text_offset;
+    uint32_t len = cmd->text_len;
+    uint32_t p = 0u;
+    uint32_t cells = 0u;
+    uint32_t glyph_n = 0u;
+    float x = cmd->rect[0];
+    float y = cmd->rect[1];
+    float advw = (float)fs->atlas_w;
+    float advh = (float)fs->atlas_h;
+    rr_status st;
+    if (attr_mode && *attr_mode != 0) {
+        ui_set_attribs(ctx);
+        *attr_mode = 0;
+    }
+    st = frame_ui_use(ctx, 1, cur_prog, cur_variant, vw, vh);
+    if (st != RR_OK)
+        return st;
+    frame_bind_tex(ctx, 0u, tex);
+    while (p < len) {
+        uint32_t cp = ui_font_utf8(text, off, len, &p);
+        int gi;
+        uint32_t adv;
+        if (cp == (uint32_t)'\r')
+            continue;
+        if (cp == (uint32_t)'\n') {
+            x = cmd->rect[0];
+            y += (float)fs->line_height;
+            glyph_n = 0u;
+            continue;
+        }
+        if (glyph_n > 0u)
+            x += (float)fs->letter_spacing_px;
+        gi = ui_font_glyph(fs, cp);
+        if (gi < 0) {
+            x += (float)(fs->cell_w / 2 > 0 ? fs->cell_w / 2 : 4);
+            glyph_n++;
+            continue;
+        }
+        adv = (uint32_t)fs->advance[gi];
+        if (cp > 0x20u) {
+            float u0 = (float)((int)fs->col[gi] * fs->cell_w) / advw;
+            float v0 = (float)((int)fs->row[gi] * fs->cell_h) / advh;
+            float u1 = (float)(((int)fs->col[gi] + 1) * fs->cell_w) / advw;
+            float v1 = (float)(((int)fs->row[gi] + 1) * fs->cell_h) / advh;
+            ui_font_quad(cells, x - (float)fs->origin_x, y, (float)fs->cell_w, (float)fs->cell_h,
+                         u0, v0, u1, v1, col);
+            cells++;
+            if (cells >= RR_UI_BATCH_CELLS) {
+                frame_ui_flush(ctx, cells);
+                cells = 0u;
+            }
+        }
+        x += (float)adv;
+        glyph_n++;
+    }
+    if (cells > 0u)
+        frame_ui_flush(ctx, cells);
+    return RR_OK;
+}
+
 static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
                                uint32_t vp_h) {
     uint32_t count = rr__draw_list_count();
@@ -5908,16 +6070,20 @@ static rr_status frame_emit_ui(rr_frame_ctx* ctx, uint32_t vp_w,
             float cell_w = cell_h * 0.6f;
             float x = cmd->rect[0];
             float y = cmd->rect[1];
-            float max_x = (cmd->rect[2] > 0.0f)
-                              ? (x + cmd->rect[2])
-                              : 1.0e30f;
-            if (cell_w < 1.0f) cell_w = 1.0f;
-            if (len > 0u && text && off <= RR_MAX_TEXT_BYTES &&
-                len <= RR_MAX_TEXT_BYTES - off) {
-                if (g_osd.font_loaded && g_osd.atlas_tex != 0u) {
+            float max_x = (cmd->rect[2] > 0.0f) ? (x + cmd->rect[2]) : 1.0e30f;
+            const rr_ui_font_strike *fstrike = ui_font_find(cmd->material);
+            rr_gl_uint ftex = fstrike ? public_texture_gl(fstrike->texture) : 0u;
+            if (cell_w < 1.0f)
+                cell_w = 1.0f;
+            if (len > 0u && text && off <= RR_MAX_TEXT_BYTES && len <= RR_MAX_TEXT_BYTES - off) {
+                if (fstrike && ftex != 0u) {
+                    st = ui_emit_font_text(ctx, cmd, fstrike, ftex, text, col, &cur_prog,
+                                           &cur_variant, &attr_mode, vw, vh);
+                    if (st != RR_OK)
+                        return st;
+                } else if (g_osd.font_loaded && g_osd.atlas_tex != 0u) {
                     float inv =
-                        (g_osd.invert != 0u ||
-                         (g_osd.frame.flags & FC_OSD_FLAG_INVERT) != 0u)
+                        (g_osd.invert != 0u || (g_osd.frame.flags & FC_OSD_FLAG_INVERT) != 0u)
                             ? 1.0f
                             : 0.0f;
                     cell_w = cell_h * (2.0f / 3.0f);
