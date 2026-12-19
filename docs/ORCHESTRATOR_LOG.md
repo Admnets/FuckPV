@@ -1226,3 +1226,12 @@
 - decisions: Волна 1: T-092 (fix/T-092-flight-control-pid-axes), T-093 (fix/T-093-periodic-freeze), T-095 (fix/T-095-osd-render-levels); T-094 блокирована до T-092; остальные задачи HR-002 остаются planned
 - next: Получить PR/отчёты по T-092/T-093/T-095; проверить дифф и CI; слить; обновить STATUS/журнал
 - refs: T-092; T-093; T-095; HR-002; L-130
+
+## L-132 — 2026-12-20 — T-093 и T-092 приняты; T-095 не завершена
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить PR #88 (T-093 фриз HID enumerate) и PR #89 (T-092 полёт/PID/оси/PP4); проверить T-095: работа не завершена (нет коммитов/PR, betaflight-сборка зависла, наработки в wt_T-095)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #88: ci 50517937545 success, betaflight 50517937616 success; cleanroom 53/53, betaflight 59/59; PR #89 после синхронизации с main: CI зелёный, cleanroom 54/54, betaflight 62/62; T-095: cleanroom 53/53 PASS в wt_T-095, betaflight не собирался, коммитов/PR нет
+- decisions: T-093 done (47c50f6); T-092 done (2847c10, конфликт docs/handoff/mt_app.md разрешён merge 40fd042, ADR-039); T-095 не принята, остаётся in_progress с наработками в wt_T-095; T-094 теперь разблокирована T-092, но не запускалась; новые задачи не начинать
+- next: По указанию PO: дозавершить T-095 (betaflight-сборка/тесты, handoff, гейты, коммит/PR) или запустить следующую волну; T-092/T-093 закрыты
+- refs: T-092; T-093; T-095; PR #88; PR #89; 47c50f6; 2847c10; L-131
