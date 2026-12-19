@@ -1127,3 +1127,12 @@
 - decisions: HR-002 запланирована (до AUDIT-009); T-088 P0 по CI добавлена, не начинать без указания PO; ограничение: экраны SETTINGS tabs DRONE/A11Y/SYS, GARAGE/RESULTS/RECORDS/OSD_MENU не достижимы текущими CLI-сценариями (отмечено)
 - next: Провести HR-002 с PO на output/hr-002/mt_app.exe и снимках; затем T-088 P0 и AUDIT-009 по указаниям PO
 - refs: HR-002; T-088; HR-001; AUDIT-009; L-119
+
+## L-121 — 2026-12-19 — T-088 P0 начата: разобраны падения CI в обоих workflow
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Взять T-088 в работу по указанию PO: исправить корневые причины падений CI в ci.yml и betaflight.yml без ухудшения функционала и без подгонок; делегировать субагенту ветка fix/T-088-ci-root-cause
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: gh run view 50442002439: ci windows-msvc падает на C4310 (platform_hid_json.c:499) и C4324 (platform_hid.c:121-122) при /W4 /WX; gh run view 50442002348: betaflight Linux и Windows падают на mt_app_e2e (1/58): e2e stage4: FC not armed in flight; остальные job'ы ci зелёные
+- decisions: T-088 in_progress; исправление через субагента в ветке fix/T-088-ci-root-cause; без подавления предупреждений, пропуска тестов и искусственных правок
+- next: Субагент исправляет корни, открывает PR; оркестратор ревьюит, гоняет гейты и ждёт зелёные оба workflow
+- refs: T-088; L-120; PR-?;
