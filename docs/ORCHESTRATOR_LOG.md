@@ -1163,3 +1163,12 @@
 - decisions: T-089 planned: T-088 done, после HR-002 и до AUDIT-010; измерять mt_app stage4/race_ring + stage4-bando (1280x720, vsync0/1, cleanroom) и mt_gl_smoke --bench (synthetic/race_ring/bando, 640x360/1280x720) на реальной 9600 GT; фиксировать GPU/драйвер/ОС/CPU, FPS/ms frame, p95/p99, DC/tris/VRAM/GL; результаты в docs/perf/mt_app.md; пороги не ослаблять, другой GPU не подменять; при недоступности карты — блокер; при провале — честный отчёт и отдельная оптимизация; AUDIT-010 зависит от T-089
 - next: Запустить AUDIT-009 по указанию PO; затем HR-002; затем T-089 на 9600 GT; затем AUDIT-010
 - refs: T-089; T-088; HR-002; AUDIT-009; AUDIT-010; L-123
+
+## L-125 — 2026-12-19 — Запущены AUDIT-009 и параллельная betaflight-сборка для HR-002
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запустить промежуточный независимый read-only аудит AUDIT-009 (T3) и параллельно собрать Windows-сборку mt_app с реальным Betaflight 4.5.1 для HR-002 в output/hr-002-betaflight/; фиксы аудита запускать только если не требуют участия PO
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/hr-002-betaflight/** (не коммитится)
+- checks: docs-only регистрация старта; код не менялся; далее: отдельный аудитор T3 и сборщик-субагент
+- decisions: AUDIT-009 in_progress (read-only, отчёт docs/audit/AUDIT-009-stage4-interim.md); betaflight-сборка для HR-002 — Windows Release MT_FC_BACKEND=betaflight, артефакт output/hr-002-betaflight/mt_app.exe; фиксы: только без решений PO, иначе ждать отдельного указания
+- next: Получить отчёт AUDIT-009 и betaflight-сборку; классифицировать находки; запустить допустимые фиксы; обновить STATUS/журнал
+- refs: AUDIT-009; HR-002; T-088; T-089; L-124
