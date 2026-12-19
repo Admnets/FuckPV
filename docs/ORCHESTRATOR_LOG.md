@@ -1073,3 +1073,12 @@
 - decisions: T-076 принята (D-43: ui_calib shim → T-084, UI_REQ_SAVE_RECORDS no-op, OSD cleanroom пустой, события resize/focus/close не автотестированы); T-084 заведена (не начинать без указания PO); T-076 закрыта; следующий гейт — AUDIT-009 по указанию PO
 - next: AUDIT-009 (независимый аудит Stage 4) по отдельному указанию PO; T-084 — отдельной задачей; Stage 4 задачи MVP закрыты
 - refs: PR #82 merge 34d7782; T-076; T-084; T-074; AUDIT-009; L-113
+
+## L-115 — 2026-12-19 — План HR по UI до аудита; старт T-084
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Запланирована Human-Review Session по UI перед AUDIT-009 (HR-UI в STATUS: показать PO реализованный UI и сценарии, отчёт docs/reviews/HR-NNN-ui.md, код не правит); запущена T-084 (фикс ui_calib.c шаг 1→2, удаление app_calibration_shim, тесты); после T-084 — переснять только затронутые скриншоты в output/ (калибровка, не все)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; src/ui/ui_calib.c; src/app/mt_app.c; tests/**; output/
+- checks: docs/planning; код/тесты — в T-084
+- decisions: HR-UI scheduled перед AUDIT-009; T-084 запущена (Dev-E); после T-084 пересобрать Windows и переснять калибровочные скриншоты (output/ui-shots/29–40 и t076-08-calibration), остальные не трогать
+- next: Принять T-084, пересобрать Windows, переснять изменившиеся PNG; затем провести HR-UI с PO; затем AUDIT-009 по указанию PO
+- refs: T-084; HR-UI; AUDIT-009; L-114
