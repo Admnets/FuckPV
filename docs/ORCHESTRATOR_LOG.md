@@ -1145,3 +1145,12 @@
 - decisions: Корневые причины: MSVC warnings (C4310 cast, C4324 padding hid_spsc через явные паддинги, C4701/C4244/C4090/C4456), betaflight arm/timing stage4/bando/input через MT_SIM_FC_BF_BOOT_TICKS/THROTTLE_TICK; тесты не пропущены, добавлена проверка fc_armed=1 для bando; OSD-порог для betaflight исключает boot-сплэш (8..99) при сохранении GL-проверки пикселей; без подавления предупреждений
 - next: Вернуться к HR-002 и AUDIT-009 по указаниям PO; T-088 закрыта
 - refs: T-088; PR #86; 6cfee54; L-121
+
+## L-123 — 2026-12-19 — Запланирован промежуточный аудит AUDIT-009 перед HR-002
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запланирован промежуточный независимый read-only аудит перед HR-002: AUDIT-009 (Stage 4 interim), финальный гейтовый аудит перенумерован в AUDIT-010; HR-002 поставлена в зависимость от AUDIT-009
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only: проверка плана по STATUS/ORCHESTRATOR §14; код не менялся; CI-прогоны T-088 на main ранее зелёные (runs 50451067148/50451067179)
+- decisions: AUDIT-009 = промежуточный аудит перед HR-002 (закрытие HR-001, T-088/CI, регрессы UI/FC/OSD/HID, актуальность сборки/снимков/доков); AUDIT-010 = финальный аудит Stage 4 после HR-002; BLOCKER/MAJOR AUDIT-009 исправить до HR-002; запуск AUDIT-009 — по отдельному указанию PO
+- next: Запустить AUDIT-009 (T3 read-only) по указанию PO; после устранения BLOCKER/MAJOR провести HR-002; затем AUDIT-010
+- refs: AUDIT-009; AUDIT-010; HR-002; T-088; L-122
