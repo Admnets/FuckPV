@@ -133,6 +133,250 @@ void ui_hid_name_refresh(struct ui_ctx *ctx, mt_tick_t tick) {
     ui_cal_cat(ctx->hid_device_name, sizeof(ctx->hid_device_name), ")");
 }
 
+/* ------------------------------------------------------------------ gfx settings (T-098) */
+
+static void ui_gfx_copy(char *dst, size_t cap, const char *src) {
+    size_t n = 0u;
+    if (!dst || cap == 0u)
+        return;
+    if (src) {
+        while (src[n] && n + 1u < cap) {
+            dst[n] = src[n];
+            n++;
+        }
+    }
+    dst[n] = '\0';
+}
+
+void ui_gfx_defaults(ui_gfx_settings *out) {
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    out->resolution_idx = 0u;
+    out->window_mode = 0u;
+    out->quality = 1u;
+    out->vsync = 1u;
+    out->hud = 1u;
+    out->osd = 1u;
+    out->osd_readable = 1u;
+    out->scanlines = 0u;
+    out->crt = 0u;
+    out->camera_profile = 0u;
+}
+
+int ui_gfx_resolution_get(uint8_t idx, int *w, int *h) {
+    static const int ws[UI_GFX_RES_COUNT] = {1280, 1600, 1920, 2560};
+    static const int hs[UI_GFX_RES_COUNT] = {720, 900, 1080, 1440};
+    idx %= (uint8_t)UI_GFX_RES_COUNT;
+    if (w)
+        *w = ws[idx];
+    if (h)
+        *h = hs[idx];
+    return 1;
+}
+
+int ui_gfx_resolution_find(int w, int h, uint8_t *idx) {
+    uint8_t i;
+    for (i = 0u; i < (uint8_t)UI_GFX_RES_COUNT; i++) {
+        int rw = 0, rh = 0;
+        (void)ui_gfx_resolution_get(i, &rw, &rh);
+        if (rw == w && rh == h) {
+            if (idx)
+                *idx = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int ui_gfx_quality_scale_pct(uint8_t quality) {
+    switch (quality % 3u) {
+    case 0u:
+        return 75;
+    case 2u:
+        return 125;
+    default:
+        return 100;
+    }
+}
+
+const char *ui_gfx_window_mode_name(uint8_t idx) {
+    switch (idx % 3u) {
+    case 1u:
+        return "borderless";
+    case 2u:
+        return "fullscreen";
+    default:
+        return "window";
+    }
+}
+
+int ui_gfx_window_mode_parse(const char *s, uint8_t *idx) {
+    if (!s || !idx)
+        return 0;
+    if (strcmp(s, "window") == 0 || strcmp(s, "windowed") == 0) {
+        *idx = 0u;
+        return 1;
+    }
+    if (strcmp(s, "borderless") == 0) {
+        *idx = 1u;
+        return 1;
+    }
+    if (strcmp(s, "fullscreen") == 0 || strcmp(s, "full") == 0) {
+        *idx = 2u;
+        return 1;
+    }
+    return 0;
+}
+
+const char *ui_gfx_quality_name(uint8_t quality) {
+    switch (quality % 3u) {
+    case 0u:
+        return "low";
+    case 2u:
+        return "high";
+    default:
+        return "medium";
+    }
+}
+
+int ui_gfx_quality_parse(const char *s, uint8_t *idx) {
+    if (!s || !idx)
+        return 0;
+    if (strcmp(s, "low") == 0) {
+        *idx = 0u;
+        return 1;
+    }
+    if (strcmp(s, "medium") == 0) {
+        *idx = 1u;
+        return 1;
+    }
+    if (strcmp(s, "high") == 0) {
+        *idx = 2u;
+        return 1;
+    }
+    return 0;
+}
+
+void ui_gfx_get(const ui_ctx *ctx, ui_gfx_settings *out) {
+    if (!out)
+        return;
+    ui_gfx_defaults(out);
+    if (!ctx)
+        return;
+    out->resolution_idx = (uint8_t)(ctx->gfx_res_idx % UI_GFX_RES_COUNT);
+    out->window_mode = (uint8_t)(ctx->gfx_window_mode % UI_GFX_WINDOW_COUNT);
+    out->quality = (uint8_t)(ctx->gfx_quality % UI_GFX_QUALITY_COUNT);
+    out->vsync = ctx->gfx_vsync ? 1u : 0u;
+    out->hud = ctx->gfx_hud ? 1u : 0u;
+    out->osd = ctx->gfx_osd ? 1u : 0u;
+    out->osd_readable = ctx->a11y_osd_readable ? 1u : 0u;
+    out->scanlines = ctx->a11y_scanlines ? 1u : 0u;
+    out->crt = ctx->a11y_crt > 2u ? 2u : ctx->a11y_crt;
+    out->camera_profile = (uint8_t)(ctx->gfx_cam_profile % 5u);
+}
+
+void ui_gfx_set(ui_ctx *ctx, const ui_gfx_settings *in) {
+    if (!ctx || !in)
+        return;
+    ctx->gfx_res_idx = (uint8_t)(in->resolution_idx % UI_GFX_RES_COUNT);
+    ctx->gfx_window_mode = (uint8_t)(in->window_mode % UI_GFX_WINDOW_COUNT);
+    ctx->gfx_quality = (uint8_t)(in->quality % UI_GFX_QUALITY_COUNT);
+    ctx->gfx_vsync = in->vsync ? 1u : 0u;
+    ctx->gfx_hud = in->hud ? 1u : 0u;
+    ctx->gfx_osd = in->osd ? 1u : 0u;
+    ctx->a11y_osd_readable = in->osd_readable ? 1u : 0u;
+    ctx->a11y_scanlines = in->scanlines ? 1u : 0u;
+    ctx->a11y_crt = in->crt > 2u ? 2u : in->crt;
+    ctx->gfx_cam_profile = (uint8_t)(in->camera_profile % 5u);
+}
+
+void ui_vtx_defaults(ui_vtx_settings *out) {
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    out->vtx_power_dbm = 27u;
+    out->vtx_power_override = 0u;
+}
+
+void ui_vtx_get(const ui_ctx *ctx, ui_vtx_settings *out) {
+    uint8_t v = 27u;
+    if (!out)
+        return;
+    ui_vtx_defaults(out);
+    if (!ctx)
+        return;
+    out->vtx_power_override = ctx->vtx_power_override ? 1u : 0u;
+    if (out->vtx_power_override)
+        v = ctx->vtx_power_dbm;
+    else if (ctx->vtx_preset_dbm == 23u || ctx->vtx_preset_dbm == 27u || ctx->vtx_preset_dbm == 30u)
+        v = ctx->vtx_preset_dbm;
+    if (v < 23u || v > 30u)
+        v = 27u;
+    out->vtx_power_dbm = v;
+}
+
+void ui_vtx_set(ui_ctx *ctx, const ui_vtx_settings *in) {
+    if (!ctx || !in)
+        return;
+    if (in->vtx_power_override &&
+        (in->vtx_power_dbm == 23u || in->vtx_power_dbm == 27u || in->vtx_power_dbm == 30u)) {
+        ctx->vtx_power_override = 1u;
+        ctx->vtx_power_dbm = in->vtx_power_dbm;
+    } else {
+        ctx->vtx_power_override = 0u;
+        if (ctx->vtx_preset_dbm >= 23u && ctx->vtx_preset_dbm <= 30u)
+            ctx->vtx_power_dbm = ctx->vtx_preset_dbm;
+    }
+}
+
+uint8_t ui_vtx_power_effective(const ui_ctx *ctx, const ui_state *st) {
+    uint32_t pid;
+    if (!ctx)
+        return 27u;
+    if (ctx->vtx_power_override &&
+        (ctx->vtx_power_dbm == 23u || ctx->vtx_power_dbm == 27u || ctx->vtx_power_dbm == 30u))
+        return ctx->vtx_power_dbm;
+    if (ctx->vtx_preset_dbm == 23u || ctx->vtx_preset_dbm == 27u || ctx->vtx_preset_dbm == 30u)
+        return ctx->vtx_preset_dbm;
+    pid = st ? st->drone_preset_id % 3u : 1u;
+    if (pid == 0u)
+        return 23u;
+    if (pid == 2u)
+        return 30u;
+    return 27u;
+}
+
+void ui_drone_info_set(ui_ctx *ctx, const ui_drone_info *in) {
+    if (!ctx || !in)
+        return;
+    ui_gfx_copy(ctx->drone_antenna, sizeof(ctx->drone_antenna), in->antenna);
+    ui_gfx_copy(ctx->drone_frequency, sizeof(ctx->drone_frequency), in->frequency);
+    ui_gfx_copy(ctx->drone_mass_tw, sizeof(ctx->drone_mass_tw), in->mass_tw);
+    ui_gfx_copy(ctx->drone_pid_rates, sizeof(ctx->drone_pid_rates), in->pid_rates);
+    ctx->drone_info_valid = in->has_info ? 1u : 0u;
+    ctx->drone_pid_valid = in->pid_valid ? 1u : 0u;
+    if (in->vtx_preset_dbm == 23u || in->vtx_preset_dbm == 27u || in->vtx_preset_dbm == 30u)
+        ctx->vtx_preset_dbm = in->vtx_preset_dbm;
+    if (!ctx->vtx_power_override)
+        ctx->vtx_power_dbm = ctx->vtx_preset_dbm;
+}
+
+void ui_drone_info_get(const ui_ctx *ctx, ui_drone_info *out) {
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (!ctx)
+        return;
+    ui_gfx_copy(out->antenna, sizeof(out->antenna), ctx->drone_antenna);
+    ui_gfx_copy(out->frequency, sizeof(out->frequency), ctx->drone_frequency);
+    ui_gfx_copy(out->mass_tw, sizeof(out->mass_tw), ctx->drone_mass_tw);
+    ui_gfx_copy(out->pid_rates, sizeof(out->pid_rates), ctx->drone_pid_rates);
+    out->vtx_preset_dbm = ctx->vtx_preset_dbm;
+    out->has_info = ctx->drone_info_valid;
+    out->pid_valid = ctx->drone_pid_valid;
+}
+
 /* ------------------------------------------------------------------ settings */
 
 ui_result ui_settings_set_and_apply(struct ui_ctx *ctx, ui_state *st, ui_settings *s,
@@ -346,16 +590,15 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
             changed = 1;
             break;
         case 6:
-            ctx->cfg.flags ^= UI_CFG_NO_ANIM;
-            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1006u,
-                          (ctx->cfg.flags & UI_CFG_NO_ANIM) ? 1u : 0u, tick);
-            st->state_rev++;
-            return;
+            /* T-098 / Q14: индикаторы стиков перенесены в «Интерфейс». */
+            s.show_stick_indicators = s.show_stick_indicators ? 0u : 1u;
+            changed = 1;
+            break;
         default:
             break;
         }
         break;
-    case 1: /* GFX: interactive UI-local graphics options (T-085 / HR-001-08) */
+    case 1: /* GFX: реальные настройки графики/окна/OSD/HUD (T-098) */
         switch (row) {
         case 0:
             ctx->gfx_res_idx = (uint8_t)(((int)ctx->gfx_res_idx + 4 + (dir > 0 ? 1 : -1)) % 4);
@@ -387,9 +630,7 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
             changed = 2;
             break;
         case 7:
-            ctx->gfx_cam_profile =
-                (uint8_t)(((int)ctx->gfx_cam_profile + 5 + (dir > 0 ? 1 : -1)) % 5);
-            changed = 2;
+            /* Q7: профиль камеры не подключается; строка disabled. */
             break;
         case 8:
             ctx->a11y_scanlines = ctx->a11y_scanlines ? 0u : 1u;
@@ -458,9 +699,32 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
                 ui_request(ctx, st, UI_REQ_APPLY_PRESET, tick);
                 ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1300u, (uint32_t)n, tick);
             }
+            return;
+        }
+        if (row == 2) {
+            /* T-098 / Q13: мощность VTX редактируется (23/27/30 dBm). */
+            static const uint8_t vals[3] = {23u, 27u, 30u};
+            uint8_t cur = ui_vtx_power_effective(ctx, st);
+            int idx = 1;
+            if (cur == 23u)
+                idx = 0;
+            else if (cur == 30u)
+                idx = 2;
+            idx += (dir > 0) ? 1 : -1;
+            if (idx < 0)
+                idx = 2;
+            if (idx > 2)
+                idx = 0;
+            ctx->vtx_power_override = 1u;
+            ctx->vtx_power_dbm = vals[idx];
+            st->dirty = 1u;
+            st->flags |= UI_STATE_FLAG_DIRTY;
+            st->state_rev++;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1302u, (uint32_t)vals[idx], tick);
+            return;
         }
         return;
-    case 4: /* A11Y */
+    case 4: /* A11Y (T-098 / Q14: без дублей HUD scale/hints/stick indicators) */
         switch (row) {
         case 0:
             ctx->a11y_osd_readable = ctx->a11y_osd_readable ? 0u : 1u;
@@ -475,26 +739,14 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
             changed = 2;
             break;
         case 3:
-            ctx->a11y_crt = ctx->a11y_crt ? 0u : 1u;
+            ctx->a11y_crt = (uint8_t)(((int)ctx->a11y_crt + 3 + (dir > 0 ? 1 : -1)) % 3);
             changed = 2;
             break;
         case 4:
-            s.hud_scale_pct = ui_cycle_scale(s.hud_scale_pct, dir);
-            changed = 1;
-            break;
-        case 5:
-            s.show_stick_indicators = s.show_stick_indicators ? 0u : 1u;
-            changed = 1;
-            break;
-        case 6:
             ctx->a11y_flashes = ctx->a11y_flashes ? 0u : 1u;
             changed = 2;
             break;
-        case 7:
-            s.show_hints = s.show_hints ? 0u : 1u;
-            changed = 1;
-            break;
-        case 8:
+        case 5:
             s.osd_alpha_pct = (uint8_t)ui_clamp_int((int)s.osd_alpha_pct + dir * 5, 0, 100);
             changed = 1;
             break;
@@ -550,13 +802,17 @@ void ui_settings_activate(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tic
         }
         if (st->tab == 5 && row == 5) {
             ui_settings d;
+            ui_gfx_settings gd;
+            /* T-098 / Q15: сброс только настроек settings_ui.json (UI+графика+
+             * VTX-power); калибровка (settings_calibration.json, T-099) отдельно. */
             (void)ui_settings_defaults(&d);
             (void)ui_settings_set_and_apply(ctx, st, &d, tick);
-            ctx->a11y_osd_readable = 1u;
+            ui_gfx_defaults(&gd);
+            ui_gfx_set(ctx, &gd);
             ctx->a11y_flicker_reduce = 1u;
-            ctx->a11y_scanlines = 0u;
-            ctx->a11y_crt = 0u;
             ctx->a11y_flashes = 1u;
+            ctx->vtx_power_override = 0u;
+            ctx->vtx_power_dbm = ctx->vtx_preset_dbm;
             ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1505u, 0u, tick);
             st->state_rev++;
             return;

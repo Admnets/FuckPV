@@ -6,6 +6,7 @@
 #include "mt_api/core_math.h"
 #include "mt_api/platform_hid.h"
 #include "mt_api/render_retro.h"
+#include "ui_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -864,22 +865,27 @@ static void test_settings_navigation(void) {
     tap_key(ctx, &st, UI_KEY_LEFT, 280);
     n = poll_events(ctx, ev, 64);
     CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u), "deadzone stepped -5 event");
-    /* A11Y tab sticks indicator toggle */
-    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 290);
-    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 300);
-    CHECK(st.tab == 4u, "tab A11Y");
+    /* T-098 / Q14: stick indicators moved to INTERFACE row 6; A11Y has 6 rows. */
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 285);
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 286);
+    CHECK(st.tab == 0u, "back to UI tab");
     {
         int i;
-        for (i = 0; i < 5; i++)
-            tap_key(ctx, &st, UI_KEY_DOWN, 310 + (mt_tick_t)i * 10);
+        for (i = 0; i < 6; i++)
+            tap_key(ctx, &st, UI_KEY_DOWN, 287 + (mt_tick_t)i * 4);
     }
-    CHECK(st.focus == 5u, "A11Y focus stick indicators row");
+    CHECK(st.focus == 6u, "UI focus stick indicators row");
     (void)poll_events(ctx, ev, 64);
     tap_key(ctx, &st, UI_KEY_RIGHT, 380);
     CHECK(st.show_stick_indicators == 0u, "stick indicators OFF");
     n = poll_events(ctx, ev, 64);
     CHECK(events_contains(ev, n, UI_EVT_STICK_INDICATORS_CHANGED, 0u),
           "STICK_INDICATORS_CHANGED event");
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 385);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 386);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 387);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 388);
+    CHECK(st.tab == 4u && st.focus_count == 6u, "A11Y tab has 6 rows (no duplicates)");
     /* Esc back saves and returns to MAIN */
     st.pending_request = 0u;
     tap_key(ctx, &st, UI_KEY_BACK, 400);
@@ -1795,8 +1801,8 @@ static void test_build_all_screens_and_golden(void) {
     }
     /* golden hashes (record mode if 0) */
     {
-        static const uint64_t g_main = 0xae53aeae368ab21aULL, g_set_input = 0x959e0048fa1138b9ULL,
-                              g_flight = 0xad622f9b48b93bceULL, g_cal = 0x12a23ee2393df1a1ULL,
+        static const uint64_t g_main = 0xae53aeae368ab21aULL, g_set_input = 0xfc0244bcc31365a6ULL,
+                              g_flight = 0xb598f51b34bb5c97ULL, g_cal = 0x12a23ee2393df1a1ULL,
                               g_bind = 0xec6720fa4ad8f336ULL, g_modal = 0xd5ad499059fa2296ULL,
                               g_640 = 0x66ebbbced466c6a9ULL;
         ui_state_init(ctx, &st);
@@ -2068,6 +2074,248 @@ static void test_pressure_and_alloc(void) {
     CHECK_EQ_U(g_alloc_count, alloc_before, "still 0 hot-path allocations");
     ui_destroy(ctx);
     CHECK(g_alloc_count == g_free_count, "alloc/free balanced");
+}
+
+static void test_t098_gfx_drone_settings(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_event ev[128];
+    ui_build_stats s1, s2;
+    ui_frame_in fi;
+    ui_gfx_settings g, gd;
+    ui_vtx_settings vx;
+    ui_drone_info di, di2;
+    char val[128];
+    ui_row_meta meta;
+    uint32_t n;
+    int i;
+    int w = 0, h = 0;
+    uint8_t idx = 0;
+
+    ui_gfx_defaults(&gd);
+    ui_gfx_get(ctx, &g);
+    CHECK(memcmp(&g, &gd, sizeof(g)) == 0, "T-098: gfx defaults in ctx");
+    CHECK(ui_gfx_resolution_get(1, &w, &h) && w == 1600 && h == 900,
+          "T-098: resolution get 1600x900");
+    CHECK(ui_gfx_resolution_find(1920, 1080, &idx) && idx == 2u, "T-098: resolution find");
+    CHECK(ui_gfx_quality_scale_pct(0) == 75 && ui_gfx_quality_scale_pct(1) == 100 &&
+              ui_gfx_quality_scale_pct(2) == 125,
+          "T-098: quality scale 75/100/125");
+    CHECK(ui_gfx_window_mode_parse("borderless", &idx) && idx == 1u &&
+              ui_gfx_window_mode_parse("full", &idx) && idx == 2u,
+          "T-098: window mode parse");
+    CHECK(ui_gfx_quality_parse("high", &idx) && idx == 2u, "T-098: quality parse");
+    CHECK(strcmp(ui_gfx_window_mode_name(1), "borderless") == 0 &&
+              strcmp(ui_gfx_quality_name(0), "low") == 0,
+          "T-098: mode/quality names");
+
+    memset(&di, 0, sizeof(di));
+    snprintf(di.antenna, sizeof(di.antenna), "%s", "RHCP 2 dBi");
+    snprintf(di.frequency, sizeof(di.frequency), "%s", "5800 MHz");
+    snprintf(di.mass_tw, sizeof(di.mass_tw), "%s", "600 g · 9.3");
+    snprintf(di.pid_rates, sizeof(di.pid_rates), "%s", "45/80/40,47/84/46,45/80/0;7/7/7;67/67/67");
+    di.vtx_preset_dbm = 27u;
+    di.has_info = 1u;
+    di.pid_valid = 1u;
+    ui_drone_info_set(ctx, &di);
+    ui_drone_info_get(ctx, &di2);
+    CHECK(strcmp(di2.antenna, di.antenna) == 0 && strcmp(di2.frequency, di.frequency) == 0 &&
+              strcmp(di2.mass_tw, di.mass_tw) == 0 && strcmp(di2.pid_rates, di.pid_rates) == 0 &&
+              di2.vtx_preset_dbm == 27u && di2.pid_valid == 1u,
+          "T-098: drone info roundtrip");
+    ui_vtx_get(ctx, &vx);
+    CHECK(vx.vtx_power_dbm == 27u && vx.vtx_power_override == 0u, "T-098: vtx default from preset");
+    ui_vtx_defaults(&vx);
+    vx.vtx_power_dbm = 23u;
+    vx.vtx_power_override = 1u;
+    ui_vtx_set(ctx, &vx);
+    ui_vtx_get(ctx, &vx);
+    CHECK(vx.vtx_power_dbm == 23u && vx.vtx_power_override == 1u, "T-098: vtx override set");
+    ui_vtx_defaults(&vx);
+    ui_vtx_set(ctx, &vx);
+    ui_vtx_get(ctx, &vx);
+    CHECK(vx.vtx_power_dbm == 27u && vx.vtx_power_override == 0u,
+          "T-098: vtx override reset -> preset");
+
+    /* UI tab: stick indicators row 6 (Q14). */
+    tap_key(ctx, &st, UI_KEY_DOWN, 5);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 6);
+    CHECK(st.screen == UI_SCREEN_SETTINGS && st.tab == 0u, "T-098: open settings UI tab");
+    for (i = 0; i < 6; i++)
+        tap_key(ctx, &st, UI_KEY_DOWN, 10 + (mt_tick_t)i * 3);
+    CHECK(st.focus == 6u, "T-098: interface focus row 6");
+    CHECK(strcmp(ui_settings_row_title_key(0, 6), "set.stick_indicators") == 0,
+          "T-098: interface row 6 is stick indicators");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 40);
+    CHECK(st.show_stick_indicators == 0u, "T-098: stick indicators toggled off");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1006u) &&
+              events_contains(ev, n, UI_EVT_STICK_INDICATORS_CHANGED, 0u),
+          "T-098: stick indicators events");
+
+    /* INPUT tab: T-099 19 rows (per-axis deadzone/trim/invert), без старой
+     * общей строки «Инверсия стика Y» (T-098 / Q11). */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 50);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 52);
+    CHECK(st.tab == 2u && st.focus_count == 19u, "T-098: input tab 19 rows");
+    CHECK(strcmp(ui_settings_row_title_key(2, 18), "set.repeat_rate") == 0,
+          "T-098: input last row");
+    for (i = 0; i < 19; i++) {
+        const char *tk = ui_settings_row_title_key(2, (uint16_t)i);
+        CHECK(strcmp(tk, "set.invert_stick_y") != 0, "T-098: input has no invert_stick_y row");
+    }
+
+    /* GFX tab: real values are switched and persisted mirror updated. */
+    tap_key(ctx, &st, UI_KEY_TAB_PREV, 56);
+    CHECK(st.tab == 1u && st.focus == 0u, "T-098: gfx tab focus 0");
+    ui_settings_row_get(ctx, &st, 1, 0, val, sizeof(val), &meta);
+    CHECK(strstr(val, "1280") != NULL, "T-098: gfx initial resolution");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 60);
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1100u), "T-098: gfx resolution event");
+    ui_gfx_get(ctx, &g);
+    CHECK(g.resolution_idx == 1u && (st.flags & UI_STATE_FLAG_DIRTY) != 0u,
+          "T-098: gfx resolution changed + dirty");
+    ui_settings_row_get(ctx, &st, 1, 0, val, sizeof(val), &meta);
+    CHECK(strstr(val, "1600") != NULL, "T-098: gfx resolution value updates");
+    tap_key(ctx, &st, UI_KEY_DOWN, 64);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 66);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.window_mode == 1u, "T-098: gfx window mode borderless");
+    tap_key(ctx, &st, UI_KEY_DOWN, 68);
+    tap_key(ctx, &st, UI_KEY_LEFT, 70);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.quality == 0u, "T-098: gfx quality low");
+    tap_key(ctx, &st, UI_KEY_DOWN, 72);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 74);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.vsync == 0u, "T-098: gfx vsync off");
+    tap_key(ctx, &st, UI_KEY_DOWN, 76);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 78);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.hud == 0u, "T-098: gfx HUD off");
+    tap_key(ctx, &st, UI_KEY_DOWN, 80);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 82);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.osd == 0u, "T-098: gfx OSD off");
+    tap_key(ctx, &st, UI_KEY_DOWN, 84);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 86);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.osd_readable == 0u, "T-098: gfx OSD mode realistic");
+    tap_key(ctx, &st, UI_KEY_DOWN, 88);
+    ui_settings_row_get(ctx, &st, 1, 7, val, sizeof(val), &meta);
+    CHECK(meta.disabled != 0 && meta.arrows == 0, "T-098: gfx camera row disabled (Q7)");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 90);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.camera_profile == 0u, "T-098: camera profile not connected");
+    tap_key(ctx, &st, UI_KEY_DOWN, 92);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 94);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.scanlines == 1u, "T-098: gfx scanlines on");
+    tap_key(ctx, &st, UI_KEY_DOWN, 96);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 98);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.crt == 1u, "T-098: gfx CRT reduced");
+
+    /* DRONE tab: VTX power editable, antenna/freq/mass/PID read-only. */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 100);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 102);
+    CHECK(st.tab == 3u && st.focus == 0u, "T-098: drone tab focus 0");
+    tap_key(ctx, &st, UI_KEY_DOWN, 104);
+    tap_key(ctx, &st, UI_KEY_DOWN, 106);
+    CHECK(st.focus == 2u, "T-098: drone vtx power row");
+    ui_settings_row_get(ctx, &st, 3, 2, val, sizeof(val), &meta);
+    CHECK(strstr(val, "27 dBm") != NULL && meta.arrows != 0 && meta.disabled == 0,
+          "T-098: vtx power editable value");
+    (void)poll_events(ctx, ev, 128);
+    tap_key(ctx, &st, UI_KEY_RIGHT, 110);
+    ui_vtx_get(ctx, &vx);
+    CHECK(vx.vtx_power_dbm == 30u && vx.vtx_power_override == 1u, "T-098: vtx power 27 -> 30 dBm");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1302u), "T-098: vtx value event");
+    ui_settings_row_get(ctx, &st, 3, 3, val, sizeof(val), &meta);
+    CHECK(strstr(val, "RHCP 2 dBi") != NULL && meta.disabled != 0, "T-098: antenna read-only");
+    ui_settings_row_get(ctx, &st, 3, 4, val, sizeof(val), &meta);
+    CHECK(strstr(val, "5800 MHz") != NULL && meta.disabled != 0, "T-098: frequency read-only");
+    ui_settings_row_get(ctx, &st, 3, 5, val, sizeof(val), &meta);
+    CHECK(strstr(val, "600 g") != NULL && strstr(val, "9.3") != NULL && meta.disabled != 0,
+          "T-098: mass/T-W read-only");
+    ui_settings_row_get(ctx, &st, 3, 6, val, sizeof(val), &meta);
+    CHECK(strstr(val, "45/80/40") != NULL && strstr(val, "67/67/67") != NULL && meta.disabled != 0,
+          "T-098: Betaflight PID/rates read-only text");
+    ui_settings_row_get(ctx, &st, 3, 7, val, sizeof(val), &meta);
+    CHECK(meta.disabled != 0 && strstr(val, "POST-MVP") != NULL, "T-098: garage post-MVP");
+
+    /* A11Y tab: 6 rows, no duplicates from Q14. */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, 116);
+    CHECK(st.tab == 4u && st.focus_count == 6u, "T-098: A11Y tab 6 rows");
+    for (i = 0; i < 6; i++) {
+        const char *tk = ui_settings_row_title_key(4, (uint16_t)i);
+        CHECK(strcmp(tk, "set.hud_scale") != 0 && strcmp(tk, "set.hints") != 0 &&
+                  strcmp(tk, "set.stick_indicators") != 0,
+              "T-098: A11Y has no duplicate rows");
+    }
+
+    /* SYS reset restores settings_ui.json values incl. graphics/VTX. */
+    {
+        ui_settings s;
+        (void)ui_settings_defaults(&s);
+        s.show_fps = 1u;
+        s.stick_mode = 1u;
+        (void)ui_settings_apply(ctx, &st, &s);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 120);
+        CHECK(st.tab == 5u, "T-098: system tab");
+        for (i = 0; i < 5; i++)
+            tap_key(ctx, &st, UI_KEY_DOWN, 122 + (mt_tick_t)i * 3);
+        CHECK(st.focus == 5u, "T-098: reset row focus");
+        (void)poll_events(ctx, ev, 128);
+        tap_key(ctx, &st, UI_KEY_CONFIRM, 140);
+        n = poll_events(ctx, ev, 128);
+        CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1505u), "T-098: reset event");
+        ui_gfx_get(ctx, &g);
+        CHECK(memcmp(&g, &gd, sizeof(g)) == 0, "T-098: reset restores gfx defaults");
+        ui_vtx_get(ctx, &vx);
+        CHECK(vx.vtx_power_override == 0u && vx.vtx_power_dbm == 27u,
+              "T-098: reset restores VTX preset power");
+        CHECK(st.stick_mode == 0u && st.show_stick_indicators == 1u &&
+                  ctx->settings.show_fps == 0u && ui_get_lang(ctx) == UI_LANG_RU,
+              "T-098: reset restores ui_settings defaults");
+    }
+
+    /* FLIGHT: show_fps and HUD toggle really affect emitted UI. */
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 200);
+    make_frame(&fi, 200, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-098: build flight default");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-098: emit flight default");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, " FPS") == NULL, "T-098: FPS hidden when show_fps=0");
+    ui_build_stats_get(ctx, &s1);
+    {
+        ui_settings s;
+        (void)ui_settings_defaults(&s);
+        s.show_fps = 1u;
+        (void)ui_settings_apply(ctx, &st, &s);
+    }
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-098: build flight FPS on");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-098: emit flight FPS on");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, " FPS") != NULL, "T-098: FPS shown when show_fps=1");
+    ui_gfx_get(ctx, &g);
+    g.hud = 0u;
+    ui_gfx_set(ctx, &g);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-098: build flight HUD off");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-098: emit flight HUD off");
+    rr_draw_list_end(&g_dl);
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s2.cmds < s1.cmds, "T-098: HUD off reduces UI commands");
+    CHECK(strstr(g_dl.text_buf, " FPS") == NULL, "T-098: HUD off hides FPS");
+    ui_destroy(ctx);
 }
 
 static void test_garage_and_presets(void) {
@@ -3956,6 +4204,7 @@ int main(void) {
     test_t097_ui_layout_interaction();
     test_hr001_levels_selection();
     test_settings_navigation();
+    test_t098_gfx_drone_settings();
     test_device_name_display();
     test_hid_name_not_periodic();
     test_hr001_ui_fixes();

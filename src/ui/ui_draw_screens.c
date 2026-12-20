@@ -394,6 +394,11 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
     uint32_t bar_hi = ui_d_col_alpha(UI_COL_HI, 0xd8);
     uint32_t bar_cyan = ui_d_col_alpha(UI_COL_CYAN, 0xd0);
     ui_top_scan(ctx);
+    if (!ctx->gfx_hud) {
+        /* T-098: HUD в полёте выключен — остаётся только подсказка (если включена). */
+        ui_d_hintbar_flight(ctx, st, in, keys, labels, 4);
+        return;
+    }
     ui_draw_corners(ctx);
     /* Compact translucent top strip, close to the top edge (T-085 / HR-001-05). */
     ui_d_quad(ctx, 32.0f, 14.0f, 1216.0f, 26.0f, bar_bg, UI_LAYER_HEADER);
@@ -412,41 +417,45 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
         ui_cat(b2, sizeof(b2),
                ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
     b3[0] = '\0';
-    ui_cat_int(b3, sizeof(b3), (int32_t)(in && in->perf_fps ? in->perf_fps : 60u));
-    ui_cat(b3, sizeof(b3), " FPS");
+    if (ctx->settings.show_fps) {
+        ui_cat_int(b3, sizeof(b3), (int32_t)(in && in->perf_fps ? in->perf_fps : 60u));
+        ui_cat(b3, sizeof(b3), " FPS");
+    }
     {
-        float fw = ui_d_text_width_virtual(ctx, b3, 1);
-        ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f, fw + 4.0f, b3, 1,
-                             ui_d_col_alpha(UI_COL_DIM, 0x90), UI_LAYER_HEADER + 1u, 0, 2, 0u,
-                             NULL);
-        ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f - fw - 14.0f, 180.0f, b2, 1,
-                             bar_cyan, UI_LAYER_HEADER + 1u, 0, 2, 0u, NULL);
+        float fw = b3[0] ? ui_d_text_width_virtual(ctx, b3, 1) : 0.0f;
+        if (b3[0]) {
+            ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f, fw + 4.0f, b3, 1,
+                                 ui_d_col_alpha(UI_COL_DIM, 0x90), UI_LAYER_HEADER + 1u, 0, 2, 0u,
+                                 NULL);
+        }
+        ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f - fw - (fw > 0.0f ? 14.0f : 0.0f),
+                             180.0f, b2, 1, bar_cyan, UI_LAYER_HEADER + 1u, 0, 2, 0u, NULL);
     }
     /* T-097 (8b): the OSD placeholder rectangle was removed — real OSD is
      * rendered by the FC pass; the UI no longer covers it. */
     /* sticks (8k: crosses only, no captions, no arm/disarm colour change) */
     if (st->show_stick_indicators) {
         if (ctx->hid_connected) {
-            if (mode == 0) {
+            if (mode == 0) { /* Mode 2 */
                 lx = ctx->hid_ch[3];
                 ly = ctx->hid_ch[2];
                 rx = ctx->hid_ch[0];
                 ry = ctx->hid_ch[1];
-            } else if (mode == 1) {
+            } else if (mode == 1) { /* Mode 1 */
                 lx = ctx->hid_ch[3];
                 ly = ctx->hid_ch[1];
                 rx = ctx->hid_ch[0];
                 ry = ctx->hid_ch[2];
-            } else if (mode == 2) {
-                lx = ctx->hid_ch[0];
-                ly = ctx->hid_ch[2];
-                rx = ctx->hid_ch[3];
-                ry = ctx->hid_ch[1];
-            } else {
+            } else if (mode == 2) { /* Mode 3 */
                 lx = ctx->hid_ch[0];
                 ly = ctx->hid_ch[1];
                 rx = ctx->hid_ch[3];
                 ry = ctx->hid_ch[2];
+            } else { /* Mode 4 */
+                lx = ctx->hid_ch[0];
+                ly = ctx->hid_ch[2];
+                rx = ctx->hid_ch[3];
+                ry = ctx->hid_ch[1];
             }
         }
         {

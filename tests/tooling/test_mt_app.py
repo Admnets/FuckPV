@@ -222,6 +222,27 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(extract_field(basic_out, "visibility_contrast_strength") == "1.500" and
               extract_field(basic_out, "visibility_presharp_strength") == "1.000",
               "headless basic: visibility default strengths not 1.5/1.0")
+    # T-098: VTX из пресета 5" (27 dBm) доходит до video_link; bf PID читается.
+    chk.check(extract_field(basic_out, "vtx_preset_dbm") == "27.0" and
+              extract_field(basic_out, "vtx_power_dbm") == "27.0",
+              f"headless basic: vtx power={extract_field(basic_out, 'vtx_power_dbm')} "
+              f"preset={extract_field(basic_out, 'vtx_preset_dbm')} (want 27.0/27.0)")
+    chk.check(extract_field(basic_out, "gfx_quality") == "1" and
+              extract_field(basic_out, "gfx_vsync") == "1" and
+              extract_field(basic_out, "gfx_hud") == "1" and
+              extract_field(basic_out, "gfx_osd") == "1" and
+              extract_field(basic_out, "gfx_osd_mode") == "1" and
+              extract_field(basic_out, "gfx_fps") == "0" and
+              extract_field(basic_out, "gfx_res") == "1280x720",
+              "headless basic: default gfx summary fields wrong")
+    if args.fc_backend == "betaflight":
+        chk.check(extract_field(basic_out, "bf_pid_valid") == "1" and
+                  "45/80/40" in (extract_field(basic_out, "bf_pid") or ""),
+                  f"headless basic: bf_pid_valid={extract_field(basic_out, 'bf_pid_valid')} "
+                  f"bf_pid={extract_field(basic_out, 'bf_pid')} (want BF PID)")
+    else:
+        chk.check(extract_field(basic_out, "bf_pid_valid") == "0",
+                  "headless basic: cleanroom must not report BF PID")
 
     # T-093: профиль главного цикла headless — без периодических фризов.
     rp = run([app, "--headless", "--frames", "600", "--width", "640", "--height", "360",
@@ -825,7 +846,11 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("SETTINGS_SAVED" in out and "ok=1" in out, "e2e settings: save not ok")
     chk.check(settings.exists(), "e2e settings: file not created")
     content = settings.read_text(encoding="utf-8") if settings.exists() else ""
-    for needle in ('"lang": "en"', '"units": 1', '"hud_scale_pct": 125', '"stick_mode": 1'):
+    for needle in ('"lang": "en"', '"units": 1', '"hud_scale_pct": 125', '"stick_mode": 1',
+                   '"graphics": {', '"resolution": "1280x720"', '"window_mode": "window"',
+                   '"quality": "medium"', '"internal_scale_pct": 100', '"vsync": 1',
+                   '"hud": 1', '"osd": 1', '"osd_mode": "readable"',
+                   '"drone": {', '"vtx_power_override": 0'):
         chk.check(needle in content, f"e2e settings: missing {needle}")
     chk.check("settings_saved=1" in out, "e2e settings: summary saved!=1")
     chk.check("settings_lang=1" in out and "settings_units=1" in out and
@@ -846,8 +871,114 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     r = run([app, "--headless", "--frames", "5", "--settings", str(bad_settings)],
             work, timeout=60)
     chk.check(r.returncode == 0, f"e2e settings corrupt rc={r.returncode}: {r.stderr.strip()}")
-    chk.check("settings_lang=0" in r.stdout and "nan=0" in r.stdout,
+    chk.check("settings_lang=0" in r.stdout and "nan=0" in r.stdout and
+              "gfx_quality=1" in r.stdout and "gfx_res=1280x720" in r.stdout,
               "e2e settings: corrupt fallback failed")
+
+    # 3b) T-098: «Графика»/окно/OSD/HUD/VTX — сохранение, загрузка, применение,
+    #     приоритет CLI и VTX-мощность -> video_link.
+    sgfx = work / "settings_gfx.json"
+    if sgfx.exists():
+        sgfx.unlink()
+    r = run([app, "--headless", "--scenario", "settings-gfx", "--frames", "150",
+             "--settings", str(sgfx)], work, timeout=90)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e gfx save rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SETTINGS_SAVED" in out and "ok=1" in out, "e2e gfx: save not ok")
+    chk.check(sgfx.exists(), "e2e gfx: file not created")
+    gcontent = sgfx.read_text(encoding="utf-8") if sgfx.exists() else ""
+    for needle in ('"resolution": "1600x900"', '"resolution_idx": 1',
+                   '"window_mode": "borderless"', '"quality": "high"',
+                   '"internal_scale_pct": 125', '"vsync": 0', '"hud": 0', '"osd": 0',
+                   '"osd_mode": "realistic"', '"scanlines": 1', '"crt": 1',
+                   '"vtx_power_dbm": 30', '"vtx_power_override": 1',
+                   '"show_fps": 1', '"show_stick_indicators": 0'):
+        chk.check(needle in gcontent, f"e2e gfx: missing {needle}")
+    chk.check("settings_saved=1" in out and "settings_indicators=0" in out,
+              "e2e gfx: summary save/indicators wrong")
+    chk.check("gfx_quality=2" in out and "gfx_vsync=0" in out and "gfx_hud=0" in out and
+              "gfx_osd=0" in out and "gfx_osd_mode=0" in out and "gfx_fps=1" in out and
+              "gfx_window_mode=borderless" in out and "gfx_res=1600x900" in out,
+              "e2e gfx: live summary gfx fields wrong")
+    chk.check("vtx_power_dbm=30.0" in out and "vtx_preset_dbm=27.0" in out and
+              "VTX_POWER dbm=30 override=1" in out,
+              f"e2e gfx: VTX not applied to video_link "
+              f"({extract_field(out, 'vtx_power_dbm')}/{extract_field(out, 'vtx_preset_dbm')})")
+    chk.check("osd_visible=0" in out, "e2e gfx: OSD off not applied in frame")
+
+    r = run([app, "--headless", "--frames", "5", "--settings", str(sgfx)], work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e gfx load rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("settings_source=loaded" in out, "e2e gfx load: not loaded")
+    chk.check(extract_field(out, "width") == "1600" and extract_field(out, "height") == "900",
+              f"e2e gfx load: resolution {extract_field(out, 'width')}x"
+              f"{extract_field(out, 'height')} (want 1600x900)")
+    chk.check(extract_field(out, "window_mode") == "borderless" and
+              extract_field(out, "internal_scale_pct") == "125",
+              f"e2e gfx load: window_mode={extract_field(out, 'window_mode')} "
+              f"scale={extract_field(out, 'internal_scale_pct')}")
+    for field, want in (("gfx_quality", "2"), ("gfx_vsync", "0"), ("gfx_hud", "0"),
+                        ("gfx_osd", "0"), ("gfx_osd_mode", "0"), ("gfx_fps", "1"),
+                        ("gfx_scanlines", "1"), ("gfx_crt", "1"),
+                        ("gfx_window_mode", "borderless"), ("gfx_res", "1600x900"),
+                        ("settings_indicators", "0"), ("vtx_power_dbm", "30.0"),
+                        ("vtx_preset_dbm", "27.0"), ("osd_visible", "0")):
+        chk.check(extract_field(out, field) == want,
+                  f"e2e gfx load: {field}={extract_field(out, field)} (want {want})")
+
+    # Явные CLI-опции имеют приоритет над settings_ui.json (T-117 не сломан).
+    r = run([app, "--headless", "--frames", "3", "--width", "640", "--height", "360",
+             "--window-mode", "full", "--internal-scale", "30", "--settings", str(sgfx)],
+            work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e gfx cli rc={r.returncode}: {r.stderr.strip()}")
+    chk.check(extract_field(out, "width") == "640" and extract_field(out, "height") == "360" and
+              extract_field(out, "window_mode") == "fullscreen" and
+              extract_field(out, "internal_scale_pct") == "30",
+              f"e2e gfx cli: w={extract_field(out, 'width')} h={extract_field(out, 'height')} "
+              f"mode={extract_field(out, 'window_mode')} "
+              f"scale={extract_field(out, 'internal_scale_pct')}")
+
+    # VTX-мощность читается из пресета (3" = 23 dBm), без override.
+    r = run([app, "--headless", "--frames", "3", "--no-save", "--width", "640",
+             "--height", "360", "--level", str(Path(args.level)),
+             "--preset", str(Path(args.presets_dir) / "drone_3_cinewhoop.json")],
+            work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0 and extract_field(out, "vtx_preset_dbm") == "23.0" and
+              extract_field(out, "vtx_power_dbm") == "23.0",
+              f"e2e gfx: 3in VTX preset={extract_field(out, 'vtx_preset_dbm')} "
+              f"power={extract_field(out, 'vtx_power_dbm')} (want 23.0)")
+
+    # HUD/OSD-настройки из файла реально влияют на кадр: OSD off => osd_visible=0.
+    ogfx = work / "settings_osd_off.json"
+    ogfx.write_text(
+        '{"format_version": 1, "lang": "ru", "graphics": {"osd": 0, "hud": 0, '
+        '"osd_mode": "realistic"}, "drone": {"vtx_power_override": 0}}\n',
+        encoding="utf-8")
+    r = run([app, "--headless", "--frames", "5", "--settings", str(ogfx),
+             "--width", "640", "--height", "360"], work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0 and "settings_source=loaded" in out and
+              "gfx_osd=0" in out and "gfx_hud=0" in out and "gfx_osd_mode=0" in out and
+              "osd_visible=0" in out,
+              "e2e gfx: OSD/HUD off from settings file not applied")
+
+    # «Режим стиков» реально меняет оси полёта (Mode 2 vs Mode 1, Q12).
+    sm1 = work / "settings_stick_mode1.json"
+    sm1.write_text('{"format_version": 1, "stick_mode": 1}\n', encoding="utf-8")
+    r0 = run([app, "--headless", "--scenario", "snr", "--frames", "100",
+              "--width", "1280", "--height", "720", "--no-save"], work, timeout=90)
+    r1 = run([app, "--headless", "--scenario", "snr", "--frames", "100",
+              "--width", "1280", "--height", "720", "--settings", str(sm1)],
+             work, timeout=90)
+    t0 = extract_field(r0.stdout, "rc_thr_us")
+    t1 = extract_field(r1.stdout, "rc_thr_us")
+    chk.check(r0.returncode == 0 and r1.returncode == 0 and
+              "settings_stick_mode=1" in r1.stdout and t0 is not None and
+              t1 is not None and t0 != t1,
+              f"e2e gfx: stick mode 1 did not remap flight axes "
+              f"(thr mode2={t0}, mode1={t1})")
 
     # 4) input: клавиатурная навигация/пауза/возврат/язык/OSD.
     r = run([app, "--headless", "--scenario", "input", "--frames", "80", "--no-save"],

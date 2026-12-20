@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "mt_api/ui_layer.h"
+#include "ui_gfx.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,6 +23,9 @@ extern "C" {
 
 typedef struct {
     ui_settings s;
+    ui_gfx_settings gfx;        /* T-098: графика/окно/OSD/HUD (settings_ui.json) */
+    ui_vtx_settings vtx;        /* T-098: мощность VTX (settings_ui.json) */
+    uint8_t internal_scale_pct; /* 0 = из quality; иначе 25..200 */
     char path[1024];
     char hid_out[1024];
     char calibration_path[1024];

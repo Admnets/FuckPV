@@ -248,7 +248,7 @@ uint16_t ui_focus_count_for(ui_screen s, uint8_t tab) {
     case UI_SCREEN_RECORDS:
         return 2u;
     case UI_SCREEN_SETTINGS: {
-        static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 8u, 9u, 7u};
+        static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 8u, 6u, 7u};
         return (tab < UI_MAX_TABS) ? rows[tab] : rows[0];
     }
     case UI_SCREEN_CALIBRATION:
@@ -261,7 +261,7 @@ uint16_t ui_focus_count_for(ui_screen s, uint8_t tab) {
 }
 
 int ui_settings_row_count(int tab) {
-    static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 8u, 9u, 7u};
+    static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 8u, 6u, 7u};
     if (tab < 0 || tab >= (int)UI_MAX_TABS)
         return rows[0];
     return rows[tab];
@@ -825,6 +825,11 @@ ui_ctx *ui_create(const ui_config *cfg, const mt_alloc *alloc) {
     ctx->gfx_osd = 1u;
     ctx->gfx_cam_profile = 0u;
     ctx->trim_us = 1500;
+    ctx->vtx_power_dbm = 27u;
+    ctx->vtx_power_override = 0u;
+    ctx->vtx_preset_dbm = 27u;
+    ctx->drone_info_valid = 0u;
+    ctx->drone_pid_valid = 0u;
     ctx->settings_parent = UI_SCREEN_MAIN;
     ctx->settings_saved = 0u;
     ctx->detect_conflict_aux = 0xFFu;

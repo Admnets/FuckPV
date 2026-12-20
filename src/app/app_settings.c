@@ -137,6 +137,32 @@ static int json_get_lang(const char *json, uint8_t *out) {
     return 0;
 }
 
+static int json_get_str(const char *json, const char *key, char *out, size_t cap) {
+    const char *p = json_value(json, key);
+    size_t n = 0u;
+    if (!p || !out || cap == 0u || *p != '"')
+        return 0;
+    p++;
+    while (p[n] && p[n] != '"' && p[n] != '\\' && n + 1u < cap) {
+        out[n] = p[n];
+        n++;
+    }
+    out[n] = '\0';
+    return (p[n] == '"') ? 1 : 0;
+}
+
+static int json_get_resolution(const char *json, uint8_t *out) {
+    char s[24];
+    if (out && json_get_str(json, "resolution", s, sizeof(s))) {
+        const char *x = strchr(s, 'x');
+        if (!x)
+            x = strchr(s, 'X');
+        if (x && x != s && x[1] != '\0' && ui_gfx_resolution_find(atoi(s), atoi(x + 1), out))
+            return 1;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------ calibration JSON */
 
 static float clampf_local(float v, float lo, float hi);
@@ -492,6 +518,9 @@ void app_settings_init(app_settings_state *ss, const char *path, const char *hid
         return;
     memset(ss, 0, sizeof(*ss));
     (void)ui_settings_defaults(&ss->s);
+    ui_gfx_defaults(&ss->gfx);
+    ui_vtx_defaults(&ss->vtx);
+    ss->internal_scale_pct = 0u;
     if (path)
         snprintf(ss->path, sizeof(ss->path), "%s", path);
     if (hid_out)
@@ -512,6 +541,9 @@ int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *er
     uint8_t *buf;
     size_t len = 0u;
     ui_settings s;
+    ui_gfx_settings g;
+    ui_vtx_settings vx;
+    char mode_s[24];
     int v;
     if (!ss || !ui || !st || !ss->path[0])
         return 0;
@@ -521,6 +553,8 @@ int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *er
     if (!buf)
         return 0;
     (void)ui_settings_defaults(&s);
+    ui_gfx_defaults(&g);
+    ui_vtx_defaults(&vx);
     if (json_get_int((const char *)buf, "units", &v) && (v == 0 || v == 1))
         s.units = (uint8_t)v;
     if (json_get_int((const char *)buf, "hud_scale_pct", &v))
@@ -546,21 +580,71 @@ int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *er
     if (json_get_int((const char *)buf, "show_stick_indicators", &v))
         s.show_stick_indicators = (uint8_t)(v ? 1 : 0);
     (void)json_get_lang((const char *)buf, &s.lang);
+    /* T-098: расширенные графические/оконные/OSD/HUD/VTX поля (additive). */
+    if (json_get_resolution((const char *)buf, &g.resolution_idx) == 0 &&
+        json_get_int((const char *)buf, "resolution_idx", &v) && v >= 0 && v <= 3)
+        g.resolution_idx = (uint8_t)v;
+    if (json_get_str((const char *)buf, "window_mode", mode_s, sizeof(mode_s))) {
+        (void)ui_gfx_window_mode_parse(mode_s, &g.window_mode);
+    } else if (json_get_int((const char *)buf, "window_mode", &v) && v >= 0 && v <= 2) {
+        g.window_mode = (uint8_t)v;
+    }
+    if (json_get_str((const char *)buf, "quality", mode_s, sizeof(mode_s))) {
+        (void)ui_gfx_quality_parse(mode_s, &g.quality);
+    } else if (json_get_int((const char *)buf, "quality", &v) && v >= 0 && v <= 2) {
+        g.quality = (uint8_t)v;
+    }
+    if (json_get_int((const char *)buf, "vsync", &v))
+        g.vsync = (uint8_t)(v ? 1 : 0);
+    if (json_get_int((const char *)buf, "hud", &v))
+        g.hud = (uint8_t)(v ? 1 : 0);
+    if (json_get_int((const char *)buf, "osd", &v))
+        g.osd = (uint8_t)(v ? 1 : 0);
+    if (json_get_str((const char *)buf, "osd_mode", mode_s, sizeof(mode_s)))
+        g.osd_readable = (strcmp(mode_s, "realistic") == 0) ? 0u : 1u;
+    else if (json_get_int((const char *)buf, "osd_readable", &v))
+        g.osd_readable = (uint8_t)(v ? 1 : 0);
+    if (json_get_int((const char *)buf, "scanlines", &v))
+        g.scanlines = (uint8_t)(v ? 1 : 0);
+    if (json_get_int((const char *)buf, "crt", &v) && v >= 0 && v <= 2)
+        g.crt = (uint8_t)v;
+    if (json_get_int((const char *)buf, "camera_profile", &v) && v >= 0 && v <= 4)
+        g.camera_profile = (uint8_t)v;
+    if (json_get_int((const char *)buf, "internal_scale_pct", &v) && v >= 25 && v <= 200)
+        ss->internal_scale_pct = (uint8_t)v;
+    else
+        ss->internal_scale_pct = 0u;
+    if (json_get_int((const char *)buf, "vtx_power_override", &v))
+        vx.vtx_power_override = (uint8_t)(v ? 1 : 0);
+    if (json_get_int((const char *)buf, "vtx_power_dbm", &v) && v >= 20 && v <= 40)
+        vx.vtx_power_dbm = (uint8_t)v;
+    if (vx.vtx_power_override != 1u)
+        vx.vtx_power_override = 0u;
     free(buf);
     (void)ui_settings_clamp(&s);
     if (ui_settings_apply(ui, st, &s) != UI_OK) {
         set_err(err, cap, "settings: ui_settings_apply failed");
         return -1;
     }
+    ui_gfx_set(ui, &g);
+    ui_vtx_set(ui, &vx);
     ss->s = s;
+    ss->gfx = g;
+    ss->vtx = vx;
     ss->loaded = 1;
     ss->source = 1;
     return 1;
 }
 
 int app_settings_save(app_settings_state *ss, ui_state *st, char *err, size_t cap) {
-    char buf[2048];
+    char core[2048];
+    char buf[4096];
+    char res[24];
     size_t len = 0u;
+    size_t cut;
+    int rw = 1280, rh = 720;
+    int scale;
+    int n;
     ui_result r;
     if (!ss)
         return -1;
@@ -570,12 +654,61 @@ int app_settings_save(app_settings_state *ss, ui_state *st, char *err, size_t ca
         set_err(err, cap, "settings: empty path");
         return -1;
     }
-    r = ui_settings_export(&ss->s, buf, sizeof(buf), &len);
+    r = ui_settings_export(&ss->s, core, sizeof(core), &len);
     if (r != UI_OK) {
         set_err(err, cap, "settings: ui_settings_export failed");
         return -1;
     }
-    if (write_atomic(ss->path, buf, len) != 0) {
+    cut = len;
+    while (cut > 0u && (core[cut - 1u] == '\n' || core[cut - 1u] == '\r' || core[cut - 1u] == ' ' ||
+                        core[cut - 1u] == '\t'))
+        cut--;
+    if (cut > 0u && core[cut - 1u] == '}')
+        cut--;
+    while (cut > 0u && (core[cut - 1u] == '\n' || core[cut - 1u] == '\r' || core[cut - 1u] == ' ' ||
+                        core[cut - 1u] == '\t'))
+        cut--;
+    (void)ui_gfx_resolution_get(ss->gfx.resolution_idx, &rw, &rh);
+    snprintf(res, sizeof(res), "%dx%d", rw, rh);
+    scale = ss->internal_scale_pct ? (int)ss->internal_scale_pct
+                                   : ui_gfx_quality_scale_pct(ss->gfx.quality);
+    if (scale < 25 || scale > 200)
+        scale = ui_gfx_quality_scale_pct(ss->gfx.quality);
+    n = snprintf(buf, sizeof(buf),
+                 "%.*s,\n"
+                 "  \"graphics\": {\n"
+                 "    \"resolution\": \"%s\",\n"
+                 "    \"resolution_idx\": %u,\n"
+                 "    \"window_mode\": \"%s\",\n"
+                 "    \"quality\": \"%s\",\n"
+                 "    \"internal_scale_pct\": %d,\n"
+                 "    \"vsync\": %u,\n"
+                 "    \"hud\": %u,\n"
+                 "    \"osd\": %u,\n"
+                 "    \"osd_mode\": \"%s\",\n"
+                 "    \"scanlines\": %u,\n"
+                 "    \"crt\": %u,\n"
+                 "    \"camera_profile\": %u\n"
+                 "  },\n"
+                 "  \"drone\": {\n"
+                 "    \"vtx_power_dbm\": %u,\n"
+                 "    \"vtx_power_override\": %u\n"
+                 "  }\n"
+                 "}\n",
+                 (int)cut, core, res, (unsigned)(ss->gfx.resolution_idx % UI_GFX_RES_COUNT),
+                 ui_gfx_window_mode_name(ss->gfx.window_mode), ui_gfx_quality_name(ss->gfx.quality),
+                 scale, (unsigned)(ss->gfx.vsync ? 1u : 0u), (unsigned)(ss->gfx.hud ? 1u : 0u),
+                 (unsigned)(ss->gfx.osd ? 1u : 0u), ss->gfx.osd_readable ? "readable" : "realistic",
+                 (unsigned)(ss->gfx.scanlines ? 1u : 0u),
+                 (unsigned)(ss->gfx.crt > 2u ? 2u : ss->gfx.crt),
+                 (unsigned)(ss->gfx.camera_profile % 5u),
+                 (unsigned)(ss->vtx.vtx_power_override ? ss->vtx.vtx_power_dbm : 27u),
+                 (unsigned)(ss->vtx.vtx_power_override ? 1u : 0u));
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        set_err(err, cap, "settings: JSON too large");
+        return -1;
+    }
+    if (write_atomic(ss->path, buf, (size_t)n) != 0) {
         set_err(err, cap, "settings: cannot write file");
         return -1;
     }
@@ -641,6 +774,9 @@ int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
         return 0;
     if (ev->a == 0x1505u) {
         (void)ui_settings_defaults(s);
+        ui_gfx_defaults(&ss->gfx);
+        ui_vtx_defaults(&ss->vtx);
+        ss->internal_scale_pct = 0u;
         return 1;
     }
     if ((ev->a & 0xF000u) != 0x1000u)
@@ -682,13 +818,7 @@ int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
             }
         } else if (tab == 4u) {
             switch (row) {
-            case 4u:
-                s->hud_scale_pct = cycle_scale(s->hud_scale_pct, dir);
-                goto changed;
-            case 7u:
-                s->show_hints = (uint8_t)(s->show_hints ? 0u : 1u);
-                goto changed;
-            case 8u:
+            case 5u:
                 s->osd_alpha_pct = (uint8_t)clamp_int((int)s->osd_alpha_pct + dir * 5, 0, 100);
                 goto changed;
             default:

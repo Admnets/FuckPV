@@ -46,8 +46,9 @@ static const char *ui_s2_device_label(const struct ui_ctx *ctx, const ui_state *
 }
 
 const char *ui_settings_row_title_key(int tab, uint16_t row) {
-    static const char *t_ui[7] = {"set.lang",  "set.units",    "set.hud_scale", "set.osd_alpha",
-                                  "set.hints", "set.show_fps", "set.anim"};
+    static const char *t_ui[7] = {
+        "set.lang",  "set.units",    "set.hud_scale",       "set.osd_alpha",
+        "set.hints", "set.show_fps", "set.stick_indicators"};
     static const char *t_gfx[10] = {"set.resolution", "set.window_mode",    "set.quality",
                                     "set.vsync",      "set.flight_hud",     "set.osd",
                                     "set.osd_mode",   "set.camera_profile", "set.scanlines",
@@ -60,9 +61,8 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
     static const char *t_dr[8] = {"set.preset",    "set.camera_profile", "set.vtx_power",
                                   "set.antenna",   "set.frequency",      "set.mass_tw",
                                   "set.pid_rates", "set.garage_parts"};
-    static const char *t_a11y[9] = {"set.osd_mode", "set.flicker",   "set.scanlines",
-                                    "set.crt",      "set.hud_scale", "set.stick_indicators",
-                                    "set.flashes",  "set.hints",     "set.osd_alpha"};
+    static const char *t_a11y[6] = {"set.osd_mode", "set.flicker", "set.scanlines",
+                                    "set.crt",      "set.flashes", "set.osd_alpha"};
     static const char *t_sys[7] = {"set.version",  "set.engine", "set.fc",  "set.audio",
                                    "set.licenses", "set.reset",  "set.quit"};
     switch (tab) {
@@ -75,7 +75,7 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
     case 3:
         return row < 8u ? t_dr[row] : "";
     case 4:
-        return row < 9u ? t_a11y[row] : "";
+        return row < 6u ? t_a11y[row] : "";
     case 5:
         return row < 7u ? t_sys[row] : "";
     default:
@@ -149,8 +149,7 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_fps ? "set.on" : "set.off"));
             break;
         case 6:
-            ui_s2_cat(buf, cap,
-                      ui_tr(ctx, (ctx->cfg.flags & UI_CFG_NO_ANIM) ? "set.off" : "set.on"));
+            ui_s2_cat(buf, cap, ui_tr(ctx, s->show_stick_indicators ? "set.on" : "set.off"));
             break;
         default:
             meta->arrows = 0;
@@ -164,7 +163,7 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             ui_s2_cat(buf, cap, ui_gfx_res_str(ctx->gfx_res_idx));
             break;
         case 1: {
-            static const char *wk[3] = {"set.viewport", "set.fullscreen", "set.borderless"};
+            static const char *wk[3] = {"set.viewport", "set.borderless", "set.fullscreen"};
             ui_s2_cat(buf, cap, ui_tr(ctx, wk[ctx->gfx_window_mode % 3u]));
             break;
         }
@@ -188,7 +187,9 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
                 ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
             break;
         case 7:
+            /* Q7: профиль камеры отображается, но не подключается. */
             ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_cam_key(ctx->gfx_cam_profile)));
+            meta->disabled = 1;
             break;
         case 8:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_scanlines ? "set.on" : "set.off"));
@@ -297,33 +298,47 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             meta->disabled = 1;
             break;
         case 2: {
-            const char *tx = "27 dBm";
-            if (st->drone_preset_id % 3u == 0u)
-                tx = "23 dBm";
-            else if (st->drone_preset_id % 3u == 2u)
-                tx = "30 dBm";
+            char tx[24];
+            uint8_t dbm = ui_vtx_power_effective(ctx, st);
+            ui_fmt_int(tx, sizeof(tx), (int32_t)dbm);
             ui_s2_cat(buf, cap, tx);
-            meta->disabled = 1;
+            ui_s2_cat(buf, cap, " dBm");
+            meta->arrows = 1;
             break;
         }
         case 3:
-            ui_s2_cat(buf, cap, "RHCP 2 dBi");
+            if (ctx->drone_info_valid && ctx->drone_antenna[0] != '\0')
+                ui_s2_cat(buf, cap, ctx->drone_antenna);
+            else
+                ui_s2_cat(buf, cap, "RHCP 2 dBi");
             meta->disabled = 1;
             break;
         case 4:
-            ui_s2_cat(buf, cap, "5800 MHz");
+            if (ctx->drone_info_valid && ctx->drone_frequency[0] != '\0')
+                ui_s2_cat(buf, cap, ctx->drone_frequency);
+            else
+                ui_s2_cat(buf, cap, "5800 MHz");
             meta->disabled = 1;
             break;
-        case 5: {
-            const char *auw =
-                st->drone_preset_id % 3u == 1u
-                    ? "600 g · 9.3"
-                    : (st->drone_preset_id % 3u == 0u ? "275 g · ≈5.6" : "940 g · ≈5.2");
-            ui_s2_cat(buf, cap, auw);
+        case 5:
+            if (ctx->drone_info_valid && ctx->drone_mass_tw[0] != '\0') {
+                ui_s2_cat(buf, cap, ctx->drone_mass_tw);
+            } else {
+                const char *auw =
+                    st->drone_preset_id % 3u == 1u
+                        ? "600 g · 9.3"
+                        : (st->drone_preset_id % 3u == 0u ? "275 g · ≈5.6" : "940 g · ≈5.2");
+                ui_s2_cat(buf, cap, auw);
+            }
             meta->disabled = 1;
             break;
-        }
         case 6:
+            if (ctx->drone_pid_valid && ctx->drone_pid_rates[0] != '\0')
+                ui_s2_cat(buf, cap, ctx->drone_pid_rates);
+            else
+                ui_s2_cat(buf, cap, ui_tr(ctx, "set.postmvp"));
+            meta->disabled = 1;
+            break;
         case 7:
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.postmvp"));
             meta->disabled = 1;
@@ -347,23 +362,19 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
         case 2:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_scanlines ? "set.on" : "set.off"));
             break;
-        case 3:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_crt ? "set.on" : "set.off"));
+        case 3: {
+            const char *ck = "set.off";
+            if (ctx->a11y_crt == 1u)
+                ck = "set.crt_reduced";
+            else if (ctx->a11y_crt >= 2u)
+                ck = "set.crt_low";
+            ui_s2_cat(buf, cap, ui_tr(ctx, ck));
             break;
+        }
         case 4:
-            ui_s2_cat_int(buf, cap, (int32_t)s->hud_scale_pct);
-            ui_s2_cat(buf, cap, " %");
-            break;
-        case 5:
-            ui_s2_cat(buf, cap, ui_tr(ctx, s->show_stick_indicators ? "set.on" : "set.off"));
-            break;
-        case 6:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_flashes ? "set.on" : "set.off"));
             break;
-        case 7:
-            ui_s2_cat(buf, cap, ui_tr(ctx, s->show_hints ? "set.on" : "set.off"));
-            break;
-        case 8:
+        case 5:
             ui_s2_cat_int(buf, cap, (int32_t)s->osd_alpha_pct);
             ui_s2_cat(buf, cap, " %");
             break;
@@ -755,14 +766,14 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
             ry = ctx->hid_ch[2];
         } else if (mode == 2) {
             lx = ctx->hid_ch[0];
-            ly = ctx->hid_ch[2];
-            rx = ctx->hid_ch[3];
-            ry = ctx->hid_ch[1];
-        } else {
-            lx = ctx->hid_ch[0];
             ly = ctx->hid_ch[1];
             rx = ctx->hid_ch[3];
             ry = ctx->hid_ch[2];
+        } else {
+            lx = ctx->hid_ch[0];
+            ly = ctx->hid_ch[2];
+            rx = ctx->hid_ch[3];
+            ry = ctx->hid_ch[1];
         }
     }
     right[0] = '\0';

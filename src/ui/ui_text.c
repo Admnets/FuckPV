@@ -312,10 +312,10 @@ static const ui_tr_entry g_tr[] = {
     {"set.crt_reduced", "УМЕНЬШЕНЫ", "REDUCED"},
     {"set.defaults_note_title", "ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ", "DEFAULTS"},
     {"set.defaults_note",
-     "RU · м/с, м · HUD 100 % · OSD 80 % · подсказки ВКЛ · FPS ВЫКЛ. Параметры ui_settings; "
-     "«Анимации UI» — UI_CFG_NO_ANIM.",
-     "RU · m/s, m · HUD 100 % · OSD 80 % · hints ON · FPS OFF. ui_settings fields; UI animations "
-     "is UI_CFG_NO_ANIM."},
+     "RU · м/с, м · HUD 100 % · OSD 80 % · подсказки ВКЛ · FPS ВЫКЛ. Значения хранятся в "
+     "settings_ui.json вместе с «Графикой», окном, OSD/HUD и мощностью VTX.",
+     "RU · m/s, m · HUD 100 % · OSD 80 % · hints ON · FPS OFF. Stored in settings_ui.json "
+     "together with Graphics, window, OSD/HUD and VTX power."},
     {"set.cam_note_title", "ПРОФИЛИ КАМЕР P1–P5", "CAMERA PROFILES P1–P5"},
     {"set.cam_note",
      "P1 CADDX RATEL 2 · P2 FOXEER PREDATOR 5 M8 · P3 RUNCAM PHOENIX 2 SP · P4 FOXEER TOOTHLESS 2 "
@@ -340,24 +340,27 @@ static const ui_tr_entry g_tr[] = {
      "Отключает мерцание скан-линий и интерлейс; связано с профилем качества и "
      "RR_FLAG_OSD_READABLE.",
      "Disables scanline flicker and interlace; tied to quality profile and RR_FLAG_OSD_READABLE."},
-    {"set.reset_tip", "Сбрасывает все вкладки к значениям по умолчанию; требует подтверждения.",
-     "Resets all tabs to defaults; requires confirmation."},
+    {"set.reset_tip",
+     "Сбрасывает settings_ui.json (вкладки, графику, VTX) к значениям по умолчанию; калибровка "
+     "хранится отдельно.",
+     "Resets settings_ui.json (tabs, graphics, VTX) to defaults; calibration is stored "
+     "separately."},
     {"set.drone_note_title", "ИСТОЧНИК ДАННЫХ", "DATA SOURCE"},
     {"set.drone_note",
-     "presets/drone_*.json → video_link (T-082): 3\" 23 дБм, 5\" 27 дБм, 7\" 30 дБм; антенна RHCP "
-     "2 дБи, кабель 0.5 дБ, 5800 МГц. Профиль камеры — camera_profiles P1–P5 (T-069); VTX/антенна "
-     "только для чтения из пресета.",
-     "presets/drone_*.json → video_link (T-082): 3\" 23 dBm, 5\" 27 dBm, 7\" 30 dBm; RHCP antenna "
-     "2 dBi, cable 0.5 dB, 5800 MHz. Camera profile — camera_profiles P1–P5 (T-069); VTX/antenna "
-     "are read-only from the preset."},
+     "presets/drone_*.json → video_link (T-082): мощность VTX редактируется (23/27/30 дБм), "
+     "антенна/частота/масса — чтение из пресета; PID/рейты в bf-сборке читаются из Betaflight. "
+     "Гараж и профиль камеры — post-MVP (Q7/Q13).",
+     "presets/drone_*.json → video_link (T-082): VTX power is editable (23/27/30 dBm), "
+     "antenna/frequency/mass are read from the preset; PID/rates in the bf build come from "
+     "Betaflight. Garage and camera profile are post-MVP (Q7/Q13)."},
     {"set.a11y_note_title", "ДОСТУПНОСТЬ", "ACCESSIBILITY"},
     {"set.a11y_note",
      "WCAG 2.x: основной текст ≥ 7:1 (AAA), dim ≥ 4.5:1 (AA), фокус ≥ 3:1. «Читаемый» OSD: белый + "
-     "чёрная обводка после грейда. Цвет не единственный носитель смысла: статусы дублируются "
-     "текстом и формой. Индикаторы стиков — опция HUD (по умолчанию ВКЛ, можно скрыть).",
+     "чёрная обводка после грейда. Индикаторы стиков перенесены во вкладку «Интерфейс» (Q14); "
+     "остальные опции доступности пока не подключены к рендеру.",
      "WCAG 2.x: body text ≥ 7:1 (AAA), dim ≥ 4.5:1 (AA), focus ≥ 3:1. Readable OSD: white + black "
-     "outline after grade. Color is not the only carrier of meaning: statuses are duplicated by "
-     "text and shape. Stick indicators are a HUD option (ON by default, can be hidden)."},
+     "outline after grade. Stick indicators moved to Interface (Q14); other accessibility "
+     "options are not wired to the renderer yet."},
     {"set.sys_lic_title", "ЛИЦЕНЗИИ И СБОРКА", "LICENSES AND BUILD"},
     {"set.sys_note_title", "ИСТОЧНИКИ", "SOURCES"},
     {"set.sys_note",
@@ -369,25 +372,25 @@ static const ui_tr_entry g_tr[] = {
      "Changes apply immediately and are saved on exit (Esc). MVP has no audio — the Audio tab is "
      "not shown."},
     {"set.foot_gfx",
-     "Скан-линии и CRT-эффекты относятся к сцене/видеосигналу; UI рисуется после грейда "
-     "(RR_PASS_UI) и не искажается.",
-     "Scanlines and CRT effects belong to the scene/video signal; UI is drawn after grade "
-     "(RR_PASS_UI)."},
+     "VSync, качество, HUD и OSD применяются сразу; разрешение и режим окна — при следующем "
+     "запуске. Скан-линии/CRT пока сохраняются без подключения к посту (T-114).",
+     "VSync, quality, HUD and OSD apply immediately; resolution and window mode apply on the next "
+     "launch. Scanlines/CRT are persisted but not wired to post yet (T-114)."},
     {"set.foot_input",
      "Мёртвая зона 0.05–0.40 (умолч. 0.15); автоповтор 100–1500 мс / 40–300 мс. Режим стиков MODE "
-     "2 (по умолч.), 1/3/4 — опция.",
+     "2 (по умолч.), 1/3/4 реально меняют оси полёта.",
      "Deadzone 0.05–0.40 (default 0.15); repeat 100–1500 ms / 40–300 ms. Stick mode MODE 2 "
-     "(default), 1/3/4 optional."},
+     "(default); 1/3/4 actually remap flight axes."},
     {"set.foot_drone",
-     "Пресет меняется также на экране УРОВНИ и применяется к следующему полёту. PID/рейты и гараж "
-     "— дизайн-макеты post-MVP.",
-     "The preset can also be changed on LEVELS and applies to the next flight. PID/rates and "
-     "garage are post-MVP design mockups."},
+     "Пресет меняется также на экране УРОВНИ и применяется к следующему полёту. Мощность VTX "
+     "влияет на видеотракт; PID/рейты (bf) — чтение из Betaflight; гараж — post-MVP.",
+     "The preset can also be changed on LEVELS and applies to the next flight. VTX power feeds "
+     "the video link; PID/rates (bf) are read from Betaflight; garage is post-MVP."},
     {"set.foot_a11y",
-     "Доступность не меняет физику и управление. Индикаторы стиков — слой ui_layer поверх OSD, не "
-     "дублируют OSD-поля.",
-     "Accessibility does not change physics or controls. Stick indicators are a ui_layer overlay "
-     "above OSD and do not duplicate OSD fields."},
+     "Доступность не меняет физику и управление. Индикаторы стиков — во вкладке «Интерфейс»; "
+     "прочие опции доступности пока не подключены.",
+     "Accessibility does not change physics or controls. Stick indicators live on Interface; "
+     "other accessibility options are not wired yet."},
     {"set.foot_sys",
      "Настройки сохраняются на выходе (Esc). Сброс возвращает значения по умолчанию. Сторонние "
      "компоненты и лицензии перечислены для соблюдения GPL-3.0-or-later и OFL 1.1.",

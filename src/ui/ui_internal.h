@@ -5,6 +5,7 @@
 #include "mt_api/ui_layer.h"
 #include "mt_api/render_retro.h"
 #include "ui_font_data.h"
+#include "ui_gfx.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -286,6 +287,17 @@ struct ui_ctx {
     uint8_t gfx_osd;
     uint8_t gfx_cam_profile;
     int16_t trim_us;
+
+    /* T-098: VTX power override + read-only drone/preset/Betaflight info. */
+    uint8_t vtx_power_dbm;
+    uint8_t vtx_power_override;
+    uint8_t vtx_preset_dbm;
+    char drone_antenna[32];
+    char drone_frequency[32];
+    char drone_mass_tw[48];
+    char drone_pid_rates[64];
+    uint8_t drone_info_valid;
+    uint8_t drone_pid_valid;
 
     /* T-085: return to the same settings tab/focus after sub-screens. */
     ui_screen settings_parent;
