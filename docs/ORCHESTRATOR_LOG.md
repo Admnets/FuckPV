@@ -1542,3 +1542,12 @@
 - decisions: T-121 in_progress (Dev-I/Dev-C/Dev-A; зона `src/app/`, `src/fc_sitl/`, `src/core/` по профилю, тесты, docs/perf, handoff); цель ≤3–4 мс CPU на кадр bando (исходно ~5–5,5 мс BF); PR субагента направляется в `deepseek` (base = `deepseek`); `main` не изменяется; сохранять детерминизм/goldens и не менять функциональность кроме производительности
 - next: дождаться PR/отчёта T-121; код-ревью, локальные замеры/гейты, слияние в `deepseek`; затем один CI-прогон на `deepseek` по §15.4
 - refs: T-121; T-119; RESEARCH-09 §4.5/§7.3; L-001-deepseek; L-002-deepseek
+
+## L-004-deepseek — 2026-12-21 — T-121 принята: CPU bando ≤3–4 мс (OBB AABB broadphase)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести код-ревью и приёмку PR #130 (T-121, `task/T-121-cpu-bando`), слить squash-merge в `deepseek`, обновить STATUS/журнал
+- files: src/core/body/cb_internal.h; src/core/body/cb_world.c; src/core/body/cb_collide.c; src/app/mt_app.c; docs/perf/{mt_app,fc_sitl,core_physics}.md; docs/handoff/{mt_app,core_body}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ревью диффа (9 файлов, +389/-3, только зона T-121; `include/mt_api/*`, `src/fc_sitl/*`, `research/`, STATUS/журнал не менялись); локально `ctest -R "^(core_body_unit|core_physics_unit|core_powertrain_unit|mt_app_e2e)$"` 4/4 PASS; `git diff --check` чисто; gates субагента: cleanroom ctest 59/59, Betaflight ctest 65/65, check_deps/flags/symbols/mojibake PASS, хеши/золотые байт-в-байт; PR #130 merged в `deepseek` (`7793a3a`); ветка/worktree убраны
+- decisions: T-121 done; цель ≤3–4 мс CPU/кадр bando выполнена: headless 600 кадров cleanroom 5,142→1,558 мс, Betaflight 8,863→1,593 мс (полётный 90-кадровый участок 4,884→1,767 / 5,207→2,072); причина — `cb_collect_contacts` без broadphase, добавлен консервативный world-AABB OBB (`aabb_mn/mx`, не хешируется) и отсев в `cb_collect_contacts`/`cb_world_distance`/`cb_overlap_sphere`; добавлен диагностический `--profile-cpu`; модели/порядок контактов/детерминизм сохранены; `main` не изменялся; GPU/present 1080p — T-122
+- next: один CI-прогон на родительской ветке `deepseek` (workflow `ci` и `betaflight-desktop`, workflow_dispatch) по §15.4 и фиксация идентификаторов; далее ждать указаний PO (T-122 и следующие)
+- refs: T-121; T-119; PR #130; 7793a3a; RESEARCH-09 §4.5/§7.3; L-003-deepseek
