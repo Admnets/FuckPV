@@ -58,6 +58,11 @@ def run(cmd: list[str], cwd: Path, timeout: int = 180) -> subprocess.CompletedPr
 
 
 def extract_field(out: str, name: str) -> str | None:
+    for line in out.splitlines():
+        if line.startswith("mt_app: OK "):
+            m = re.search(rf"\b{re.escape(name)}=([^\s]+)", line)
+            if m:
+                return m.group(1)
     m = re.search(rf"\b{re.escape(name)}=([^\s]+)", out)
     return m.group(1) if m else None
 
@@ -166,6 +171,9 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     preset3 = str(presets / "drone_3_cinewhoop.json")
     preset7 = str(presets / "drone_7_longrange.json")
     work.mkdir(parents=True, exist_ok=True)
+    for stale in ("settings_ui.json", "settings_graphics.json", "settings_hid.json"):
+        if (work / stale).exists():
+            (work / stale).unlink()
 
     # 1) Базовый headless smoke: 5" + race_ring.
     r = run([app, "--headless", "--frames", "60", "--width", "640", "--height", "360",
@@ -211,18 +219,18 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"snr_set_db={extract_field(basic_out, 'snr_set_db')} (want 40.00)")
     chk.check(_num(basic_out, "snr_manual") == 0,
               f"headless basic: snr_manual={extract_field(basic_out, 'snr_manual')}")
-    # T-117: настройки окна/масштаба независимы от пресетов и отражены в сводке.
+    # T-117/T-114: окно/масштаб независимы от пресетов; дефолт Performance — 25 %.
     chk.check(extract_field(basic_out, "window_mode") == "window" and
-              extract_field(basic_out, "internal_scale_pct") == "100",
+              extract_field(basic_out, "internal_scale_pct") == "25",
               f"headless basic: window_mode={extract_field(basic_out, 'window_mode')} "
               f"internal_scale_pct={extract_field(basic_out, 'internal_scale_pct')} "
-              "(want window/100)")
-    # T-116: visibility prep defaults off in summary/profile.
-    chk.check(extract_field(basic_out, "visibility") == "off" and
-              extract_field(basic_out, "visibility_strength") == "0.000",
+              "(want window/25)")
+    # T-116/T-114: visibility prep дефолта Performance = contrast_presharp 1.5/1.0.
+    chk.check(extract_field(basic_out, "visibility") == "contrast_presharp" and
+              extract_field(basic_out, "visibility_strength") == "1.500",
               f"headless basic: visibility={extract_field(basic_out, 'visibility')} "
               f"visibility_strength={extract_field(basic_out, 'visibility_strength')} "
-              "(want off/0.000)")
+              "(want contrast_presharp/1.500)")
     chk.check(extract_field(basic_out, "visibility_contrast_strength") == "1.500" and
               extract_field(basic_out, "visibility_presharp_strength") == "1.000",
               "headless basic: visibility default strengths not 1.5/1.0")
@@ -237,7 +245,16 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               extract_field(basic_out, "gfx_osd") == "1" and
               extract_field(basic_out, "gfx_osd_mode") == "1" and
               extract_field(basic_out, "gfx_fps") == "0" and
-              extract_field(basic_out, "gfx_res") == "1280x720",
+              extract_field(basic_out, "gfx_res") == "1280x720" and
+              extract_field(basic_out, "gfx_preset") == "performance" and
+              extract_field(basic_out, "gfx_base") == "performance" and
+              extract_field(basic_out, "gfx_custom") == "0" and
+              extract_field(basic_out, "gfx_scale") == "25" and
+              extract_field(basic_out, "gfx_passes") == "5" and
+              extract_field(basic_out, "gfx_effects") == "0" and
+              extract_field(basic_out, "gfx_visibility") == "contrast_presharp" and
+              extract_field(basic_out, "gfx_scanlines") == "0" and
+              extract_field(basic_out, "gfx_crt") == "0",
               "headless basic: default gfx summary fields wrong")
     if args.fc_backend == "betaflight":
         chk.check(extract_field(basic_out, "bf_pid_valid") == "1" and
@@ -259,9 +276,9 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check((_num(rp.stdout, "stalls_100ms") or 0) <= 1,
               f"headless profile: stalls_100ms={extract_field(rp.stdout, 'stalls_100ms')}")
     chk.check("PROFILE frames=600 " in rp.stdout and
-              "window_mode=window internal_scale_pct=100" in rp.stdout,
+              "window_mode=window internal_scale_pct=25" in rp.stdout,
               "headless profile: window_mode/internal_scale_pct missing")
-    chk.check("visibility=off visibility_strength=0.000" in rp.stdout,
+    chk.check("visibility=contrast_presharp visibility_strength=1.500" in rp.stdout,
               "headless profile: visibility defaults missing")
 
     # T-117: CLI --window-mode / --internal-scale (синонимы, границы 25..200,
@@ -515,10 +532,10 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(ok and w == 640 and h == 360, f"gl smoke: PNG size {w}x{h}, want 640x360")
     chk.check(ok and size > 1000, f"gl smoke: PNG too small ({size} bytes)")
     chk.check(extract_field(r.stdout, "window_mode") == "window" and
-              extract_field(r.stdout, "internal_scale_pct") == "100",
+              extract_field(r.stdout, "internal_scale_pct") == "25",
               f"gl smoke: window_mode={extract_field(r.stdout, 'window_mode')} "
               f"internal_scale_pct={extract_field(r.stdout, 'internal_scale_pct')} "
-              "(want window/100)")
+              "(want window/25)")
 
     # T-117: borderless с запрошенным размером drawable и малым internal-scale.
     rb = run([app, "--frames", "2", "--width", "320", "--height", "180",
@@ -844,6 +861,9 @@ def run_bf_bridge_e2e(chk: Checker, app: str, args: argparse.Namespace, work: Pa
 def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     app = str(Path(args.app))
     work.mkdir(parents=True, exist_ok=True)
+    for stale in ("settings_ui.json", "settings_graphics.json", "settings_hid.json"):
+        if (work / stale).exists():
+            (work / stale).unlink()
 
     # 1) stage4: MAIN -> LEVELS (выбор пресета/уровня) -> FLIGHT -> PAUSE ->
     #    модалка выхода -> MAIN.
@@ -1029,26 +1049,64 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"snr_set_db={extract_field(out, 'snr_set_db')} (want 25.00)")
     chk.check(_num(out, "snr_manual") == 0 and "nan=0" in out, "e2e snr-cli: manual/nan")
 
-    # 3) settings: сохранение и загрузка settings_ui.json.
-    settings = work / "settings_ui.json"
-    if settings.exists():
-        settings.unlink()
-    r = run([app, "--headless", "--scenario", "settings", "--frames", "50",
+    # 3) settings: settings_ui.json (UI-only) + settings_graphics.json (T-114).
+    sdir = work / "settings_basic"
+    sdir.mkdir(parents=True, exist_ok=True)
+    settings = sdir / "settings_ui.json"
+    gfx_file = sdir / "settings_graphics.json"
+    for p in (settings, gfx_file, sdir / "settings_hid.json"):
+        if p.exists():
+            p.unlink()
+    r = run([app, "--headless", "--scenario", "settings", "--frames", "70",
              "--settings", str(settings)], work, timeout=60)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e settings save rc={r.returncode}: {r.stderr.strip()}")
     chk.check("SETTINGS_SAVED" in out and "ok=1" in out, "e2e settings: save not ok")
-    chk.check(settings.exists(), "e2e settings: file not created")
+    chk.check("GFX_SAVED path=" in out and "ok=1" in out and "preset=performance" in out,
+              "e2e settings: graphics save not ok")
+    chk.check(settings.exists(), "e2e settings: settings_ui.json not created")
+    chk.check(gfx_file.exists(), "e2e settings: settings_graphics.json not created")
     content = settings.read_text(encoding="utf-8") if settings.exists() else ""
-    for needle in ('"lang": "en"', '"units": 1', '"hud_scale_pct": 125', '"stick_mode": 1',
-                   '"graphics": {', '"resolution": "1280x720"', '"window_mode": "window"',
-                   '"quality": "medium"', '"internal_scale_pct": 100', '"vsync": 1',
-                   '"hud": 1', '"osd": 1', '"osd_mode": "readable"',
-                   '"drone": {', '"vtx_power_override": 0'):
+    for needle in ('"lang": "en"', '"units": 1', '"show_fps": 1', '"stick_mode": 1',
+                   '"show_stick_indicators": 0', '"a11y_flicker_reduce": 1',
+                   '"a11y_flashes": 1', '"drone": {', '"vtx_power_override": 0'):
         chk.check(needle in content, f"e2e settings: missing {needle}")
-    chk.check("settings_saved=1" in out, "e2e settings: summary saved!=1")
+    for banned in ('"graphics"', '"hud_scale_pct"', '"osd_alpha_pct"',
+                   '"internal_scale_pct"', '"resolution"', '"window_mode"', '"quality"'):
+        chk.check(banned not in content,
+                  f"e2e settings: graphics field {banned} leaked into settings_ui.json")
+    gcontent = gfx_file.read_text(encoding="utf-8") if gfx_file.exists() else ""
+    try:
+        gj = json.loads(gcontent)
+    except Exception as exc:  # noqa: BLE001
+        gj = {}
+        chk.check(False, f"e2e settings: settings_graphics.json invalid: {exc}")
+    gs = gj.get("settings", {}) if isinstance(gj, dict) else {}
+    chk.check(gj.get("$schema") == "urn:fuckpv:schema:settings_graphics:v1" and
+              gj.get("format_version") == 1 and
+              gj.get("preset") == "performance" and gj.get("base_preset") == "performance",
+              f"e2e settings: graphics header wrong ({gj.get('preset')}/{gj.get('base_preset')})")
+    for key, want in (("internal_scale_pct", 25), ("quality", "medium"),
+                      ("post_enabled", True), ("post_optics", True), ("post_vtx", False),
+                      ("post_grade", True), ("fx_agc", False), ("fx_crt", False),
+                      ("fx_vignette", False), ("fx_dither", False),
+                      ("fx_saturation", False), ("fx_ca", False),
+                      ("visibility_mode", "contrast_presharp"),
+                      ("visibility_contrast_strength", 1.5),
+                      ("visibility_presharp_strength", 1.0),
+                      ("osd", True), ("hud", True), ("osd_mode", "readable"),
+                      ("hud_scale_pct", 100), ("osd_alpha_pct", 80),
+                      ("camera_profile", 0), ("resolution", "1280x720"),
+                      ("resolution_idx", 0), ("window_mode", "window"), ("vsync", True)):
+        chk.check(gs.get(key) == want,
+                  f"e2e settings: graphics {key}={gs.get(key)!r} (want {want!r})")
+    chk.check("settings_saved=1" in out and "gfx_saves=1" in out and
+              "gfx_preset=performance" in out and "gfx_loaded=0" in out and
+              "gfx_first_run=1" in out and "gfx_corrupt=0" in out,
+              "e2e settings: summary save/first-run wrong")
     chk.check("settings_lang=1" in out and "settings_units=1" in out and
-              "settings_hud=125" in out and "settings_stick_mode=1" in out,
+              "settings_hud=100" in out and "settings_osd=80" in out and
+              "settings_stick_mode=1" in out and "settings_indicators=0" in out,
               "e2e settings: mirror values wrong")
 
     r = run([app, "--headless", "--frames", "5", "--settings", str(settings)],
@@ -1057,72 +1115,117 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(r.returncode == 0, f"e2e settings load rc={r.returncode}: {r.stderr.strip()}")
     chk.check("settings_source=loaded" in out, "e2e settings: not loaded")
     chk.check("settings_lang=1" in out and "settings_units=1" in out and
-              "settings_hud=125" in out and "settings_stick_mode=1" in out,
+              "settings_hud=100" in out and "settings_stick_mode=1" in out and
+              "settings_indicators=0" in out,
               "e2e settings: loaded values wrong")
+    chk.check("gfx_loaded=1" in out and "gfx_migrated=0" in out and
+              "gfx_preset=performance" in out and "gfx_scale=25" in out,
+              "e2e settings: graphics not loaded from settings_graphics.json")
 
-    bad_settings = work / "bad_settings.json"
+    bad_dir = work / "bad_settings"
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    bad_settings = bad_dir / "settings_ui.json"
+    bad_gfx = bad_dir / "settings_graphics.json"
+    for p in (bad_settings, bad_gfx):
+        if p.exists():
+            p.unlink()
     bad_settings.write_text("{not a settings json", encoding="utf-8")
     r = run([app, "--headless", "--frames", "5", "--settings", str(bad_settings)],
             work, timeout=60)
     chk.check(r.returncode == 0, f"e2e settings corrupt rc={r.returncode}: {r.stderr.strip()}")
     chk.check("settings_lang=0" in r.stdout and "nan=0" in r.stdout and
-              "gfx_quality=1" in r.stdout and "gfx_res=1280x720" in r.stdout,
+              "gfx_quality=1" in r.stdout and "gfx_res=1280x720" in r.stdout and
+              "gfx_preset=performance" in r.stdout and "gfx_corrupt=0" in r.stdout,
               "e2e settings: corrupt fallback failed")
+    chk.check(not bad_gfx.exists(),
+              "e2e settings: corrupt settings_ui.json created settings_graphics.json")
 
-    # 3b) T-098: «Графика»/окно/OSD/HUD/VTX — сохранение, загрузка, применение,
-    #     приоритет CLI и VTX-мощность -> video_link.
-    sgfx = work / "settings_gfx.json"
-    if sgfx.exists():
-        sgfx.unlink()
-    r = run([app, "--headless", "--scenario", "settings-gfx", "--frames", "150",
-             "--settings", str(sgfx)], work, timeout=90)
+    # 3b) T-114: «Графика/Видео» — 7 пресетов, Custom, тонкие настройки,
+    #     settings_graphics.json, независимость окна/разрешения/VSync, VTX.
+    gfxdir = work / "gfx_settings"
+    gfxdir.mkdir(parents=True, exist_ok=True)
+    gsettings = gfxdir / "settings_ui.json"
+    ggfx = gfxdir / "settings_graphics.json"
+    for p in (gsettings, ggfx, gfxdir / "settings_hid.json"):
+        if p.exists():
+            p.unlink()
+    r = run([app, "--headless", "--scenario", "settings-gfx", "--frames", "160",
+             "--settings", str(gsettings)], work, timeout=90)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e gfx save rc={r.returncode}: {r.stderr.strip()}")
     chk.check("SETTINGS_SAVED" in out and "ok=1" in out, "e2e gfx: save not ok")
-    chk.check(sgfx.exists(), "e2e gfx: file not created")
-    gcontent = sgfx.read_text(encoding="utf-8") if sgfx.exists() else ""
-    for needle in ('"resolution": "1600x900"', '"resolution_idx": 1',
-                   '"window_mode": "borderless"', '"quality": "high"',
-                   '"internal_scale_pct": 125', '"vsync": 0', '"hud": 0', '"osd": 0',
-                   '"osd_mode": "realistic"', '"scanlines": 1', '"crt": 1',
-                   '"vtx_power_dbm": 30', '"vtx_power_override": 1',
-                   '"show_fps": 1', '"show_stick_indicators": 0'):
-        chk.check(needle in gcontent, f"e2e gfx: missing {needle}")
-    chk.check("settings_saved=1" in out and "settings_indicators=0" in out,
-              "e2e gfx: summary save/indicators wrong")
-    chk.check("gfx_quality=2" in out and "gfx_vsync=0" in out and "gfx_hud=0" in out and
+    chk.check("GFX_SAVED" in out and "ok=1" in out and "preset=custom" in out,
+              "e2e gfx: graphics save not ok")
+    chk.check(gsettings.exists(), "e2e gfx: settings_ui.json not created")
+    chk.check(ggfx.exists(), "e2e gfx: settings_graphics.json not created")
+    gcontent = ggfx.read_text(encoding="utf-8") if ggfx.exists() else ""
+    try:
+        gj = json.loads(gcontent)
+    except Exception as exc:  # noqa: BLE001
+        gj = {}
+        chk.check(False, f"e2e gfx: settings_graphics.json invalid: {exc}")
+    gs = gj.get("settings", {}) if isinstance(gj, dict) else {}
+    chk.check(gj.get("format_version") == 1 and
+              gj.get("$schema") == "urn:fuckpv:schema:settings_graphics:v1" and
+              gj.get("preset") == "custom" and gj.get("base_preset") == "competitive",
+              f"e2e gfx: preset/base={gj.get('preset')}/{gj.get('base_preset')}")
+    for key, want in (("internal_scale_pct", 35), ("quality", "medium"),
+                      ("post_enabled", True), ("post_optics", True), ("post_vtx", True),
+                      ("post_grade", True), ("fx_agc", True), ("fx_crt", False),
+                      ("fx_vignette", True), ("fx_dither", False),
+                      ("fx_saturation", False), ("fx_ca", False),
+                      ("visibility_mode", "contrast_presharp"),
+                      ("osd", False), ("hud", False), ("osd_mode", "realistic"),
+                      ("hud_scale_pct", 125), ("osd_alpha_pct", 85),
+                      ("resolution", "1600x900"), ("resolution_idx", 1),
+                      ("window_mode", "borderless"), ("vsync", False)):
+        chk.check(gs.get(key) == want,
+                  f"e2e gfx: graphics {key}={gs.get(key)!r} (want {want!r})")
+    chk.check("settings_saved=1" in out and "settings_indicators=0" in out and
+              "gfx_preset=custom" in out and "gfx_base=competitive" in out and
+              "gfx_custom=1" in out and "GFX_CUSTOM base=competitive" in out,
+              "e2e gfx: custom summary wrong")
+    chk.check("gfx_quality=1" in out and "gfx_vsync=0" in out and "gfx_hud=0" in out and
               "gfx_osd=0" in out and "gfx_osd_mode=0" in out and "gfx_fps=1" in out and
-              "gfx_window_mode=borderless" in out and "gfx_res=1600x900" in out,
+              "gfx_window_mode=borderless" in out and "gfx_res=1600x900" in out and
+              "gfx_scale=35" in out and "gfx_passes=7" in out and "gfx_effects=5" in out and
+              "gfx_hud_scale=125" in out and "gfx_osd_alpha=85" in out and
+              "gfx_scanlines=0" in out and "gfx_crt=0" in out,
               "e2e gfx: live summary gfx fields wrong")
-    chk.check("vtx_power_dbm=30.0" in out and "vtx_preset_dbm=27.0" in out and
-              "VTX_POWER dbm=30 override=1" in out,
-              f"e2e gfx: VTX not applied to video_link "
-              f"({extract_field(out, 'vtx_power_dbm')}/{extract_field(out, 'vtx_preset_dbm')})")
     chk.check("osd_visible=0" in out, "e2e gfx: OSD off not applied in frame")
+    chk.check("GFX_APPLIED reason=ui preset=competitive base=competitive custom=0 scale=30 "
+              in out and
+              "GFX_APPLIED reason=ui preset=custom base=competitive custom=1 scale=35 " in out,
+              "e2e gfx: preset/Custom transitions missing")
 
-    r = run([app, "--headless", "--frames", "5", "--settings", str(sgfx)], work, timeout=60)
+    r = run([app, "--headless", "--frames", "5", "--settings", str(gsettings)],
+            work, timeout=60)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e gfx load rc={r.returncode}: {r.stderr.strip()}")
-    chk.check("settings_source=loaded" in out, "e2e gfx load: not loaded")
+    chk.check("settings_source=loaded" in out and "gfx_loaded=1" in out and
+              "gfx_migrated=0" in out and "gfx_corrupt=0" in out,
+              "e2e gfx load: graphics file not loaded")
     chk.check(extract_field(out, "width") == "1600" and extract_field(out, "height") == "900",
               f"e2e gfx load: resolution {extract_field(out, 'width')}x"
               f"{extract_field(out, 'height')} (want 1600x900)")
     chk.check(extract_field(out, "window_mode") == "borderless" and
-              extract_field(out, "internal_scale_pct") == "125",
+              extract_field(out, "internal_scale_pct") == "35",
               f"e2e gfx load: window_mode={extract_field(out, 'window_mode')} "
               f"scale={extract_field(out, 'internal_scale_pct')}")
-    for field, want in (("gfx_quality", "2"), ("gfx_vsync", "0"), ("gfx_hud", "0"),
-                        ("gfx_osd", "0"), ("gfx_osd_mode", "0"), ("gfx_fps", "1"),
-                        ("gfx_scanlines", "1"), ("gfx_crt", "1"),
+    for field, want in (("gfx_preset", "custom"), ("gfx_base", "competitive"),
+                        ("gfx_custom", "1"), ("gfx_quality", "1"), ("gfx_vsync", "0"),
+                        ("gfx_hud", "0"), ("gfx_osd", "0"), ("gfx_osd_mode", "0"),
+                        ("gfx_fps", "1"), ("gfx_scanlines", "0"), ("gfx_crt", "0"),
                         ("gfx_window_mode", "borderless"), ("gfx_res", "1600x900"),
-                        ("settings_indicators", "0"), ("vtx_power_dbm", "30.0"),
-                        ("vtx_preset_dbm", "27.0"), ("osd_visible", "0")):
+                        ("gfx_scale", "35"), ("gfx_passes", "7"), ("gfx_effects", "5"),
+                        ("gfx_hud_scale", "125"), ("gfx_osd_alpha", "85"),
+                        ("settings_indicators", "0"), ("osd_visible", "0")):
         chk.check(extract_field(out, field) == want,
                   f"e2e gfx load: {field}={extract_field(out, field)} (want {want})")
 
-    # Явные CLI-опции имеют приоритет над settings_ui.json (T-117 не сломан).
+    # Явные CLI-опции имеют приоритет над settings_graphics.json (T-117 не сломан).
     r = run([app, "--headless", "--frames", "3", "--width", "640", "--height", "360",
-             "--window-mode", "full", "--internal-scale", "30", "--settings", str(sgfx)],
+             "--window-mode", "full", "--internal-scale", "30", "--settings", str(gsettings)],
             work, timeout=60)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e gfx cli rc={r.returncode}: {r.stderr.strip()}")
@@ -1133,33 +1236,176 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"mode={extract_field(out, 'window_mode')} "
               f"scale={extract_field(out, 'internal_scale_pct')}")
 
-    # VTX-мощность читается из пресета (3" = 23 dBm), без override.
+    # VTX-мощность читается из пресета (3" = 23 dBm), без override (чистый cwd).
+    run_dir = work / "vtx_default"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for p in run_dir.glob("settings*"):
+        p.unlink()
     r = run([app, "--headless", "--frames", "3", "--no-save", "--width", "640",
              "--height", "360", "--level", str(Path(args.level)),
              "--preset", str(Path(args.presets_dir) / "drone_3_cinewhoop.json")],
-            work, timeout=60)
+            run_dir, timeout=60)
     out = r.stdout
     chk.check(r.returncode == 0 and extract_field(out, "vtx_preset_dbm") == "23.0" and
               extract_field(out, "vtx_power_dbm") == "23.0",
               f"e2e gfx: 3in VTX preset={extract_field(out, 'vtx_preset_dbm')} "
               f"power={extract_field(out, 'vtx_power_dbm')} (want 23.0)")
 
-    # HUD/OSD-настройки из файла реально влияют на кадр: OSD off => osd_visible=0.
-    ogfx = work / "settings_osd_off.json"
-    ogfx.write_text(
-        '{"format_version": 1, "lang": "ru", "graphics": {"osd": 0, "hud": 0, '
-        '"osd_mode": "realistic"}, "drone": {"vtx_power_override": 0}}\n',
+    # 3c) T-114: сценарий gfx-presets — 7 пресетов, сброс к пресету, Custom,
+    #     предупреждения High/Ultra/True на слабом GPU, сохранение.
+    pdir = work / "gfx_presets"
+    pdir.mkdir(parents=True, exist_ok=True)
+    psettings = pdir / "settings_ui.json"
+    pgfx = pdir / "settings_graphics.json"
+    for p in (psettings, pgfx):
+        if p.exists():
+            p.unlink()
+    r = run([app, "--headless", "--scenario", "gfx-presets", "--frames", "100",
+             "--settings", str(psettings)], work, timeout=90)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e gfx-presets rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=gfx-presets frames=100" in out, "e2e gfx-presets: scenario/frames")
+    chk.check("GFX_APPLIED reason=ui preset=competitive base=competitive custom=0 scale=30 "
+              "quality=medium post=1 passes=7 effects=5 " in out,
+              "e2e gfx-presets: Competitive preset not applied (30%, passes 7, effects 5)")
+    chk.check("GFX_APPLIED reason=ui preset=custom base=competitive custom=1 scale=35 " in out and
+              "GFX_CUSTOM base=competitive" in out,
+              "e2e gfx-presets: edit -> Custom (base Competitive) missing")
+    ui_lines = [ln for ln in out.splitlines() if "GFX_APPLIED reason=ui " in ln]
+    chk.check(sum(1 for ln in ui_lines if "preset=competitive base=competitive custom=0 scale=30 "
+                in ln) >= 2,
+              "e2e gfx-presets: reset to preset Competitive missing")
+    for needle, desc in (
+        ("preset=balanced base=balanced custom=0 scale=35 quality=medium post=1 passes=7 "
+         "effects=29", "Balanced 35%/effects 29"),
+        ("preset=quality base=quality custom=0 scale=40 quality=medium post=1 passes=7 "
+         "effects=29", "Quality 40%/effects 29"),
+        ("preset=high base=high custom=0 scale=50 quality=high post=1 passes=7 effects=61",
+         "High 50%/effects 61/quality high"),
+        ("preset=ultra base=ultra custom=0 scale=100 quality=high post=1 passes=7 effects=63 "
+         "visibility=off", "Ultra 100%/effects 63/vis off"),
+        ("preset=custom base=ultra custom=1 scale=105 quality=high post=1 passes=7 effects=63 "
+         "visibility=off", "Custom base Ultra 105%"),
+    ):
+        chk.check(needle in out, f"e2e gfx-presets: missing {desc}")
+    chk.check("GFX_WARNING preset=high gpu=unknown manual=1" in out and
+              "GFX_WARNING preset=ultra gpu=unknown manual=1" in out,
+              "e2e gfx-presets: High/Ultra warnings missing")
+    chk.check("GFX_NOTE key=gfx.warn_gpu_depends" in out and
+              "GFX_NOTE key=gfx.warn_ssaa" in out,
+              "e2e gfx-presets: GPU-depends/SSAA notes missing")
+    chk.check("GFX_SAVED path=" in out and "preset=custom" in out,
+              "e2e gfx-presets: not saved")
+    chk.check("gfx_preset=custom" in out and "gfx_base=ultra" in out and
+              "gfx_custom=1" in out and "gfx_scale=105" in out and
+              "gfx_quality=2" in out and "gfx_passes=7" in out and
+              "gfx_effects=63" in out and "gfx_visibility=off" in out and
+              "gfx_scanlines=1" in out and "gfx_crt=1" in out and
+              "gfx_saves=1" in out,
+              "e2e gfx-presets: final summary wrong")
+    pcontent = pgfx.read_text(encoding="utf-8") if pgfx.exists() else ""
+    try:
+        pj = json.loads(pcontent)
+    except Exception as exc:  # noqa: BLE001
+        pj = {}
+        chk.check(False, f"e2e gfx-presets: settings_graphics.json invalid: {exc}")
+    ps = pj.get("settings", {}) if isinstance(pj, dict) else {}
+    chk.check(pj.get("preset") == "custom" and pj.get("base_preset") == "ultra" and
+              ps.get("internal_scale_pct") == 105 and ps.get("quality") == "high" and
+              ps.get("visibility_mode") == "off" and ps.get("fx_crt") is True,
+              f"e2e gfx-presets: saved graphics mismatch preset={pj.get('preset')}/"
+              f"{pj.get('base_preset')} scale={ps.get('internal_scale_pct')} "
+              f"quality={ps.get('quality')} vis={ps.get('visibility_mode')} "
+              f"crt={ps.get('fx_crt')}")
+
+    # 3d) T-114: ручной True (SSAA 125%, предупреждение), неизвестные поля
+    #     игнорируются, несовпадение preset+настройки -> Custom, битый файл -> дефолты
+    #     в памяти без перезаписи, legacy-миграция из settings_ui.json.
+    tdir = work / "gfx_true"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "settings_ui.json").write_text('{"format_version": 1}', encoding="utf-8")
+    (tdir / "settings_graphics.json").write_text(
+        '{"format_version": 1, "preset": "true", "unknown_field": 123}\n', encoding="utf-8")
+    r = run([app, "--headless", "--frames", "3", "--settings", str(tdir / "settings_ui.json")],
+            work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0 and "gfx_loaded=1" in out and "gfx_corrupt=0" in out and
+              "gfx_preset=true" in out and "gfx_custom=0" in out and
+              "gfx_scale=125" in out and "gfx_quality=2" in out and
+              "gfx_effects=63" in out and "gfx_visibility=off" in out and
+              "GFX_WARNING preset=true gpu=unknown manual=1" in out,
+              f"e2e gfx true: preset true not applied/warned "
+              f"(preset={extract_field(out, 'gfx_preset')} "
+              f"scale={extract_field(out, 'gfx_scale')})")
+
+    mdir = work / "gfx_mismatch"
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / "settings_ui.json").write_text('{"format_version": 1}', encoding="utf-8")
+    (mdir / "settings_graphics.json").write_text(
+        '{"format_version": 1, "preset": "ultra", "settings": {"internal_scale_pct": 40}}\n',
         encoding="utf-8")
-    r = run([app, "--headless", "--frames", "5", "--settings", str(ogfx),
+    r = run([app, "--headless", "--frames", "3", "--settings", str(mdir / "settings_ui.json")],
+            work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0 and "gfx_loaded=1" in out and "gfx_preset=custom" in out and
+              "gfx_base=ultra" in out and "gfx_custom=1" in out and
+              "gfx_scale=40" in out and "gfx_effects=63" in out and
+              "gfx_visibility=off" in out and "GFX_CUSTOM base=ultra" in out,
+              f"e2e gfx mismatch: preset mismatch did not become Custom base Ultra "
+              f"(preset={extract_field(out, 'gfx_preset')} "
+              f"base={extract_field(out, 'gfx_base')} scale={extract_field(out, 'gfx_scale')})")
+
+    cdir = work / "gfx_corrupt"
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "settings_ui.json").write_text('{"format_version": 1}', encoding="utf-8")
+    cgfx = cdir / "settings_graphics.json"
+    cgfx.write_text("{broken gfx json\n", encoding="utf-8")
+    r = run([app, "--headless", "--frames", "3", "--settings", str(cdir / "settings_ui.json")],
+            work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0 and "nan=0" in out and "gfx_corrupt=1" in out and
+              "gfx_loaded=0" in out and "gfx_preset=performance" in out and
+              "gfx_scale=25" in out and "GFX_WARN_LOAD text=" in out,
+              f"e2e gfx corrupt: corrupt file fallback wrong "
+              f"(corrupt={extract_field(out, 'gfx_corrupt')} "
+              f"preset={extract_field(out, 'gfx_preset')})")
+    chk.check(cgfx.read_text(encoding="utf-8") == "{broken gfx json\n",
+              "e2e gfx corrupt: corrupt file was overwritten")
+
+    # Legacy settings_ui.json с секцией graphics (T-098) мигрирует один раз.
+    ldir = work / "gfx_legacy"
+    ldir.mkdir(parents=True, exist_ok=True)
+    if (ldir / "settings_graphics.json").exists():
+        (ldir / "settings_graphics.json").unlink()
+    lsettings = ldir / "settings_ui.json"
+    lsettings.write_text(
+        '{"format_version": 1, "lang": "ru", "graphics": {"osd": 0, "hud": 0, '
+        '"osd_mode": "realistic", "scanlines": 1, "crt": 0}, '
+        '"drone": {"vtx_power_override": 0}}\n', encoding="utf-8")
+    r = run([app, "--headless", "--frames", "5", "--settings", str(lsettings),
              "--width", "640", "--height", "360"], work, timeout=60)
     out = r.stdout
     chk.check(r.returncode == 0 and "settings_source=loaded" in out and
+              "gfx_migrated=1" in out and "gfx_loaded=1" in out and
+              "gfx_preset=custom" in out and "gfx_base=performance" in out and
               "gfx_osd=0" in out and "gfx_hud=0" in out and "gfx_osd_mode=0" in out and
-              "osd_visible=0" in out,
-              "e2e gfx: OSD/HUD off from settings file not applied")
+              "gfx_visibility=off" in out and "gfx_passes=7" in out and
+              "gfx_effects=63" in out and "gfx_scale=25" in out and
+              "gfx_quality=2" in out and "gfx_scanlines=1" in out and
+              "gfx_crt=1" in out and "osd_visible=0" in out,
+              "e2e gfx legacy: migration from settings_ui.json wrong")
+    chk.check((ldir / "settings_graphics.json").exists(),
+              "e2e gfx legacy: migrated settings_graphics.json not created")
+    r2 = run([app, "--headless", "--frames", "3", "--settings", str(lsettings)],
+             work, timeout=60)
+    chk.check(r2.returncode == 0 and "gfx_migrated=0" in r2.stdout and
+              "gfx_loaded=1" in r2.stdout and "gfx_preset=custom" in r2.stdout,
+              "e2e gfx legacy: second run migrated again")
 
     # «Режим стиков» реально меняет оси полёта (Mode 2 vs Mode 1, Q12).
     sm1 = work / "settings_stick_mode1.json"
+    if (work / "settings_graphics.json").exists():
+        (work / "settings_graphics.json").unlink()
     sm1.write_text('{"format_version": 1, "stick_mode": 1}\n', encoding="utf-8")
     r0 = run([app, "--headless", "--scenario", "snr", "--frames", "100",
               "--width", "1280", "--height", "720", "--no-save"], work, timeout=90)

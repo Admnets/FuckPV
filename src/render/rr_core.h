@@ -163,6 +163,16 @@ const char* rr__core_post_select_final_variant(const char* vtx_variant,
 void rr__core_post_legacy_final_set(int enabled);
 int  rr__core_post_legacy_final_get(void);
 
+/* T-114: atomic runtime update of rr_quality + internal_scale_pct (not in
+ * include/mt_api/). Added because rr_set_quality() resets the internal scale
+ * to the quality default (75/100/125), while settings_graphics.json presets
+ * control scale and quality independently (e.g. Performance = 25 % + MEDIUM,
+ * True = 125 % + HIGH). Validates q in LOW..HIGH and pct in
+ * RR_CORE_MIN_SCALE..RR_CORE_MAX_SCALE; reallocates internal RTs once when
+ * either value changes. Before rr_init it only stores the values for the
+ * subsequent rr_init/config path; on failure the previous values stay. */
+rr_status rr__core_graphics_apply(rr_quality q, int32_t internal_scale_pct);
+
 /* T-116: internal visibility prep controls (not in include/mt_api/).
  *
  * Source-resolution contrast + 5-tap unsharp presharpen applied in post_optics

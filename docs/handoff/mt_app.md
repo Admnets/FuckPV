@@ -713,6 +713,89 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `mt_app_e2e` — **343**; `app_bf_bridge_test` — **51** (bf) / **15** (cleanroom);
   `check_deps`/`check_flags`/`check_symbols`/`check_mojibake` OK; `git diff --check` чисто.
 
+### T-114 (2026-12-20): 7 пресетов графики, Custom и `settings_graphics.json`
+
+- **Новый модуль `src/app/app_graphics.c/.h`.** Отдельный версионируемый
+  `settings_graphics.json` рядом с `settings_ui.json` (имя `APP_GRAPHICS_FILE`,
+  путь — sibling через `sibling_calibration_path`). Схема:
+  `$schema="urn:fuckpv:schema:settings_graphics:v1"`, `format_version: 1`,
+  `preset` (`performance|competitive|balanced|quality|high|ultra|true|custom`),
+  `base_preset`, `settings` — полный снимок (`internal_scale_pct`, `quality`,
+  `post_enabled`, `post_optics/post_vtx/post_grade`, `fx_agc/crt/vignette/dither/
+  saturation/ca`, `visibility_mode` + `visibility_contrast_strength`/
+  `visibility_presharp_strength`, `osd`, `hud`, `osd_mode`, `hud_scale_pct`,
+  `osd_alpha_pct`, `camera_profile`, `resolution`, `resolution_idx`,
+  `window_mode`, `vsync`). Запись атомарная (temp + rename).
+- **Валидация/миграция.** Неизвестные поля игнорируются, отсутствующие берутся
+  из пресета/дефолта, числа клампятся (масштаб 25–200, strength 0–2, перечисления
+  проверяются). Битый файл → Performance-дефолты в памяти + `GFX_WARN_LOAD`,
+  файл **не** перезаписывается; отсутствующий → дефолты + `first_run=1` +
+  предупреждение. `preset != custom` при несовпадении значений → Custom.
+  Одноразовая миграция из `settings_ui.json` (секция `graphics`, top-level
+  `hud_scale_pct`/`osd_alpha_pct`): старые post all passes/effects, visibility
+  off, `scanlines/crt` → `fx_crt` + quality HIGH; результат сохраняется в
+  `settings_graphics.json`. `app_graphics_detect_gpu_tier` — эвристика по
+  `GL_VENDOR/GL_RENDERER` (9600 GT/8600/HD4000/Radeon HD4–6 → weak; RTX/GTX/RX7/
+  Arc → modern; иначе unknown), без блокировки выбора.
+- **`app_settings.c/.h`.** `settings_ui.json` хранит только UI/язык/единицы/
+  доступность (flicker reduce/flashes) и `drone.vtx_power_*`; графические/OSD/HUD/
+  камерные поля и `hud_scale_pct`/`osd_alpha_pct` туда не пишутся (legacy-поля
+  отфильтровываются, дублирование запрещено). Добавлены поля состояния
+  `graphics_path/graphics_warn/graphics_loaded/migrated/corrupt/first_run/saves`,
+  `a11y_flicker_reduce/a11y_flashes`; `app_settings_save` пишет оба файла,
+  ошибка записи графики возвращает ошибку сохранения.
+- **`mt_app.c`.** Карта пресетов: Performance (25 %, passes optics+grade = 5,
+  effects 0, visibility contrast_presharp 1.5/1.0, дефолт первого запуска),
+  Competitive (30 %, passes 7, effects 5 AGC+VIGNETTE), Balanced (35 %, effects 29),
+  Quality (40 %, effects 29), High (50 %, quality HIGH, effects 61, warning),
+  Ultra (100 %, quality HIGH, effects 63, visibility off, warning), True (125 %
+  SSAA, quality HIGH, effects 63, visibility off, warning); окно/разрешение/VSync
+  отвязаны от пресетов (не перезаписываются при выборе пресета, не входят в
+  сравнение Custom); любая тонкая настройка → Custom, сброс к пресету и системный
+  сброс возвращают значения пресета. Применение: `rr__core_graphics_apply`
+  (quality + internal_scale атомарно), post passes/effects через
+  `rr__post_controls`, visibility, OSD/HUD/alpha/камера/VSync, HUD scale через UI,
+  VTX; CLI `--window-mode/--internal-scale/--width/--height/--vsync` имеют
+  приоритет. Окно/разрешение применяются при создании окна/следующем запуске;
+  масштаб/качество/пост/visibility/OSD/HUD/alpha/камера — на лету. Логи:
+  `GFX_LOAD`, `GFX_WARN_LOAD`, `GFX_APPLIED reason=init|ui|gl`, `GFX_SAVED`,
+  `GFX_NOTE`, `GFX_FIRST_RUN`, `GFX_TIP`, `GFX_CUSTOM`, `GFX_WARNING ... manual=1`
+  (High/Ultra/True); в сводке `mt_app: OK` добавлены `gfx_preset/base/custom/
+  scale/post/passes/effects/visibility/vis_contrast/vis_presharp/hud_scale/
+  osd_alpha/camera/camera_hfov/gpu_tier/first_run/loaded/migrated/corrupt/saves`.
+- **Сценарии.** `settings` (70 кадров) сохраняет оба файла; `settings-gfx`
+  (160 кадров) — Competitive, правка масштаба → Custom, окно/разрешение/VSync,
+  OSD/HUD/режим OSD/HUD scale/alpha, сохранение; `gfx-presets` (100 кадров) —
+  Competitive → Custom → сброс → Balanced → Quality → High → Ultra → Custom
+  (base Ultra), предупреждения и сохранение.
+- **Тесты.** Новый `tests/unit/test_app_graphics.c` (`app_graphics_unit` — **181**
+  проверка: сериализация/парсинг/валидация/клампы/битый файл без перезаписи/
+  миграция/Custom/7 пресетов/GPU tier). `tests/unit/test_rr_core.c` — **1884**
+  проверки (добавлен `rr__core_graphics_apply`: quality+scale, 25..200, откат при
+  ошибке). `tests/unit/test_ui_layer.c` — **938** проверок (24 строки GFX,
+  пресеты/Custom/сброс, независимость окна/разрешения/VSync, HUD scale/FPS
+  в FLIGHT, A11Y 2 строки, DRONE camera/VTX). `tests/tooling/test_mt_app.py` —
+  обновлены headless/GL ожидания (Performance: 25 %, contrast_presharp 1.5/1.0);
+  e2e `settings-gfx`/`gfx-presets`/legacy-миграция/битый `settings_graphics.json`/
+  unknown fields/preset mismatch/True/VTX; `mt_app_smoke` — **111** проверок,
+  `mt_app_e2e` — **399** (cleanroom).
+- **Проверки (Windows x64, clang-cl 20.1.8 + lld-link, Release/Ninja, headless
+  `MT_ENABLE_SDL=OFF`, `<build>` = `C:\Users\Kot\AppData\Local\Temp\gigatool\build-T-114`):**
+  сборка PASS; полный `ctest` — **59/59 PASS** (`mt_app_gl_smoke` SKIP: нет
+  SDL/GL-окна в headless-сборке); `check_deps` OK (14 модулей), `check_flags` OK
+  (30, clang-cl), `check_mojibake` OK (668 файлов, 140 бинарных), `git diff
+  --check` чисто; `clang-format --dry-run --Werror` по новым/изменённым файлам
+  (кроме исторического стиля `rr_core.c/.h`/`test_rr_core.c`, которые уже не
+  соответствовали LLVM20-формату в `HEAD` — в них внесены только минимальные
+  вставки без переформатирования) — OK.
+- **Отклонения/ограничения.** Реальное GL-окно/9600 GT локально не проверялись
+  (headless-сборка без SDL; GL smoke — SKIP, проверки на PR/CI и T-122); auto-detect
+  GPU проверен unit-тестами и логикой tier, не на реальном 9600 GT; изменение
+  режима окна/разрешения в UI применяется при следующем создании окна (в текущей
+  сессии live-пересоздание SDL-окна не выполняется), масштаб/качество/пост/
+  visibility/OSD/HUD/alpha/камера применяются на лету; `rr__core_graphics_apply`
+  добавлен в приватный `rr_core.h` (публичный `include/mt_api/*` не менялся).
+
 ### T-125 (2026-12-20): контактная опора на земле и дедупликация ground/OBB
 
 - Код `mt_app`/`app_level_colliders.c` не менялся: `scene_rebind` по-прежнему ставит спавн

@@ -827,7 +827,7 @@ static void test_settings_navigation(void) {
     CHECK(events_contains(ev, n, UI_EVT_LANG_CHANGED, UI_LANG_EN), "LANG_CHANGED event");
     tap_key(ctx, &st, UI_KEY_RIGHT, 150);
     CHECK(ui_get_lang(ctx) == UI_LANG_RU, "settings lang -> RU");
-    /* units / hud scale / osd alpha */
+    /* units / hints */
     tap_key(ctx, &st, UI_KEY_DOWN, 160);
     tap_key(ctx, &st, UI_KEY_RIGHT, 170);
     CHECK((st.flags & UI_STATE_FLAG_DIRTY) != 0u, "dirty flag set");
@@ -841,7 +841,7 @@ static void test_settings_navigation(void) {
             if (ev[i2].type == UI_EVT_VALUE_CHANGED && ev[i2].a == 0x1002u)
                 found = 1;
         }
-        CHECK(found, "hud scale step event");
+        CHECK(found, "hints step event");
     }
     /* INPUT tab: stick mode + indicators */
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 200);
@@ -865,16 +865,17 @@ static void test_settings_navigation(void) {
     tap_key(ctx, &st, UI_KEY_LEFT, 280);
     n = poll_events(ctx, ev, 64);
     CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u), "deadzone stepped -5 event");
-    /* T-098 / Q14: stick indicators moved to INTERFACE row 6; A11Y has 6 rows. */
+    /* T-114: stick indicators live on INTERFACE row 4 (5 rows); A11Y has 2 rows. */
     tap_key(ctx, &st, UI_KEY_TAB_PREV, 285);
     tap_key(ctx, &st, UI_KEY_TAB_PREV, 286);
     CHECK(st.tab == 0u, "back to UI tab");
+    CHECK(st.focus_count == 5u, "UI tab 5 rows");
     {
         int i;
-        for (i = 0; i < 6; i++)
+        for (i = 0; i < 4; i++)
             tap_key(ctx, &st, UI_KEY_DOWN, 287 + (mt_tick_t)i * 4);
     }
-    CHECK(st.focus == 6u, "UI focus stick indicators row");
+    CHECK(st.focus == 4u, "UI focus stick indicators row");
     (void)poll_events(ctx, ev, 64);
     tap_key(ctx, &st, UI_KEY_RIGHT, 380);
     CHECK(st.show_stick_indicators == 0u, "stick indicators OFF");
@@ -885,7 +886,7 @@ static void test_settings_navigation(void) {
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 386);
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 387);
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 388);
-    CHECK(st.tab == 4u && st.focus_count == 6u, "A11Y tab has 6 rows (no duplicates)");
+    CHECK(st.tab == 4u && st.focus_count == 2u, "A11Y tab has 2 rows (no duplicates)");
     /* Esc back saves and returns to MAIN */
     st.pending_request = 0u;
     tap_key(ctx, &st, UI_KEY_BACK, 400);
@@ -2079,13 +2080,13 @@ static void test_pressure_and_alloc(void) {
 static void test_t098_gfx_drone_settings(void) {
     ui_state st;
     ui_ctx *ctx = new_ctx_with_defaults(&st);
-    ui_event ev[128];
+    ui_event ev[256];
     ui_build_stats s1, s2;
     ui_frame_in fi;
     ui_gfx_settings g, gd;
     ui_vtx_settings vx;
     ui_drone_info di, di2;
-    char val[128];
+    char val[160];
     ui_row_meta meta;
     uint32_t n;
     int i;
@@ -2094,20 +2095,28 @@ static void test_t098_gfx_drone_settings(void) {
 
     ui_gfx_defaults(&gd);
     ui_gfx_get(ctx, &g);
-    CHECK(memcmp(&g, &gd, sizeof(g)) == 0, "T-098: gfx defaults in ctx");
+    CHECK(memcmp(&g, &gd, sizeof(g)) == 0, "T-114: gfx defaults in ctx = Performance");
+    CHECK(g.preset == 0u && g.internal_scale_pct == 25u && g.vis_mode == 3u,
+          "T-114: defaults Performance/25%/contrast_presharp");
     CHECK(ui_gfx_resolution_get(1, &w, &h) && w == 1600 && h == 900,
-          "T-098: resolution get 1600x900");
-    CHECK(ui_gfx_resolution_find(1920, 1080, &idx) && idx == 2u, "T-098: resolution find");
+          "T-114: resolution get 1600x900");
+    CHECK(ui_gfx_resolution_find(1920, 1080, &idx) && idx == 2u, "T-114: resolution find");
     CHECK(ui_gfx_quality_scale_pct(0) == 75 && ui_gfx_quality_scale_pct(1) == 100 &&
               ui_gfx_quality_scale_pct(2) == 125,
-          "T-098: quality scale 75/100/125");
+          "T-114: legacy quality scale 75/100/125");
     CHECK(ui_gfx_window_mode_parse("borderless", &idx) && idx == 1u &&
               ui_gfx_window_mode_parse("full", &idx) && idx == 2u,
-          "T-098: window mode parse");
-    CHECK(ui_gfx_quality_parse("high", &idx) && idx == 2u, "T-098: quality parse");
+          "T-114: window mode parse");
+    CHECK(ui_gfx_quality_parse("high", &idx) && idx == 2u &&
+              ui_gfx_vis_mode_parse("contrast_presharp", &idx) && idx == 3u,
+          "T-114: quality/vis parse");
     CHECK(strcmp(ui_gfx_window_mode_name(1), "borderless") == 0 &&
-              strcmp(ui_gfx_quality_name(0), "low") == 0,
-          "T-098: mode/quality names");
+              strcmp(ui_gfx_quality_name(0), "low") == 0 &&
+              strcmp(ui_gfx_preset_name(7), "custom") == 0,
+          "T-114: mode/quality/preset names");
+    CHECK(ui_gfx_preset_parse("ultra", &idx) && idx == 5u && ui_gfx_preset_parse("custom", &idx) &&
+              idx == 7u,
+          "T-114: preset parse");
 
     memset(&di, 0, sizeof(di));
     snprintf(di.antenna, sizeof(di.antenna), "%s", "RHCP 2 dBi");
@@ -2122,143 +2131,183 @@ static void test_t098_gfx_drone_settings(void) {
     CHECK(strcmp(di2.antenna, di.antenna) == 0 && strcmp(di2.frequency, di.frequency) == 0 &&
               strcmp(di2.mass_tw, di.mass_tw) == 0 && strcmp(di2.pid_rates, di.pid_rates) == 0 &&
               di2.vtx_preset_dbm == 27u && di2.pid_valid == 1u,
-          "T-098: drone info roundtrip");
+          "T-114: drone info roundtrip");
     ui_vtx_get(ctx, &vx);
-    CHECK(vx.vtx_power_dbm == 27u && vx.vtx_power_override == 0u, "T-098: vtx default from preset");
+    CHECK(vx.vtx_power_dbm == 27u && vx.vtx_power_override == 0u, "T-114: vtx default from preset");
     ui_vtx_defaults(&vx);
     vx.vtx_power_dbm = 23u;
     vx.vtx_power_override = 1u;
     ui_vtx_set(ctx, &vx);
     ui_vtx_get(ctx, &vx);
-    CHECK(vx.vtx_power_dbm == 23u && vx.vtx_power_override == 1u, "T-098: vtx override set");
+    CHECK(vx.vtx_power_dbm == 23u && vx.vtx_power_override == 1u, "T-114: vtx override set");
     ui_vtx_defaults(&vx);
     ui_vtx_set(ctx, &vx);
     ui_vtx_get(ctx, &vx);
     CHECK(vx.vtx_power_dbm == 27u && vx.vtx_power_override == 0u,
-          "T-098: vtx override reset -> preset");
+          "T-114: vtx override reset -> preset");
 
-    /* UI tab: stick indicators row 6 (Q14). */
+    /* UI tab: 5 rows (lang/units/hints/fps/indicators). */
     tap_key(ctx, &st, UI_KEY_DOWN, 5);
     tap_key(ctx, &st, UI_KEY_CONFIRM, 6);
-    CHECK(st.screen == UI_SCREEN_SETTINGS && st.tab == 0u, "T-098: open settings UI tab");
-    for (i = 0; i < 6; i++)
+    CHECK(st.screen == UI_SCREEN_SETTINGS && st.tab == 0u, "T-114: open settings UI tab");
+    CHECK(st.focus_count == 5u, "T-114: UI tab 5 rows");
+    for (i = 0; i < 4; i++)
         tap_key(ctx, &st, UI_KEY_DOWN, 10 + (mt_tick_t)i * 3);
-    CHECK(st.focus == 6u, "T-098: interface focus row 6");
-    CHECK(strcmp(ui_settings_row_title_key(0, 6), "set.stick_indicators") == 0,
-          "T-098: interface row 6 is stick indicators");
-    (void)poll_events(ctx, ev, 128);
+    CHECK(st.focus == 4u, "T-114: interface focus row 4");
+    CHECK(strcmp(ui_settings_row_title_key(0, 4), "set.stick_indicators") == 0,
+          "T-114: interface row 4 is stick indicators");
+    (void)poll_events(ctx, ev, 256);
     tap_key(ctx, &st, UI_KEY_RIGHT, 40);
-    CHECK(st.show_stick_indicators == 0u, "T-098: stick indicators toggled off");
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1006u) &&
+    CHECK(st.show_stick_indicators == 0u, "T-114: stick indicators toggled off");
+    n = poll_events(ctx, ev, 256);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1004u) &&
               events_contains(ev, n, UI_EVT_STICK_INDICATORS_CHANGED, 0u),
-          "T-098: stick indicators events");
+          "T-114: stick indicators events");
 
-    /* INPUT tab: T-099 19 rows (per-axis deadzone/trim/invert), без старой
-     * общей строки «Инверсия стика Y» (T-098 / Q11). */
+    /* INPUT tab: T-099 19 rows (unchanged). */
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 50);
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 52);
-    CHECK(st.tab == 2u && st.focus_count == 19u, "T-098: input tab 19 rows");
+    CHECK(st.tab == 2u && st.focus_count == 19u, "T-114: input tab 19 rows");
     CHECK(strcmp(ui_settings_row_title_key(2, 18), "set.repeat_rate") == 0,
-          "T-098: input last row");
+          "T-114: input last row");
     for (i = 0; i < 19; i++) {
         const char *tk = ui_settings_row_title_key(2, (uint16_t)i);
-        CHECK(strcmp(tk, "set.invert_stick_y") != 0, "T-098: input has no invert_stick_y row");
+        CHECK(strcmp(tk, "set.invert_stick_y") != 0, "T-114: input has no invert_stick_y row");
     }
 
-    /* GFX tab: real values are switched and persisted mirror updated. */
+    /* GFX tab: 24 rows, 7 presets + Custom, thin settings, reset. */
     tap_key(ctx, &st, UI_KEY_TAB_PREV, 56);
-    CHECK(st.tab == 1u && st.focus == 0u, "T-098: gfx tab focus 0");
+    CHECK(st.tab == 1u && st.focus == 0u && st.focus_count == 24u, "T-114: gfx tab 24 rows");
+    for (i = 0; i < 24; i++)
+        CHECK(ui_settings_row_title_key(1, (uint16_t)i)[0] != '\0', "T-114: gfx row title");
     ui_settings_row_get(ctx, &st, 1, 0, val, sizeof(val), &meta);
-    CHECK(strstr(val, "1280") != NULL, "T-098: gfx initial resolution");
-    (void)poll_events(ctx, ev, 128);
+    CHECK(strstr(val, "ПРОИЗВОДИТЕЛЬНОСТЬ") != NULL && meta.arrows != 0,
+          "T-114: gfx row0 shows Performance");
+    (void)poll_events(ctx, ev, 256);
     tap_key(ctx, &st, UI_KEY_RIGHT, 60);
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1100u), "T-098: gfx resolution event");
+    n = poll_events(ctx, ev, 256);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1100u), "T-114: preset step event");
     ui_gfx_get(ctx, &g);
-    CHECK(g.resolution_idx == 1u && (st.flags & UI_STATE_FLAG_DIRTY) != 0u,
-          "T-098: gfx resolution changed + dirty");
+    CHECK(g.preset == 1u && g.internal_scale_pct == 30u && g.post_effects == 5u &&
+              (st.flags & UI_STATE_FLAG_DIRTY) != 0u,
+          "T-114: preset Competitive applied + dirty");
     ui_settings_row_get(ctx, &st, 1, 0, val, sizeof(val), &meta);
-    CHECK(strstr(val, "1600") != NULL, "T-098: gfx resolution value updates");
-    tap_key(ctx, &st, UI_KEY_DOWN, 64);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 66);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.window_mode == 1u, "T-098: gfx window mode borderless");
-    tap_key(ctx, &st, UI_KEY_DOWN, 68);
-    tap_key(ctx, &st, UI_KEY_LEFT, 70);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.quality == 0u, "T-098: gfx quality low");
-    tap_key(ctx, &st, UI_KEY_DOWN, 72);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 74);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.vsync == 0u, "T-098: gfx vsync off");
-    tap_key(ctx, &st, UI_KEY_DOWN, 76);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 78);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.hud == 0u, "T-098: gfx HUD off");
-    tap_key(ctx, &st, UI_KEY_DOWN, 80);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 82);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.osd == 0u, "T-098: gfx OSD off");
-    tap_key(ctx, &st, UI_KEY_DOWN, 84);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 86);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.osd_readable == 0u, "T-098: gfx OSD mode realistic");
-    tap_key(ctx, &st, UI_KEY_DOWN, 88);
-    ui_settings_row_get(ctx, &st, 1, 7, val, sizeof(val), &meta);
-    CHECK(meta.disabled != 0 && meta.arrows == 0, "T-098: gfx camera row disabled (Q7)");
-    tap_key(ctx, &st, UI_KEY_RIGHT, 90);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.camera_profile == 0u, "T-098: camera profile not connected");
-    tap_key(ctx, &st, UI_KEY_DOWN, 92);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 94);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.scanlines == 1u, "T-098: gfx scanlines on");
-    tap_key(ctx, &st, UI_KEY_DOWN, 96);
-    tap_key(ctx, &st, UI_KEY_RIGHT, 98);
-    ui_gfx_get(ctx, &g);
-    CHECK(g.crt == 1u, "T-098: gfx CRT reduced");
+    CHECK(strstr(val, "СОРЕВНОВАТЕЛЬНЫЙ") != NULL, "T-114: row0 shows Competitive");
 
-    /* DRONE tab: VTX power editable, antenna/freq/mass/PID read-only. */
+    tap_key(ctx, &st, UI_KEY_DOWN, 64);
+    tap_key(ctx, &st, UI_KEY_DOWN, 66);
+    CHECK(st.focus == 2u, "T-114: gfx scale row");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 68);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.internal_scale_pct == 35u && g.preset == UI_GFX_PRESET_CUSTOM && g.base_preset == 1u,
+          "T-114: edit scale -> Custom base competitive");
+    ui_settings_row_get(ctx, &st, 1, 0, val, sizeof(val), &meta);
+    CHECK(strstr(val, "ПОЛЬЗОВАТЕЛЬСКИЙ") != NULL, "T-114: row0 indicates Custom");
+
+    tap_key(ctx, &st, UI_KEY_UP, 72);
+    CHECK(st.focus == 1u, "T-114: reset row");
+    ui_settings_row_get(ctx, &st, 1, 1, val, sizeof(val), &meta);
+    CHECK(meta.action != 0 && meta.arrows == 0, "T-114: reset is action row");
+    (void)poll_events(ctx, ev, 256);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, 76);
+    n = poll_events(ctx, ev, 256);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1101u), "T-114: reset event");
+    ui_gfx_get(ctx, &g);
+    CHECK(g.preset == 1u && g.base_preset == 1u && g.internal_scale_pct == 30u,
+          "T-114: reset to preset restores Competitive");
+
+    /* Thin settings (independent window/res/vsync do not make Custom). */
+    ui_settings_step(ctx, &st, 16, 1, 80);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.window_mode == 1u && g.preset == 1u, "T-114: window_mode independent");
+    ui_settings_step(ctx, &st, 17, 1, 81);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.resolution_idx == 1u && g.preset == 1u, "T-114: resolution independent");
+    ui_settings_step(ctx, &st, 18, 1, 82);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.vsync == 0u && g.preset == 1u, "T-114: vsync independent");
+    ui_settings_step(ctx, &st, 19, 1, 83);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.hud == 0u && g.preset == UI_GFX_PRESET_CUSTOM && g.base_preset == 1u,
+          "T-114: HUD off -> Custom");
+    ui_settings_step(ctx, &st, 20, 1, 84);
+    ui_settings_step(ctx, &st, 21, 1, 85);
+    ui_settings_step(ctx, &st, 22, 1, 86);
+    ui_settings_step(ctx, &st, 23, 1, 87);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.osd == 0u && g.osd_readable == 0u && g.hud_scale_pct == 125u && g.osd_alpha_pct == 85u,
+          "T-114: OSD/readable/HUD scale/OSD alpha applied");
+    ui_settings_step(ctx, &st, 13, 1, 88);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.vis_mode == 0u, "T-114: visibility mode cycles to off");
+    ui_settings_step(ctx, &st, 14, 1, 89);
+    ui_settings_step(ctx, &st, 15, -1, 90);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.vis_contrast > 1.55f && g.vis_contrast < 1.65f && g.vis_presharp > 0.85f &&
+              g.vis_presharp < 0.95f,
+          "T-114: visibility strengths step 0.1");
+    ui_settings_step(ctx, &st, 8, 1, 91);
+    ui_gfx_get(ctx, &g);
+    CHECK((g.post_effects & UI_GFX_POST_FX_CRT) != 0u && g.quality == 2u,
+          "T-114: CRT toggle enables HIGH quality for scanlines");
+    n = poll_events(ctx, ev, 256);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1108u), "T-114: CRT row event");
+    ui_settings_step(ctx, &st, 4, 1, 92);
+    ui_gfx_get(ctx, &g);
+    CHECK((g.post_passes & UI_GFX_POST_PASS_OPTICS) == 0u, "T-114: post pass optics toggle");
+    ui_settings_step(ctx, &st, 3, 1, 93);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.post_enabled == 0u, "T-114: post master toggle");
+
+    /* DRONE tab: camera profile editable (T-114) + VTX power. */
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 100);
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 102);
-    CHECK(st.tab == 3u && st.focus == 0u, "T-098: drone tab focus 0");
+    CHECK(st.tab == 3u && st.focus == 0u, "T-114: drone tab focus 0");
+    (void)poll_events(ctx, ev, 256);
     tap_key(ctx, &st, UI_KEY_DOWN, 104);
-    tap_key(ctx, &st, UI_KEY_DOWN, 106);
-    CHECK(st.focus == 2u, "T-098: drone vtx power row");
+    CHECK(st.focus == 1u, "T-114: drone camera row");
+    ui_settings_row_get(ctx, &st, 3, 1, val, sizeof(val), &meta);
+    CHECK(meta.arrows != 0 && meta.disabled == 0, "T-114: camera profile editable");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 106);
+    ui_gfx_get(ctx, &g);
+    CHECK(g.camera_profile == 1u, "T-114: camera profile -> P2");
+    n = poll_events(ctx, ev, 256);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1301u), "T-114: camera event");
+    tap_key(ctx, &st, UI_KEY_DOWN, 108);
+    CHECK(st.focus == 2u, "T-114: drone vtx power row");
     ui_settings_row_get(ctx, &st, 3, 2, val, sizeof(val), &meta);
     CHECK(strstr(val, "27 dBm") != NULL && meta.arrows != 0 && meta.disabled == 0,
-          "T-098: vtx power editable value");
-    (void)poll_events(ctx, ev, 128);
+          "T-114: vtx power editable value");
+    (void)poll_events(ctx, ev, 256);
     tap_key(ctx, &st, UI_KEY_RIGHT, 110);
     ui_vtx_get(ctx, &vx);
-    CHECK(vx.vtx_power_dbm == 30u && vx.vtx_power_override == 1u, "T-098: vtx power 27 -> 30 dBm");
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1302u), "T-098: vtx value event");
+    CHECK(vx.vtx_power_dbm == 30u && vx.vtx_power_override == 1u, "T-114: vtx power 27 -> 30 dBm");
+    n = poll_events(ctx, ev, 256);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1302u), "T-114: vtx value event");
     ui_settings_row_get(ctx, &st, 3, 3, val, sizeof(val), &meta);
-    CHECK(strstr(val, "RHCP 2 dBi") != NULL && meta.disabled != 0, "T-098: antenna read-only");
+    CHECK(strstr(val, "RHCP 2 dBi") != NULL && meta.disabled != 0, "T-114: antenna read-only");
     ui_settings_row_get(ctx, &st, 3, 4, val, sizeof(val), &meta);
-    CHECK(strstr(val, "5800 MHz") != NULL && meta.disabled != 0, "T-098: frequency read-only");
+    CHECK(strstr(val, "5800 MHz") != NULL && meta.disabled != 0, "T-114: frequency read-only");
     ui_settings_row_get(ctx, &st, 3, 5, val, sizeof(val), &meta);
     CHECK(strstr(val, "600 g") != NULL && strstr(val, "9.3") != NULL && meta.disabled != 0,
-          "T-098: mass/T-W read-only");
+          "T-114: mass/T-W read-only");
     ui_settings_row_get(ctx, &st, 3, 6, val, sizeof(val), &meta);
     CHECK(strstr(val, "45/80/40") != NULL && strstr(val, "67/67/67") != NULL && meta.disabled != 0,
-          "T-098: Betaflight PID/rates read-only text");
+          "T-114: Betaflight PID/rates read-only text");
     ui_settings_row_get(ctx, &st, 3, 7, val, sizeof(val), &meta);
-    CHECK(meta.disabled != 0 && strstr(val, "POST-MVP") != NULL, "T-098: garage post-MVP");
+    CHECK(meta.disabled != 0 && strstr(val, "POST-MVP") != NULL, "T-114: garage post-MVP");
 
-    /* A11Y tab: 6 rows, no duplicates from Q14. */
+    /* A11Y tab: 2 rows (flicker reduce / flashes), no duplicated OSD/CRT. */
     tap_key(ctx, &st, UI_KEY_TAB_NEXT, 116);
-    CHECK(st.tab == 4u && st.focus_count == 6u, "T-098: A11Y tab 6 rows");
-    for (i = 0; i < 6; i++) {
-        const char *tk = ui_settings_row_title_key(4, (uint16_t)i);
-        CHECK(strcmp(tk, "set.hud_scale") != 0 && strcmp(tk, "set.hints") != 0 &&
-                  strcmp(tk, "set.stick_indicators") != 0,
-              "T-098: A11Y has no duplicate rows");
-    }
+    CHECK(st.tab == 4u && st.focus_count == 2u, "T-114: A11Y tab 2 rows");
+    CHECK(strcmp(ui_settings_row_title_key(4, 0), "set.flicker") == 0 &&
+              strcmp(ui_settings_row_title_key(4, 1), "set.flashes") == 0,
+          "T-114: A11Y rows flicker/flashes");
+    ui_settings_step(ctx, &st, 0, 1, 118);
+    ui_settings_step(ctx, &st, 1, 1, 119);
+    CHECK(ctx->a11y_flicker_reduce == 0u && ctx->a11y_flashes == 0u, "T-114: a11y toggles");
 
-    /* SYS reset restores settings_ui.json values incl. graphics/VTX. */
+    /* SYS reset restores UI + graphics (Performance) + a11y + VTX defaults. */
     {
         ui_settings s;
         (void)ui_settings_defaults(&s);
@@ -2266,33 +2315,34 @@ static void test_t098_gfx_drone_settings(void) {
         s.stick_mode = 1u;
         (void)ui_settings_apply(ctx, &st, &s);
         tap_key(ctx, &st, UI_KEY_TAB_NEXT, 120);
-        CHECK(st.tab == 5u, "T-098: system tab");
+        CHECK(st.tab == 5u, "T-114: system tab");
         for (i = 0; i < 5; i++)
             tap_key(ctx, &st, UI_KEY_DOWN, 122 + (mt_tick_t)i * 3);
-        CHECK(st.focus == 5u, "T-098: reset row focus");
-        (void)poll_events(ctx, ev, 128);
+        CHECK(st.focus == 5u, "T-114: reset row focus");
+        (void)poll_events(ctx, ev, 256);
         tap_key(ctx, &st, UI_KEY_CONFIRM, 140);
-        n = poll_events(ctx, ev, 128);
-        CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1505u), "T-098: reset event");
+        n = poll_events(ctx, ev, 256);
+        CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1505u), "T-114: reset event");
         ui_gfx_get(ctx, &g);
-        CHECK(memcmp(&g, &gd, sizeof(g)) == 0, "T-098: reset restores gfx defaults");
+        CHECK(memcmp(&g, &gd, sizeof(g)) == 0, "T-114: reset restores gfx Performance defaults");
         ui_vtx_get(ctx, &vx);
         CHECK(vx.vtx_power_override == 0u && vx.vtx_power_dbm == 27u,
-              "T-098: reset restores VTX preset power");
+              "T-114: reset restores VTX preset power");
         CHECK(st.stick_mode == 0u && st.show_stick_indicators == 1u &&
-                  ctx->settings.show_fps == 0u && ui_get_lang(ctx) == UI_LANG_RU,
-              "T-098: reset restores ui_settings defaults");
+                  ctx->settings.show_fps == 0u && ui_get_lang(ctx) == UI_LANG_RU &&
+                  ctx->a11y_flicker_reduce == 1u && ctx->a11y_flashes == 1u,
+              "T-114: reset restores UI/a11y defaults");
     }
 
-    /* FLIGHT: show_fps and HUD toggle really affect emitted UI. */
+    /* FLIGHT: show_fps/HUD/HUD-scale affect emitted UI. */
     ui_state_init(ctx, &st);
     (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 200);
     make_frame(&fi, 200, 1280, 720);
-    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-098: build flight default");
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-114: build flight default");
     (void)rr_draw_list_begin(RR_PASS_UI);
-    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-098: emit flight default");
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-114: emit flight default");
     rr_draw_list_end(&g_dl);
-    CHECK(strstr(g_dl.text_buf, " FPS") == NULL, "T-098: FPS hidden when show_fps=0");
+    CHECK(strstr(g_dl.text_buf, " FPS") == NULL, "T-114: FPS hidden when show_fps=0");
     ui_build_stats_get(ctx, &s1);
     {
         ui_settings s;
@@ -2300,21 +2350,39 @@ static void test_t098_gfx_drone_settings(void) {
         s.show_fps = 1u;
         (void)ui_settings_apply(ctx, &st, &s);
     }
-    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-098: build flight FPS on");
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-114: build flight FPS on");
     (void)rr_draw_list_begin(RR_PASS_UI);
-    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-098: emit flight FPS on");
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-114: emit flight FPS on");
     rr_draw_list_end(&g_dl);
-    CHECK(strstr(g_dl.text_buf, " FPS") != NULL, "T-098: FPS shown when show_fps=1");
+    CHECK(strstr(g_dl.text_buf, " FPS") != NULL, "T-114: FPS shown when show_fps=1");
     ui_gfx_get(ctx, &g);
     g.hud = 0u;
     ui_gfx_set(ctx, &g);
-    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-098: build flight HUD off");
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-114: build flight HUD off");
     (void)rr_draw_list_begin(RR_PASS_UI);
-    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-098: emit flight HUD off");
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-114: emit flight HUD off");
     rr_draw_list_end(&g_dl);
     ui_build_stats_get(ctx, &s2);
-    CHECK(s2.cmds < s1.cmds, "T-098: HUD off reduces UI commands");
-    CHECK(strstr(g_dl.text_buf, " FPS") == NULL, "T-098: HUD off hides FPS");
+    CHECK(s2.cmds < s1.cmds, "T-114: HUD off reduces UI commands");
+    CHECK(strstr(g_dl.text_buf, " FPS") == NULL, "T-114: HUD off hides FPS");
+    /* HUD scale 125 % changes HUD geometry (top bar/stickbox). */
+    ui_gfx_get(ctx, &g);
+    g.hud = 1u;
+    g.hud_scale_pct = 100u;
+    ui_gfx_set(ctx, &g);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-114: build flight hud 100");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-114: emit flight hud 100");
+    rr_draw_list_end(&g_dl);
+    ui_build_stats_get(ctx, &s1);
+    g.hud_scale_pct = 125u;
+    ui_gfx_set(ctx, &g);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-114: build flight hud 125");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-114: emit flight hud 125");
+    rr_draw_list_end(&g_dl);
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s1.hash != s2.hash, "T-114: HUD scale 125 changes layout");
     ui_destroy(ctx);
 }
 
@@ -2699,28 +2767,30 @@ static void test_hr001_ui_fixes(void) {
     (void)rr_draw_list_begin(RR_PASS_UI);
     CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit GFX initial");
     rr_draw_list_end(&g_dl);
-    CHECK(strstr(g_dl.text_buf, "1280\xc3\x97"
-                                "720") != NULL,
-          "GFX initial resolution");
+    CHECK(strstr(g_dl.text_buf,
+                 "\xd0\x9f\xd0\xa0\xd0\x9e\xd0\x98\xd0\x97\xd0\x92\xd0\x9e\xd0\x94\xd0\x98\xd0\xa2"
+                 "\xd0\x95\xd0\x9b\xd0\xac\xd0\x9d\xd0\x9e\xd0\xa1\xd0\xa2\xd0\xac") != NULL,
+          "GFX initial preset Performance");
     (void)poll_events(ctx, ev, 128);
     tap_key(ctx, &st, UI_KEY_RIGHT, 106);
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1100u), "GFX res step event");
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1100u), "GFX preset step event");
     CHECK((st.flags & UI_STATE_FLAG_DIRTY) != 0u, "GFX change sets dirty");
     make_frame(&fi, 108, 1280, 720);
     CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build GFX res step");
     (void)rr_draw_list_begin(RR_PASS_UI);
     CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit GFX res step");
     rr_draw_list_end(&g_dl);
-    CHECK(strstr(g_dl.text_buf, "1600\xc3\x97"
-                                "900") != NULL,
-          "GFX resolution changes");
+    CHECK(strstr(g_dl.text_buf,
+                 "\xd0\xa1\xd0\x9e\xd0\xa0\xd0\x95\xd0\x92\xd0\x9d\xd0\x9e\xd0\x92\xd0\x90\xd0\xa2"
+                 "\xd0\x95\xd0\x9b\xd0\xac\xd0\x9d\xd0\xab\xd0\x99") != NULL,
+          "GFX preset changes to Competitive");
     tap_key(ctx, &st, UI_KEY_DOWN, 110);
-    CHECK(st.focus == 1u, "GFX focus window mode row");
+    CHECK(st.focus == 1u, "GFX focus reset row");
     tap_key(ctx, &st, UI_KEY_RIGHT, 112);
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1101u), "GFX window mode event");
-    tap_key(ctx, &st, UI_KEY_RIGHT, 113); /* back to 0 from borderless */
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1101u), "GFX reset action event");
+    tap_key(ctx, &st, UI_KEY_RIGHT, 113);
     /* RIGHT arrow performs action rows (HR-001-20) and return keeps same tab/focus
      * (HR-001-16). */
     ui_state_init(ctx, &st);
@@ -3284,21 +3354,21 @@ static void test_t097_ui_layout_interaction(void) {
         inp.pointer.y_px = 420;
         inp.pointer.buttons = 1u;
         (void)ui_update(ctx, &st, &inp);
-        CHECK(st.scroll == 3u, "T-097 8e: track click jumps to max scroll");
-        CHECK(st.focus == 5u, "T-097 8e: scroll maps to visible focus");
-        /* drag upwards while held: y=300 -> scroll 2 */
+        CHECK(st.scroll == 17u, "T-097 8e: track click jumps to max scroll");
+        CHECK(st.focus == 19u, "T-097 8e: scroll maps to visible focus");
+        /* drag upwards while held: y=300 -> middle scroll (ceil(0.5*17)=9) */
         make_input(&inp, 4011);
         inp.pointer.connected = 1u;
         inp.pointer.x_px = 705;
         inp.pointer.y_px = 300;
         inp.pointer.buttons = 1u;
         (void)ui_update(ctx, &st, &inp);
-        CHECK(st.scroll == 2u, "T-097 8e: drag moves scrollbar to middle");
-        /* y=258 -> scroll 0 */
+        CHECK(st.scroll == 9u, "T-097 8e: drag moves scrollbar to middle");
+        /* y=180 (near top) -> scroll 0 */
         make_input(&inp, 4012);
         inp.pointer.connected = 1u;
         inp.pointer.x_px = 705;
-        inp.pointer.y_px = 258;
+        inp.pointer.y_px = 180;
         inp.pointer.buttons = 1u;
         (void)ui_update(ctx, &st, &inp);
         CHECK(st.scroll == 0u, "T-097 8e: drag moves scrollbar to top");
@@ -3306,7 +3376,7 @@ static void test_t097_ui_layout_interaction(void) {
         make_input(&inp, 4013);
         inp.pointer.connected = 1u;
         inp.pointer.x_px = 705;
-        inp.pointer.y_px = 258;
+        inp.pointer.y_px = 180;
         inp.pointer.buttons = 0u;
         (void)ui_update(ctx, &st, &inp);
         /* rebuild and grab the thumb itself at the top, drag to bottom */
@@ -3315,21 +3385,21 @@ static void test_t097_ui_layout_interaction(void) {
         make_input(&inp, 4020);
         inp.pointer.connected = 1u;
         inp.pointer.x_px = 705;
-        inp.pointer.y_px = 259; /* thumb centre at scroll 0 (162..355) */
+        inp.pointer.y_px = 202; /* thumb centre at scroll 0 (162..242) */
         inp.pointer.buttons = 1u;
         (void)ui_update(ctx, &st, &inp);
         CHECK(st.scroll == 0u, "T-097 8e: thumb press keeps position");
         make_input(&inp, 4021);
         inp.pointer.connected = 1u;
         inp.pointer.x_px = 705;
-        inp.pointer.y_px = 341;
+        inp.pointer.y_px = 400;
         inp.pointer.buttons = 1u;
         (void)ui_update(ctx, &st, &inp);
-        CHECK(st.scroll == 3u, "T-097 8e: thumb drag reaches bottom");
+        CHECK(st.scroll == 17u, "T-097 8e: thumb drag reaches bottom");
         make_input(&inp, 4022);
         inp.pointer.connected = 1u;
         inp.pointer.x_px = 705;
-        inp.pointer.y_px = 341;
+        inp.pointer.y_px = 400;
         inp.pointer.buttons = 0u;
         (void)ui_update(ctx, &st, &inp);
         /* hover over scrollbar thumb sets hover_id (cursor pointer, 8h) */

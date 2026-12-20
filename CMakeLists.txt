@@ -187,6 +187,7 @@ mt_add_deterministic_module(ui_layer DEPS core_math render_retro core_physics fc
   src/ui/ui_font_data.c
   src/ui/ui_core.c
   src/ui/ui_garage.c
+  src/ui/ui_gfx.c
   src/ui/ui_calib.c
   src/ui/ui_input.c
   src/ui/ui_keys.c
@@ -562,6 +563,7 @@ if(NOT EMSCRIPTEN)
     src/app/mt_app.c
     src/app/mt_preset.c
     src/app/mt_sim_fc.c
+    src/app/app_graphics.c
     src/app/app_settings.c
     src/app/app_hid_device.c
     src/app/app_ui_assets.c
@@ -910,6 +912,19 @@ if(MT_BUILD_TESTS)
       ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME ui_layer_unit COMMAND test_ui_layer)
+  # T-114: settings_graphics.json (пресеты/Custom/валидация/миграция/GPU).
+  add_executable(test_app_graphics
+    tests/unit/test_app_graphics.c
+    src/app/app_graphics.c)
+  target_include_directories(test_app_graphics PRIVATE src/app src/ui
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(test_app_graphics PRIVATE ui_layer core_math)
+  set_target_properties(test_app_graphics PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_app_graphics PRIVATE ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME app_graphics_unit COMMAND test_app_graphics)
   # T-102: горячий TCP/MSP-мост Betaflight Configurator (app_bf_bridge):
   # cleanroom/stub — недоступен; betaflight — реальный loopback TCP + MSP.
   add_executable(test_app_bf_bridge

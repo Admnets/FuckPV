@@ -250,6 +250,138 @@ static const ui_tr_entry g_tr[] = {
     {"set.resolution", "Разрешение", "Resolution"},
     {"set.window_mode", "Режим окна", "Window mode"},
     {"set.quality", "Качество", "Quality"},
+    {"gfx.preset", "Пресет графики", "Graphics preset"},
+    {"gfx.reset", "Сброс к пресету", "Reset to preset"},
+    {"gfx.reset_action", "СБРОСИТЬ К ПРЕСЕТУ", "RESET TO PRESET"},
+    {"gfx.internal_scale", "Внутренний масштаб", "Internal scale"},
+    {"gfx.render_quality", "Профиль рендера", "Render profile"},
+    {"gfx.post", "Постобработка", "Post-processing"},
+    {"gfx.post_optics", "Проход: оптика", "Pass: optics"},
+    {"gfx.post_vtx", "Проход: VTX", "Pass: VTX"},
+    {"gfx.post_grade", "Проход: грейд", "Pass: grade"},
+    {"gfx.fx_agc", "Эффект: AGC", "Effect: AGC"},
+    {"gfx.fx_crt", "Эффект: CRT/скан-линии", "Effect: CRT/scanlines"},
+    {"gfx.fx_vignette", "Эффект: виньетка", "Effect: vignette"},
+    {"gfx.fx_dither", "Эффект: дизеринг", "Effect: dither"},
+    {"gfx.fx_saturation", "Эффект: насыщенность", "Effect: saturation"},
+    {"gfx.fx_ca", "Эффект: хром. аберрация", "Effect: chroma aberration"},
+    {"gfx.vis_mode", "Visibility prep", "Visibility prep"},
+    {"gfx.vis_contrast", "Visibility: контраст", "Visibility: contrast"},
+    {"gfx.vis_presharp", "Visibility: резкость", "Visibility: presharp"},
+    {"gfx.preset_performance", "ПРОИЗВОДИТЕЛЬНОСТЬ", "PERFORMANCE"},
+    {"gfx.preset_competitive", "СОРЕВНОВАТЕЛЬНЫЙ", "COMPETITIVE"},
+    {"gfx.preset_balanced", "СБАЛАНСИРОВАННЫЙ", "BALANCED"},
+    {"gfx.preset_quality", "КАЧЕСТВО", "QUALITY"},
+    {"gfx.preset_high", "ВЫСОКОЕ", "HIGH"},
+    {"gfx.preset_ultra", "УЛЬТРА", "ULTRA"},
+    {"gfx.preset_true", "TRUE", "TRUE"},
+    {"gfx.preset_custom", "ПОЛЬЗОВАТЕЛЬСКИЙ", "CUSTOM"},
+    {"gfx.vis_val_off", "ВЫКЛ", "OFF"},
+    {"gfx.vis_val_contrast", "КОНТРАСТ", "CONTRAST"},
+    {"gfx.vis_val_presharp", "РЕЗКОСТЬ", "PRESHARP"},
+    {"gfx.vis_val_contrast_presharp", "КОНТРАСТ+РЕЗКОСТЬ", "CONTRAST+PRESHARP"},
+    {"gfx.tip_preset_performance",
+     "Дефолт слабых GPU и 9600 GT: 25 % RT + visibility contrast and presharp. 60+ FPS по "
+     "RESEARCH-09 на 9600 GT; на другой машине зависит от GPU.",
+     "Weak GPU / 9600 GT default: 25 % RT + visibility contrast and presharp. 60+ FPS per "
+     "RESEARCH-09 on 9600 GT; on other machines it depends on the GPU."},
+    {"gfx.tip_preset_competitive",
+     "30 % RT + лёгкие FPV-эффекты (виньетка/AGC) + visibility prep. Ориентир 9600 GT: 66–83 FPS "
+     "(RESEARCH-09).",
+     "30 % RT + light FPV effects (vignette/AGC) + visibility prep. 9600 GT reference: 66–83 FPS "
+     "(RESEARCH-09)."},
+    {"gfx.tip_preset_balanced",
+     "35 % RT + FPV-эффекты и дизеринг + visibility prep. На 9600 GT 60+ не гарантируется в bando.",
+     "35 % RT + FPV effects and dither + visibility prep. 60+ is not guaranteed in bando on 9600 "
+     "GT."},
+    {"gfx.tip_preset_quality",
+     "40 % RT + FPV-эффекты/дизеринг + visibility prep. Для средних GPU; на 9600 GT с оговоркой.",
+     "40 % RT + FPV effects/dither + visibility prep. For mid GPUs; on 9600 GT with a caveat."},
+    {"gfx.tip_preset_high",
+     "50 % RT + полный FPV-пост без scanlines + visibility prep. На 9600 GT ~48 FPS (не 60+); "
+     "для средних/сильных GPU.",
+     "50 % RT + full FPV post without scanlines + visibility prep. ~48 FPS on 9600 GT (not 60+); "
+     "for mid/high GPUs."},
+    {"gfx.tip_preset_ultra",
+     "100 % native + полный пост (CA/AGC/CRT/scanlines/dither). Только вручную; на 9600 GT "
+     "~13–16 FPS (не 60+).",
+     "100 % native + full post (CA/AGC/CRT/scanlines/dither). Manual only; ~13–16 FPS on 9600 GT "
+     "(not 60+)."},
+    {"gfx.tip_preset_true",
+     "100 % native + SSAA 1.25× (внутренний RT 125 %) + полный пост. Эталон; только вручную, "
+     "на 9600 GT < 60 FPS.",
+     "100 % native + 1.25× SSAA (125 % internal RT) + full post. Reference; manual only, "
+     "< 60 FPS on 9600 GT."},
+    {"gfx.tip_preset_custom",
+     "Пользовательский: значения отличаются от пресета. Сброс к пресету — строка «Сбросить к "
+     "пресету».",
+     "Custom: values differ from the preset. Use Reset to preset to return."},
+    {"gfx.scale_tip",
+     "Внутренний масштаб RT 25–200 % (25 % = 480×270 при 1080p; 125 % = SSAA 1.25×). "
+     "Применяется сразу.",
+     "Internal RT scale 25–200 % (25 % = 480×270 at 1080p; 125 % = 1.25× SSAA). Applies live."},
+    {"gfx.post_tip",
+     "Общий выключатель постобработки: ВЫКЛ = NO_POST (максимальный FPS, без эффектов), "
+     "ниже — отдельные проходы и эффекты.",
+     "Master post-processing switch: OFF = NO_POST (max FPS, no effects); per-pass and per-effect "
+     "toggles below."},
+    {"gfx.vis_tip",
+     "Source-res visibility prep в post_optics (25–99 % RT): contrast и/или presharp; на 100 "
+     "%/SSAA "
+     "— no-op. Силы 0–2.",
+     "Source-res visibility prep in post_optics (25–99 % RT): contrast and/or presharp; no-op at "
+     "100 %/SSAA. Strengths 0–2."},
+    {"gfx.window_tip",
+     "Режим окна не привязан к пресету и применяется при следующем запуске. Window добавляет "
+     "~9–13 мс present на слабых GPU.",
+     "Window mode is independent of presets and applies on the next launch. Window adds ~9–13 ms "
+     "present cost on weak GPUs."},
+    {"gfx.cam_tip",
+     "Профиль камеры P1–P5 подключается к линзе рендера (FOV/дисторсия) и хранится в "
+     "settings_graphics.json.",
+     "Camera profile P1–P5 drives the render lens (FOV/distortion) and is stored in "
+     "settings_graphics.json."},
+    {"gfx.notes_title", "ПОДСКАЗКИ И ПРЕДУПРЕЖДЕНИЯ", "HINTS AND WARNINGS"},
+    {"gfx.note_title", "ПРЕСЕТЫ ГРАФИКИ", "GRAPHICS PRESETS"},
+    {"gfx.note_body",
+     "7 пресетов: Performance/Competitive/Balanced/Quality/High/Ultra/True; любое изменение "
+     "настройки → «Пользовательский» (Custom), сброс возвращает к пресету. Окно/разрешение/VSync "
+     "отвязаны от пресетов. Хранится в settings_graphics.json.",
+     "7 presets: Performance/Competitive/Balanced/Quality/High/Ultra/True; editing any setting "
+     "switches to Custom, reset returns to the preset. Window/resolution/VSync are independent of "
+     "presets. Stored in settings_graphics.json."},
+    {"gfx.note_first_run",
+     "Первый запуск: выбран пресет «Производительность» (25 % + visibility prep).",
+     "First run: Performance preset selected (25 % + visibility prep)."},
+    {"gfx.note_custom",
+     "Пользовательский режим: значения вне пресета; автоматический golden его не покрывает.",
+     "Custom mode: values are outside the preset; automatic golden does not cover it."},
+    {"gfx.warn_9600_high",
+     "GeForce 9600 GT: High ≈ 48 FPS — не 60+ (RESEARCH-09); выбор только вручную.",
+     "GeForce 9600 GT: High ≈ 48 FPS — not 60+ (RESEARCH-09); manual choice only."},
+    {"gfx.warn_9600_ultra",
+     "GeForce 9600 GT: Ultra/True ≈ 13–16 FPS — не для 60+ (RESEARCH-09); выбор только вручную.",
+     "GeForce 9600 GT: Ultra/True ≈ 13–16 FPS — not for 60+ (RESEARCH-09); manual choice only."},
+    {"gfx.warn_gpu_depends",
+     "High/Ultra/True: ожидаемый FPS зависит от GPU; на 9600 GT 60+ не будет.",
+     "High/Ultra/True: expected FPS depends on the GPU; 60+ is not expected on 9600 GT."},
+    {"gfx.warn_ssaa",
+     "SSAA > 100 % (True): тяжелее native; на слабых GPU ожидаемый FPS зависит от GPU.",
+     "SSAA > 100 % (True): heavier than native; on weak GPUs expected FPS depends on the GPU."},
+    {"gfx.warn_vis_off",
+     "Масштаб < 100 % и visibility prep ВЫКЛ: 60+ на слабых GPU/bando не гарантируется, это "
+     "Custom.",
+     "Scale < 100 % with visibility prep OFF: 60+ on weak GPUs/bando is not guaranteed; this is "
+     "Custom."},
+    {"gfx.warn_no_post",
+     "Постобработка выключена (NO_POST): максимальный FPS, аналоговые эффекты/CRT отключены.",
+     "Post-processing is off (NO_POST): maximum FPS, analog effects/CRT disabled."},
+    {"gfx.hint_borderless",
+     "Для Performance/Competitive рекомендуется borderless/fullscreen (окно добавляет ~9–13 мс).",
+     "Borderless/fullscreen is recommended for Performance/Competitive (window adds ~9–13 ms)."},
+    {"gfx.note_gpu_weak",
+     "Обнаружен слабый GPU/9600 GT: рекомендуется Performance; пресеты не блокируются.",
+     "Weak GPU / 9600 GT detected: Performance is recommended; presets are not blocked."},
     {"set.vsync", "VSync", "VSync"},
     {"set.flight_hud", "HUD в полёте", "Flight HUD"},
     {"set.osd", "OSD", "OSD"},
@@ -335,10 +467,12 @@ static const ui_tr_entry g_tr[] = {
     {"set.crt_reduced", "УМЕНЬШЕНЫ", "REDUCED"},
     {"set.defaults_note_title", "ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ", "DEFAULTS"},
     {"set.defaults_note",
-     "RU · м/с, м · HUD 100 % · OSD 80 % · подсказки ВКЛ · FPS ВЫКЛ. Значения хранятся в "
-     "settings_ui.json вместе с «Графикой», окном, OSD/HUD и мощностью VTX.",
-     "RU · m/s, m · HUD 100 % · OSD 80 % · hints ON · FPS OFF. Stored in settings_ui.json "
-     "together with Graphics, window, OSD/HUD and VTX power."},
+     "RU · м/с, м · подсказки ВКЛ · FPS ВЫКЛ. Общие UI/язык/единицы/доступность — "
+     "settings_ui.json; "
+     "графика/окно/OSD/HUD/камера — settings_graphics.json; мощность VTX — settings_ui.json.",
+     "RU · m/s, m · hints ON · FPS OFF. General UI/language/units/a11y live in settings_ui.json; "
+     "graphics/window/OSD/HUD/camera live in settings_graphics.json; VTX power in "
+     "settings_ui.json."},
     {"set.cam_note_title", "ПРОФИЛИ КАМЕР P1–P5", "CAMERA PROFILES P1–P5"},
     {"set.cam_note",
      "P1 CADDX RATEL 2 · P2 FOXEER PREDATOR 5 M8 · P3 RUNCAM PHOENIX 2 SP · P4 FOXEER TOOTHLESS 2 "
@@ -364,41 +498,41 @@ static const ui_tr_entry g_tr[] = {
      "RR_FLAG_OSD_READABLE.",
      "Disables scanline flicker and interlace; tied to quality profile and RR_FLAG_OSD_READABLE."},
     {"set.reset_tip",
-     "Сбрасывает settings_ui.json (вкладки, графику, VTX) к значениям по умолчанию; калибровка "
-     "хранится отдельно.",
-     "Resets settings_ui.json (tabs, graphics, VTX) to defaults; calibration is stored "
-     "separately."},
+     "Сбрасывает settings_ui.json и settings_graphics.json (UI, графику к Performance, VTX) к "
+     "значениям по умолчанию; калибровка хранится отдельно.",
+     "Resets settings_ui.json and settings_graphics.json (UI, graphics to Performance, VTX) to "
+     "defaults; calibration is stored separately."},
     {"set.drone_note_title", "ИСТОЧНИК ДАННЫХ", "DATA SOURCE"},
     {"set.drone_note",
      "presets/drone_*.json → video_link (T-082): мощность VTX редактируется (23/27/30 дБм), "
      "антенна/частота/масса — чтение из пресета; PID/рейты в bf-сборке читаются из Betaflight. "
-     "Гараж и профиль камеры — post-MVP (Q7/Q13).",
+     "Профиль камеры P1–P5 применяется к линзе рендера (T-114); гараж — post-MVP.",
      "presets/drone_*.json → video_link (T-082): VTX power is editable (23/27/30 dBm), "
      "antenna/frequency/mass are read from the preset; PID/rates in the bf build come from "
-     "Betaflight. Garage and camera profile are post-MVP (Q7/Q13)."},
+     "Betaflight. Camera profile P1–P5 drives the render lens (T-114); garage is post-MVP."},
     {"set.a11y_note_title", "ДОСТУПНОСТЬ", "ACCESSIBILITY"},
     {"set.a11y_note",
-     "WCAG 2.x: основной текст ≥ 7:1 (AAA), dim ≥ 4.5:1 (AA), фокус ≥ 3:1. «Читаемый» OSD: белый + "
-     "чёрная обводка после грейда. Индикаторы стиков перенесены во вкладку «Интерфейс» (Q14); "
-     "остальные опции доступности пока не подключены к рендеру.",
-     "WCAG 2.x: body text ≥ 7:1 (AAA), dim ≥ 4.5:1 (AA), focus ≥ 3:1. Readable OSD: white + black "
-     "outline after grade. Stick indicators moved to Interface (Q14); other accessibility "
-     "options are not wired to the renderer yet."},
+     "WCAG 2.x: основной текст ≥ 7:1 (AAA), dim ≥ 4.5:1 (AA), фокус ≥ 3:1. Здесь только снижение "
+     "мерцания и вспышек; OSD/CRT/скан-линии и индикаторы стиков — во вкладках «Графика» и "
+     "«Интерфейс» (единый источник истины, T-114).",
+     "WCAG 2.x: body text ≥ 7:1 (AAA), dim ≥ 4.5:1 (AA), focus ≥ 3:1. Only flicker and flashes "
+     "live here; OSD/CRT/scanlines and stick indicators are on Graphics and Interface (single "
+     "source of truth, T-114)."},
     {"set.sys_lic_title", "ЛИЦЕНЗИИ И СБОРКА", "LICENSES AND BUILD"},
     {"set.sys_note_title", "ИСТОЧНИКИ", "SOURCES"},
     {"set.sys_note",
      "Полный текст лицензий — в LICENSES/ и SOURCE_OFFER.md; TTF в дистрибутив не входят.",
      "Full license texts live in LICENSES/ and SOURCE_OFFER.md; TTF files are not shipped."},
     {"set.foot_ui",
-     "Изменения применяются сразу и сохраняются на выходе (Esc). Звук в MVP отсутствует — вкладка "
-     "«Звук» не показывается.",
-     "Changes apply immediately and are saved on exit (Esc). MVP has no audio — the Audio tab is "
-     "not shown."},
+     "Изменения применяются сразу и сохраняются на выходе (Esc). OSD/HUD — на вкладке «Графика»; "
+     "звук в MVP отсутствует.",
+     "Changes apply immediately and are saved on exit (Esc). OSD/HUD live on Graphics; MVP has no "
+     "audio."},
     {"set.foot_gfx",
-     "VSync, качество, HUD и OSD применяются сразу; разрешение и режим окна — при следующем "
-     "запуске. Скан-линии/CRT пока сохраняются без подключения к посту (T-114).",
-     "VSync, quality, HUD and OSD apply immediately; resolution and window mode apply on the next "
-     "launch. Scanlines/CRT are persisted but not wired to post yet (T-114)."},
+     "Пресет/масштаб/пост/visibility/VSync/HUD/OSD/камера применяются сразу; разрешение и режим "
+     "окна — при следующем запуске. Хранится в settings_graphics.json; любое изменение → Custom.",
+     "Preset/scale/post/visibility/VSync/HUD/OSD/camera apply immediately; resolution and window "
+     "mode apply on the next launch. Stored in settings_graphics.json; any edit → Custom."},
     {"set.foot_input",
      "Мёртвая зона 0.05–0.40 (умолч. 0.15); автоповтор 100–1500 мс / 40–300 мс. Режим стиков MODE "
      "2 (по умолч.), 1/3/4 реально меняют оси полёта.",
@@ -410,10 +544,10 @@ static const ui_tr_entry g_tr[] = {
      "The preset can also be changed on LEVELS and applies to the next flight. VTX power feeds "
      "the video link; PID/rates (bf) are read from Betaflight; garage is post-MVP."},
     {"set.foot_a11y",
-     "Доступность не меняет физику и управление. Индикаторы стиков — во вкладке «Интерфейс»; "
-     "прочие опции доступности пока не подключены.",
-     "Accessibility does not change physics or controls. Stick indicators live on Interface; "
-     "other accessibility options are not wired yet."},
+     "Доступность не меняет физику и управление. OSD/CRT/скан-линии — во вкладке «Графика»; "
+     "индикаторы стиков — во вкладке «Интерфейс».",
+     "Accessibility does not change physics or controls. OSD/CRT/scanlines live on Graphics; "
+     "stick indicators live on Interface."},
     {"set.foot_sys",
      "Настройки сохраняются на выходе (Esc). Сброс возвращает значения по умолчанию. Сторонние "
      "компоненты и лицензии перечислены для соблюдения GPL-3.0-or-later и OFL 1.1.",

@@ -23,18 +23,27 @@ extern "C" {
 
 typedef struct {
     ui_settings s;
-    ui_gfx_settings gfx;        /* T-098: графика/окно/OSD/HUD (settings_ui.json) */
-    ui_vtx_settings vtx;        /* T-098: мощность VTX (settings_ui.json) */
-    uint8_t internal_scale_pct; /* 0 = из quality; иначе 25..200 */
+    ui_gfx_settings gfx; /* T-114: графика/пресеты/окно/OSD/HUD/камера
+                          * (settings_graphics.json, рядом с settings_ui.json) */
+    ui_vtx_settings vtx; /* T-098: мощность VTX (settings_ui.json) */
+    uint8_t a11y_flicker_reduce;
+    uint8_t a11y_flashes;
     char path[1024];
+    char graphics_path[1024];
     char hid_out[1024];
     char calibration_path[1024];
-    int disabled; /* UI_CFG_NO_SAVE: не читать/писать диск */
-    int loaded;   /* загружено из файла */
-    int source;   /* 0 default, 1 loaded, 2 disabled */
+    char graphics_warn[256]; /* предупреждение загрузки settings_graphics.json */
+    int disabled;            /* UI_CFG_NO_SAVE: не читать/писать диск */
+    int loaded;              /* загружено из файла */
+    int source;              /* 0 default, 1 loaded, 2 disabled */
+    int graphics_loaded;
+    int graphics_migrated;
+    int graphics_corrupt; /* битый файл: дефолты в памяти, файл не перезаписан */
+    int graphics_first_run;
     int calibration_loaded;
     int calibration_migrated;
     uint32_t saves;             /* успешных записей settings_ui.json */
+    uint32_t graphics_saves;    /* успешных записей settings_graphics.json */
     uint32_t hid_saves;         /* успешных записей профиля HID */
     uint32_t calibration_saves; /* успешных записей settings_calibration.json */
 } app_settings_state;
