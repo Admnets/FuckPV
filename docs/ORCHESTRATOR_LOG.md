@@ -1533,3 +1533,12 @@
 - decisions: T-119 done; D-40 принято (бюджет DC ≤250 выполнен: 66/54/54/29, CPU-эмиссия <0,1 мс, пиксельная идентичность подтверждена; UI-проход 1280×720 ~5–8 мс — fill-rate оверлея вне зоны T-119, итоговая приёмка 9600GT 1080p — T-122); ветка `task/T-119-ui-batching` удалена локально и на remote; `main` не изменялся
 - next: запустить T-121 (CPU bando/Betaflight, P1 графика) от `deepseek`; CI-прогон на `deepseek` — по §15.4 после волны/серии задач
 - refs: T-119; PR #127; 5ab40fa; D-40; L-001-deepseek
+
+## L-003-deepseek — 2026-12-21 — Запущена T-121 (CPU bando/Betaflight ≤3–4 мс)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO после приёмки T-119 начать T-121 (P1 графика: профилирование и снижение CPU-стоимости кадра bando/Betaflight)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `task/T-121-cpu-bando` (worktree `wt_T-121`) от `deepseek`
+- checks: docs-only регистрация старта; check_mojibake и git diff --check перед коммитом; сборки/замеры/тесты выполняет субагент в своём worktree
+- decisions: T-121 in_progress (Dev-I/Dev-C/Dev-A; зона `src/app/`, `src/fc_sitl/`, `src/core/` по профилю, тесты, docs/perf, handoff); цель ≤3–4 мс CPU на кадр bando (исходно ~5–5,5 мс BF); PR субагента направляется в `deepseek` (base = `deepseek`); `main` не изменяется; сохранять детерминизм/goldens и не менять функциональность кроме производительности
+- next: дождаться PR/отчёта T-121; код-ревью, локальные замеры/гейты, слияние в `deepseek`; затем один CI-прогон на `deepseek` по §15.4
+- refs: T-121; T-119; RESEARCH-09 §4.5/§7.3; L-001-deepseek; L-002-deepseek
