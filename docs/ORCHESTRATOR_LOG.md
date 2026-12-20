@@ -1362,3 +1362,12 @@
 - decisions: T-113 in_progress (research/08-flight-control-parity); T-089 in_progress (research/09-9600gt-perf) с обязательным критерием разрешения 1920x1080 (1280x720 дополнительно), не синтетика, carte blanche только для тестовых сборок/логов/временных изменений кода без коммитов/пушей, запрещены изменения функционала кроме производительности, план решения обязателен; после завершения ресёрчей новые задачи НЕ начинать (остановиться на приёмке/документировании ресёрчей)
 - next: Дождаться отчётов/PR T-113 и T-089; проверить и принять их; обновить README current_research; на этом остановиться, новые задачи не начинать
 - refs: T-113; T-089; промежуточный мини-ревью PO 2026-12-20; L-145
+
+## L-147 — 2026-12-20 — Ресёрчи T-113 и T-089 приняты и слиты; новые задачи не начинаются
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить PR #100 (T-113 паритет полёта) и PR #101 (T-089 9600GT 1080p perf); обновить README current_research/STATUS/журнал; после завершения ресёрчей новые задачи не начинать
+- files: docs/current_research/08_flight_control_parity/**; docs/current_research/09_9600gt_perf/**; docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #100 CI: все job'ы pass (linux-x64, linux-arm64, windows-msvc, windows-clangcl-cleanroom, wasm-node, llvmpipe-smoke, betaflight-desktop/windows); PR #101 CI: все job'ы pass; изменения только docs/current_research; check_mojibake проверяется при коммите
+- decisions: T-113 done (6e054d9); T-089 done (b3d427b); README current_research обновлён строками 08/09; обязательный критерий 1920×1080 отражён в T-089 и отчёте; по указанию PO новые задачи после завершения ресёрчей НЕ начинать; AUDIT-010 остаётся planned; остановиться
+- next: Ждать указаний PO; новые задачи не начинать
+- refs: T-113; T-089; PR #100; PR #101; 6e054d9; b3d427b; L-146
