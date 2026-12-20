@@ -1423,8 +1423,8 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
     cp_esc_input in;
     fc_sensors fs;
     uint64_t t0 = 0u;
-    uint64_t ta;
-    uint64_t tb;
+    uint64_t ta = 0u;
+    uint64_t tb = 0u;
     if (g_cpu_prof.enabled) {
         t0 = mt_app_now_ns();
         ta = t0;

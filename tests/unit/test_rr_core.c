@@ -8920,6 +8920,10 @@ int main(void) {
     (void)mock_last_final_traits;
     (void)mock_read_fbo;
     (void)mock_draw_fbo;
+    /* T-119 UI batch capture sizes are read only by the native-only batching
+     * test; keep them used under Emscripten -Wunused-but-set-global. */
+    (void)mock_cap_array_size;
+    (void)mock_cap_index_size;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }
