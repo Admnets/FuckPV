@@ -1380,3 +1380,12 @@
 - decisions: T-089 addendum done (686b717): §12 рекомендует 5 курируемых пресетов по умолчанию (Performance/Competitive/Quality/Ultra/True) + Advanced под переключателем; для 9600 GT 60+ — Performance 25% (74–95 FPS), Competitive 30% (66–83 FPS), Quality 40% с оговоркой (60+ только race_ring); Ultra/True — для сильных GPU (100% native/все эффекты/возможный SSAA; на 9600 GT не 60+); в main GFX UI пока не применяются — реализация отдельными задачами; поздняя контрольная сессия ниже T-089 из-за фоновых спайков, нужен чистый повтор; новые задачи не начинать
 - next: Ждать указаний PO; новые задачи не начинать
 - refs: T-089; PR #102; 686b717; L-147
+
+## L-149 — 2026-12-20 — T-089 addendum 2 принят: visibility при 25%, 7 пресетов, Custom/settings_graphics.json
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить PR #103 (доработка T-089 по вопросам PO): исследование особого шейдера/подготовки кадра для видимости на 25%, фиксация 7 пресетов + Custom + settings_graphics.json, минимум качества 25% с prep; обновить STATUS/журнал
+- files: docs/current_research/09_9600gt_perf/report.md; docs/current_research/09_9600gt_perf/measurements.json; docs/current_research/09_9600gt_perf/frames_visibility/*; docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #103 CI: оба workflow зелёные; 6 PNG 1920×1080 в frames_visibility/ + FRAMES.md; только docs/current_research; check_mojibake проверяется при коммите
+- decisions: T-089 addendum 2 done (8afd764): visibility 25% — source-res contrast/saturation prep в post_vtx (60,7–61,9 FPS race; bando median +~2.3 мс; полные FSR/CAS/bicubic/depth-aware на 1080p не удерживают 60+; runtime-ветвление в шейдере +12–18 мс, нужны compile-time варианты); 7 пресетов PO: Performance 25%, Competitive 30%, Balanced 35%, Quality 40%, High 50%, Ultra 100% native, True 100%+SSAA1.25; тонкая настройка → Custom при любом отличии; settings_graphics.json отдельный версионируемый файл (preset+снимок настроек, валидация/клампы, атомарная запись; settings_ui.json — только общие UI-настройки); минимальное качество — 25% с visibility prep (если возможно); реализация — отдельными задачами, новые задачи не начинать
+- next: Ждать указаний PO; новые задачи не начинать
+- refs: T-089; PR #103; 8afd764; PR #102; L-148
