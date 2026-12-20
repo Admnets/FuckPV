@@ -2162,3 +2162,43 @@ cleanroom калибровка на ARM убирает `bias0=30 dps` (разм�
 - `hover_bf` не трогали: после rebase `det_hover_bf` PASS (golden T-128 в базе).
 - **Открытый вопрос:** локально нет закреплённого clang-cl 20.1.8/19.1.7 — BF проверен
   на 23.1.3 с подавлением `-Wno-error=unused-but-set-global`; финальная приёмка CI.
+
+---
+
+## T-130 — cleanroom-профиль ADR-040 (2026-12-21)
+
+**Существенное изменение поведения:** добавлен приватный `src/fc_sitl/fc_parity.h/.c`
+(профиль v1 со `struct_size`/`version`, нулевые поля = дефолты BF 4.5.1, валидация
+`MT_ERR_CONFIG`-семантики из `fc_validate_config`) и переведён контур `fc_cleanroom.c`
+на BF-единицы: рейты ACTUAL (670 dps на полном стике), PID/FF/D_MIN с BF-масштабами,
+iterm relax/TPA/anti-gravity, airmode-off mix scaling, PT1/PT2/PT3-фильтры
+(гиро LPF1 dyn 250..500 + LPF2 500, D-term 75..150 + 150, RC smoothing PT3 с seed по
+T-127), лимиты `pidSum`/`iterm`, газ `0.070+0.930*...`. Legacy `cfg.tune` сохранён как
+относительный множитель к профилю (явные старые дефолты дают множитель 1). Публичный
+`include/mt_api/*` и ABI v3 не менялись. FRD→BF маппинг гироскопа `{+1,-1,-1}` сохраняет
+знаки ADR-024/039 (roll+, pitch high → нос вниз, yaw+).
+
+**Golden `hover_fc` перегенерирован (процедура `docs/perf/mt_sim.md`, clang-cl 23.1.3,
+`build/windows-headless-nosdl`):**
+- tick 0: `0x7db9abfcfc628333` → `0x0dfe08e426930b0f`; финальный хеш
+  `0x1eef63128801fe52` → **`0x178bb4a0ef24bd8d`**.
+- `tests/replays/hover_fc.mtreplay`: 38 528 Б, SHA-256
+  `e712c632d0d94a8b38e1e56031a6f36b18fb6d68bda540b1198c3ce4d1bc1ce8`.
+- `tests/determinism/golden/hover_fc.hashes`: 4801 хеш, SHA-256
+  `5628f0898d06a5909b0d80890a8e3551007a990fde620351c6bb24937795aefe`,
+  `platform=windows-gcc-local`, `replay_crc32=0xd59f2a9e`.
+- Две независимые генерации реплея байт-идентичны (SHA-256 совпали), три replay-прогона
+  бит-идентичны, `scripts/run_determinism.py --scenario hover_fc` →
+  `determinism hover_fc: OK (4801 hashes)`; `ctest -R '^det_hover_fc$'` PASS.
+- `hover_bf` не перегенерировался: BF-сторона в T-130 не менялась.
+
+**Проверки (Windows clang-cl 23.1.3, headless):** `test_fc_parity` 128 048/0,
+`fc_sitl_unit` 358/0, `flight_control_e2e` 131/0 (включая step 0.2/0.4/0.8/1.0 при
+thr=1253 и 1285), cleanroom `ctest -LE "slow|level" -j4` 58/58 PASS (1 skipped GL).
+`fc_step` ≈0.12 мкс/тик при 8 кГц — запас к бюджету 60 мкс. `check_deps/flags/symbols/
+mojibake` и `git diff --check` PASS. `flight_control_e2e`: roll 0.4 при висении
+mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с BF до насыщения.
+
+**Открытые вопросы:** T-131/BF host-HAL ещё не пишет тот же профиль в PG Betaflight;
+полный CR↔BF компаратор (T-133) и обновление приложения (T-134) — отдельные задачи.
+Генерация replay/golden выполнена локально на Windows; финальная платформа golden — CI Linux.

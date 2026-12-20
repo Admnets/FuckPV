@@ -337,3 +337,36 @@ cleanroom и betaflight (`MT_FC_BACKEND=betaflight`) в отдельных build
 `check_symbols --platform windows` OK (9/73 836 и 10/144 570 инстр.), `check_mojibake` OK (673),
 `git diff --check` чистый. Открытый вопрос: ADR-040/T-129 (полный профиль BF) и возможная
 последующая перегенерация golden после T-126.
+
+---
+
+## T-130 — профиль ADR-040 в cleanroom (2026-12-21)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 23.1.3 + lld-link, headless без SDL;
+`build/windows-headless-nosdl`, база `hy4-p0-parity` `793612b`.
+
+| Контур | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| cleanroom `fc_step` (High 8k, armed, PID, BF-профиль) | 0.121 мкс/тик | ≤60 мкс/тик | PASS |
+| cleanroom `fc_step` (4k / 2k) | 0.073 / 0.049 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Golden `hover_fc` перегенерирован после одобрения ADR-040 (процедура `docs/perf/mt_sim.md`,
+две генерации + три replay-прогона):**
+- финальный хеш `0x1eef63128801fe52` → **`0x178bb4a0ef24bd8d`** (tick 0
+  `0x7db9abfcfc628333` → `0x0dfe08e426930b0f`).
+- реплей 38 528 Б, SHA-256
+  `e712c632d0d94a8b38e1e56031a6f36b18fb6d68bda540b1198c3ce4d1bc1ce8`;
+  golden 4801 хеш, SHA-256
+  `5628f0898d06a5909b0d80890a8e3551007a990fde620351c6bb24937795aefe`,
+  `platform=windows-gcc-local`, `replay_crc32=0xd59f2a9e`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
+  hover_fc --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
+  tests/replays/hover_fc.mtreplay --out tests/determinism/golden/hover_fc.hashes
+  --platform windows-gcc-local --scenario hover_fc`; `python scripts/run_determinism.py
+  --sim <mt_sim> --replay <replay> --golden <golden> --workdir <tmp> --platform
+  windows-gcc-local --scenario hover_fc` → `OK (4801 hashes)`.
+
+**Тесты/гейты:** `test_fc_parity` 128 048/0, `fc_sitl_unit` 358/0,
+`flight_control_e2e` 131/0 (step 0.2/0.4/0.8/1.0 при 1253/1285 мкс), cleanroom
+`ctest -LE "slow|level" -j4` 58/58 PASS, 1 SKIP (GL); check_deps/flags/symbols/mojibake
+и `git diff --check` PASS. `hover_bf` не менялся (T-131 — отдельная задача BF host-HAL).

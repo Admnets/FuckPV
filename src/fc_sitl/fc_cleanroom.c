@@ -24,45 +24,41 @@
 #include "mt_api/core_math.h"
 #include "bf_host/fc_rc_parity.h"
 #include "fonts/fc_osd_font_data.h"
+#include "fc_parity.h"
 
 #include <string.h>
 
 /* Разрешённые стандартные/math-символы объявлены явно: check_deps запрещает
  * <stdlib.h> в fc_sitl, а mt_xxh64.h — приватный заголовок core_math. */
-extern void* malloc(size_t size);
-extern void free(void* ptr);
-extern uint64_t mt_xxh64(const void* data, size_t len, uint64_t seed);
+extern void *malloc(size_t size);
+extern void free(void *ptr);
+extern uint64_t mt_xxh64(const void *data, size_t len, uint64_t seed);
 
 /* ------------------------------------------------------------------------- */
 /* Константы управляющего контура. T-062/ADR-031: поля fc_config.tune        */
 /* переопределяют дефолты; нулевое поле tune => значение этих констант.     */
 /* ------------------------------------------------------------------------- */
 
-#define FC_AUX_ARM_CH            4u      /* канал 5 (AUX1), 0-based          */
-#define FC_AUX_ARM_HIGH          1700u   /* порог ARM                        */
-#define FC_AUX_ARM_LOW           1300u   /* порог DISARM (гистерезис)        */
+#define FC_AUX_ARM_CH 4u      /* канал 5 (AUX1), 0-based          */
+#define FC_AUX_ARM_HIGH 1700u /* порог ARM                        */
+#define FC_AUX_ARM_LOW 1300u  /* порог DISARM (гистерезис)        */
 
-#define FC_RATE_MAX_RP           8.0f    /* рад/с, roll/pitch                */
-#define FC_RATE_MAX_YAW          5.0f    /* рад/с, yaw                       */
+#define FC_RATE_MAX_RP 8.0f  /* рад/с, roll/pitch                */
+#define FC_RATE_MAX_YAW 5.0f /* рад/с, yaw                       */
 
-#define FC_GYRO_LPF_HZ           200.0f
-#define FC_GYRO_LPF_Q            0.70710678f
-#define FC_DTERM_LPF_HZ          100.0f
+#define FC_GYRO_LPF_HZ 200.0f
+#define FC_GYRO_LPF_Q 0.70710678f
+#define FC_DTERM_LPF_HZ 100.0f
 
 /* PID-гейны: [axis] = roll, pitch, yaw; поля kp, ki, kd, kff. */
-#define FC_PID_IT_LIMIT          0.35f
-#define FC_MOTOR_MAX_RPM         26000.0f
+#define FC_PID_IT_LIMIT 0.35f
+#define FC_MOTOR_MAX_RPM 26000.0f
 
-#define FC_IMU_NOISE_STREAM      0x1111u
+#define FC_IMU_NOISE_STREAM 0x1111u
 
 /* T-126: калибровка нуля гироскопа при арме — ~500 мс, как Betaflight
  * (gyroCalibrationDuration=50). Счёт идёт по шагам контура (4000 при 8 кГц). */
-#define FC_GYRO_CALIB_S          0.5f
-
-typedef struct {
-    float b0, b1, b2, a1, a2;
-    float z1, z2;
-} fc_biquad;
+#define FC_GYRO_CALIB_S 0.5f
 
 typedef struct {
     fc_rc_input rc;
@@ -74,29 +70,19 @@ typedef struct {
     uint32_t loop_period;
     uint32_t loop_count;
 
-    uint8_t  armed;
-    uint8_t  was_armed;
-    uint8_t  arm_lock;  /* после ресинхронизации тика: до AUX low */
-    uint8_t  flight_mode;
+    uint8_t armed;
+    uint8_t was_armed;
+    uint8_t arm_lock; /* после ресинхронизации тика: до AUX low */
+    uint8_t flight_mode;
     uint32_t status_flags;
     uint32_t arming_flags;
 
-    fc_biquad gyro_lpf[3];
-    float gyro_filt[3];
-    float gyro_prev[3];
-    float d_filt[3];
-    float i_term[3];
-    float d_alpha;
-
-    /* Разрешённые параметры tune (ADR-031): 0 в cfg.tune => дефолт профиля.
-     * Конфигурация, в хеш не входит (влияет только через поведение). */
-    float gyro_lpf_hz;
-    float gyro_lpf_q;
-    float dterm_lpf_hz;
-    float pid_kp[3];
-    float pid_ki[3];
-    float pid_kd[3];
-    float pid_kff[3];
+    /* T-130/ADR-040: всё состояние контура BF живёт в приватном модуле.
+     * `pid_sum_bf` и `setpoint_bf` нужны только для хеша/интроспекции. */
+    fc_parity_ctrl parity;
+    float pid_sum_bf[3];
+    float setpoint_bf[3];
+    uint8_t rx_new_pending;
 
     mt_rng rng;
     float bias_g[3];
@@ -110,10 +96,10 @@ typedef struct {
     /* T-126: калибровка нуля гироскопа (только реалистичный IMU-профиль). */
     uint32_t calib_samples;
     uint32_t calib_total;
-    float    calib_sum[3];
-    float    calib_bias[3];
-    uint8_t  calib_active;
-    uint8_t  calib_just_done; /* reset PID integrators after calibration */
+    float calib_sum[3];
+    float calib_bias[3];
+    uint8_t calib_active;
+    uint8_t calib_just_done; /* reset PID integrators after calibration */
 
     float motor_cmd[4];
     uint16_t dshot[4];
@@ -129,6 +115,7 @@ typedef struct {
 
 struct fc_ctx {
     fc_config cfg;
+    fc_parity_profile parity_profile; /* приватный профиль ADR-040 */
     mt_alloc alloc;
     uint8_t has_alloc;
     fc_state st;
@@ -140,71 +127,33 @@ struct fc_ctx {
 /* Вспомогательные функции                                                    */
 /* ------------------------------------------------------------------------- */
 
-static float fc_sanitize(fc_ctx* c, float x) {
+static float fc_sanitize(fc_ctx *c, float x) {
     if (!mt_is_finite(x)) {
-        if (c) c->st.nan_count++;
+        if (c)
+            c->st.nan_count++;
         return 0.0f;
     }
     return mt_flushf(x);
 }
 
 static float fc_clampf(float v, float lo, float hi) {
-    if (!(v >= lo)) return lo;
+    if (!(v >= lo))
+        return lo;
     return v > hi ? hi : v;
 }
 
 /* T-128: центр/газ берутся из общего профиля (`fc_rc_parity.h`), того же,
  * что применяет Betaflight host-HAL. 1500 мкс (и +/-2 мкс deadband) дают
  * нулевой стик; моторный газ — карта mincheck/minthrottle BF. */
-static float fc_stick_unit(uint16_t us) {
-    return fc_parity_stick_unit(us);
-}
-
-static float fc_throttle_unit(uint16_t us) {
-    return fc_parity_throttle_unit(us);
-}
-
-static void fc_biquad_lpf_init(fc_biquad* q, float f0, float fs, float qq) {
-    float w0 = MT_TWO_PI * f0 / fs;
-    float cw = mt_cos(w0);
-    float sw = mt_sin(w0);
-    float alpha = sw / (2.0f * qq);
-    float a0 = 1.0f + alpha;
-    float inv = 1.0f / a0;
-    float b0 = (1.0f - cw) * 0.5f * inv;
-    float b1 = (1.0f - cw) * inv;
-    float a1 = -2.0f * cw * inv;
-    float a2 = (1.0f - alpha) * inv;
-    q->b0 = b0;
-    q->b1 = b1;
-    q->b2 = b0;
-    q->a1 = a1;
-    q->a2 = a2;
-    q->z1 = 0.0f;
-    q->z2 = 0.0f;
-}
-
-static float fc_biquad_process(fc_ctx* c, fc_biquad* q, float x) {
-    float y = q->b0 * x + q->z1;
-    float nz1 = q->b1 * x - q->a1 * y + q->z2;
-    float nz2 = q->b2 * x - q->a2 * y;
-    if (!mt_is_finite(y) || !mt_is_finite(nz1) || !mt_is_finite(nz2)) {
-        if (c) c->st.nan_count++;
-        q->z1 = 0.0f;
-        q->z2 = 0.0f;
-        return 0.0f;
-    }
-    q->z1 = mt_flushf(nz1);
-    q->z2 = mt_flushf(nz2);
-    return mt_flushf(y);
-}
-
 static uint16_t fc_cmd_to_dshot(float cmd) {
-    if (!(cmd > 0.0f)) return 0u;
+    if (!(cmd > 0.0f))
+        return 0u;
     float scaled = cmd * 2047.0f + 0.5f;
     int v = (int)scaled;
-    if (v < 0) v = 0;
-    if (v > 2047) v = 2047;
+    if (v < 0)
+        v = 0;
+    if (v > 2047)
+        v = 2047;
     return (uint16_t)v;
 }
 
@@ -392,17 +341,14 @@ static void fc_osd_render(fc_ctx *c, const fc_sensors *s, const fc_state *st) {
     }
 }
 
-static void fc_disarm_state(fc_ctx* c) {
-    fc_state* st = &c->st;
+static void fc_disarm_state(fc_ctx *c) {
+    fc_state *st = &c->st;
     st->armed = 0;
     st->was_armed = 0;
+    fc_parity_ctrl_reset_pid(&st->parity);
     for (int i = 0; i < 3; i++) {
-        st->gyro_lpf[i].z1 = 0.0f;
-        st->gyro_lpf[i].z2 = 0.0f;
-        st->gyro_filt[i] = 0.0f;
-        st->gyro_prev[i] = 0.0f;
-        st->d_filt[i] = 0.0f;
-        st->i_term[i] = 0.0f;
+        st->pid_sum_bf[i] = 0.0f;
+        st->setpoint_bf[i] = 0.0f;
     }
     for (int i = 0; i < 4; i++) {
         st->motor_cmd[i] = 0.0f;
@@ -424,24 +370,62 @@ static void fc_disarm_state(fc_ctx* c) {
 /* Инициализация состояния из конфига                                         */
 /* ------------------------------------------------------------------------- */
 
-static void fc_init_state(fc_ctx* c) {
+/* T-130/ADR-040: legacy-поля cfg.tune (ADR-031) сохраняются как относительные
+ * множители к профилю BF 4.5.1. Явные старые дефолты дают множитель 1.0,
+ * поэтому "zero tune == explicit legacy defaults" продолжает выполняться. */
+static fc_parity_profile fc_build_parity_profile(const fc_config *cfg) {
+    fc_parity_profile p = fc_parity_default();
+    const fc_tune_params *t = &cfg->tune;
+    if (cfg->rx.rate_hz >= 50u && cfg->rx.rate_hz <= 1000u)
+        p.rx_rate_hz = cfg->rx.rate_hz;
+    static const float def[4][3] = {{0.08f, 0.08f, 0.12f},
+                                    {0.20f, 0.20f, 0.30f},
+                                    {0.0008f, 0.0008f, 0.0005f},
+                                    {0.02f, 0.02f, 0.02f}};
+    const float *values[4] = {t->pid_kp, t->pid_ki, t->pid_kd, t->pid_kff};
+    float *targets[4] = {p.pid_p, p.pid_i, p.pid_d, p.pid_ff};
+    static const float limits[4] = {500.0f, 500.0f, 1000.0f, 1000.0f};
+    for (int k = 0; k < 4; k++) {
+        for (int i = 0; i < 3; i++) {
+            float v = values[k][i];
+            if (v > 0.0f) {
+                targets[k][i] *= v / def[k][i];
+                if (targets[k][i] > limits[k])
+                    targets[k][i] = limits[k];
+            }
+        }
+    }
+    float gyro_factor = (t->gyro_lpf_hz > 0.0f ? t->gyro_lpf_hz : 200.0f) / 200.0f;
+    if (t->gyro_lpf_q > 0.0f)
+        gyro_factor *= t->gyro_lpf_q / 0.70710678f;
+    p.gyro_lpf_min_hz = fc_clampf(p.gyro_lpf_min_hz * gyro_factor, 10.0f, 2000.0f);
+    p.gyro_lpf_max_hz = fc_clampf(p.gyro_lpf_max_hz * gyro_factor, p.gyro_lpf_min_hz, 3000.0f);
+    float dterm_factor = (t->dterm_lpf_hz > 0.0f ? t->dterm_lpf_hz : 100.0f) / 100.0f;
+    p.dterm_lpf_min_hz = fc_clampf(p.dterm_lpf_min_hz * dterm_factor, 10.0f, 2000.0f);
+    p.dterm_lpf_max_hz = fc_clampf(p.dterm_lpf_max_hz * dterm_factor, p.dterm_lpf_min_hz, 3000.0f);
+    return p;
+}
+
+static void fc_init_state(fc_ctx *c) {
     memset(&c->st, 0, sizeof(c->st));
     memset(&c->osd, 0, sizeof(c->osd));
     /* T-018: встроенный оригинальный OSD-шрифт MAX7456 (MIT, R-12). */
     memcpy(c->osd_font, fc_osd_font_builtin, sizeof(c->osd_font));
 
     uint32_t lr = c->cfg.loop_rate_hz;
-    if (lr == 0u) lr = 8000u;
+    if (lr == 0u)
+        lr = 8000u;
     c->st.loop_period = 8000u / lr;
-    if (c->st.loop_period == 0u) c->st.loop_period = 1u;
+    if (c->st.loop_period == 0u)
+        c->st.loop_period = 1u;
     c->st.dt_loop = 1.0f / (float)lr;
 
     for (int i = 0; i < 16; i++) {
         c->st.rc.rc_us[i] = 1500u;
         c->st.rc.switch_state[i] = 0u;
     }
-    c->st.rc.rc_us[2] = 1000u;  /* throttle min */
-    c->st.rc.rc_us[FC_AUX_ARM_CH] = 1000u;  /* disarmed */
+    c->st.rc.rc_us[2] = 1000u;             /* throttle min */
+    c->st.rc.rc_us[FC_AUX_ARM_CH] = 1000u; /* disarmed */
     c->st.rc.channel_count = 16u;
 
     c->st.armed = 0u;
@@ -450,72 +434,47 @@ static void fc_init_state(fc_ctx* c) {
     c->st.status_flags = 0u;
     c->st.arming_flags = 1u; /* arm switch off */
 
-    {
-        const fc_tune_params* t = &c->cfg.tune;
-        static const float kp_def[3] = { 0.08f, 0.08f, 0.12f };
-        static const float ki_def[3] = { 0.20f, 0.20f, 0.30f };
-        static const float kd_def[3] = { 0.0008f, 0.0008f, 0.0005f };
-        /* T-092: feedforward для roll/pitch выключен по умолчанию (0):
-         * kff=0.03 при kp=0.08 давал перерегулирование/раскачку на ступеньке
-         * стика (шаг 1700 мкс -> пик 8.2 рад/с при цели 3.2, автоколебания
-         * после отпускания). Yaw kff=0.02 оставлен: с роторным демпфированием
-         * растения даёт 1.83 рад/с при цели 2.0 без колебаний. */
-        static const float kff_def[3] = { 0.0f, 0.0f, 0.02f };
-        c->st.gyro_lpf_hz = (t->gyro_lpf_hz > 0.0f) ? t->gyro_lpf_hz : FC_GYRO_LPF_HZ;
-        c->st.gyro_lpf_q = (t->gyro_lpf_q > 0.0f) ? t->gyro_lpf_q : FC_GYRO_LPF_Q;
-        c->st.dterm_lpf_hz = (t->dterm_lpf_hz > 0.0f) ? t->dterm_lpf_hz : FC_DTERM_LPF_HZ;
-        for (int i = 0; i < 3; i++) {
-            c->st.pid_kp[i] = (t->pid_kp[i] > 0.0f) ? t->pid_kp[i] : kp_def[i];
-            c->st.pid_ki[i] = (t->pid_ki[i] > 0.0f) ? t->pid_ki[i] : ki_def[i];
-            c->st.pid_kd[i] = (t->pid_kd[i] > 0.0f) ? t->pid_kd[i] : kd_def[i];
-            c->st.pid_kff[i] = (t->pid_kff[i] > 0.0f) ? t->pid_kff[i] : kff_def[i];
-        }
-    }
-
-    for (int i = 0; i < 3; i++) {
-        fc_biquad_lpf_init(&c->st.gyro_lpf[i], c->st.gyro_lpf_hz, (float)lr,
-                           c->st.gyro_lpf_q);
-    }
-    {
-        float tau = 1.0f / (MT_TWO_PI * c->st.dterm_lpf_hz);
-        c->st.d_alpha = c->st.dt_loop / (tau + c->st.dt_loop);
-    }
+    c->parity_profile = fc_build_parity_profile(&c->cfg);
+    fc_parity_ctrl_init(&c->st.parity, &c->parity_profile, c->st.dt_loop);
 
     mt_rng_seed(&c->st.rng, c->cfg.master_seed, FC_IMU_NOISE_STREAM);
     {
         float odr = (c->cfg.imu.odr_hz > 0u) ? (float)c->cfg.imu.odr_hz : 8000.0f;
         float tau_s = c->cfg.imu.gyro_bias_tau_s;
-        if (!(tau_s > 1.0e-3f)) tau_s = 1.0e-3f;
+        if (!(tau_s > 1.0e-3f))
+            tau_s = 1.0e-3f;
         float a = mt_exp(-c->st.dt_loop / tau_s);
         float var = 1.0f - a * a;
-        if (!(var > 0.0f)) var = 0.0f;
+        if (!(var > 0.0f))
+            var = 0.0f;
         c->st.ou_a = a;
         c->st.ou_sigma = c->cfg.imu.gyro_bias_instability_dps * MT_DEG_TO_RAD * mt_sqrt(var);
         c->st.arw_sigma = c->cfg.imu.gyro_arw_dps_sqrthz * mt_sqrt(odr * 0.5f) * MT_DEG_TO_RAD;
         c->st.bb_sigma = c->cfg.vib.broadband_dps * MT_DEG_TO_RAD;
         c->st.bias_const = (c->cfg.imu.gyro_bias0_dps +
-                            c->cfg.imu.temp_coeff_dps_per_c *
-                                (c->cfg.imu.temperature_c - 25.0f)) *
+                            c->cfg.imu.temp_coeff_dps_per_c * (c->cfg.imu.temperature_c - 25.0f)) *
                            MT_DEG_TO_RAD;
     }
 
     /* OSD init */
     c->osd.mode = c->cfg.osd.mode;
-    c->osd.cols = (c->cfg.osd.cols >= 1u && c->cfg.osd.cols <= FC_OSD_COLS)
-                      ? c->cfg.osd.cols
-                      : (uint8_t)FC_OSD_COLS;
-    c->osd.rows = (c->cfg.osd.rows >= 1u && c->cfg.osd.rows <= FC_OSD_ROWS)
-                      ? c->cfg.osd.rows
-                      : (uint8_t)FC_OSD_ROWS;
+    c->osd.cols = (c->cfg.osd.cols >= 1u && c->cfg.osd.cols <= FC_OSD_COLS) ? c->cfg.osd.cols
+                                                                            : (uint8_t)FC_OSD_COLS;
+    c->osd.rows = (c->cfg.osd.rows >= 1u && c->cfg.osd.rows <= FC_OSD_ROWS) ? c->cfg.osd.rows
+                                                                            : (uint8_t)FC_OSD_ROWS;
     c->osd.seq = 0u;
     c->osd.blink_phase = 0u;
     c->osd.font_rev = 0u;
     {
         uint8_t flags = 0u;
-        if (c->cfg.osd.video_system == (uint8_t)FC_VIDEO_PAL) flags |= FC_OSD_FLAG_PAL;
-        if (c->cfg.osd.los) flags |= FC_OSD_FLAG_LOS;
-        if (c->cfg.osd.invert) flags |= FC_OSD_FLAG_INVERT;
-        if (c->osd.cols > FC_OSD_COLS) flags |= FC_OSD_FLAG_HD;
+        if (c->cfg.osd.video_system == (uint8_t)FC_VIDEO_PAL)
+            flags |= FC_OSD_FLAG_PAL;
+        if (c->cfg.osd.los)
+            flags |= FC_OSD_FLAG_LOS;
+        if (c->cfg.osd.invert)
+            flags |= FC_OSD_FLAG_INVERT;
+        if (c->osd.cols > FC_OSD_COLS)
+            flags |= FC_OSD_FLAG_HD;
         c->osd.flags = flags;
         /* T-018/T-086: стартовая канва 0x20/attr 0 для MAX7456 и MSP_DP;
          * читаемая телеметрия (armed/газ/режим/время/батарея/темпы) рисуется
@@ -533,7 +492,7 @@ static void fc_init_state(fc_ctx* c) {
 /* T-126: единая с Betaflight семантика IMU. Модель шума активна ТОЛЬКО при
  * FC_IMU_INTERNAL и gyro_model != FC_GYRO_IDEAL. В режиме IDEAL гироскоп
  * отдаёт входной чистый сигнал без шума и без смещения (как BF 4.5.1). */
-static int fc_noise_active(const fc_ctx* c) {
+static int fc_noise_active(const fc_ctx *c) {
     return c->cfg.imu_mode == (uint8_t)FC_IMU_INTERNAL &&
            c->cfg.gyro_model != (uint8_t)FC_GYRO_IDEAL;
 }
@@ -541,8 +500,8 @@ static int fc_noise_active(const fc_ctx* c) {
 /* Калибровка нуля при арме (T-126): усредняем показания гироскопа с шумом
  * за FC_GYRO_CALIB_S и затем вычитаем оценённое смещение. В IDEAL/EXTERNAL
  * калибровки нет — выход равен входу. */
-static void fc_start_calibration(fc_ctx* c) {
-    fc_state* st = &c->st;
+static void fc_start_calibration(fc_ctx *c) {
+    fc_state *st = &c->st;
     st->calib_active = 0u;
     st->calib_just_done = 0u;
     st->calib_samples = 0u;
@@ -553,17 +512,19 @@ static void fc_start_calibration(fc_ctx* c) {
     }
     if (fc_noise_active(c)) {
         float n = FC_GYRO_CALIB_S / st->dt_loop;
-        if (!(n >= 1.0f)) n = 1.0f;
+        if (!(n >= 1.0f))
+            n = 1.0f;
         st->calib_total = (uint32_t)n;
         st->calib_active = 1u;
     }
 }
 
-static void fc_inject_noise(fc_ctx* c, mt_vec3* gyro) {
-    if (!fc_noise_active(c)) return;
-    fc_state* st = &c->st;
+static void fc_inject_noise(fc_ctx *c, mt_vec3 *gyro) {
+    if (!fc_noise_active(c))
+        return;
+    fc_state *st = &c->st;
     float out[3];
-    float base[3] = { gyro->x, gyro->y, gyro->z };
+    float base[3] = {gyro->x, gyro->y, gyro->z};
     for (int i = 0; i < 3; i++) {
         float n_arw = mt_rng_gauss(&st->rng) * st->arw_sigma;
         float xi = mt_rng_gauss(&st->rng);
@@ -571,7 +532,8 @@ static void fc_inject_noise(fc_ctx* c, mt_vec3* gyro) {
         st->bias_g[i] = fc_sanitize(c, nb);
         float n_bb = mt_rng_gauss(&st->rng) * st->bb_sigma;
         float v = fc_sanitize(c, base[i] + st->bias_const + st->bias_g[i] + n_arw + n_bb);
-        if (st->calib_active) st->calib_sum[i] += v;
+        if (st->calib_active)
+            st->calib_sum[i] += v;
         out[i] = fc_sanitize(c, v - st->calib_bias[i]);
     }
     if (st->calib_active) {
@@ -589,89 +551,40 @@ static void fc_inject_noise(fc_ctx* c, mt_vec3* gyro) {
     gyro->z = out[2];
 }
 
-static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
-    fc_state* st = &c->st;
-    const float dt = st->dt_loop;
+static void fc_control_step(fc_ctx *c, const fc_sensors *s) {
+    fc_state *st = &c->st;
 
-    /* Санитизация входного гироскопа до попадания в фильтры/состояние:
-     * NaN/Inf на входе не должны оседать в z1/z2 biquad и в хеше. */
+    /* Санитизация входного гироскопа до попадания в фильтры/состояние. */
     mt_vec3 gyro;
     gyro.x = fc_sanitize(c, s->gyro_rad_s.x);
     gyro.y = fc_sanitize(c, s->gyro_rad_s.y);
     gyro.z = fc_sanitize(c, s->gyro_rad_s.z);
     fc_inject_noise(c, &gyro);
 
-    float g_in[3] = { gyro.x, gyro.y, gyro.z };
-    int first = !st->was_armed;
-    for (int i = 0; i < 3; i++) {
-        float y = fc_biquad_process(c, &st->gyro_lpf[i], g_in[i]);
-        st->gyro_filt[i] = y;
-    }
-    /* T-126: on calibration completion reset PID/D state accumulated with the
-     * old biased gyro reading (equivalent to a clean re-arm). */
-    if (first || st->calib_just_done) {
-        for (int i = 0; i < 3; i++) {
-            st->gyro_prev[i] = st->gyro_filt[i];
-            st->d_filt[i] = 0.0f;
-            st->i_term[i] = 0.0f;
-        }
+    /* T-126: сброс накопленного I/D после калибровки нуля (как чистый re-arm). */
+    if (!st->was_armed || st->calib_just_done) {
+        fc_parity_ctrl_reset_pid(&st->parity);
         st->calib_just_done = 0u;
     }
     st->was_armed = 1u;
 
-    float sp[3];
-    sp[0] = fc_stick_unit(st->rc.rc_us[0]) * FC_RATE_MAX_RP;
-    /* T-092/1b: канал PITCH — как в Betaflight и на реальном пульте:
-     * высокий стик (вперёд/от себя) = нос вниз (отрицательный +y FRD). */
-    sp[1] = -fc_stick_unit(st->rc.rc_us[1]) * FC_RATE_MAX_RP;
-    sp[2] = fc_stick_unit(st->rc.rc_us[3]) * FC_RATE_MAX_YAW;
+    /* FRD -> BF sensor frame: {+1,-1,-1}, rad/s -> deg/s. Далее PID/FF/микшер
+     * работают в BF-единицах; знаки осей ADR-024/039 восстанавливаются
+     * строками BF-микшера в контрактном порядке FR,RL,FL,RR. */
+    float gyro_bf[3];
+    gyro_bf[0] = gyro.x * MT_RAD_TO_DEG;
+    gyro_bf[1] = -gyro.y * MT_RAD_TO_DEG;
+    gyro_bf[2] = -gyro.z * MT_RAD_TO_DEG;
+    uint8_t rx_new = st->rx_new_pending;
+    st->rx_new_pending = 0u;
+    uint32_t time_ms = (uint32_t)(s->tick / 8u); /* 8 кГц -> 1 мс на 8 тиков */
 
-    float axis_out[3];
-    for (int i = 0; i < 3; i++) {
-        float gyro_ax = st->gyro_filt[i];
-        float err = sp[i] - gyro_ax;
-        float p = st->pid_kp[i] * err;
-
-        float it = st->i_term[i] + st->pid_ki[i] * err * dt;
-        if (it > FC_PID_IT_LIMIT) it = FC_PID_IT_LIMIT;
-        if (it < -FC_PID_IT_LIMIT) it = -FC_PID_IT_LIMIT;
-        st->i_term[i] = fc_sanitize(c, it);
-
-        float dmeas = (gyro_ax - st->gyro_prev[i]) / dt;
-        float d_raw = -st->pid_kd[i] * dmeas;
-        st->d_filt[i] = fc_sanitize(c, st->d_filt[i] + st->d_alpha * (d_raw - st->d_filt[i]));
-
-        float ff = st->pid_kff[i] * sp[i];
-        axis_out[i] = fc_sanitize(c, p + st->i_term[i] + st->d_filt[i] + ff);
-        st->gyro_prev[i] = gyro_ax;
-    }
-
-    float thr = fc_throttle_unit(st->rc.rc_us[2]);
-    if (thr < FC_PARITY_MOTOR_IDLE)
-        thr = FC_PARITY_MOTOR_IDLE;
-
-    /* Микшер quad X по ADR-024 §4 (r/p/y = roll/pitch/yaw, порядок FR,RL,FL,RR):
-     *   m[0] FR = thr - r + p + y
-     *   m[1] RL = thr + r - p + y
-     *   m[2] FL = thr + r + p - y
-     *   m[3] RR = thr - r - p - y
-     * Строки эффективности: roll [-1,+1,+1,-1], pitch [+1,-1,+1,-1],
-     * yaw = spin_dir {+1,+1,-1,-1} (FR+RL CCW сверху, FL+RR CW). */
-    const float r = axis_out[0];
-    const float p = axis_out[1];
-    const float y = axis_out[2];
-    float m[4];
-    m[0] = thr - r + p + y;
-    m[1] = thr + r - p + y;
-    m[2] = thr + r + p - y;
-    m[3] = thr - r - p - y;
-
+    fc_parity_ctrl_step(&st->parity, &c->parity_profile, st->rc.rc_us, rx_new, gyro_bf, time_ms,
+                        st->dt_loop, st->motor_cmd, st->pid_sum_bf, st->setpoint_bf);
     for (int i = 0; i < 4; i++) {
-        float v = fc_sanitize(c, m[i]);
-        v = fc_clampf(v, 0.0f, 1.0f);
-        st->motor_cmd[i] = v;
-        st->dshot[i] = fc_cmd_to_dshot(v);
-        st->motor_rpm[i] = fc_sanitize(c, v * FC_MOTOR_MAX_RPM);
+        st->motor_cmd[i] = fc_sanitize(c, st->motor_cmd[i]);
+        st->dshot[i] = fc_cmd_to_dshot(st->motor_cmd[i]);
+        st->motor_rpm[i] = fc_sanitize(c, st->motor_cmd[i] * FC_MOTOR_MAX_RPM);
     }
 }
 
@@ -679,7 +592,7 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
 /* Жизненный цикл                                                             */
 /* ------------------------------------------------------------------------- */
 
-static int fc_set_err(char* err, size_t err_cap, const char* msg) {
+static int fc_set_err(char *err, size_t err_cap, const char *msg) {
     if (err && err_cap) {
         strncpy(err, msg, err_cap - 1u);
         err[err_cap - 1u] = '\0';
@@ -690,16 +603,17 @@ static int fc_set_err(char* err, size_t err_cap, const char* msg) {
 /* T-062/ADR-031: нулевое поле tune допустимо (дефолт), ненулевое должно быть
  * конечным и лежать в (0, верхняя граница]. reserved игнорируется (не
  * валидируется — зарезервирован под будущее использование, см. handoff). */
-static int fc_validate_tune(const fc_tune_params* t, char* err, size_t err_cap) {
-    const float* gains[4] = { t->pid_kp, t->pid_ki, t->pid_kd, t->pid_kff };
-    const char* names[4] = { "tune.pid_kp must be 0 or finite in (0,100]",
-                             "tune.pid_ki must be 0 or finite in (0,100]",
-                             "tune.pid_kd must be 0 or finite in (0,100]",
-                             "tune.pid_kff must be 0 or finite in (0,100]" };
+static int fc_validate_tune(const fc_tune_params *t, char *err, size_t err_cap) {
+    const float *gains[4] = {t->pid_kp, t->pid_ki, t->pid_kd, t->pid_kff};
+    const char *names[4] = {"tune.pid_kp must be 0 or finite in (0,100]",
+                            "tune.pid_ki must be 0 or finite in (0,100]",
+                            "tune.pid_kd must be 0 or finite in (0,100]",
+                            "tune.pid_kff must be 0 or finite in (0,100]"};
     for (int k = 0; k < 4; k++) {
         for (int i = 0; i < 3; i++) {
             float v = gains[k][i];
-            if (!mt_is_finite(v)) return fc_set_err(err, err_cap, names[k]);
+            if (!mt_is_finite(v))
+                return fc_set_err(err, err_cap, names[k]);
             if (v != 0.0f && !(v > 0.0f && v <= 100.0f)) {
                 return fc_set_err(err, err_cap, names[k]);
             }
@@ -715,14 +629,14 @@ static int fc_validate_tune(const fc_tune_params* t, char* err, size_t err_cap) 
         return fc_set_err(err, err_cap, "tune.gyro_lpf_q must be 0 or finite in (0,10]");
     if (!mt_is_finite(t->dterm_lpf_hz))
         return fc_set_err(err, err_cap, "tune.dterm_lpf_hz must be 0 or finite in (0,2000]");
-    if (t->dterm_lpf_hz != 0.0f &&
-        !(t->dterm_lpf_hz > 0.0f && t->dterm_lpf_hz <= 2000.0f))
+    if (t->dterm_lpf_hz != 0.0f && !(t->dterm_lpf_hz > 0.0f && t->dterm_lpf_hz <= 2000.0f))
         return fc_set_err(err, err_cap, "tune.dterm_lpf_hz must be 0 or finite in (0,2000]");
     return 0;
 }
 
-int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
-    if (err && err_cap) err[0] = '\0';
+int fc_validate_config(const fc_config *cfg, char *err, size_t err_cap) {
+    if (err && err_cap)
+        err[0] = '\0';
     if (!cfg) {
         if (err && err_cap) {
             strncpy(err, "cfg is NULL", err_cap - 1u);
@@ -751,8 +665,7 @@ int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
         }
         return -1;
     }
-    if (cfg->loop_rate_hz != 2000u && cfg->loop_rate_hz != 4000u &&
-        cfg->loop_rate_hz != 8000u) {
+    if (cfg->loop_rate_hz != 2000u && cfg->loop_rate_hz != 4000u && cfg->loop_rate_hz != 8000u) {
         if (err && err_cap) {
             strncpy(err, "loop_rate_hz must be 2000/4000/8000", err_cap - 1u);
             err[err_cap - 1u] = '\0';
@@ -822,21 +735,29 @@ int fc_validate_config(const fc_config* cfg, char* err, size_t err_cap) {
         }
         return -1;
     }
-    if (fc_validate_tune(&cfg->tune, err, err_cap) != 0) return -1;
+    if (fc_validate_tune(&cfg->tune, err, err_cap) != 0)
+        return -1;
+    {
+        fc_parity_profile p = fc_build_parity_profile(cfg);
+        if (fc_parity_validate(&p, err, err_cap) != 0)
+            return -1;
+    }
     return 0;
 }
 
-fc_ctx* fc_create(const fc_config* cfg, const mt_alloc* alloc) {
-    if (fc_validate_config(cfg, NULL, 0u) != 0) return NULL;
-    fc_ctx* c;
+fc_ctx *fc_create(const fc_config *cfg, const mt_alloc *alloc) {
+    if (fc_validate_config(cfg, NULL, 0u) != 0)
+        return NULL;
+    fc_ctx *c;
     uint8_t use_alloc = 0u;
     if (alloc && alloc->alloc) {
-        c = (fc_ctx*)alloc->alloc(alloc->ctx, sizeof(fc_ctx), 8u);
+        c = (fc_ctx *)alloc->alloc(alloc->ctx, sizeof(fc_ctx), 8u);
         use_alloc = 1u;
     } else {
-        c = (fc_ctx*)malloc(sizeof(fc_ctx));
+        c = (fc_ctx *)malloc(sizeof(fc_ctx));
     }
-    if (!c) return NULL;
+    if (!c)
+        return NULL;
     memset(c, 0, sizeof(*c));
     c->cfg = *cfg;
     if (use_alloc) {
@@ -847,29 +768,34 @@ fc_ctx* fc_create(const fc_config* cfg, const mt_alloc* alloc) {
     return c;
 }
 
-void fc_destroy(fc_ctx* c) {
-    if (!c) return;
+void fc_destroy(fc_ctx *c) {
+    if (!c)
+        return;
     if (c->has_alloc) {
         /* Память выделена пользовательским alloc->alloc. Если free не задан,
          * освободить её безопасно нельзя — не вызываем libc free для чужой
          * памяти (см. docs/handoff/fc_sitl.md). */
-        if (c->alloc.free) c->alloc.free(c->alloc.ctx, c);
+        if (c->alloc.free)
+            c->alloc.free(c->alloc.ctx, c);
         return;
     }
     free(c);
 }
 
-void fc_reset(fc_ctx* c, const fc_config* cfg) {
-    if (!c) return;
+void fc_reset(fc_ctx *c, const fc_config *cfg) {
+    if (!c)
+        return;
     if (cfg) {
-        if (fc_validate_config(cfg, NULL, 0u) != 0) return;
+        if (fc_validate_config(cfg, NULL, 0u) != 0)
+            return;
         c->cfg = *cfg;
     }
     fc_init_state(c);
 }
 
-void fc_set_rc(fc_ctx* c, const fc_rc_input* rc) {
-    if (!c || !rc) return;
+void fc_set_rc(fc_ctx *c, const fc_rc_input *rc) {
+    if (!c || !rc)
+        return;
     c->st.rc = *rc;
 }
 
@@ -877,14 +803,15 @@ void fc_set_rc(fc_ctx* c, const fc_rc_input* rc) {
 /* Симуляция                                                                  */
 /* ------------------------------------------------------------------------- */
 
-void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
-    if (!c) return;
+void fc_step(fc_ctx *c, const fc_sensors *s, fc_outputs *out) {
+    if (!c)
+        return;
     fc_sensors zero;
     if (!s) {
         memset(&zero, 0, sizeof(zero));
         s = &zero;
     }
-    fc_state* st = &c->st;
+    fc_state *st = &c->st;
 
     uint64_t cur = s->tick;
     int resync = (cur != st->next_tick);
@@ -903,11 +830,15 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     /* ARM/DISARM по AUX1 с гистерезисом. */
     int prev_armed = st->armed ? 1 : 0;
     uint16_t aux = st->rc.rc_us[FC_AUX_ARM_CH];
-    if (aux <= FC_AUX_ARM_LOW) st->arm_lock = 0u;
+    if (aux <= FC_AUX_ARM_LOW)
+        st->arm_lock = 0u;
     int armed = st->armed ? 1 : 0;
-    if (st->arm_lock) armed = 0;
-    else if (aux >= FC_AUX_ARM_HIGH) armed = 1;
-    else if (aux <= FC_AUX_ARM_LOW) armed = 0;
+    if (st->arm_lock)
+        armed = 0;
+    else if (aux >= FC_AUX_ARM_HIGH)
+        armed = 1;
+    else if (aux <= FC_AUX_ARM_LOW)
+        armed = 0;
 
     if (!armed) {
         fc_disarm_state(c);
@@ -915,9 +846,20 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         st->armed = 1u;
         st->arming_flags = 0u;
         /* T-126: калибровка нуля гироскопа начинается на фронте ARM. */
-        if (!prev_armed) fc_start_calibration(c);
+        if (!prev_armed)
+            fc_start_calibration(c);
     }
 
+    /* T-013/T-130: виртуальный приёмник выдаёт кадр с частотой rx.rate_hz
+     * (как CRSF в host-HAL BF); кадр накапливается до ближайшего PID-тика. */
+    {
+        uint32_t rate = c->cfg.rx.rate_hz ? c->cfg.rx.rate_hz : 250u;
+        uint32_t period = 8000u / rate;
+        if (period == 0u)
+            period = 1u;
+        if ((cur % (uint64_t)period) == 0u)
+            st->rx_new_pending = 1u;
+    }
     st->loop_count++;
     int run_control = 0;
     if (st->loop_count >= st->loop_period) {
@@ -969,7 +911,8 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
         }
     }
 
-    if (!out) return;
+    if (!out)
+        return;
     out->dshot[0] = st->dshot[0];
     out->dshot[1] = st->dshot[1];
     out->dshot[2] = st->dshot[2];
@@ -999,26 +942,26 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
 /* MSP / CLI (safe stubs for web)                                             */
 /* ------------------------------------------------------------------------- */
 
-size_t fc_msp_rx(fc_ctx* c, const uint8_t* in, size_t len) {
+size_t fc_msp_rx(fc_ctx *c, const uint8_t *in, size_t len) {
     (void)c;
     (void)in;
     (void)len;
     return 0u;
 }
 
-size_t fc_msp_poll(fc_ctx* c, uint8_t* out, size_t cap) {
+size_t fc_msp_poll(fc_ctx *c, uint8_t *out, size_t cap) {
     (void)c;
     (void)out;
     (void)cap;
     return 0u;
 }
 
-size_t fc_msp_tx_pending(const fc_ctx* c) {
+size_t fc_msp_tx_pending(const fc_ctx *c) {
     (void)c;
     return 0u;
 }
 
-void fc_msp_disconnect(fc_ctx* c) {
+void fc_msp_disconnect(fc_ctx *c) {
     (void)c;
 }
 
@@ -1026,36 +969,38 @@ void fc_msp_disconnect(fc_ctx* c) {
 /* Blackbox (disabled in clean-room web)                                      */
 /* ------------------------------------------------------------------------- */
 
-size_t fc_blackbox_read(fc_ctx* c, uint8_t* out, size_t cap) {
+size_t fc_blackbox_read(fc_ctx *c, uint8_t *out, size_t cap) {
     (void)c;
     (void)out;
     (void)cap;
     return 0u;
 }
 
-int fc_blackbox_seek(fc_ctx* c, uint32_t addr) {
+int fc_blackbox_seek(fc_ctx *c, uint32_t addr) {
     (void)c;
     (void)addr;
     return 0;
 }
 
-uint32_t fc_blackbox_size(const fc_ctx* c) {
+uint32_t fc_blackbox_size(const fc_ctx *c) {
     (void)c;
     return 0u;
 }
 
-uint32_t fc_blackbox_capacity(const fc_ctx* c) {
-    if (!c) return 0u;
-    if (!c->cfg.bb.enabled) return 0u;
+uint32_t fc_blackbox_capacity(const fc_ctx *c) {
+    if (!c)
+        return 0u;
+    if (!c->cfg.bb.enabled)
+        return 0u;
     return (uint32_t)c->cfg.bb.flash_kb * 1024u;
 }
 
-uint32_t fc_blackbox_flash_offset(const fc_ctx* c) {
+uint32_t fc_blackbox_flash_offset(const fc_ctx *c) {
     (void)c;
     return 0u;
 }
 
-void fc_blackbox_erase(fc_ctx* c) {
+void fc_blackbox_erase(fc_ctx *c) {
     (void)c;
 }
 
@@ -1063,22 +1008,29 @@ void fc_blackbox_erase(fc_ctx* c) {
 /* OSD                                                                        */
 /* ------------------------------------------------------------------------- */
 
-const fc_osd_frame* fc_osd_get(const fc_ctx* c) {
-    if (!c) return NULL;
-    if (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_NONE) return NULL;
+const fc_osd_frame *fc_osd_get(const fc_ctx *c) {
+    if (!c)
+        return NULL;
+    if (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_NONE)
+        return NULL;
     return &c->osd;
 }
 
-const uint8_t* fc_osd_font(const fc_ctx* c, size_t* out_size) {
-    if (out_size) *out_size = 0u;
-    if (!c) return NULL;
-    if (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_NONE) return NULL;
-    if (out_size) *out_size = FC_OSD_FONT_BYTES;
+const uint8_t *fc_osd_font(const fc_ctx *c, size_t *out_size) {
+    if (out_size)
+        *out_size = 0u;
+    if (!c)
+        return NULL;
+    if (c->cfg.osd.mode == (uint8_t)FC_OSD_MODE_NONE)
+        return NULL;
+    if (out_size)
+        *out_size = FC_OSD_FONT_BYTES;
     return c->osd_font;
 }
 
-int fc_osd_upload_glyph(fc_ctx* c, uint8_t addr, const uint8_t glyph[FC_OSD_GLYPH_BYTES]) {
-    if (!c || !glyph) return -1;
+int fc_osd_upload_glyph(fc_ctx *c, uint8_t addr, const uint8_t glyph[FC_OSD_GLYPH_BYTES]) {
+    if (!c || !glyph)
+        return -1;
     memcpy(&c->osd_font[(size_t)addr * FC_OSD_GLYPH_BYTES], glyph, FC_OSD_GLYPH_BYTES);
     c->osd.font_rev++;
     return 0;
@@ -1089,39 +1041,40 @@ int fc_osd_upload_glyph(fc_ctx* c, uint8_t addr, const uint8_t glyph[FC_OSD_GLYP
 /* ------------------------------------------------------------------------- */
 
 typedef struct {
-    uint8_t* p;
+    uint8_t *p;
     size_t n;
 } fc_hbuf;
 
-static void hb_u8(fc_hbuf* b, uint8_t v) {
+static void hb_u8(fc_hbuf *b, uint8_t v) {
     b->p[b->n++] = v;
 }
 
-static void hb_u16(fc_hbuf* b, uint16_t v) {
+static void hb_u16(fc_hbuf *b, uint16_t v) {
     b->p[b->n++] = (uint8_t)(v & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
-static void hb_u32(fc_hbuf* b, uint32_t v) {
+static void hb_u32(fc_hbuf *b, uint32_t v) {
     b->p[b->n++] = (uint8_t)(v & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 8) & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 16) & 0xFFu);
     b->p[b->n++] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-static void hb_u64(fc_hbuf* b, uint64_t v) {
+static void hb_u64(fc_hbuf *b, uint64_t v) {
     for (int i = 0; i < 8; i++) {
         b->p[b->n++] = (uint8_t)((v >> (8 * i)) & 0xFFu);
     }
 }
 
-static void hb_f32(fc_hbuf* b, float v) {
+static void hb_f32(fc_hbuf *b, float v) {
     hb_u32(b, mt_f32_bits(v));
 }
 
-uint64_t fc_state_hash(const fc_ctx* c) {
-    if (!c) return 0u;
-    uint8_t buf[288]; /* T-126: запас под +18 Б состояния калибровки гироскопа */
+uint64_t fc_state_hash(const fc_ctx *c) {
+    if (!c)
+        return 0u;
+    uint8_t buf[768]; /* T-130: запас под состояние BF-контура (PT1/PT2/PT3) */
     fc_hbuf b;
     b.p = buf;
     b.n = 0u;
@@ -1140,29 +1093,99 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     hb_u32(&b, c->st.arming_flags);
     hb_f32(&b, c->st.vbat);
     hb_f32(&b, c->st.ibat);
-    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_cmd[i]);
-    for (int i = 0; i < 4; i++) hb_u16(&b, c->st.dshot[i]);
+    for (int i = 0; i < 4; i++)
+        hb_f32(&b, c->st.motor_cmd[i]);
+    for (int i = 0; i < 4; i++)
+        hb_u16(&b, c->st.dshot[i]);
     hb_u32(&b, c->st.nan_count);
     hb_u32(&b, c->st.osd_seq);
     hb_u32(&b, c->st.bb_bytes_written);
 
-    /* Остаточное состояние clean-room. */
+    /* Остаточное состояние clean-room: BF-контур T-130 (только поведение,
+     * конфигурация профиля в хеш не входит — ADR-040 §2). */
     hb_u32(&b, c->st.loop_count);
-    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.i_term[i]);
-    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.d_filt[i]);
-    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.gyro_prev[i]);
-    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.gyro_filt[i]);
+    /* RC-кадр вёлся до ближайшего PID-тика: он часть детерминированного
+     * состояния, даже если контур ещё его не обработал. */
+    for (int i = 0; i < 4; i++)
+        hb_u16(&b, c->st.rc.rc_us[i]);
+    const fc_parity_ctrl *pc = &c->st.parity;
     for (int i = 0; i < 3; i++) {
-        hb_f32(&b, c->st.gyro_lpf[i].z1);
-        hb_f32(&b, c->st.gyro_lpf[i].z2);
+        hb_f32(&b, pc->gyro_lpf1[i].state);
+        hb_f32(&b, pc->gyro_lpf2[i].state);
+        hb_f32(&b, pc->d_lpf1[i].state);
+        hb_f32(&b, pc->d_lpf2[i].state);
+        hb_f32(&b, pc->d_out[i]);
+        hb_f32(&b, pc->prev_gyro_d[i]);
+        hb_f32(&b, pc->i_term[i]);
+        hb_f32(&b, pc->iterm_lpf_state[i].state);
+        hb_f32(&b, pc->pid_sum[i]);
+        hb_f32(&b, pc->setpoint_rate[i]);
+        hb_f32(&b, pc->raw_setpoint[i]);
+        hb_f32(&b, pc->ff_raw[i]);
+        hb_f32(&b, pc->ff_smoothed[i]);
+        hb_f32(&b, pc->ff_prev_rc[i]);
+        hb_f32(&b, pc->ff_prev_delta[i]);
+        hb_f32(&b, pc->ff_prev_setpoint[i]);
+        hb_f32(&b, pc->ff_prev_speed[i]);
+        hb_f32(&b, pc->ff_prev_accel[i]);
+        hb_u8(&b, pc->ff_prev_dup[i]);
+        hb_f32(&b, pc->dmin_range[i].state);
+        hb_f32(&b, pc->dmin_range[i].state1);
+        hb_f32(&b, pc->dmin_lowpass[i].state);
+        hb_f32(&b, pc->dmin_lowpass[i].state1);
+        hb_f32(&b, pc->d_min_percent[i]);
     }
-    for (int i = 0; i < 4; i++) hb_f32(&b, c->st.motor_rpm[i]);
+    hb_f32(&b, pc->pterm_yaw_lpf.state);
+    hb_f32(&b, pc->ag_lpf.state);
+    hb_f32(&b, pc->ag_throttle_d);
+    hb_f32(&b, pc->iterm_accelerator);
+    hb_f32(&b, pc->prev_throttle);
+    hb_f32(&b, pc->tpa_factor);
+    hb_u8(&b, pc->tpa_low_faded);
+    for (int i = 0; i < 4; i++) {
+        hb_f32(&b, pc->sm_setpoint[i].state);
+        hb_f32(&b, pc->sm_setpoint[i].state1);
+        hb_f32(&b, pc->sm_setpoint[i].state2);
+        hb_f32(&b, pc->rx_data[i]);
+        hb_f32(&b, pc->rc_command[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+        hb_f32(&b, pc->sm_ff[i].state);
+        hb_f32(&b, pc->sm_ff[i].state1);
+        hb_f32(&b, pc->sm_ff[i].state2);
+    }
+    hb_f32(&b, pc->sm_cutoff_sp);
+    hb_f32(&b, pc->sm_cutoff_thr);
+    hb_f32(&b, pc->sm_cutoff_ff);
+    hb_f32(&b, pc->smoothed_rx_rate_hz);
+    hb_f32(&b, pc->prev_rx_rate_hz);
+    hb_f32(&b, pc->prev_rx_interval_us);
+    hb_u8(&b, pc->sm_initialized);
+    hb_u8(&b, pc->filter_initialized);
+    hb_u8(&b, pc->smoothing_seeded);
+    hb_u8(&b, pc->sample_count);
+    hb_f32(&b, pc->throttle_lpf.state);
+    hb_f32(&b, pc->throttle);
+    hb_f32(&b, pc->throttle_cmd);
+    hb_f32(&b, pc->motor_mix_range);
+    hb_f32(&b, pc->gyro_lpf1_cutoff);
+    hb_f32(&b, pc->dterm_lpf1_cutoff);
+    hb_u8(&b, c->st.rx_new_pending);
+    for (int i = 0; i < 3; i++)
+        hb_f32(&b, c->st.pid_sum_bf[i]);
+    for (int i = 0; i < 3; i++)
+        hb_f32(&b, c->st.setpoint_bf[i]);
+    for (int i = 0; i < 4; i++)
+        hb_f32(&b, c->st.motor_rpm[i]);
     /* font_rev не хешируется: загрузка глифов идёт путём Configurator
      * (MSP_OSD_CHAR_WRITE), а MSP-трафик исключён из fc_state_hash. */
-    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.bias_g[i]);
-    for (int i = 0; i < 4; i++) hb_u64(&b, c->st.rng.s[i]);
+    for (int i = 0; i < 3; i++)
+        hb_f32(&b, c->st.bias_g[i]);
+    for (int i = 0; i < 4; i++)
+        hb_u64(&b, c->st.rng.s[i]);
     /* T-126: состояние калибровки гироскопа (детерминированная часть состояния). */
-    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.calib_bias[i]);
+    for (int i = 0; i < 3; i++)
+        hb_f32(&b, c->st.calib_bias[i]);
     hb_u32(&b, c->st.calib_samples);
     hb_u8(&b, c->st.calib_active);
     hb_u8(&b, c->st.calib_just_done);
@@ -1170,15 +1193,17 @@ uint64_t fc_state_hash(const fc_ctx* c) {
     return mt_xxh64(buf, b.n, 0u);
 }
 
-void fc_get_stats(const fc_ctx* c, fc_stats* out) {
-    if (!out) return;
+void fc_get_stats(const fc_ctx *c, fc_stats *out) {
+    if (!out)
+        return;
     memset(out, 0, sizeof(*out));
-    if (!c) return;
+    if (!c)
+        return;
     out->loop_rate_hz = c->cfg.loop_rate_hz;
     out->bb_bytes = c->st.bb_bytes_written;
 }
 
-const char* fc_version_string(void) {
+const char *fc_version_string(void) {
     return "fc_sitl 2.0 cleanroom (web)";
 }
 

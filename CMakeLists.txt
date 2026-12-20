@@ -221,7 +221,8 @@ if(MT_FC_BACKEND STREQUAL "stub")
 elseif(MT_FC_BACKEND STREQUAL "cleanroom")
   # Web clean-room FC (план B2-A, ADR-021) за тем же include/mt_api/fc_sitl.h.
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES
-    src/fc_sitl/fc_cleanroom.c src/fc_sitl/fonts/fc_osd_font_data.c)
+    src/fc_sitl/fc_cleanroom.c src/fc_sitl/fc_parity.c
+    src/fc_sitl/fonts/fc_osd_font_data.c)
 elseif(MT_FC_BACKEND STREQUAL "betaflight")
   # Desktop Betaflight 4.5.1 host-HAL (ADR-025, T-005/T-017). Первый срез:
   # submodule -> bf-src + патч-сет -> fc_sitl_bf (реальные исходники) + фасад.
@@ -732,6 +733,19 @@ if(MT_BUILD_TESTS)
     target_compile_definitions(test_fc_sitl PRIVATE MT_FC_SITL_CLEANROOM=1)
   endif()
   add_test(NAME fc_sitl_unit COMMAND test_fc_sitl)
+
+  # T-130/ADR-040: приватный профиль паритета (чистые функции, без fc_ctx).
+  add_executable(test_fc_parity
+    tests/unit/test_fc_parity.c src/fc_sitl/fc_parity.c)
+  target_include_directories(test_fc_parity PRIVATE src/fc_sitl src/core/math)
+  target_link_libraries(test_fc_parity PRIVATE core_math)
+  set_target_properties(test_fc_parity PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_fc_parity PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME fc_parity_unit COMMAND test_fc_parity)
 
   # T-128: единый RC-центр и карта газ->мотор для cleanroom и Betaflight.
   # stub не реализует контур управления — тест для него не регистрируется.
