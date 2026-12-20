@@ -1373,3 +1373,23 @@ MT_POSTF_ROLLING_SHUT`, `roll_shear = 0.25`, `u_roll` в VS сцены).
   `check_deps.py` OK (14), `check_flags.py` OK (30 файлов, gcc),
   `check_symbols.py --platform windows` OK (9 библиотек, 62 181 инструкция,
   `render_retro` 24 981), `python scripts/check_mojibake.py` OK (538 файлов).
+
+## 27. T-105: guarded pragma `post_update_lut` — время компиляции clang-cl 23
+
+**Статус:** T-105 (P0, Queue 1; разблокирует T-095), ветка
+`fix/T-105-post-update-lut-pragma`. В `src/render/rr_core.c` перед циклом 256 в
+`post_update_lut` добавлены `#if defined(__clang__)` + `#pragma clang loop
+vectorize(disable) interleave(disable)` + `#endif`. Причина: clang-cl 23.1.3 при `/O2` и
+strict-FP (`/FI mt_fp_strict.h`, `/clang:-ffp-contract=off`) зависал в `loop-vectorize`
+на этом цикле (>30 с); guard не даёт GCC/MSVC увидеть clang-pragma.
+
+| Компилятор | Флаги | Время TU `rr_core.c` | Результат |
+|---|---|---:|---|
+| clang-cl 23.1.3 | `/O2 /W4 /WX` + strict-FP | 0,79 с | PASS, obj 199 208 Б |
+| clang-cl 19.1.7 | `/O2 /W4 /WX` + strict-FP | 0,88 с | PASS, obj 199 022 Б |
+| GCC 16.2.0 | `-O2 -Wall -Wextra -Werror` + strict-FP | 2,10 с (вкл. старт) | PASS, obj 120 463 Б |
+| MSVC cl 14.32 | `/O2 /W4 /WX /fp:strict` | 1,15 с (вкл. vcvars64) | PASS, obj 279 833 Б |
+
+Цикл холодный (LUT пересчитывается только при смене `k1`/`k2`), поэтому влияние на FPS
+ожидается нулевым; отдельный bench и полный `ctest`/golden/SSIM/`det_*`/clang-cl 20.1.8 —
+на PR CI (локально только компиляция TU в temp-каталоге, без сборки SDL/BF).

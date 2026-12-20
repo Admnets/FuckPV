@@ -5205,6 +5205,12 @@ static rr_status post_update_lut(float k1, float k2) {
     if (g_post_lut_valid && g_post_lut_k1 == k1 && g_post_lut_k2 == k2) {
         return RR_OK;
     }
+    /* Cold LUT rebuild (only when k1/k2 change). Guarded pragma works around a
+     * pathological loop-vectorize compile time in clang 23.x when FP
+     * contraction is disabled; GCC/MSVC must not see the clang pragma. */
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) interleave(disable)
+#endif
     for (i = 0; i < 256; i++) {
         float rd = (float)i * (1.0f / 255.0f);
         float ru = rd;

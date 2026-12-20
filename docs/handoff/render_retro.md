@@ -3106,6 +3106,31 @@ mt_test_frames --out <dir> [--level race_ring|bando|all] [--camera <name|all>]
   искажается; OSD/UI не затрагиваются.
 - Целевой класс 8600 GT не измерялся; замеры стоимости — perf §26 (RX 550, synthetic).
 
+## T-105: guarded pragma в `post_update_lut` (сборка clang-cl 23)
+
+**Факт:** T-105 (P0, Queue 1; разблокирует T-095). В `src/render/rr_core.c` перед внешним
+циклом `for (i = 0; i < 256; i++)` в `post_update_lut` добавлены
+`#if defined(__clang__)` / `#pragma clang loop vectorize(disable) interleave(disable)` / `#endif`.
+Поведение LUT не меняется: цикл холодный (пересчёт только при смене `k1`/`k2`), `/O2` и
+strict-FP-флаги (`cmake/DeterminismFlags.cmake`, `/FI mt_fp_strict.h`) не менялись,
+`compile_commands.json` не затронут. Guard обязателен: GCC (`-Wall -Wextra -Werror`) и MSVC
+(`/W4 /WX`) не должны видеть неизвестную clang-pragma.
+
+**Причина:** clang-cl 23.1.3 при `/O2` и отключённой FP-контракции (`/clang:-ffp-contract=off`
+и `#pragma STDC FP_CONTRACT OFF` из `mt_fp_strict.h`) зависает в `loop-vectorize` на внешнем
+цикле `post_update_lut` (256×6 итераций Ньютона); без pragma `/O2` не завершался за 30 с.
+Pragma отключает векторизацию/интерливинг только этого холодного цикла; `/O2` и strict-FP
+сохранены (см. `docs/current_research/07_build_speedup/report.md` §4.1, §3.1, P0-2, Q2).
+
+**Проверки локально (только компиляция TU `rr_core.c`, temp-каталог, без сборки SDL/BF):**
+- clang-cl 23.1.3 `/O2 /W4 /WX` + strict-FP → PASS, **0,79 с**, obj 199 208 Б;
+- clang-cl 19.1.7 `/O2 /W4 /WX` + strict-FP → PASS, **0,88 с**, obj 199 022 Б;
+- GCC 16.2.0 `-O2 -Wall -Wextra -Werror` + strict-FP → PASS, **2,10 с** (включая старт),
+  obj 120 463 Б;
+- MSVC cl 14.32 `/O2 /W4 /WX /fp:strict` → PASS, **1,15 с** (включая vcvars64), obj 279 833 Б.
+Полный `ctest -LE slow`/slow, golden/SSIM, `det_*`, `check_flags`, clang-cl 20.1.8 и сборка
+`betaflight-desktop` — на PR CI (оба workflow). Полная пересборка локально не выполнялась.
+
 ## Что отложено (следующие срезы)
 
 - POST A/B и UI draw-list каркас **закрыты в T-070**; OSD-композит (2 режима), `rr_osd_*`,
