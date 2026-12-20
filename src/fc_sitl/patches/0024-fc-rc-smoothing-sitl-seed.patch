@@ -1,0 +1,58 @@
+From: FuckPV T-127
+Subject: [PATCH 0024/0024] fc/rc: seed RC smoothing pt3 states in SITL
+
+T-127: в SITL-контуре (FC_SITL_VIRTUAL_CLOCK) pt3-фильтры RC smoothing
+получают начальное состояние, равное текущему входу, в первом кадре после
+активации авто-фильтров (millis() > 1000). Иначе upstream pt3FilterInit
+обнуляет состояние и при раннем arm/throttle (5200/5800) газ падает почти
+до нуля на ~170 тиков, что вызывает срыв на высоком газе. Реальные сборки
+Betaflight без FC_SITL_VIRTUAL_CLOCK не меняются.
+
+diff --git a/src/main/fc/rc.c b/src/main/fc/rc.c
+--- a/src/main/fc/rc.c
++++ b/src/main/fc/rc.c
+@@ -372,6 +372,9 @@ static FAST_CODE void processRcSmoothingFilter(void)
+     static FAST_DATA_ZERO_INIT float rxDataToSmooth[4];
+     static FAST_DATA_ZERO_INIT bool initialized;
+     static FAST_DATA_ZERO_INIT bool calculateCutoffs;
++#ifdef FC_SITL_VIRTUAL_CLOCK
++    static FAST_DATA_ZERO_INIT bool smoothingSeeded; /* T-127: SITL-only startup seed */
++#endif
+ 
+     // first call initialization
+     if (!initialized) {
+@@ -464,6 +467,34 @@ static FAST_CODE void processRcSmoothingFilter(void)
+     DEBUG_SET(DEBUG_RC_SMOOTHING, 0, rcSmoothingData.smoothedRxRateHz);
+     DEBUG_SET(DEBUG_RC_SMOOTHING, 3, rcSmoothingData.sampleCount);
+ 
++#ifdef FC_SITL_VIRTUAL_CLOCK
++    // T-127 (SITL only): upstream initialises all pt3 states to zero when the
++    // auto-cutoff filters become active at millis() > 1000. With an early arm
++    // and throttle (arm 5200, throttle 5800) this collapses rcCommand[THROTTLE]
++    // to zero for ~170 ticks and can break flight at high throttle. Seed every
++    // pt3 state with its current input on the first frame after activation so
++    // the first filtered value equals the unfiltered one. Real Betaflight
++    // builds (no FC_SITL_VIRTUAL_CLOCK) keep their original behaviour.
++    if (rcSmoothingData.filterInitialized && isRxDataNew && !smoothingSeeded) {
++        for (int i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
++            rcSmoothingData.filterSetpoint[i].state = rxDataToSmooth[i];
++            rcSmoothingData.filterSetpoint[i].state1 = rxDataToSmooth[i];
++            rcSmoothingData.filterSetpoint[i].state2 = rxDataToSmooth[i];
++        }
++        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
++            rcSmoothingData.filterFeedforward[axis].state = feedforwardRaw[axis];
++            rcSmoothingData.filterFeedforward[axis].state1 = feedforwardRaw[axis];
++            rcSmoothingData.filterFeedforward[axis].state2 = feedforwardRaw[axis];
++            if (axis < FD_YAW) {
++                rcSmoothingData.filterRcDeflection[axis].state = rcDeflection[axis];
++                rcSmoothingData.filterRcDeflection[axis].state1 = rcDeflection[axis];
++                rcSmoothingData.filterRcDeflection[axis].state2 = rcDeflection[axis];
++            }
++        }
++        smoothingSeeded = true;
++    }
++#endif
++
+     // each pid loop, apply the last received channel value to the filter, if initialised - thanks @klutvott
+     for (int i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
+         float *dst = i == THROTTLE ? &rcCommand[i] : &setpointRate[i];

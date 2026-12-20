@@ -811,6 +811,24 @@ if(MT_BUILD_TESTS)
     endif()
     add_test(NAME fc_sitl_bf_imu_noise COMMAND test_fc_sitl_bf_imu_noise)
 
+    # T-127: e2e-сценарии RC smoothing (ранний arm/газ и высокий газ) — только
+    # betaflight-бэкенд, где реальный pt3-фильтр BF инициализируется на 1.0 с.
+    add_executable(test_fc_sitl_bf_rc_smoothing
+      tests/unit/test_fc_sitl_bf_rc_smoothing.c
+      src/app/mt_sim_fc.c
+      src/app/mt_default_desc.c)
+    target_include_directories(test_fc_sitl_bf_rc_smoothing
+      PRIVATE src/app src/fc_sitl/bf_host src/core/math)
+    target_link_libraries(test_fc_sitl_bf_rc_smoothing
+      PRIVATE fc_sitl core_physics core_math)
+    set_target_properties(test_fc_sitl_bf_rc_smoothing PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_rc_smoothing PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME fc_sitl_bf_rc_smoothing COMMAND test_fc_sitl_bf_rc_smoothing)
+
     # T-016 (AUDIT-006 A-005): информативный bench-harness (строки BENCH ... us/tick),
     # без порогов по времени; методика — docs/perf/fc_sitl.md.
     add_executable(test_fc_sitl_bf_bench tests/unit/test_fc_sitl_bf_bench.c)
