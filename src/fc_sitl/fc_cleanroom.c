@@ -18,6 +18,7 @@
  */
 #include "mt_api/fc_sitl.h"
 #include "mt_api/core_math.h"
+#include "bf_host/fc_rc_parity.h"
 #include "fonts/fc_osd_font_data.h"
 
 #include <string.h>
@@ -36,14 +37,9 @@ extern uint64_t mt_xxh64(const void* data, size_t len, uint64_t seed);
 #define FC_AUX_ARM_CH            4u      /* канал 5 (AUX1), 0-based          */
 #define FC_AUX_ARM_HIGH          1700u   /* порог ARM                        */
 #define FC_AUX_ARM_LOW           1300u   /* порог DISARM (гистерезис)        */
-#define FC_RC_MIN_US             1000.0f
-#define FC_RC_SPAN_US            1000.0f
-#define FC_RC_CENTER_US          1500.0f
-#define FC_RC_HALF_US            500.0f
 
 #define FC_RATE_MAX_RP           8.0f    /* рад/с, roll/pitch                */
 #define FC_RATE_MAX_YAW          5.0f    /* рад/с, yaw                       */
-#define FC_IDLE_THR              0.05f   /* airmode-минимум газа (armed)     */
 
 #define FC_GYRO_LPF_HZ           200.0f
 #define FC_GYRO_LPF_Q            0.70710678f
@@ -141,14 +137,15 @@ static float fc_clampf(float v, float lo, float hi) {
     return v > hi ? hi : v;
 }
 
+/* T-128: центр/газ берутся из общего профиля (`fc_rc_parity.h`), того же,
+ * что применяет Betaflight host-HAL. 1500 мкс (и +/-2 мкс deadband) дают
+ * нулевой стик; моторный газ — карта mincheck/minthrottle BF. */
 static float fc_stick_unit(uint16_t us) {
-    float v = ((float)us - FC_RC_CENTER_US) / FC_RC_HALF_US;
-    return fc_clampf(v, -1.0f, 1.0f);
+    return fc_parity_stick_unit(us);
 }
 
 static float fc_throttle_unit(uint16_t us) {
-    float v = ((float)us - FC_RC_MIN_US) / FC_RC_SPAN_US;
-    return fc_clampf(v, 0.0f, 1.0f);
+    return fc_parity_throttle_unit(us);
 }
 
 static void fc_biquad_lpf_init(fc_biquad* q, float f0, float fs, float qq) {
@@ -285,6 +282,16 @@ static void fc_osd_text(uint8_t nch[][FC_OSD_COLS], uint32_t row, uint32_t col, 
     }
 }
 
+/* OSD показывает процент стика газа (1000..2000 мкс -> 0..100%), а не
+ * motor_cmd: моторный выход имеет idle 0.070/mincheck, и его шкала не совпадает
+ * с пользовательской (как в Betaflight). */
+static uint32_t fc_throttle_pct(uint16_t us) {
+    const float v = ((float)us - (float)FC_PARITY_RC_MIN_US) /
+                    ((float)FC_PARITY_RC_MAX_US - (float)FC_PARITY_RC_MIN_US);
+    uint32_t pct = (uint32_t)(fc_clampf(v, 0.0f, 1.0f) * 100.0f + 0.5f);
+    return pct > 100u ? 100u : pct;
+}
+
 /* Строки: armed/mode, батарея, газ, время, темпы. Детерминированно, без
  * libm/аллокаций; вызывается с частотой osd.framerate_hz. */
 static void fc_osd_render(fc_ctx *c, const fc_sensors *s, const fc_state *st) {
@@ -323,13 +330,10 @@ static void fc_osd_render(fc_ctx *c, const fc_sensors *s, const fc_state *st) {
     line[b.n] = '\0';
     fc_osd_text(nch, 3u, FC_OSD_SAFE_COL0, max_col, line);
 
-    /* row 4: газ в процентах */
+    /* row 4: газ в процентах (шкала стика, как в Betaflight OSD) */
     b.n = 0;
     {
-        uint32_t pct =
-            (uint32_t)(fc_clampf(fc_throttle_unit(st->rc.rc_us[2]), 0.0f, 1.0f) * 100.0f + 0.5f);
-        if (pct > 100u)
-            pct = 100u;
+        const uint32_t pct = fc_throttle_pct(st->rc.rc_us[2]);
         fc_sb_str(&b, "THR ");
         fc_sb_uint(&b, pct, 1);
         fc_sb_ch(&b, '%');
@@ -574,7 +578,8 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
     }
 
     float thr = fc_throttle_unit(st->rc.rc_us[2]);
-    if (thr < FC_IDLE_THR) thr = FC_IDLE_THR;
+    if (thr < FC_PARITY_MOTOR_IDLE)
+        thr = FC_PARITY_MOTOR_IDLE;
 
     /* Микшер quad X по ADR-024 §4 (r/p/y = roll/pitch/yaw, порядок FR,RL,FL,RR):
      *   m[0] FR = thr - r + p + y

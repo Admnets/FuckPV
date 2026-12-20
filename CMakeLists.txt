@@ -731,6 +731,26 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME fc_sitl_unit COMMAND test_fc_sitl)
 
+  # T-128: единый RC-центр и карта газ->мотор для cleanroom и Betaflight.
+  # stub не реализует контур управления — тест для него не регистрируется.
+  if(NOT MT_FC_BACKEND STREQUAL "stub")
+    add_executable(test_rc_center_throttle tests/unit/test_rc_center_throttle.c)
+    target_include_directories(test_rc_center_throttle PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_rc_center_throttle PRIVATE fc_sitl core_math)
+    set_target_properties(test_rc_center_throttle PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_rc_center_throttle PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    if(MT_FC_BACKEND STREQUAL "cleanroom")
+      target_compile_definitions(test_rc_center_throttle PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+    elseif(MT_FC_BACKEND STREQUAL "betaflight")
+      target_compile_definitions(test_rc_center_throttle PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+    endif()
+    add_test(NAME rc_center_throttle COMMAND test_rc_center_throttle)
+  endif()
+
   # T-092 / HR-002-PP4: e2e-проверка управления полётом (стики -> рейты/наклон)
   # для обеих сборок: детерминированный прогон cp_step + fc_step с идеальным IMU.
   add_executable(test_flight_control_e2e

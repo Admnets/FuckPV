@@ -46,7 +46,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  #include "fc/core.h"
  #include "fc/rc.h"
  #include "fc/rc_controls.h"
-@@ -68,11 +80,14 @@
+@@ -68,11 +80,15 @@
  #include "pg/gyrodev.h"
  #include "pg/max7456.h"
  #include "pg/motor.h"
@@ -58,10 +58,11 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  #include "pg/vcd.h"
  
 +#include "rx/crsf.h"
++#include "fc_rc_parity.h"
  #include "rx/rx.h"
  #include "rx/msp.h"
  
-@@ -95,6 +110,401 @@
+@@ -95,6 +110,404 @@
  static float host_ibat_a;
  static uint32_t host_vbat_cv;
  static int32_t host_ibat_ca;
@@ -277,7 +278,10 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
 +    memset(payload, 0, sizeof(payload));
 +    uint32_t bitpos = 0u;
 +    for (unsigned ch = 0; ch < 16u; ch++) {
-+        const uint16_t us = (ch < channels && rc_us) ? rc_us[ch] : 1500u;
++        uint16_t us = (ch < channels && rc_us) ? rc_us[ch] : FC_PARITY_RC_CENTER_US;
++        /* T-128: общий deadband центра на стороне виртуального RX: 1500 +/-2 мкс
++         * кодируются одной и той же канонической 11-битной суммой (raw 991). */
++        if (!fc_parity_center_nonzero(us)) us = FC_PARITY_RC_CENTER_US;
 +        const uint16_t raw = host_crsf_us_to_raw(us) & 0x7FFu;
 +        for (unsigned b = 0; b < 11u; b++) {
 +            if (raw & (1u << b)) {
@@ -463,7 +467,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  
  /* Экспорт в патченные sensors/voltage.c и sensors/current.c. */
  uint16_t fc_host_vbat_cv(void) {
-@@ -180,7 +590,7 @@
+@@ -180,7 +594,7 @@
          .enable = host_pwm_enable_motors,
          .disable = host_pwm_disable_motors,
          .isMotorEnabled = host_pwm_is_enabled,
@@ -472,7 +476,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
          .write = host_pwm_write_motor,
          .writeInt = host_pwm_write_motor_int,
          .updateComplete = host_pwm_complete_update,
-@@ -209,10 +619,18 @@
+@@ -209,10 +623,18 @@
  /* EEPROM / MSP / CLI / UART: безопасные заглушки (T-010+).              */
  /* --------------------------------------------------------------------- */
  
@@ -491,7 +495,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  bool loadEEPROM(void) {
      return false;
  }
-@@ -220,59 +638,160 @@
+@@ -220,59 +642,160 @@
  void writeConfigToEEPROM(void) {
  }
  
@@ -702,7 +706,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  int bf_host_init(const bf_host_init_cfg *cfg) {
      if (!cfg) return -1;
      const uint32_t lr = cfg->loop_rate_hz;
-@@ -284,7 +803,59 @@
+@@ -284,7 +807,59 @@
      host_vbat_cv = 0u;
      host_ibat_ca = 0;
  
@@ -762,7 +766,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  
      /* ARM-тумблер BOXARM на AUX1 (rcData[4]), порог 1700..2100 мкс. */
      {
-@@ -303,6 +874,16 @@
+@@ -303,6 +878,16 @@
       * maxthrottle/mincommand — дефолты Betaflight (1070/2000/1000). */
      motorConfigMutable()->dev.motorPwmProtocol = PWM_TYPE_STANDARD;
      motorConfigMutable()->dev.useUnsyncedPwm = true;
@@ -779,7 +783,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
      mixerConfigMutable()->mixerMode = MIXER_QUADX;
      /* Виртуальные meters батареи — значения подаёт host (fc_host_vbat_cv). */
      batteryConfigMutable()->voltageMeterSource = VOLTAGE_METER_ADC;
-@@ -315,7 +896,7 @@
+@@ -315,7 +900,7 @@
      /* T-011: виртуальный IMU без дрейфа — ускоренная калибровка (duration=1;
       * с T-013/патча 0017 — CLI-минимум 50 = 500 мс на 8 кГц), чтобы ARM и
       * 2x8000-тиковые прогоны не блокировались ARMING_DISABLED_CALIBRATING. */
@@ -788,7 +792,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  
      /* T-011: гироскоп на виртуальной SPI-шине (CS-тег 1, alignment CW0_DEG). */
      {
-@@ -397,6 +978,7 @@
+@@ -397,6 +982,7 @@
      tasksInitData();
  
      readEEPROM();
@@ -796,7 +800,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
      batteryInit();
  
      mixerInit(mixerConfig()->mixerMode);
-@@ -409,14 +991,21 @@
+@@ -409,14 +995,21 @@
      gyroSetTargetLooptime(pidConfig()->pid_process_denom);
      validateAndFixGyroConfig();
      gyroSetTargetLooptime(pidConfig()->pid_process_denom);
@@ -818,7 +822,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  
      /* T-012: flashfs/Blackbox (W25Q128) и OSD (MAX7456) до tasksInit(). */
  #ifdef USE_FLASHFS
-@@ -457,13 +1046,25 @@
+@@ -457,13 +1050,25 @@
                    float vbat_v, float ibat_a) {
      /* RC: MSP RX provider (rxMspFrameReceive) в порядке каналов Betaflight.
       * Недостающие каналы — 1500 (нейтраль/выключенный тумблер). */
@@ -851,7 +855,7 @@ diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
  
      /* T-011: значения gyro/accel в BF sensor frame (rad/s, m/s^2) пишутся
       * в регистры выбранной модели чипа (ICM42688P/BMI270) на vSPI; драйвер
-@@ -486,12 +1087,29 @@
+@@ -486,12 +1091,29 @@
      for (int i = 0; i < 3; i++) {
          st->gyro_dps[i] = gyro.gyroADCf[i];
      }

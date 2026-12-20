@@ -2013,3 +2013,61 @@ mtime `bf-src` неизменны, `up to date`), инвалидацию при 
   `bf_msp_crsf_rpm` 1.130, `bf_osd_bb` 0.960, `bf_imu_noise` 2.120 мкс/тик; бюджет C4
   ≤60 мкс/тик соблюдён с большим запасом (см. `docs/perf/fc_sitl.md`).
 - CI на PR не ожидался (по регламенту волны); PR открыт с base `hy4-p0-parity`.
+
+---
+
+## T-128 (2026-12-20): единый RC-центр и карта газ→мотор (P0 паритета)
+
+**Решение PO:** 1500 мкс = ровно нулевой `rc_command` у обеих сборок; общий профиль RC/газа —
+дефолты Betaflight 4.5.1; ненулевой центр должен подсвечиваться на уровне приложения (T-134).
+`include/mt_api/fc_sitl.h` не менялся (ABI v3 / MT_API_VERSION 1.1): новый контракт — только
+через ADR-040/T-129.
+
+**Файлы:** `src/fc_sitl/bf_host/fc_rc_parity.h` (новый приватный профиль), `fc_cleanroom.c`,
+патч-сет `0017-host-hal-msp-cli-crsf-dshot.patch` (CRSF-кодер host-HAL), новый патч
+`0030-rc-center-crsf.patch` (CRSF-декодер BF), `tests/unit/test_rc_center_throttle.c`,
+`CMakeLists.txt` (регистрация ctest `rc_center_throttle`), оба handoff.
+
+**Общий профиль (`fc_rc_parity.h`):** `midrc=1500`, deadband центра ±2 мкс, стик
+`(us−1500)/500`, газ `motor_cmd = 0.070 + 0.930 * clamp((us−1050)/950, 0, 1)`.
+Cleanroom использует эти функции напрямую (вместо старого `(us−1000)/1000` и idle 0.05);
+OSD показывает процент *стика* 1000..2000 → 0..100% (как BF), а не motor_cmd.
+
+**CRSF-центр (BF):** 11-битный кодер host-HAL (`host_crsf_send_frame`) теперь кодирует
+каналы в окне 1500±2 мкс одним каноническим raw 991; декодер `crsfReadRawRC` (патч 0030)
+заменяет декодированный PWM в ±2 мкс от `rxConfig()->midrc` ровно на `midrc`. Раньше
+`host_crsf_us_to_raw(1500)=991` → `0.6247712*991+881=1500.148 мкс` → постоянный setpoint
+≈0.021 dps и медленный уход BF. После фикса `rcCommand[ROLL/PITCH/YAW]` при 1500 и ±2 мкс
+ровно `0.0f` (проверено в `test_rc_center_throttle`).
+
+**Тест `rc_center_throttle` (обе сборки):** 9 точек газа 1000/1050/1100/1200/1239/1253/
+1500/1800/2000 → `motor_cmd`, центры 1500±0/2/5/10 мкс по roll/pitch/yaw, говор при 1253 мкс.
+Результаты: cleanroom **101 проверка, 0 падений**, betaflight **123 проверки, 0 падений**;
+таблица CR совпадает с профилем точно, BF — в пределах ≤0.0101 (PWM-квант 1 мкс, dyn-idle,
+sag-компенсация; Level A допуск PO 2–5%). `fc_sitl_unit` — 346 проверок, 0 падений в обеих
+сборках. `fc_step` cleanroom 0.113 мкс/тик (бюджет 60 мкс).
+
+**Golden (НЕ перегенерированы по требованию задачи):**
+- cleanroom `det_hover_fc`: первое расхождение на тике 2700, `want 0xd86858df035760a5`,
+  `got 0xac76e064e7f0439c`; финал `want 0x6a8aa9167f7804fd`, `got 0x2460f92da3643505`
+  (тик 2700 = момент подачи газа; причина — новая карта газа).
+- betaflight `det_hover_bf`: первое расхождение на тике 100, `want 0x7799455fed64d451`,
+  `got 0xdad6cc62a77b1fba`; финал `want 0x9de6277f64abd453`, `got 0x20214cbf2cc14acd`
+  (причина — snapping CRSF-центра, меняющий `rcData`/`rcCommand` с тика 0).
+Предложение: перегенерировать оба эталона согласованной волной вместе с T-129/ADR-040
+(единый профиль), не в рамках T-128; до этого `det_hover_fc`/`det_hover_bf` ожидаемо красные.
+
+**Гейты (clang-cl 20.1.8 + lld-link, headless без SDL, отдельные build-каталоги):**
+cleanroom `ctest -LE "slow|level"` 54/55 PASS (только `det_hover_fc` — golden), betaflight
+`ctest -LE "slow|level"` 62/63 PASS (только `det_hover_bf` — golden); `check_deps` OK (14),
+`check_flags` OK (30 cleanroom / 140 betaflight), `check_symbols --platform windows` OK
+(9 / 10 библиотек), `check_mojibake` OK, `git diff --check` чистый, clang-format LLVM 19.1.7
+новые файлы и изменённые участки чистые.
+
+**Отклонения/открытые вопросы:**
+- Индикация/предупреждение о ненулевом центре в UI не реализована: `src/app/mt_app.c` и
+  `src/ui/*` вне зоны T-128; запланировано T-134. Примитив `fc_parity_center_nonzero()`
+  уже есть в общем профиле.
+- Полный ADR-040-профиль (рейты/PID/фильтры/тримы) не вводился: требуется ADR и T-129…T-131.
+- T-127 (RC smoothing) и T-126 (IMU) не трогались; патч 0030 меняет только CRSF-декодер,
+  патч 0017 — только CRSF-кодер, пересечений с RC smoothing нет.

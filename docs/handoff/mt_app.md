@@ -712,3 +712,21 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `ctest -LE "slow|level" -j4` — **62/62 PASS** (GL smoke SKIP); `ui_layer_unit` — **897**;
   `mt_app_e2e` — **343**; `app_bf_bridge_test` — **51** (bf) / **15** (cleanroom);
   `check_deps`/`check_flags`/`check_symbols`/`check_mojibake` OK; `git diff --check` чисто.
+
+### T-128 (2026-12-20): согласование RC-центра и газа между сборками
+
+- `src/app/mt_sim_fc.c/.h` не менялись: замороженный `fc_config` не имеет полей под общий
+  профиль, поэтому профиль T-128 живёт в приватном `src/fc_sitl/bf_host/fc_rc_parity.h`
+  и применяется внутри обеих сборок FC. Код приложения (CLI/сценарии/UI) не тронут.
+- Практическое следствие для приложения: рабочая точка газа сместилась — старый cleanroom
+  `(us−1000)/1000` заменён на BF-карту `0.070 + 0.930*(us−1050)/950` (idle 0.070 вместо 0.05).
+  Демо-значение `T_HOVER` в `mt_app` по-прежнему 1256/1242 мкс и остаётся валидным как
+  «restart/hover»; точная настройка газа и подсказок — T-134/T-129.
+- `mt_app_e2e` и `mt_app_smoke` в обеих сборках прошли без изменений (cleanroom 53 теста,
+  betaflight в headless-конфигурации); OSD cleanroom продолжает показывать процент стика
+  0..100%, как Betaflight (проверки `THR 0%`/`THR 50%` в `fc_sitl_unit` сохранены).
+- Предупреждение/индикация ненулевого центра в UI остаётся за T-134 (зона `src/ui`,
+  `src/app/mt_app.c`); в T-128 подготовлен примитив `fc_parity_center_nonzero()` и тесты
+  центров ±2/5/10 мкс.
+- Golden `det_hover_fc`/`det_hover_bf` ожидаемо расходятся (доказательства — в
+  `docs/handoff/fc_sitl.md`, раздел T-128); молча перегенерированы не были.
