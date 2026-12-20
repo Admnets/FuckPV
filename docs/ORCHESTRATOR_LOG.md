@@ -1515,3 +1515,12 @@
 - decisions: Добавлен §0 ORCHESTRATOR.md: по умолчанию main, одной фразы с именем ветки достаточно; в не-main ветке она родительская, дочерние PR сливаются в неё, main не изменяется (можно читать/fetch/merge main в свою ветку), один CI на родительской ветке; модели: giga — GigaChat 4 Reasoning, hy4 — Hy4 Flash, иначе DeepSeek v4.1 Flash, при недоступности спросить; все новые локальные ID (T/RESEARCH/AUDIT/ADR/HR/L/SPIKE и т.п.) с суффиксом -<BRANCH_NAME> (полное имя ветки), глобальные номера присваивает main-оркестратор при слиянии; §13 и §15 дополнены областью действия, AGENTS.md п.8/10/15 обновлены
 - next: Не-main оркестраторы руководствуются §0; новые ветки называют модель в имени (giga/hy4), локальные ID — с суффиксом -<BRANCH_NAME>
 - refs: docs/ORCHESTRATOR.md §0; §13; §15; AGENTS.md; L-162
+
+## L-001-deepseek — 2026-12-21 — Запущена T-119 (батчинг UI и меню ≤250 DC)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO начать T-119 (P1 графика: батчинг UI/меню ≤250 DC) в ветке `deepseek`; после приёмки перейти к T-121 (CPU bando/Betaflight)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `task/T-119-ui-batching` (worktree `wt_T-119`) от `deepseek`
+- checks: docs-only регистрация старта; check_mojibake и git diff --check перед коммитом; сборки/тесты выполняет субагент в своём worktree
+- decisions: T-119 in_progress (Dev-D/Dev-E, зона `src/render/rr_core.c`, `src/ui/`, тесты, handoff/perf); PR субагента направляется в `deepseek` (base = `deepseek`); `main` не изменяется; после приёмки T-119 — слияние squash-merge в `deepseek`, затем запуск T-121
+- next: дождаться PR/отчёта T-119; код-ревью, локальные гейты, слияние в `deepseek`; затем T-121
+- refs: T-119; T-121; L-163
