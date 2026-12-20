@@ -1299,3 +1299,12 @@
 - decisions: T-104 done (4601417), T-105 done (ffe2dde), T-106 done (d85e486); T-107 in_progress (infra/T-107-build-reuse-headless-preset) после merge волны 1; T-108 после T-107; T-095 остаётся заблокирована до T-107/T-108; T-109…T-112 Queue 2 не запускать
 - next: Принять T-107; затем запустить T-108 (валидация/переход cleanroom на clang-cl 20.1.8); после T-108 разблокировать T-095
 - refs: T-104; T-105; T-106; T-107; T-095; PR #92; PR #93; PR #94; L-137; L-138
+
+## L-140 — 2026-12-20 — T-107 принята; запускается T-108 (cleanroom на clang-cl 20.1.8)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять PR #95 T-107 (build-reuse/headless preset) и запустить T-108: валидация и переход Windows cleanroom на clang-cl 20.1.8 с сохранением GCC/MSVC-покрытия
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; CMakePresets.json; docs/DEV_SETUP.md; .github/workflows/ci.yml (предстоит T-108)
+- checks: PR #95 CI ci 50561966440 / betaflight 50561966316 success; configure windows-headless-nosdl 1.82s, SDL targets 0, mt_sim 1.33s; docs-only check_mojibake OK
+- decisions: T-107 done (2135632); T-108 in_progress (infra/T-108-clangcl-cleanroom): валидация cleanroom golden/SSIM/det/gates на clang-cl 20.1.8 через отдельный CI job/локальный пресет, сохранить windows-msvc и Linux GCC; T-095 разблокируется после T-108; Queue 2 не запускать
+- next: Принять T-108; после merge разблокировать T-095
+- refs: T-107; PR #95; 2135632; T-108; T-095; L-139
