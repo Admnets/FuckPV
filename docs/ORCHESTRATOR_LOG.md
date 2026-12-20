@@ -1398,3 +1398,12 @@
 - decisions: Постобработка или её части должны иметь переключатели (общий выключатель + части/проходы post_optics/post_vtx/post_grade/эффекты и visibility prep), сохраняться в settings_graphics.json; NO_POST даёт максимальный FPS, но ухудшает визуал; visibility = contrast+presharp
 - next: Задать PO вопросы по реализации оптимизации с рекомендованными дефолтами (макс. FPS/мин. потеря качества) и запланировать задачи; задачи не начинать
 - refs: T-089; PO note 2026-12-20; L-149
+
+## L-151 — 2026-12-20 — Ответы PO по оптимизации графики; запланированы T-114…T-123
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Зафиксировать ответы PO на 4 вопроса по реализации оптимизации и запланировать задачи T-114…T-123 (не запускать)
+- files: docs/current_research/09_9600gt_perf/report.md; docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; код/сборки не запускались; check_mojibake проверяется при коммите
+- decisions: Ответы PO: (1) постобработка — общий выключатель + тонкая настройка частей/эффектов; (2) быстрые пресеты — гибрид: Performance без тяжёлых FPV-эффектов (только visibility contrast+presharp), Competitive с лёгкими FPV-эффектами; (3) режим окна и разрешение ОТВЯЗАНЫ от пресетов (хранятся отдельно); (4) старт с Performance + подсказка, Ultra/True только вручную с предупреждением. План: T-114 7 пресетов/Custom/settings_graphics.json/UI; T-115 toggle post + compile-time шейдеры; T-116 visibility contrast+presharp; T-117 масштабы/SSAA/borderless + независимые окно/разрешение; T-118 финальный 1080p composite; T-119 UI batching ≤250 DC; T-120 sky/world шейдеры; T-121 CPU bando/BF; T-122 приёмка 9600GT 1080p clean stand; T-123 P2 динамическое разрешение. Все planned, не запускать без указания PO; AUDIT-010 зависит от T-114…T-123
+- next: Ждать указаний PO по запуску T-114…T-123; задачи не начинать
+- refs: T-089; PO note 2026-12-20; T-114…T-123; AUDIT-010; L-150
