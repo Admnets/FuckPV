@@ -1569,3 +1569,12 @@
 - decisions: T-001-deepseek done; без подавлений предупреждений и без изменения функциональности; `main` не изменялся; запускается следующий один CI-прогон на `deepseek` (`ci` + `betaflight-desktop`) по §15.4
 - next: дождаться зелёного CI на `deepseek`; зафиксировать run-id/результат в `L-007-deepseek`; далее ждать указаний PO
 - refs: T-001-deepseek; PR #131; 47ae4e3; CI 50661707586; CI 50661710500; L-005-deepseek
+
+## L-007-deepseek — 2026-12-21 — CI на deepseek зелёный после fix T-001-deepseek
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Зафиксировать результат повторного одного CI-прогона на `deepseek` (`ci` + `betaflight-desktop`) после слияния fix-задачи T-001-deepseek
+- files: docs/ORCHESTRATOR_LOG.md
+- checks: `ci` run 50662736532 — success, 7/7 job (linux-x64, linux-arm64, linux-x64 slow, wasm-node, windows-msvc, windows-clangcl-cleanroom, llvmpipe-smoke); `betaflight-desktop` run 50662740027 — success, 2/2 job (betaflight-desktop Linux x86_64, betaflight-windows Windows x86_64 clang-cl); предыдущие красные прогоны 50661707586/50661710500 заменены
+- decisions: волна T-119+T-121 принята на `deepseek` по зелёному CI (§15.4); `main` не изменялся; T-119, T-121 и T-001-deepseek — done
+- next: ждать указаний PO; ближайшая по графике — T-122 (приёмка 9600 GT 1920×1080, чистый стенд), затем T-123/T-137/T-124; parity T-126…T-135 остаются planned
+- refs: T-119; T-121; T-001-deepseek; CI 50662736532; CI 50662740027; L-006-deepseek
