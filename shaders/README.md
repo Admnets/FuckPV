@@ -13,10 +13,10 @@
 
 | # | Программа | Проход | Назначение | VS vec4 | FS vec4 | FS tex | FS ALU | Статус |
 |---|---|---|---|---:|---:|---:|---:|---|
-| 1 | `world_lightmap` | WORLD | BSP/сетка, diffuse × (lightmap + ambient) × CAO; `u_roll` (T-083) | 7 | 4 | 3 | 26 | исходник (референс) |
+| 1 | `world_lightmap` | WORLD | BSP/сетка, diffuse × (lightmap + ambient) × CAO; `u_roll` (T-083); T-120: rect LM/overbright в VS | 10 | 3 | 3 | 26 | исходник (референс) |
 | 2 | `prop_vertexlit` | PROPS | статические/динамические пропы, vertex light + 1 направленный; `u_roll` (T-083) | 10 | 5 | 1 | 18 | исходник |
 | 3 | `alpha_test` | ALPHA_TEST | листва, баннеры, сетки: discard, две стороны, ветер; `u_roll` (T-083) | 9 | 5 | 1 | 24 | исходник (референс) |
-| 4 | `sky` | SKY | fullscreen-квад: градиент zenith→horizon (INFO), солнце, процедурные облака | 1 | 9 | 2 | 48 | исходник |
+| 4 | `sky` | SKY | fullscreen-квад: градиент zenith→horizon (INFO), солнце, процедурные облака; T-120: `sqrt(h)` и repeated-squaring солнца | 1 | 9 | 2 | 48 | исходник |
 | 5 | `sprite_gate` | TRANSPARENT | билборды: номера ворот, маркеры КП, диски пропеллеров; `u_roll` (T-083) | 7 | 4 | 1 | 14 | исходник |
 | 6 | `particle` | TRANSPARENT | конфетти, пыль, брызги (CPU-симуляция, 4 верт/частицу); `u_roll` (T-083) | 5 | 3 | 1 | 10 | исходник |
 | 7 | `decal` | WORLD (после opaque) | blob-тень дрона, проецируемая тень ворот; `u_roll` (T-083) | 4 | 3 | 1 | 12 | исходник |
@@ -69,6 +69,23 @@ T-115 с runtime OSD-веткой; `*_no_osd`/`no_osd`/`no_scan_no_osd`/`no_dith
 эффекты не встраиваются (на 9600 GT 1080p-эффекты дороже внутреннего RT на +3…+7 мс).
 `identity` не удаляет OSD-композит, скан-линии и dither; dither/CRT отключаются только
 переключателями `RR__POST_FX_*`.
+
+**T-120 (сцена/небо/world-шейдеры, своих новых вариантов/битов нет; после merge с T-118 каталог — 14 программ / 62 варианта / 124 блоба):**
+- `sky.glsl`: `pow(h,0.55)` заменён на `sqrt(h)` (h^0.5; максимальная ошибка веса
+  градиента 0.035, ≤5/255 по цвету неба; SSIM/outlier golden не ослаблены), `pow(sd,256)` и
+  `pow(sd,8)` — общим repeated squaring (8 умножений, `sd^8` переиспользуется); ветка
+  `dir.y < 0` сохранена (branchless `step/mix` на 9600 GT оказался ~2.5 мс медленнее).
+  Шумовые выборки облаков — только в `base`; рантайм (`rr_render_frame`) всегда выбирает
+  compile-time `sky_no_clouds`, поэтому в горячем кадре их нет.
+- `world_lightmap.glsl`: маппинг `u_lm_rect` в атлас лайтмапа и множитель overbright
+  (`u_lm.x`) перенесены в вершинную стадию (`v_uv1` уже в rect, `v_light.a = ca*overbright`);
+  во фрагменте остались только 3 выборки текстур (diffuse/lightmap/detail), без remap
+  UV лайтмапа и без runtime-ветвлений; `RR_FOG_EXP2` стал compile-time веткой в VS (как у
+  `prop_vertexlit`). Varyings остались 4 (лишний `v_uv_det` на 9600 GT оказался медленнее).
+- `alpha_test.glsl`: `RR_FOG_EXP2` — compile-time ветка в VS; включение alpha-test и
+  двусторонность без runtime-ветвлений (`step`/тернарный select), `discard` сохранён.
+- A/B на GeForce 9600 GT 1920×1080 (NO_POST scene bench): сцена −0.6…−1.1 мс
+  (5–7 %), полный кадр — см. `docs/perf/render_retro.md` §31.
 
 Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
 `MAX_VARYING_VECTORS = 8`, `MAX_VERTEX_ATTRIBS = 8`, `MAX_TEXTURE_IMAGE_UNITS = 8`.
@@ -156,7 +173,7 @@ T-115 с runtime OSD-веткой; `*_no_osd`/`no_osd`/`no_scan_no_osd`/`no_dith
 | `particle` | `a_pos`, `a_uv0`, `a_color` | `u_mvp` | `u_particle`, `u_tint`, `u_params` | `alpha`, `RR_ADDITIVE` |
 | `decal` | `a_pos`, `a_uv0` | `u_mvp`, `u_decal` | `u_mask`, `u_color`, `u_params` | `blob`, `RR_CUTOUT` |
 | `ui_quad` | `a_pos`, `a_uv0`, `a_color` | `u_ortho` | `u_tex` (кроме `RR_UNLIT`), `u_tint`, `u_params` | `RR_UNLIT` (solid), `textured` |
-| `world_lightmap` | `a_pos`, `a_nrm`, `a_uv0`, `a_uv1`, `a_ca` | `u_mvp`, `u_fog`, `u_ambient`, `u_uv`, `u_roll` | `u_diffuse`, `u_lightmap`, `u_detail` (`RR_DETAIL`), `u_lm`, `u_fog_color`, `u_tint`, `u_lm_rect` | `base`, `RR_DETAIL`, `RR_FOG_EXP2` |
+| `world_lightmap` | `a_pos`, `a_nrm`, `a_uv0`, `a_uv1`, `a_ca` | `u_mvp`, `u_fog`, `u_ambient`, `u_uv`, `u_roll`, `u_lm`, `u_lm_rect` (T-120) | `u_diffuse`, `u_lightmap`, `u_detail` (`RR_DETAIL`), `u_lm` (`RR_DETAIL`), `u_fog_color`, `u_tint` | `base`, `RR_DETAIL`, `RR_FOG_EXP2` |
 | `prop_vertexlit` | `a_pos`, `a_nrm`, `a_uv0`, `a_color` | `u_mvp`, `u_normal`, `u_fog`, `u_roll` | `u_albedo`, `u_sun`, `u_sun_color`, `u_ambient`, `u_emissive` (`RR_EMISSIVE`), `u_fog_color`, `u_tint`, `u_static` | `base`, `RR_EMISSIVE`, `RR_FOG_EXP2` |
 | `alpha_test` | `a_pos`, `a_nrm`, `a_uv0`, `a_color` | `u_mvp`, `u_normal`, `u_wind`, `u_time`, `u_fog`, `u_sun`, `u_sun_color`, `u_roll` | `u_albedo`, `u_alpha`, `u_fog_color`, `u_ambient`, `u_sun`, `u_sun_color`, `u_tint` | `base`, `RR_WIND`, `RR_WIND`+`RR_FOG_EXP2` |
 | `sprite_gate` | `a_pos`, `a_uv0` | `u_mvp`, `u_color`, `u_fade`, `u_roll` | `u_atlas`, `u_tint`, `u_params` | `base`, `RR_ADDITIVE` |

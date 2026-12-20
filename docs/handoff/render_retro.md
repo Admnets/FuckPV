@@ -3481,3 +3481,64 @@ CPU-селектор `rr__core_post_select_optics_variant_vis(...)` (и обёр
   1080p-проход shader остаётся).
 - p95 на 9600 GT 1080p 25 % остаётся >16,7 мс (стартовые/фоновые спайки); окончательная
   приёмка 60+ и чистый стенд — T-122. T-114 (пресеты/Custom) и T-122 не входят в T-118.
+
+## T-120: сцена/небо/world-шейдеры (GeForce 9600 GT, P1.6)
+
+**Статус:** T-120 (2026-12-20), ветка `task/T-120-sky-world-shaders` (от `main` 9b02e5e +
+merge `main` `c36718d`/T-118). Зона: `shaders/src/{sky,world_lightmap,alpha_test}.glsl`, `shaders/variants.json`,
+`shaders/README.md`, `tests/tooling/test_shader_gen.py`, `docs/handoff/render_retro.md`,
+`docs/perf/render_retro.md`. Пост-шейдеры (`post_*`), `src/render/rr_core.c`, `include/mt_api/*`,
+`src/app/*`, `src/platform/*`, `src/ui/*`, `research/`, `docs/STATUS.md`/журнал не менялись.
+T-120 не менял пост-шейдеры/`rr_core.c` (изменения `post_final`/`RR_GRADE_NO_OSD`/`rr_core.*`
+пришли merge из T-118); своих вариантов/define-битов T-120 не добавляет; после merge каталог —
+**14 программ / 62 варианта / 124 блоба**.
+
+### Изменения шейдеров
+
+- `sky.glsl`: `mix(horizon, zenith, pow(h,0.55))` → `mix(horizon, zenith, sqrt(h))` (h^0.5;
+  максимальная ошибка веса 0.035, ≤5/255 неба; визуально/SSIM-проверено); `pow(sd,256)` и
+  `pow(sd,8)` → общее repeated squaring (`s2..s8..s256`, 8 умножений); ветка `dir.y < 0`
+  оставлена (branchless `step/mix` на 9600 GT дал +2,4 мс); облачный `if` и две шумовые
+  выборки остались только в `base`-варианте, который рантайм не выбирает
+  (`rr_render_frame` → `sky_no_clouds`), поэтому в горячем кадре шумовых выборок нет.
+- `world_lightmap.glsl`: `u_lm_rect` (атлас лайтмапа) и `u_lm.x` (overbright) перенесены в VS:
+  `v_uv1` уже в rect; `v_light = vec4(ambient*intensity*ca, ca*overbright)`; во фрагменте нет
+  remap UV лайтмапа, overbright-умножения и runtime-ветвлений. `RR_FOG_EXP2` — compile-time
+  ветка в VS. Число varying'ов сохранено 4: `v_uv_det` (5-й varying) на 9600 GT оказался
+  медленнее на bando, поэтому detail-UV по-прежнему `v_uv0 * u_lm.y` во фрагменте.
+  Uniform-бюджет: VS 10 vec4, FS 3 vec4 + 3 сэмплера (документировано в `variants.json`/README).
+- `alpha_test.glsl`: `RR_FOG_EXP2` — compile-time ветка в VS; alpha-test enable (`step`) и
+  двусторонняя нормаль (`gl_FrontFacing ? 1 : -1`) без runtime-ветвлений; `discard` сохранён.
+- `tests/tooling/test_shader_gen.py`: в `parity_edits` добавлены обратимые T-120-правки для
+  `world_lightmap`/`alpha_test`, чтобы parity с research (T-042/T-083) оставалась проверяемой.
+
+### Замеры и приёмка (подробно — `docs/perf/render_retro.md` §32)
+
+- Scene-only A/B (`mt_gl_smoke --bench 200`, 1920×1080, NO_POST, реальный GL 9600 GT):
+  **−0,42…−1,26 мс** по 5 камерам (`race_ring`/`bando`, −2,2…−7,4 %); в низконагрузочной
+  серии `race_ring/start_spawn` 18,624→17,531 мс и `bando/hangar_a` 17,298→16,410 мс.
+- Полный кадр `mt_app` 1920×1080, 200 кадров, окно, vsync 0:
+  - **100 % RT:** `race_ring` mean 57,961→56,842 мс (17,17→17,51 FPS, −1,12 мс/−1,9 %),
+    `bando` (`stage4-bando`) mean 59,694→58,697 мс (16,67→16,95 FPS, −1,0 мс/−1,7 %);
+  - **25 % RT:** разницы нет в пределах шума (медианы 23,5–23,6 мс race / 28,2–28,5 мс bando;
+    savings сцены масштабируется ×1/16 и ниже шума; отдельные спайки — фон рабочего стола/T-118).
+  - 60+ FPS не заявляются; приёмка — T-122.
+- Golden/SSIM (пороги не менялись): `render_golden_test` **569/569 PASS** — synthetic mean
+  SSIM 0,999479 / min 0,999320 / max outlier 0,000052; `race_ring` mean 0,997256 / min 0,993841
+  / max outlier 0,004323; `bando` mean 0,994861 / min 0,989795 / max outlier 0,003542.
+- Тесты/гейты (после merge с T-118): `shader_gen_test` 1801/0 (14/62/124),
+  `render_retro_shader_unit` 3625/0, `render_retro_core_unit` 1873/0,
+  `render_retro_post_gl_test` PASS (реальный GL), `mt_gl_smoke_test` PASS (реальный GL),
+  `render_golden_test` 569/569 PASS, `check_deps` OK (14), `check_flags` OK (30, clang-cl),
+  `check_symbols` OK (9 библиотек, 73 804 инструкции), `check_mojibake` OK (664),
+  `git diff --check` OK.
+
+### Отклонения/ограничения
+
+- `pow(h,0.55)` заменён на `sqrt(h)` (приближение; ошибка градиента неба ≤5/255), а не
+  polynomial-аппроксимацию: на 9600 GT polynomial оказался медленнее `pow`, `sqrt` — быстрее;
+  golden/SSIM и outlier-пороги пройдены без ослабления.
+- Шум облаков (`sky` base с двумя выборками) в рантайме не используется (`sky_no_clouds`);
+  сам `base`-вариант сохранён и компилируется, его визуал не менялся.
+- Микрооптимизации пост-шейдеров/композита и внутренний масштаб — зоны T-115/T-116/T-118/T-123;
+  T-120 даёт резерв сцены для 40–50 %/native, но не решает 60 FPS на 9600 GT сам по себе.

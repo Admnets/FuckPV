@@ -51,6 +51,10 @@ void main() {
     gl_Position = clip;
 
     float dist = gl_Position.w;
+#ifdef RR_FOG_EXP2
+    float d = u_fog.z * dist;
+    float f = 1.0 - exp(-d * d);
+#else
     float f = 0.0;
     if (u_fog.w > 0.5) {
         if (u_fog.w < 1.5) {
@@ -60,6 +64,7 @@ void main() {
             f = 1.0 - exp(-d * d);
         }
     }
+#endif
     v_fog = clamp(f, 0.0, 1.0);
 
     v_uv = a_uv0;
@@ -93,17 +98,14 @@ varying float v_fog;
 
 void main() {
     vec4 t = texture2D(u_albedo, v_uv);
-    if (u_alpha.y > 0.5) {
-        if (t.a < u_alpha.x) {
-            discard;
-        }
+    // T-120: branchless enable (u_alpha.y is 0/1); the discard itself stays.
+    if (t.a < u_alpha.x * step(0.5, u_alpha.y)) {
+        discard;
     }
 
     vec3 n = normalize(v_nrm);
 #ifdef RR_TWOSIDED
-    if (!gl_FrontFacing) {
-        n = -n;
-    }
+    n *= gl_FrontFacing ? 1.0 : -1.0;
 #endif
 
     float ndl = max(dot(n, u_sun.xyz), 0.0) * u_sun.w;

@@ -469,6 +469,103 @@ def main() -> int:
 
         parity_edits = {
             "world_lightmap.glsl": [
+                # T-120: fast-math / ALU layout edits (reverted first, then T-042/T-083).
+                (
+                    "// Uniform budget: VS 10 vec4, FS 3 vec4 + 3 samplers. Varyings: 4.\n"
+                    "// T-120: the lightmap rect and the overbright scale are applied per vertex\n"
+                    "// (v_uv1 already maps to the atlas rect, v_light.a carries ca*overbright);\n"
+                    "// the fragment does no lightmap UV remap and no runtime branching. Keeping\n"
+                    "// 4 varyings avoids the extra interpolator cost on the 9600 GT.\n",
+                    "// Uniform budget: VS 7 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.\n",
+                ),
+                (
+                    "uniform vec4 u_roll;     // xy: rolling-shutter shear/shift (T-083; 0 = off)\n"
+                    "uniform vec4 u_lm;       // x: overbright scale, y: detail tiling (T-120)\n"
+                    "uniform vec4 u_lm_rect;  // xy: rect min uv, zw: rect max uv (T-120: moved to VS)\n",
+                    "uniform vec4 u_roll;     // xy: rolling-shutter shear/shift (T-083; 0 = off)\n",
+                ),
+                (
+                    "varying vec4  v_light;   // rgb: ambient*ca, a: ca*overbright\n",
+                    "varying vec4  v_light;   // rgb: ambient*ca, a: ca\n",
+                ),
+                (
+                    "#ifdef RR_FOG_EXP2\n"
+                    "    float d = u_fog.z * dist;\n"
+                    "    float f = 1.0 - exp(-d * d);\n"
+                    "#else\n"
+                    "    float f = 0.0;\n"
+                    "    if (u_fog.w > 0.5) {\n"
+                    "        if (u_fog.w < 1.5) {\n"
+                    "            f = (dist - u_fog.x) / max(u_fog.y - u_fog.x, 0.001);\n"
+                    "        } else {\n"
+                    "            float d = u_fog.z * dist;\n"
+                    "            f = 1.0 - exp(-d * d);\n"
+                    "        }\n"
+                    "    }\n"
+                    "#endif\n",
+                    "    float f = 0.0;\n"
+                    "    if (u_fog.w > 0.5) {\n"
+                    "        if (u_fog.w < 1.5) {\n"
+                    "            f = (dist - u_fog.x) / max(u_fog.y - u_fog.x, 0.001);\n"
+                    "        } else {\n"
+                    "            float d = u_fog.z * dist;\n"
+                    "            f = 1.0 - exp(-d * d);\n"
+                    "        }\n"
+                    "    }\n",
+                ),
+                (
+                    "    // Lightmap carries the sun + one bounce; ambient is the only runtime term,\n"
+                    "    // which lets time-of-day tint the level without re-baking. T-120: the\n"
+                    "    // lightmap overbright factor rides in v_light.a instead of a fragment mul.\n"
+                    "    v_light = vec4(u_ambient.rgb * u_ambient.a * a_ca, a_ca * u_lm.x);\n"
+                    "\n"
+                    "    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;\n"
+                    "    v_uv1 = u_lm_rect.xy + a_uv1 * (u_lm_rect.zw - u_lm_rect.xy);\n",
+                    "    // Lightmap carries the sun + one bounce; ambient is the only runtime term,\n"
+                    "    // which lets time-of-day tint the level without re-baking.\n"
+                    "    v_light = vec4(u_ambient.rgb * u_ambient.a * a_ca, a_ca);\n"
+                    "\n"
+                    "    v_uv0 = a_uv0 * u_uv.xy + u_uv.zw;\n"
+                    "    v_uv1 = a_uv1;\n",
+                ),
+                (
+                    "#ifdef RR_DETAIL\n"
+                    "uniform sampler2D u_detail;\n"
+                    "#endif\n"
+                    "uniform vec4 u_lm;         // x is carried in v_light.a; y: detail tiling\n"
+                    "uniform vec4 u_fog_color;  // rgb: fog colour\n"
+                    "uniform vec4 u_tint;       // rgb: material tint\n",
+                    "#ifdef RR_DETAIL\n"
+                    "uniform sampler2D u_detail;\n"
+                    "#endif\n"
+                    "uniform vec4 u_lm;         // x: overbright scale, y: detail tiling, z: unused, w: unused\n"
+                    "uniform vec4 u_fog_color;  // rgb: fog colour\n"
+                    "uniform vec4 u_tint;       // rgb: material tint\n"
+                    "uniform vec4 u_lm_rect;    // xy: rect min uv, zw: rect max uv\n",
+                ),
+                (
+                    "varying vec4  v_light;\n"
+                    "\n"
+                    "void main() {\n"
+                    "    vec3 albedo = texture2D(u_diffuse, v_uv0).rgb * u_tint.rgb;\n",
+                    "varying vec4  v_light;\n"
+                    "\n"
+                    "void main() {\n"
+                    "    vec2 uv0 = v_uv0;\n"
+                    "    vec3 albedo = texture2D(u_diffuse, uv0).rgb * u_tint.rgb;\n",
+                ),
+                (
+                    "    vec3 det = texture2D(u_detail, v_uv0 * u_lm.y).rgb;\n",
+                    "    vec3 det = texture2D(u_detail, uv0 * u_lm.y).rgb;\n",
+                ),
+                (
+                    "    // RGB565 lightmap stores radiance / overbright_scale; v_light.a carries\n"
+                    "    // ca * overbright and v_uv1 is already mapped to the atlas rect (T-120).\n"
+                    "    vec3 lm = texture2D(u_lightmap, v_uv1).rgb;\n",
+                    "    // RGB565 lightmap stores radiance / overbright_scale; multiply it back.\n"
+                    "    vec2 lm_uv = u_lm_rect.xy + v_uv1 * (u_lm_rect.zw - u_lm_rect.xy);\n"
+                    "    vec3 lm = texture2D(u_lightmap, lm_uv).rgb * u_lm.x;\n",
+                ),
                 ("// Uniform budget: VS 7 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.\n",
                  "// Uniform budget: VS 6 vec4, FS 4 vec4 + 3 samplers. Varyings: 4.\n"),
                 ("uniform vec4 u_uv;       // xy: uv scale, zw: uv offset\n"
@@ -496,6 +593,55 @@ def main() -> int:
                  "    vec3 lm = texture2D(u_lightmap, v_uv1).rgb * u_lm.x;\n"),
             ],
             "alpha_test.glsl": [
+                # T-120: compile-time fog + branchless alpha/face handling.
+                (
+                    "#ifdef RR_FOG_EXP2\n"
+                    "    float d = u_fog.z * dist;\n"
+                    "    float f = 1.0 - exp(-d * d);\n"
+                    "#else\n"
+                    "    float f = 0.0;\n"
+                    "    if (u_fog.w > 0.5) {\n"
+                    "        if (u_fog.w < 1.5) {\n"
+                    "            f = (dist - u_fog.x) / max(u_fog.y - u_fog.x, 0.001);\n"
+                    "        } else {\n"
+                    "            float d = u_fog.z * dist;\n"
+                    "            f = 1.0 - exp(-d * d);\n"
+                    "        }\n"
+                    "    }\n"
+                    "#endif\n",
+                    "    float f = 0.0;\n"
+                    "    if (u_fog.w > 0.5) {\n"
+                    "        if (u_fog.w < 1.5) {\n"
+                    "            f = (dist - u_fog.x) / max(u_fog.y - u_fog.x, 0.001);\n"
+                    "        } else {\n"
+                    "            float d = u_fog.z * dist;\n"
+                    "            f = 1.0 - exp(-d * d);\n"
+                    "        }\n"
+                    "    }\n",
+                ),
+                (
+                    "    // T-120: branchless enable (u_alpha.y is 0/1); the discard itself stays.\n"
+                    "    if (t.a < u_alpha.x * step(0.5, u_alpha.y)) {\n"
+                    "        discard;\n"
+                    "    }\n"
+                    "\n"
+                    "    vec3 n = normalize(v_nrm);\n"
+                    "#ifdef RR_TWOSIDED\n"
+                    "    n *= gl_FrontFacing ? 1.0 : -1.0;\n"
+                    "#endif\n",
+                    "    if (u_alpha.y > 0.5) {\n"
+                    "        if (t.a < u_alpha.x) {\n"
+                    "            discard;\n"
+                    "        }\n"
+                    "    }\n"
+                    "\n"
+                    "    vec3 n = normalize(v_nrm);\n"
+                    "#ifdef RR_TWOSIDED\n"
+                    "    if (!gl_FrontFacing) {\n"
+                    "        n = -n;\n"
+                    "    }\n"
+                    "#endif\n",
+                ),
                 ("// Uniform budget: VS 9 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.\n",
                  "// Uniform budget: VS 8 vec4, FS 5 vec4 + 2 samplers. Varyings: 5.\n"),
                 ("uniform mat4 u_mvp;\nuniform mat3 u_normal;\n",

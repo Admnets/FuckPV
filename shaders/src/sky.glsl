@@ -4,6 +4,12 @@
 // Variants: RR_NO_CLOUDS (skip the two noise fetches).
 // The quad is drawn last in the opaque phase at z = w (depthFunc LEQUAL, depth write off).
 // Uniform budget: VS 0 vec4, FS 9 vec4 + 1 sampler. Varyings: 1.
+//
+// T-120 (GeForce 9600 GT A/B): pow(h,0.55) -> sqrt(h) (h^0.5; max gradient
+// weight error 0.035, <=5/255 sky delta) and pow(sd,256)/pow(sd,8) -> shared
+// repeated squaring. The below-horizon branch is kept: a branchless step/mix
+// was measured ~2.5 ms slower on the 9600 GT. rr_render_frame selects the
+// RR_NO_CLOUDS variant, so the noise fetches are not on the hot path.
 
 attribute vec2 a_pos;
 
@@ -35,13 +41,22 @@ void main() {
 
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 horizon = u_horizon.rgb;
-    vec3 col = mix(horizon, u_zenith.rgb, pow(h, 0.55));
+    vec3 col = mix(horizon, u_zenith.rgb, sqrt(h));
     if (dir.y < 0.0) {
         col = mix(horizon, horizon * 0.55, clamp(-dir.y * 2.5, 0.0, 1.0));
     }
 
     float sd = max(dot(dir, u_sun.xyz), 0.0);
-    col += u_sun_color.rgb * (pow(sd, 256.0) * 1.5 + pow(sd, 8.0) * 0.18) * u_sun.w;
+    // Shared repeated squaring yields sd^8 and sd^256 without pow().
+    float s2 = sd * sd;
+    float s4 = s2 * s2;
+    float s8 = s4 * s4;
+    float s16 = s8 * s8;
+    float s32 = s16 * s16;
+    float s64 = s32 * s32;
+    float s128 = s64 * s64;
+    float s256 = s128 * s128;
+    col += u_sun_color.rgb * (s256 * 1.5 + s8 * 0.18) * u_sun.w;
 
 #ifndef RR_NO_CLOUDS
     float cover = u_sun_color.a;
