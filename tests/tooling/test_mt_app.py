@@ -932,6 +932,105 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("ui_screen=flight" in out, "e2e restart: final screen != flight")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e restart: nan/dropped")
 
+    # 5c) T-101 (PP3): hot-plug HID и выбор устройства при нескольких HID
+    #     (виртуальные устройства через внутренний тестовый хук; e2e/headless).
+    hp_dir = work / "hotplug"
+    hp_dir.mkdir(parents=True, exist_ok=True)
+    hp_settings = hp_dir / "settings_ui.json"
+    hp_hid = hp_dir / "settings_hid.json"
+    for p in (hp_settings, hp_hid):
+        if p.exists():
+            p.unlink()
+    r = run([app, "--headless", "--scenario", "hotplug", "--settings", str(hp_settings)],
+            work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e hotplug rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("mt_app: OK" in out, "e2e hotplug: missing OK")
+    chk.check("SCENARIO name=hotplug frames=190" in out, "e2e hotplug: scenario/frames")
+    chk.check("SCREEN from=main to=settings" in out, "e2e hotplug: settings not opened")
+    chk.check("HID_DEVICE_SETTINGS" in out and "loaded=0" in out,
+              "e2e hotplug: fresh settings not reported")
+    chk.check('evt=attached devices=2 active=0 selected=0 backend=replay '
+              'keyboard_fallback=0 manual_keyboard=0 path=virtual://hp-a' in out,
+              "e2e hotplug: second device attach/active A wrong")
+    chk.check("HID_DEVICE_SELECT source=key slot=1 index=1 path=virtual://hp-b ok=1" in out,
+              "e2e hotplug: select B key did not switch")
+    chk.check("HID_DEVICE_SAVED" in out and "ok=1" in out,
+              "e2e hotplug: selection not saved")
+    chk.check(out.count("HID_DEVICE_SAVED") >= 3, "e2e hotplug: expected >=3 saves")
+    chk.check('evt=switched devices=2 active=0 selected=0 backend=replay '
+              'keyboard_fallback=0 manual_keyboard=0 path=virtual://hp-b '
+              'product="Virtual Pocket B"' in out,
+              "e2e hotplug: switch to B not logged")
+    chk.check('evt=detached devices=1 active=0 selected=0' in out and
+              'path=virtual://hp-b' in out,
+              "e2e hotplug: detach A / keep B not logged")
+    chk.check("HID_DEVICE_SELECT source=key slot=1 index=-1 path=keyboard ok=1" in out,
+              "e2e hotplug: keyboard selection via UI keys failed")
+    chk.check('evt=switched+keyboard_fallback devices=1 active=-1 selected=-1 '
+              'backend=keyboard keyboard_fallback=1 manual_keyboard=1' in out,
+              "e2e hotplug: manual keyboard fallback not logged")
+    chk.check('evt=attached devices=2 active=-1 selected=-1 backend=keyboard '
+              'keyboard_fallback=1 manual_keyboard=1' in out,
+              "e2e hotplug: manual keyboard overridden by attach")
+    chk.check("HID_DEVICE_SELECT source=key slot=0 index=0 path=virtual://hp-b ok=1" in out,
+              "e2e hotplug: leaving manual keyboard failed")
+    chk.check('evt=switched+keyboard_left devices=2 active=0 selected=0' in out,
+              "e2e hotplug: keyboard->device switch not logged")
+    chk.check('evt=detached+switched devices=1' in out and
+              'path=virtual://hp-a' in out,
+              "e2e hotplug: active B detach did not switch to A")
+    chk.check(out.count('evt=detached+switched+keyboard_fallback devices=0') >= 2,
+              "e2e hotplug: last-device detach did not fall back to keyboard")
+    chk.check('evt=attached+switched+keyboard_left devices=1' in out and
+              'path=virtual://hp-b' in out,
+              "e2e hotplug: reattach did not leave keyboard")
+    chk.check("hid_hotplug_devices=0" in out and "hid_hotplug_selected=-1" in out and
+              "hid_hotplug_keyboard=1" in out and "hid_hotplug_manual_kb=0" in out,
+              "e2e hotplug: final hotplug summary wrong")
+    chk.check(_num(out, "hid_hotplug_switches") == 7,
+              f"e2e hotplug: switches={_num(out, 'hid_hotplug_switches')}")
+    chk.check(_num(out, "hid_hotplug_events") == 10,
+              f"e2e hotplug: events={_num(out, 'hid_hotplug_events')}")
+    chk.check("hid_device_loaded=0" in out and "hid_device_saved=3" in out,
+              "e2e hotplug: device settings summary wrong")
+    chk.check("hid_mode=keyboard" in out, "e2e hotplug: final HID mode != keyboard")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e hotplug: nan/dropped")
+    chk.check(hp_hid.exists(), "e2e hotplug: settings_hid.json not created")
+    hcontent = hp_hid.read_text(encoding="utf-8") if hp_hid.exists() else ""
+    try:
+        hj = json.loads(hcontent)
+    except Exception as exc:  # noqa: BLE001
+        hj = {}
+        chk.check(False, f"e2e hotplug: settings_hid.json invalid: {exc}")
+    chk.check(hj.get("format_version") == 1, "e2e hotplug: hid settings version")
+    chk.check(hj.get("device_path") == "virtual://hp-b",
+              f"e2e hotplug: saved device_path={hj.get('device_path')}")
+    chk.check(hj.get("prefer_keyboard") is False, "e2e hotplug: saved prefer_keyboard != false")
+    # Сохранённый выбор читается обратно.
+    r = run([app, "--headless", "--frames", "5", "--settings", str(hp_settings)],
+            work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e hotplug reload rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("HID_DEVICE_SETTINGS" in out and "loaded=1" in out and
+              "device_path=virtual://hp-b" in out,
+              "e2e hotplug: saved device_path not reloaded")
+    chk.check("hid_device_loaded=1" in out and "hid_device_saved=0" in out,
+              "e2e hotplug: reload summary wrong")
+    # Сохранённый выбор клавиатуры: устройство не перехватывает ввод даже при attach.
+    hp_hid.write_text('{"format_version": 1, "device_path": "", "prefer_keyboard": true}\n',
+                      encoding="utf-8")
+    r = run([app, "--headless", "--scenario", "hotplug", "--frames", "3",
+             "--settings", str(hp_settings)], work, timeout=60)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e hotplug kbpref rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("HID_DEVICE_SETTINGS" in out and "loaded=1" in out and
+              "pref_keyboard=1" in out,
+              "e2e hotplug: saved keyboard preference not loaded")
+    chk.check("hid_hotplug_manual_kb=1" in out and "hid_hotplug_keyboard=1" in out,
+              "e2e hotplug: saved keyboard preference not applied")
+    chk.check("HID mode=keyboard" in out, "e2e hotplug: keyboard preference mode != keyboard")
+
     # 6) quit: Esc -> модалка CONFIRM_QUIT_APP -> подтверждение -> UI_REQ_QUIT_APP.
     r = run([app, "--headless", "--scenario", "quit", "--no-save"], work, timeout=60)
     out = r.stdout

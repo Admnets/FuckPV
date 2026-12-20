@@ -193,6 +193,23 @@ typedef struct {
     float kb_axes[8];
     uint32_t kb_prev_buttons;
     int kb_have;
+
+    /* T-101: hot-plug и выбор устройства (внутреннее состояние, не публичный ABI). */
+    uint32_t hp_generation;
+    uint32_t hp_refresh_count;
+    uint32_t hp_events_pending;
+    uint32_t hp_last_events;
+    uint32_t hp_switches;
+    int hp_enabled;
+    int hp_prev_ready;
+    int hp_manual_keyboard;
+    int hp_prefer_keyboard;
+    int hp_debug_override;
+    uint32_t hp_debug_gen;
+    char hp_pref_path[256];
+    char hp_prev_paths[HID_INTERNAL_MAX_DEVICES][256];
+    int hp_prev_count;
+    hid_device_config hp_cfg;
 } hid_state;
 
 static hid_state g_hid;
@@ -1403,8 +1420,36 @@ void hid_shutdown(void) {
     hid_queue_reset();
 }
 
+static void hid_active_first_reorder(void) {
+    int i;
+    if (!g_hid.device_open) {
+        return;
+    }
+    if (g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD) {
+        return;
+    }
+    if (g_hid.open_info.path[0] == '\0') {
+        return;
+    }
+    for (i = 0; i < g_hid.device_count; i++) {
+        if (strcmp(g_hid.devices[i].path, g_hid.open_info.path) == 0) {
+            if (i != 0) {
+                hid_device_info tmp = g_hid.devices[0];
+                g_hid.devices[0] = g_hid.devices[i];
+                g_hid.devices[i] = tmp;
+            }
+            break;
+        }
+    }
+}
+
 static int hid_refresh_devices(void) {
     int total;
+    if (g_hid.hp_debug_override) {
+        g_hid.enumerated = 1;
+        hid_active_first_reorder();
+        return g_hid.device_count;
+    }
     memset(g_hid.devices, 0, sizeof(g_hid.devices));
     total = hid__be_enumerate(g_hid.devices, HID_INTERNAL_MAX_DEVICES);
     if (total < 0) {
@@ -1417,6 +1462,7 @@ static int hid_refresh_devices(void) {
     }
     g_hid.device_count = total;
     g_hid.enumerated = 1;
+    hid_active_first_reorder();
     return total;
 }
 
@@ -1535,7 +1581,7 @@ static void hid_apply_open_cfg(const hid_profile *p, const hid_device_config *cf
     }
 }
 
-int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
+static int hid_open_impl(mt_id_t device_id, const hid_device_config *cfg, int internal) {
     const hid_profile *p;
     hid_device_config eff;
     hid_device_info info;
@@ -1596,12 +1642,33 @@ int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
                     backend = HID_BACKEND_HIDAPI;
                 }
             }
-        } else {
+        } else if (g_hid.hp_manual_keyboard && (eff.flags & HID_OPEN_KEYBOARD_FALLBACK) != 0u &&
+                   hid__be_supported(HID_BACKEND_KEYBOARD)) {
+            /* T-101: пользователь явно выбрал клавиатуру в настройках. */
+            backend = HID_BACKEND_KEYBOARD;
+            hid_fill_virtual_info(&info, HID_BACKEND_KEYBOARD);
+            memcpy(info.path, "virtual://keyboard", 19);
+            have_info = 1;
+            found = 1;
+        } else if (g_hid.hp_pref_path[0] != '\0') {
+            /* T-101: предпочитаемое (сохранённое) устройство, если присутствует. */
             for (i = 0; i < g_hid.device_count; i++) {
                 hid_backend b = (hid_backend)g_hid.devices[i].backend;
-                if (b == HID_BACKEND_REPLAY) {
+                if (!hid__be_supported(b)) {
                     continue;
                 }
+                if (strcmp(g_hid.devices[i].path, g_hid.hp_pref_path) == 0) {
+                    info = g_hid.devices[i];
+                    have_info = 1;
+                    backend = b;
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            for (i = 0; i < g_hid.device_count; i++) {
+                hid_backend b = (hid_backend)g_hid.devices[i].backend;
                 if (!hid__be_supported(b)) {
                     continue;
                 }
@@ -1743,8 +1810,20 @@ int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
     memset(g_hid.kb_ch, 0, sizeof(g_hid.kb_ch));
     memset(g_hid.kb_axes, 0, sizeof(g_hid.kb_axes));
     g_hid.kb_prev_buttons = 0u;
+    if (!internal && (eff.flags & HID_OPEN_AUTO_RECONNECT) != 0u) {
+        /* T-101: конфиг для автопереоткрытия/переключения при hot-plug. */
+        g_hid.hp_cfg = eff;
+        g_hid.hp_cfg.struct_size = (uint32_t)sizeof(hid_device_config);
+        g_hid.hp_cfg.backend = HID_BACKEND_AUTO;
+        g_hid.hp_enabled = 1;
+    }
+    hid_active_first_reorder();
     hid__backend_event(HID_EVT_ATTACHED);
     return 0;
+}
+
+int hid_open(mt_id_t device_id, const hid_device_config *cfg) {
+    return hid_open_impl(device_id, cfg, 0);
 }
 
 int hid_close(void) {
@@ -1758,6 +1837,520 @@ int hid_close(void) {
     g_hid.in_failsafe = 1;
     hid__backend_event(HID_EVT_DETACHED);
     return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* T-101: hot-plug и выбор устройства                                         */
+/* ------------------------------------------------------------------------- */
+
+static void hid_hp_copy(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (!dst || cap == 0u) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1u;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int hid_hotplug_find_path(const char *path) {
+    int i;
+    if (!path || path[0] == '\0') {
+        return -1;
+    }
+    for (i = 0; i < g_hid.device_count; i++) {
+        if (strcmp(g_hid.devices[i].path, path) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int hid_hotplug_open_index(int idx) {
+    hid_device_config cfg;
+    if (idx < 0 || idx >= g_hid.device_count) {
+        return -(int)MT_ERR_INVALID;
+    }
+    cfg = (g_hid.hp_cfg.struct_size != 0u) ? g_hid.hp_cfg : g_hid.open_cfg;
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.path[0] = '\0';
+    cfg.backend = HID_BACKEND_AUTO;
+    return hid_open_impl((mt_id_t)idx, &cfg, 1);
+}
+
+static int hid_hotplug_open_keyboard(void) {
+    hid_device_config cfg;
+    if (!hid__be_supported(HID_BACKEND_KEYBOARD)) {
+        return -(int)MT_ERR_CONFIG;
+    }
+    cfg = (g_hid.hp_cfg.struct_size != 0u) ? g_hid.hp_cfg : g_hid.open_cfg;
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.path[0] = '\0';
+    cfg.backend = HID_BACKEND_KEYBOARD;
+    return hid_open_impl(HID_DEVICE_ANY, &cfg, 1);
+}
+
+static int hid_hotplug_pick_index(void) {
+    const hid_profile *p = hid_get_profile();
+    hid_device_config mcfg;
+    int i;
+    if (g_hid.hp_pref_path[0] != '\0') {
+        i = hid_hotplug_find_path(g_hid.hp_pref_path);
+        if (i >= 0) {
+            return i;
+        }
+    }
+    memset(&mcfg, 0, sizeof(mcfg));
+    mcfg.struct_size = (uint32_t)sizeof(mcfg);
+    mcfg.vendor_id = g_hid.hp_cfg.vendor_id;
+    mcfg.product_id = g_hid.hp_cfg.product_id;
+    mcfg.backend = HID_BACKEND_AUTO;
+    for (i = 0; i < g_hid.device_count; i++) {
+        hid_backend b = (hid_backend)g_hid.devices[i].backend;
+        if (!hid__be_supported(b)) {
+            continue;
+        }
+        if (hid_device_matches(&g_hid.devices[i], &mcfg, p, HID_BACKEND_AUTO)) {
+            return i;
+        }
+    }
+    for (i = 0; i < g_hid.device_count; i++) {
+        hid_backend b = (hid_backend)g_hid.devices[i].backend;
+        if (!hid__be_supported(b)) {
+            continue;
+        }
+        if (g_hid.devices[i].usage_page == 1u &&
+            (g_hid.devices[i].usage == 4u || g_hid.devices[i].usage == 5u)) {
+            return i;
+        }
+    }
+    for (i = 0; i < g_hid.device_count; i++) {
+        hid_backend b = (hid_backend)g_hid.devices[i].backend;
+        if (hid__be_supported(b)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void hid_hotplug_reconcile(uint32_t *events) {
+    int active_kb;
+    int active_real;
+    int active_exists = 0;
+    int idx;
+    int i;
+
+    if (!g_hid.hp_enabled) {
+        return;
+    }
+    active_kb = g_hid.device_open && g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD;
+    active_real = g_hid.device_open && !active_kb;
+    if (active_real) {
+        if (g_hid.open_info.path[0] == '\0') {
+            active_exists = 1;
+        } else {
+            for (i = 0; i < g_hid.device_count; i++) {
+                if (strcmp(g_hid.devices[i].path, g_hid.open_info.path) == 0) {
+                    active_exists = 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (g_hid.hp_manual_keyboard) {
+        if (!active_kb) {
+            if (hid_hotplug_open_keyboard() == 0) {
+                *events |= HID_HOTPLUG_EVT_SWITCHED | HID_HOTPLUG_EVT_KEYBOARD_FALLBACK;
+            } else {
+                *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
+            }
+        }
+        return;
+    }
+
+    if (active_real && active_exists) {
+        if (g_hid.hp_pref_path[0] != '\0' &&
+            strcmp(g_hid.hp_pref_path, g_hid.open_info.path) != 0) {
+            idx = hid_hotplug_find_path(g_hid.hp_pref_path);
+            if (idx >= 0) {
+                if (hid_hotplug_open_index(idx) == 0) {
+                    *events |= HID_HOTPLUG_EVT_SWITCHED;
+                } else {
+                    *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
+                }
+            }
+        }
+        return;
+    }
+
+    idx = hid_hotplug_pick_index();
+    if (idx >= 0) {
+        if (hid_hotplug_open_index(idx) == 0) {
+            *events |= HID_HOTPLUG_EVT_SWITCHED;
+            if (active_kb) {
+                *events |= HID_HOTPLUG_EVT_KEYBOARD_LEFT;
+            }
+        } else {
+            *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
+        }
+        return;
+    }
+
+    if (active_real) {
+        if ((g_hid.hp_cfg.flags & HID_OPEN_KEYBOARD_FALLBACK) != 0u &&
+            hid__be_supported(HID_BACKEND_KEYBOARD)) {
+            if (hid_hotplug_open_keyboard() == 0) {
+                *events |= HID_HOTPLUG_EVT_SWITCHED | HID_HOTPLUG_EVT_KEYBOARD_FALLBACK;
+            } else {
+                (void)hid_close();
+                *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
+            }
+        } else {
+            (void)hid_close();
+        }
+    } else if (!active_kb) {
+        if ((g_hid.hp_cfg.flags & HID_OPEN_KEYBOARD_FALLBACK) != 0u &&
+            hid__be_supported(HID_BACKEND_KEYBOARD)) {
+            if (hid_hotplug_open_keyboard() == 0) {
+                *events |= HID_HOTPLUG_EVT_SWITCHED | HID_HOTPLUG_EVT_KEYBOARD_FALLBACK;
+            } else {
+                *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
+            }
+        }
+    }
+}
+
+void hid__hotplug_enable(const hid_device_config *cfg) {
+    if (!g_hid.initialized) {
+        return;
+    }
+    if (cfg) {
+        g_hid.hp_cfg = *cfg;
+    } else {
+        memset(&g_hid.hp_cfg, 0, sizeof(g_hid.hp_cfg));
+    }
+    g_hid.hp_cfg.struct_size = (uint32_t)sizeof(g_hid.hp_cfg);
+    g_hid.hp_cfg.backend = HID_BACKEND_AUTO;
+    g_hid.hp_enabled = 1;
+}
+
+void hid__hotplug_set_preference(const char *path, int prefer_keyboard) {
+    if (!g_hid.initialized) {
+        return;
+    }
+    if (prefer_keyboard) {
+        g_hid.hp_prefer_keyboard = 1;
+        g_hid.hp_manual_keyboard = 1;
+        g_hid.hp_pref_path[0] = '\0';
+        return;
+    }
+    g_hid.hp_prefer_keyboard = 0;
+    g_hid.hp_manual_keyboard = 0;
+    if (path && path[0] != '\0') {
+        hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path), path);
+    } else {
+        g_hid.hp_pref_path[0] = '\0';
+    }
+}
+
+uint32_t hid__hotplug_poll(void) {
+    uint32_t gen;
+    uint32_t events = 0u;
+    hid_device_info ndevs[HID_INTERNAL_MAX_DEVICES];
+    int n = -1;
+    int i;
+    int attached = 0;
+    int detached = 0;
+
+    if (!g_hid.initialized) {
+        return 0u;
+    }
+    if (g_hid.hp_debug_override) {
+        gen = g_hid.hp_debug_gen;
+    } else {
+        gen = hid__be_hotplug_generation();
+    }
+    if (gen != g_hid.hp_generation || !g_hid.hp_prev_ready) {
+        memset(ndevs, 0, sizeof(ndevs));
+        if (g_hid.hp_debug_override) {
+            n = g_hid.device_count;
+            if (n > (int)HID_INTERNAL_MAX_DEVICES) {
+                n = (int)HID_INTERNAL_MAX_DEVICES;
+            }
+            if (n > 0) {
+                memcpy(ndevs, g_hid.devices, (size_t)n * sizeof(hid_device_info));
+            }
+        } else {
+            n = hid__be_hotplug_devices(ndevs, (int)HID_INTERNAL_MAX_DEVICES);
+            if (n > (int)HID_INTERNAL_MAX_DEVICES) {
+                n = (int)HID_INTERNAL_MAX_DEVICES;
+            }
+        }
+        if (n >= 0) {
+            if (!g_hid.hp_prev_ready) {
+                int oldc = g_hid.device_count;
+                if (oldc > (int)HID_INTERNAL_MAX_DEVICES) {
+                    oldc = (int)HID_INTERNAL_MAX_DEVICES;
+                }
+                g_hid.hp_prev_count = oldc;
+                for (i = 0; i < oldc; i++) {
+                    hid_hp_copy(g_hid.hp_prev_paths[i], sizeof(g_hid.hp_prev_paths[i]),
+                                g_hid.devices[i].path);
+                }
+                g_hid.hp_prev_ready = 1;
+            }
+            for (i = 0; i < n; i++) {
+                int j;
+                int found = 0;
+                for (j = 0; j < g_hid.hp_prev_count; j++) {
+                    if (strcmp(ndevs[i].path, g_hid.hp_prev_paths[j]) == 0) {
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!found) {
+                    attached = 1;
+                }
+            }
+            for (i = 0; i < g_hid.hp_prev_count; i++) {
+                int j;
+                int found = 0;
+                for (j = 0; j < n; j++) {
+                    if (strcmp(g_hid.hp_prev_paths[i], ndevs[j].path) == 0) {
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!found) {
+                    detached = 1;
+                }
+            }
+            for (i = 0; i < n; i++) {
+                hid_hp_copy(g_hid.hp_prev_paths[i], sizeof(g_hid.hp_prev_paths[i]), ndevs[i].path);
+            }
+            g_hid.hp_prev_count = n;
+            if (gen != g_hid.hp_generation) {
+                memcpy(g_hid.devices, ndevs, sizeof(g_hid.devices));
+                g_hid.device_count = n;
+                g_hid.enumerated = 1;
+                g_hid.hp_generation = gen;
+                g_hid.hp_refresh_count++;
+            }
+            if (attached) {
+                events |= HID_HOTPLUG_EVT_ATTACHED;
+            }
+            if (detached) {
+                events |= HID_HOTPLUG_EVT_DETACHED;
+            }
+            hid_hotplug_reconcile(&events);
+            hid_active_first_reorder();
+            if (events != 0u) {
+                g_hid.hp_events_pending |= events;
+                if ((events & HID_HOTPLUG_EVT_SWITCHED) != 0u) {
+                    g_hid.hp_switches++;
+                }
+            }
+        }
+    }
+    events = g_hid.hp_events_pending;
+    g_hid.hp_events_pending = 0u;
+    g_hid.hp_last_events = events;
+    return events;
+}
+
+void hid__hotplug_status_get(hid_hotplug_status *out) {
+    int active_index = -1;
+    int selected_index = -1;
+    int i;
+    int active_kb;
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(*out);
+    out->generation = g_hid.hp_generation;
+    out->device_count = g_hid.device_count;
+    out->active_backend = (uint8_t)g_hid.active_backend;
+    out->device_open = g_hid.device_open ? 1u : 0u;
+    active_kb = g_hid.device_open && g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD;
+    out->keyboard_fallback = active_kb ? 1u : 0u;
+    out->manual_keyboard = g_hid.hp_manual_keyboard ? 1u : 0u;
+    out->connected = (uint8_t)((g_hid.device_open && g_hid.device_connected && !g_hid.in_failsafe &&
+                                g_hid.have_sample)
+                                   ? 1
+                                   : 0);
+    if (g_hid.device_open && !active_kb) {
+        hid_hp_copy(out->active_path, sizeof(out->active_path), g_hid.open_info.path);
+        active_index = hid_hotplug_find_path(g_hid.open_info.path);
+    }
+    out->active_index = active_index;
+    if (g_hid.hp_manual_keyboard) {
+        selected_index = -1;
+    } else {
+        if (g_hid.hp_pref_path[0] != '\0') {
+            i = hid_hotplug_find_path(g_hid.hp_pref_path);
+            if (i >= 0) {
+                selected_index = i;
+                hid_hp_copy(out->selected_path, sizeof(out->selected_path), g_hid.hp_pref_path);
+            }
+        }
+        if (selected_index < 0 && active_index >= 0) {
+            selected_index = active_index;
+            hid_hp_copy(out->selected_path, sizeof(out->selected_path), g_hid.open_info.path);
+        }
+    }
+    out->selected_index = selected_index;
+    out->last_events = g_hid.hp_last_events;
+}
+
+int hid__hotplug_device_count(void) {
+    return g_hid.initialized ? g_hid.device_count : 0;
+}
+
+int hid__hotplug_device_get(int index, hid_device_info *out) {
+    if (!g_hid.initialized || !out || index < 0 || index >= g_hid.device_count) {
+        return -(int)MT_ERR_INVALID;
+    }
+    *out = g_hid.devices[index];
+    return 0;
+}
+
+int hid__hotplug_select(int index) {
+    hid_device_config cfg;
+    char old_path[256];
+    char target_path[256];
+    int had_old = 0;
+    int was_kb;
+    int rc;
+    if (!g_hid.initialized) {
+        return -(int)MT_ERR_INVALID;
+    }
+    was_kb = g_hid.device_open && g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD;
+    if (g_hid.device_open && g_hid.active_backend != (uint32_t)HID_BACKEND_KEYBOARD &&
+        g_hid.open_info.path[0] != '\0') {
+        hid_hp_copy(old_path, sizeof(old_path), g_hid.open_info.path);
+        had_old = 1;
+    }
+    if (index == -1) {
+        if (!hid__be_supported(HID_BACKEND_KEYBOARD)) {
+            return -(int)MT_ERR_CONFIG;
+        }
+        g_hid.hp_manual_keyboard = 1;
+        g_hid.hp_prefer_keyboard = 1;
+        g_hid.hp_pref_path[0] = '\0';
+        rc = hid_hotplug_open_keyboard();
+        if (rc == 0) {
+            g_hid.hp_events_pending |= HID_HOTPLUG_EVT_SWITCHED | HID_HOTPLUG_EVT_KEYBOARD_FALLBACK;
+        } else {
+            g_hid.hp_events_pending |= HID_HOTPLUG_EVT_OPEN_FAILED;
+        }
+        return rc;
+    }
+    if (index < 0 || index >= g_hid.device_count) {
+        return -(int)MT_ERR_INVALID;
+    }
+    cfg = (g_hid.hp_cfg.struct_size != 0u) ? g_hid.hp_cfg : g_hid.open_cfg;
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.path[0] = '\0';
+    cfg.backend = HID_BACKEND_AUTO;
+    hid_hp_copy(target_path, sizeof(target_path), g_hid.devices[index].path);
+    rc = hid_open_impl((mt_id_t)index, &cfg, 1);
+    if (rc == 0) {
+        g_hid.hp_manual_keyboard = 0;
+        g_hid.hp_prefer_keyboard = 0;
+        hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path), target_path);
+        hid_active_first_reorder();
+        g_hid.hp_events_pending |= HID_HOTPLUG_EVT_SWITCHED;
+        if (was_kb) {
+            g_hid.hp_events_pending |= HID_HOTPLUG_EVT_KEYBOARD_LEFT;
+        }
+    } else {
+        g_hid.hp_events_pending |= HID_HOTPLUG_EVT_OPEN_FAILED;
+        if (had_old) {
+            int oi = hid_hotplug_find_path(old_path);
+            if (oi >= 0) {
+                (void)hid_hotplug_open_index(oi);
+            }
+        }
+    }
+    return rc;
+}
+
+int hid__hotplug_select_path(const char *path) {
+    int idx;
+    if (!path || path[0] == '\0' || strcmp(path, "keyboard") == 0) {
+        return hid__hotplug_select(-1);
+    }
+    idx = hid_hotplug_find_path(path);
+    if (idx < 0) {
+        return -(int)MT_ERR_INVALID;
+    }
+    return hid__hotplug_select(idx);
+}
+
+int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count) {
+    int i;
+    int added = 0;
+    int removed = 0;
+    if (!g_hid.initialized || count < 0 || count > (int)HID_INTERNAL_MAX_DEVICES ||
+        (count > 0 && !devs)) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (g_hid.hp_prev_ready) {
+        for (i = 0; i < count; i++) {
+            int j;
+            int found = 0;
+            for (j = 0; j < g_hid.hp_prev_count; j++) {
+                if (strcmp(devs[i].path, g_hid.hp_prev_paths[j]) == 0) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                added = 1;
+            }
+        }
+        for (i = 0; i < g_hid.hp_prev_count; i++) {
+            int j;
+            int found = 0;
+            for (j = 0; j < count; j++) {
+                if (strcmp(g_hid.hp_prev_paths[i], devs[j].path) == 0) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                removed = 1;
+            }
+        }
+    }
+    memset(g_hid.devices, 0, sizeof(g_hid.devices));
+    if (count > 0) {
+        memcpy(g_hid.devices, devs, (size_t)count * sizeof(hid_device_info));
+    }
+    g_hid.device_count = count;
+    g_hid.enumerated = 1;
+    g_hid.hp_debug_override = 1;
+    g_hid.hp_debug_gen++;
+    if (added) {
+        hid__backend_event(HID_EVT_ATTACHED);
+    }
+    if (removed) {
+        hid__backend_event(HID_EVT_DETACHED);
+    }
+    return 0;
+}
+
+uint32_t hid__hotplug_refresh_count(void) {
+    return g_hid.hp_refresh_count;
 }
 
 /* ------------------------------------------------------------------------- */

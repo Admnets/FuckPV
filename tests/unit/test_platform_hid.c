@@ -1009,6 +1009,317 @@ static void test_enumerate_and_lifecycle(void) {
     hid_shutdown();
 }
 
+/* ---------------------------------------------------------------- T-101 hot-plug */
+
+static void hp_make_dev(hid_device_info *d, uint16_t vid, uint16_t pid, const char *product,
+                        const char *path) {
+    memset(d, 0, sizeof(*d));
+    d->vendor_id = vid;
+    d->product_id = pid;
+    strncpy(d->path, path, sizeof(d->path) - 1u);
+    strncpy(d->product, product, sizeof(d->product) - 1u);
+    d->usage_page = 1u;
+    d->usage = 5u;
+    d->release_number = 0x0100u;
+    d->bus = 3u;
+    d->backend = (uint8_t)HID_BACKEND_REPLAY;
+    d->is_gamepad = 1u;
+    d->report_len = 19u;
+    d->poll_hz_max = 1000u;
+}
+
+static void hp_cfg_auto(hid_device_config *cfg, uint32_t flags) {
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->struct_size = (uint32_t)sizeof(*cfg);
+    cfg->backend = HID_BACKEND_AUTO;
+    cfg->channels = 16u;
+    cfg->poll_hz = 1000u;
+    cfg->read_timeout_ms = 1u;
+    cfg->flags = flags;
+}
+
+static int hp_find_dev(const char *path) {
+    int i;
+    hid_device_info d;
+    int n = hid__hotplug_device_count();
+    for (i = 0; i < n; i++) {
+        memset(&d, 0, sizeof(d));
+        if (hid__hotplug_device_get(i, &d) == 0 && strcmp(d.path, path) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void test_hotplug_debug_hook(void) {
+    hid_device_info a;
+    hid_device_info b;
+    hid_device_info ab[2];
+    hid_device_info none;
+    hid_device_config cfg;
+    hid_hotplug_status hs;
+    hid_raw_sample r;
+    mt_input_tick_sample s;
+    uint32_t ev;
+    uint32_t refresh0;
+    int i;
+    int bi;
+
+    memset(&none, 0, sizeof(none));
+    hp_make_dev(&a, 0x1209u, 0x4F55u, "Virtual Pocket A", "virtual://hp-a");
+    hp_make_dev(&b, 0x1209u, 0x4F56u, "Virtual Pocket B", "virtual://hp-b");
+    ab[0] = a;
+    ab[1] = b;
+
+    CHECK(hid_init() == 0);
+    hp_cfg_auto(&cfg, HID_OPEN_KEYBOARD_FALLBACK | HID_OPEN_AUTO_RECONNECT);
+    CHECK(hid__hotplug_debug_set_devices(&a, 1) == 0);
+    hid__hotplug_enable(&cfg);
+    hid__hotplug_set_preference(NULL, 0);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    memset(&hs, 0, sizeof(hs));
+    hs.struct_size = (uint32_t)sizeof(hs);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_open == 1u);
+    CHECK(hs.device_count == 1);
+    CHECK(hs.active_index == 0 && hs.selected_index == 0);
+    CHECK(strcmp(hs.active_path, "virtual://hp-a") == 0);
+    CHECK(hs.keyboard_fallback == 0u && hs.manual_keyboard == 0u);
+    ev = hid__hotplug_poll();
+    CHECK(ev == 0u);
+    /* «нет enumerate/refresh на каждом кадре»: 1000 poll без изменений дёшевы. */
+    refresh0 = hid__hotplug_refresh_count();
+    for (i = 0; i < 1000; i++) {
+        CHECK(hid__hotplug_poll() == 0u);
+    }
+    CHECK(hid__hotplug_refresh_count() == refresh0);
+
+    /* attach второго устройства: активное не меняется, событие attached. */
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) == 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_count == 2 && hs.active_index == 0);
+    CHECK(strcmp(hs.active_path, "virtual://hp-a") == 0);
+
+    /* выбор второго устройства (горячее переключение). */
+    bi = hp_find_dev("virtual://hp-b");
+    CHECK(bi >= 0);
+    CHECK(hid__hotplug_select(bi) == 0);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.active_index == 0); /* активное устройство первым в списке */
+    CHECK(strcmp(hs.active_path, "virtual://hp-b") == 0);
+    CHECK(strcmp(hs.selected_path, "virtual://hp-b") == 0);
+    CHECK(hs.keyboard_fallback == 0u);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    {
+        hid_device_info devs[4];
+        int n = hid_enumerate(devs, 4);
+        CHECK(n == 2);
+        CHECK(strcmp(devs[0].path, "virtual://hp-b") == 0);
+    }
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 1024;
+    CHECK(hid_inject_sample(&r) == 0);
+    CHECK(hid_tick_begin(9000, &s) == 0);
+    CHECK((s.flags & HID_TICK_VALID) != 0u && (s.flags & HID_TICK_NEW) != 0u);
+
+    /* отключение активного B: автопереход на оставшееся A. */
+    CHECK(hid__hotplug_debug_set_devices(&a, 1) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_open == 1u && hs.device_count == 1);
+    CHECK(strcmp(hs.active_path, "virtual://hp-a") == 0);
+    CHECK(hs.keyboard_fallback == 0u);
+    CHECK(hid_inject_sample(&r) == 0);
+    CHECK(hid_tick_begin(9001, &s) == 0);
+    CHECK((s.flags & HID_TICK_NEW) != 0u);
+
+    /* отключение последнего устройства: переключение на клавиатурный fallback. */
+    CHECK(hid__hotplug_debug_set_devices(&none, 0) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_FALLBACK) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_count == 0 && hs.active_index == -1);
+    CHECK(hs.keyboard_fallback == 1u);
+    CHECK(hs.active_backend == (uint8_t)HID_BACKEND_KEYBOARD);
+    CHECK(hid_tick_begin(9002, &s) == 0);
+    CHECK((s.flags & HID_TICK_VALID) != 0u);
+
+    /* подключение устройства при клавиатурном fallback: автовыход с клавиатуры. */
+    CHECK(hid__hotplug_debug_set_devices(&b, 1) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_LEFT) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.keyboard_fallback == 0u && hs.active_index == 0);
+    CHECK(strcmp(hs.active_path, "virtual://hp-b") == 0);
+
+    /* явный выбор клавиатуры: устройство не перехватывает ввод. */
+    CHECK(hid__hotplug_select(-1) == 0);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.manual_keyboard == 1u && hs.keyboard_fallback == 1u);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_FALLBACK) != 0u);
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) == 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.manual_keyboard == 1u && hs.keyboard_fallback == 1u);
+    /* явный выбор устройства возвращает управление. */
+    bi = hp_find_dev("virtual://hp-a");
+    CHECK(bi >= 0);
+    CHECK(hid__hotplug_select(bi) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_LEFT) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.manual_keyboard == 0u && hs.keyboard_fallback == 0u);
+    CHECK(strcmp(hs.active_path, "virtual://hp-a") == 0);
+    CHECK(hid__hotplug_select(99) < 0);
+    CHECK(hid__hotplug_select_path("virtual://missing") < 0);
+    hid_shutdown();
+}
+
+static void test_hotplug_preference_and_no_fallback(void) {
+    hid_device_info a;
+    hid_device_info b;
+    hid_device_info ab[2];
+    hid_device_info none;
+    hid_device_config cfg;
+    hid_hotplug_status hs;
+    mt_input_tick_sample s;
+    uint32_t ev;
+
+    memset(&none, 0, sizeof(none));
+    hp_make_dev(&a, 0x1209u, 0x4F55u, "Virtual Pocket A", "virtual://hp-a");
+    hp_make_dev(&b, 0x1209u, 0x4F56u, "Virtual Pocket B", "virtual://hp-b");
+    ab[0] = a;
+    ab[1] = b;
+
+    /* Сохранённое предпочтение B открывается сразу. */
+    CHECK(hid_init() == 0);
+    hp_cfg_auto(&cfg, HID_OPEN_KEYBOARD_FALLBACK | HID_OPEN_AUTO_RECONNECT);
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    hid__hotplug_enable(&cfg);
+    hid__hotplug_set_preference("virtual://hp-b", 0);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "virtual://hp-b") == 0);
+    CHECK(hs.selected_index == 0 && hs.active_index == 0);
+    CHECK(hid__hotplug_poll() == 0u);
+    hid_shutdown();
+
+    /* Без HID_OPEN_KEYBOARD_FALLBACK: отключение активного закрывает устройство
+     * (failsafe, без зависания), клавиатура не включается. */
+    CHECK(hid_init() == 0);
+    hp_cfg_auto(&cfg, HID_OPEN_AUTO_RECONNECT);
+    CHECK(hid__hotplug_debug_set_devices(&a, 1) == 0);
+    hid__hotplug_enable(&cfg);
+    hid__hotplug_set_preference(NULL, 0);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    CHECK(hid__hotplug_poll() == 0u);
+    CHECK(hid__hotplug_debug_set_devices(&none, 0) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_FALLBACK) == 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_open == 0u && hs.device_count == 0 && hs.active_index == -1);
+    CHECK(hs.keyboard_fallback == 0u);
+    CHECK(hid_tick_begin(9500, &s) == 0);
+    CHECK((s.flags & (HID_TICK_VALID | HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED)) ==
+          (HID_TICK_VALID | HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED));
+    hid_shutdown();
+}
+
+#ifdef MT_HID_TEST_VIRTUAL
+static void test_hotplug_virtual_backend(void) {
+    hid_device_config cfg;
+    hid_hotplug_status hs;
+    hid_raw_sample r;
+    mt_input_tick_sample s;
+    uint32_t ev;
+    int idx;
+    int i;
+
+    CHECK(hid_init() == 0);
+    CHECK(hid__virtual_device_count() == 1);
+    hp_cfg_auto(&cfg, HID_OPEN_KEYBOARD_FALLBACK | HID_OPEN_AUTO_RECONNECT);
+    hid__hotplug_enable(&cfg);
+    hid__hotplug_set_preference(NULL, 0);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "virtual://edgetx-classic") == 0);
+    CHECK(hs.device_count == 1);
+    CHECK(hid__hotplug_poll() == 0u);
+
+    /* подключение второго виртуального устройства. */
+    CHECK(hid__virtual_device_add(0x1209u, 0x4F57u, "Virtual Pocket B", "virtual://pocket-b") >= 0);
+    CHECK(hid__virtual_device_count() == 2);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) == 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_count == 2);
+    idx = hp_find_dev("virtual://pocket-b");
+    CHECK(idx >= 0);
+    CHECK(hid__hotplug_select(idx) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "virtual://pocket-b") == 0);
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 1024;
+    CHECK(hid_inject_sample(&r) == 0);
+    CHECK(hid_tick_begin(100, &s) == 0);
+    CHECK((s.flags & HID_TICK_NEW) != 0u);
+
+    /* отключение активного виртуального устройства -> переход на первое. */
+    CHECK(hid__virtual_device_remove("virtual://pocket-b") == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_count == 1);
+    CHECK(strcmp(hs.active_path, "virtual://edgetx-classic") == 0);
+
+    /* отключение всех устройств -> клавиатурный fallback. */
+    CHECK(hid__virtual_device_remove("virtual://edgetx-classic") == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_FALLBACK) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_count == 0 && hs.keyboard_fallback == 1u);
+
+    /* новое подключение выводит с клавиатуры. */
+    CHECK(hid__virtual_device_add(0x1209u, 0x4F57u, "Virtual Pocket B", "virtual://pocket-b") >= 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_LEFT) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.keyboard_fallback == 0u);
+    CHECK(strcmp(hs.active_path, "virtual://pocket-b") == 0);
+    hid__virtual_devices_reset();
+    CHECK(hid__virtual_device_count() == 1);
+    CHECK(hid__hotplug_poll() != 0u);
+    hid_shutdown();
+}
+#endif
+
 int main(void) {
     test_profile_json();
     test_pure_math();
@@ -1020,6 +1331,11 @@ int main(void) {
     test_replay();
     test_keyboard_and_status();
     test_enumerate_and_lifecycle();
+    test_hotplug_debug_hook();
+    test_hotplug_preference_and_no_fallback();
+#ifdef MT_HID_TEST_VIRTUAL
+    test_hotplug_virtual_backend();
+#endif
     hid_shutdown();
 
     printf("platform_hid_unit: %d checks, %d failures\n", g_checks, g_fails);

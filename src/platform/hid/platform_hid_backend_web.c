@@ -26,6 +26,16 @@ int hid__be_enumerate(hid_device_info *out, int cap) {
     return 0;
 }
 
+uint32_t hid__be_hotplug_generation(void) {
+    return 0u;
+}
+
+int hid__be_hotplug_devices(hid_device_info *out, int cap) {
+    (void)out;
+    (void)cap;
+    return -1;
+}
+
 int hid__be_open(const hid_device_config *cfg, const hid_device_info *info,
                  hid_backend effective_backend) {
     (void)cfg;

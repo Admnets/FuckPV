@@ -562,10 +562,11 @@ if(NOT EMSCRIPTEN)
     src/app/mt_preset.c
     src/app/mt_sim_fc.c
     src/app/app_settings.c
+    src/app/app_hid_device.c
     src/app/app_ui_assets.c
     src/app/app_level_colliders.c)
   target_include_directories(mt_app PRIVATE src/app src/render src/platform src/ui
-    src/core/physics)
+    src/platform/hid src/core/physics)
   target_link_libraries(mt_app PRIVATE render_retro video_link camera
     core_physics fc_sitl core_math mt_api mt_window_sdl ui_layer platform_hid)
   target_compile_definitions(mt_app PRIVATE

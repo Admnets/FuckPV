@@ -32,6 +32,16 @@ typedef struct {
     uint32_t change_counter;
     uint64_t last_reconnect_ms;
     int reconnect_first;
+    /* T-101: фоновый наблюдатель hot-plug и кэш списка устройств. */
+    SDL_Mutex *list_lock;
+    SDL_Thread *watch_thread;
+    SDL_AtomicInt watch_stop;
+    SDL_AtomicInt list_gen;
+    int list_ready;
+    int list_count;
+    hid_device_info list[HID_INTERNAL_MAX_DEVICES];
+    uint32_t snap_hid_cc;
+    uint32_t snap_joy_sig;
 } hid_desktop_state;
 
 static hid_desktop_state g_be;
@@ -100,11 +110,28 @@ int hid__be_init(void) {
     } else if (SDL_InitSubSystem(SDL_INIT_EVENTS)) {
         g_be.sdl_events_inited = 1;
     }
+    g_be.list_lock = SDL_CreateMutex();
+    if (!g_be.list_lock) {
+        (void)SDL_hid_exit();
+        g_be.sdl_hid_inited = 0;
+        return -(int)MT_ERR_CONFIG;
+    }
     SDL_SetAtomicInt(&g_be.stop, 0);
+    SDL_SetAtomicInt(&g_be.watch_stop, 0);
+    SDL_SetAtomicInt(&g_be.list_gen, 0);
     return 0;
 }
 
+static void hid_watch_stop_and_join(void) {
+    if (g_be.watch_thread) {
+        SDL_SetAtomicInt(&g_be.watch_stop, 1);
+        SDL_WaitThread(g_be.watch_thread, NULL);
+        g_be.watch_thread = NULL;
+    }
+}
+
 void hid__be_shutdown(void) {
+    hid_watch_stop_and_join();
     hid__be_stop();
     hid__be_close();
     if (g_be.sdl_joystick_inited) {
@@ -119,10 +146,15 @@ void hid__be_shutdown(void) {
         (void)SDL_hid_exit();
         g_be.sdl_hid_inited = 0;
     }
+    if (g_be.list_lock) {
+        SDL_DestroyMutex(g_be.list_lock);
+        g_be.list_lock = NULL;
+    }
     memset(&g_be, 0, sizeof(g_be));
 }
 
-int hid__be_enumerate(hid_device_info *out, int cap) {
+/* Сырой сбор списка устройств (SDL HIDAPI + SDL_Joystick). Вызывать под list_lock. */
+static int hid_collect_devices_raw(hid_device_info *out, int cap) {
     SDL_hid_device_info *list;
     SDL_hid_device_info *dev;
     int n = 0;
@@ -206,6 +238,214 @@ int hid__be_enumerate(hid_device_info *out, int cap) {
         }
     }
     return n;
+}
+
+/* T-101: дешёвая подпись набора SDL-джойстиков (без SDL_hid_enumerate). */
+static uint32_t hid_joy_signature(void) {
+    uint32_t h = 2166136261u;
+    int count = 0;
+    int j;
+    SDL_JoystickID *ids;
+    if (!g_be.sdl_joystick_inited) {
+        return 0u;
+    }
+    ids = SDL_GetJoysticks(&count);
+    if (!ids) {
+        return 0u;
+    }
+    h ^= (uint32_t)count;
+    h *= 16777619u;
+    for (j = 0; j < count; j++) {
+        SDL_JoystickID id = ids[j];
+        h ^= (uint32_t)id;
+        h *= 16777619u;
+        h ^= (uint32_t)SDL_GetJoystickVendorForID(id);
+        h *= 16777619u;
+        h ^= (uint32_t)SDL_GetJoystickProductForID(id);
+        h *= 16777619u;
+    }
+    SDL_free(ids);
+    return h;
+}
+
+static int hid_device_same(const hid_device_info *a, const hid_device_info *b) {
+    if (a->backend != b->backend || a->vendor_id != b->vendor_id ||
+        a->product_id != b->product_id || a->usage_page != b->usage_page || a->usage != b->usage) {
+        return 0;
+    }
+    if (strcmp(a->path, b->path) != 0) {
+        return 0;
+    }
+    if (strcmp(a->product, b->product) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static int hid_list_has_path(const hid_device_info *list, int count, const char *path) {
+    int i;
+    for (i = 0; i < count; i++) {
+        if (strcmp(list[i].path, path) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Обновляет кэш списка устройств (вызывать под list_lock). Возвращает 1, если
+ * снимок изменился; added/removed — есть новые/пропавшие пути. */
+static int hid_refresh_snapshot_locked(int *added, int *removed) {
+    hid_device_info tmp[HID_INTERNAL_MAX_DEVICES];
+    uint32_t cc = SDL_hid_device_change_count();
+    uint32_t js = hid_joy_signature();
+    int n;
+    int i;
+    int changed = 0;
+    int had = g_be.list_ready;
+    if (added) {
+        *added = 0;
+    }
+    if (removed) {
+        *removed = 0;
+    }
+    memset(tmp, 0, sizeof(tmp));
+    n = hid_collect_devices_raw(tmp, HID_INTERNAL_MAX_DEVICES);
+    if (n < 0) {
+        n = 0;
+    }
+    if (n > HID_INTERNAL_MAX_DEVICES) {
+        n = HID_INTERNAL_MAX_DEVICES;
+    }
+    if (!g_be.list_ready) {
+        changed = 1;
+    } else if (n != g_be.list_count) {
+        changed = 1;
+    } else {
+        for (i = 0; i < n; i++) {
+            if (!hid_device_same(&g_be.list[i], &tmp[i])) {
+                changed = 1;
+                break;
+            }
+        }
+    }
+    if (had) {
+        if (added) {
+            for (i = 0; i < n; i++) {
+                if (!hid_list_has_path(g_be.list, g_be.list_count, tmp[i].path)) {
+                    *added = 1;
+                    break;
+                }
+            }
+        }
+        if (removed) {
+            for (i = 0; i < g_be.list_count; i++) {
+                if (!hid_list_has_path(tmp, n, g_be.list[i].path)) {
+                    *removed = 1;
+                    break;
+                }
+            }
+        }
+    }
+    if (changed) {
+        memcpy(g_be.list, tmp, sizeof(tmp));
+        g_be.list_count = n;
+        g_be.list_ready = 1;
+        SDL_AddAtomicInt(&g_be.list_gen, 1);
+    }
+    g_be.snap_hid_cc = cc;
+    g_be.snap_joy_sig = js;
+    return changed;
+}
+
+static int SDLCALL hid_watch_thread_fn(void *unused) {
+    (void)unused;
+    while (!SDL_GetAtomicInt(&g_be.watch_stop)) {
+        uint32_t cc;
+        uint32_t js;
+        int added = 0;
+        int removed = 0;
+        if (!g_be.list_lock) {
+            break;
+        }
+        cc = SDL_hid_device_change_count();
+        js = hid_joy_signature();
+        SDL_LockMutex(g_be.list_lock);
+        if (!g_be.list_ready || cc != g_be.snap_hid_cc || js != g_be.snap_joy_sig) {
+            (void)hid_refresh_snapshot_locked(&added, &removed);
+        }
+        SDL_UnlockMutex(g_be.list_lock);
+        if (added) {
+            hid__backend_event(HID_EVT_ATTACHED);
+        }
+        if (removed) {
+            hid__backend_event(HID_EVT_DETACHED);
+        }
+        if (SDL_GetAtomicInt(&g_be.watch_stop)) {
+            break;
+        }
+        SDL_Delay(50);
+        if (SDL_GetAtomicInt(&g_be.watch_stop)) {
+            break;
+        }
+        SDL_Delay(50);
+    }
+    return 0;
+}
+
+uint32_t hid__be_hotplug_generation(void) {
+    if (!g_be.list_lock) {
+        return 0u;
+    }
+    if (!g_be.watch_thread && g_be.sdl_hid_inited) {
+        SDL_SetAtomicInt(&g_be.watch_stop, 0);
+        g_be.watch_thread = SDL_CreateThread(hid_watch_thread_fn, "mt_hid_hotplug", NULL);
+    }
+    return (uint32_t)SDL_GetAtomicInt(&g_be.list_gen);
+}
+
+int hid__be_hotplug_devices(hid_device_info *out, int cap) {
+    int total;
+    int copied;
+    if (!g_be.list_lock) {
+        return -1;
+    }
+    SDL_LockMutex(g_be.list_lock);
+    if (!g_be.list_ready) {
+        SDL_UnlockMutex(g_be.list_lock);
+        return -1;
+    }
+    total = g_be.list_count;
+    if (out && cap > 0) {
+        copied = total < cap ? total : cap;
+        memcpy(out, g_be.list, (size_t)copied * sizeof(hid_device_info));
+    }
+    SDL_UnlockMutex(g_be.list_lock);
+    return total;
+}
+
+int hid__be_enumerate(hid_device_info *out, int cap) {
+    int total;
+    int copied;
+    if (!out || cap <= 0 || !g_be.list_lock) {
+        return 0;
+    }
+    SDL_LockMutex(g_be.list_lock);
+    {
+        uint32_t cc = SDL_hid_device_change_count();
+        uint32_t js = hid_joy_signature();
+        if (!g_be.list_ready || cc != g_be.snap_hid_cc || js != g_be.snap_joy_sig) {
+            int added = 0;
+            int removed = 0;
+            (void)hid_refresh_snapshot_locked(&added, &removed);
+        }
+    }
+    total = g_be.list_count;
+    copied = total < cap ? total : cap;
+    if (copied > 0) {
+        memcpy(out, g_be.list, (size_t)copied * sizeof(hid_device_info));
+    }
+    SDL_UnlockMutex(g_be.list_lock);
+    return copied;
 }
 
 static int hid_parse_sdljoy_id(const char *path, SDL_JoystickID *out_id) {
