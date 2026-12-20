@@ -712,3 +712,19 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `ctest -LE "slow|level" -j4` — **62/62 PASS** (GL smoke SKIP); `ui_layer_unit` — **897**;
   `mt_app_e2e` — **343**; `app_bf_bridge_test` — **51** (bf) / **15** (cleanroom);
   `check_deps`/`check_flags`/`check_symbols`/`check_mojibake` OK; `git diff --check` чисто.
+
+### T-125 (2026-12-20): контактная опора на земле и дедупликация ground/OBB
+
+- Код `mt_app`/`app_level_colliders.c` не менялся: `scene_rebind` по-прежнему ставит спавн
+  `app_ground_spawn_pos` на `support_y + max(body_radius, prop_hit_radius)` по raycast `COLL`
+  (или `ground_y_m`), а `app_level_colliders_apply` переносит `COLL` в OBB. Изменения в
+  `core_body` (`src/core/body/cb_collide.c`): тело опирается на 4 сферы `body_radius_m` в точках
+  лучей `arm_pos_m` + 4 винтовые сферы; статическая плоскость `ground_y_m` дедуплицируется с
+  OBB-полом уровня на той же высоте (покой на `race_ring`/`bando`: 4 контакта OBB, не 8;
+  `contact_flags=0xd` BODY|GROUND|OBB, `flags` содержит ON_GROUND/GROUND_EFF).
+- Спавн и высоты прежние: 3" `y≈0.0545`, 5" `0.0845`, 7" `0.1095` (rb − slop 0.0005); e2e
+  headless cleanroom (`build-T-125`, `MT_ENABLE_SDL=OFF`) — `mt_app_smoke` PASS (111 проверок),
+  `mt_app_e2e` PASS (331 проверка), `mt_app_gl_smoke` SKIP (нет SDL/GL в локальной сборке);
+  `COLLIDERS count=43` (`race_ring`) / `204` (`bando`), `respawns=0`, `crashes=0`, `nan=0`.
+  CLI/сценарии/настройки и публичный ABI не менялись; golden `crash` перегенерирован (см.
+  `docs/handoff/core_body.md`), остальные `det_*` без изменений.

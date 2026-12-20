@@ -274,27 +274,23 @@ static void add_mesh_contacts(const cb_world* w, uint32_t sphere_id, mt_vec3 cen
     }
 }
 
-void cb_collect_contacts(const cb_world* w, mt_vec3 pos, mt_quat rot,
-                         cb_contact* out, uint32_t* out_count) {
-    uint32_t count = 0;
-    uint32_t mask = w->desc.collision_mask;
-    if (mask == 0u) { *out_count = 0; return; }
-
-    mt_vec3 offsets[7];
-    float radii[7];
-    uint16_t base_flags[7];
-    int16_t motor_idx[7];
+/* T-125: опорная база тела — 4 сферы радиуса body_radius_m в точках лучей
+ * (arm_pos_m) вместо 3 коллинеарных сфер вдоль X. 4 точки образуют невырожденный
+ * опорный многоугольник: нормальные реакции получают плечо и ограничивают
+ * крен/тангаж при покое на земле. Винтовые сферы (CB_COL_PROPS) остаются в тех
+ * же точках с радиусом prop_hit_radius_m. */
+static uint32_t cb_build_primitives(const cb_world *w, uint32_t mask, mt_vec3 *offsets,
+                                    float *radii, uint16_t *base_flags, int16_t *motor_idx) {
     uint32_t nprim = 0;
-
-    float L = w->desc.body_half_len_m;
     float rb = w->desc.body_radius_m;
-    offsets[nprim] = cb_v3(-L, 0.0f, 0.0f); radii[nprim] = rb;
-    base_flags[nprim] = CB_CONTACT_BODY; motor_idx[nprim] = -1; nprim++;
-    offsets[nprim] = cb_v3(0.0f, 0.0f, 0.0f); radii[nprim] = rb;
-    base_flags[nprim] = CB_CONTACT_BODY; motor_idx[nprim] = -1; nprim++;
-    offsets[nprim] = cb_v3(L, 0.0f, 0.0f); radii[nprim] = rb;
-    base_flags[nprim] = CB_CONTACT_BODY; motor_idx[nprim] = -1; nprim++;
-
+    for (uint32_t i = 0; i < CB_MAX_MOTORS; i++) {
+        offsets[nprim] =
+            cb_v3(w->desc.arm_pos_m[i][0], w->desc.arm_pos_m[i][1], w->desc.arm_pos_m[i][2]);
+        radii[nprim] = rb;
+        base_flags[nprim] = CB_CONTACT_BODY;
+        motor_idx[nprim] = -1;
+        nprim++;
+    }
     if (mask & CB_COL_PROPS) {
         for (uint32_t i = 0; i < CB_MAX_MOTORS; i++) {
             offsets[nprim] = cb_v3(w->desc.arm_pos_m[i][0], w->desc.arm_pos_m[i][1],
@@ -305,6 +301,34 @@ void cb_collect_contacts(const cb_world* w, mt_vec3 pos, mt_quat rot,
             nprim++;
         }
     }
+    return nprim;
+}
+
+/* Плоскость ground_y_m дублирует статический пол уровня (OBB/меш), когда её
+ * контакт совпадает по нормали и глубине с контактом того же примитива. */
+static int contact_matches_plane(const cb_contact *c, float plane_pen) {
+    if (c->normal.y <= 0.99f)
+        return 0;
+    float d = c->penetration - plane_pen;
+    if (d < 0.0f)
+        d = -d;
+    return d <= 1.0e-4f;
+}
+
+void cb_collect_contacts(const cb_world *w, mt_vec3 pos, mt_quat rot, cb_contact *out,
+                         uint32_t *out_count) {
+    uint32_t count = 0;
+    uint32_t mask = w->desc.collision_mask;
+    if (mask == 0u) {
+        *out_count = 0;
+        return;
+    }
+
+    mt_vec3 offsets[2u * CB_MAX_MOTORS];
+    float radii[2u * CB_MAX_MOTORS];
+    uint16_t base_flags[2u * CB_MAX_MOTORS];
+    int16_t motor_idx[2u * CB_MAX_MOTORS];
+    uint32_t nprim = cb_build_primitives(w, mask, offsets, radii, base_flags, motor_idx);
 
     for (uint32_t pi = 0; pi < nprim; pi++) {
         uint16_t sid = (uint16_t)pi;
@@ -313,25 +337,8 @@ void cb_collect_contacts(const cb_world* w, mt_vec3 pos, mt_quat rot,
         float radius = radii[pi];
         uint16_t bflags = base_flags[pi];
         int16_t midx = motor_idx[pi];
-        int is_prop = (bflags & CB_CONTACT_PROP) != 0u;
 
         if (mask & CB_COL_STATIC) {
-            float gy = w->desc.ground_y_m;
-            float dist = center.y - gy;
-            if (dist < radius) {
-                cb_contact ct;
-                memset(&ct, 0, sizeof(ct));
-                ct.key = ((uint64_t)CB_KIND_GROUND << 56) |
-                         ((uint64_t)0 << 24) | ((uint64_t)0 << 8) | (uint64_t)sid;
-                ct.point = cb_v3(center.x, gy, center.z);
-                ct.normal = cb_v3(0.0f, 1.0f, 0.0f);
-                ct.penetration = radius - dist;
-                ct.material = 0u;
-                ct.flags = (uint16_t)(bflags | CB_CONTACT_GROUND);
-                ct.motor_index = midx;
-                ct.other_vel = cb_v3(0.0f, 0.0f, 0.0f);
-                contact_add(out, &count, &ct);
-            }
             add_mesh_contacts(w, sid, center, radius, bflags, 0u, midx, out, &count);
         }
 
@@ -355,7 +362,37 @@ void cb_collect_contacts(const cb_world* w, mt_vec3 pos, mt_quat rot,
                 contact_add(out, &count, &ct);
             }
         }
-        (void)is_prop;
+
+        if (mask & CB_COL_STATIC) {
+            float gy = w->desc.ground_y_m;
+            float dist = center.y - gy;
+            if (dist < radius) {
+                float pen = radius - dist;
+                int dup = 0;
+                for (uint32_t ci = 0; ci < count; ci++) {
+                    if ((uint32_t)(out[ci].key & 0xFFu) != (uint32_t)sid)
+                        continue;
+                    if (contact_matches_plane(&out[ci], pen)) {
+                        dup = 1;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    cb_contact ct;
+                    memset(&ct, 0, sizeof(ct));
+                    ct.key = ((uint64_t)CB_KIND_GROUND << 56) | ((uint64_t)0 << 24) |
+                             ((uint64_t)0 << 8) | (uint64_t)sid;
+                    ct.point = cb_v3(center.x, gy, center.z);
+                    ct.normal = cb_v3(0.0f, 1.0f, 0.0f);
+                    ct.penetration = pen;
+                    ct.material = 0u;
+                    ct.flags = (uint16_t)(bflags | CB_CONTACT_GROUND);
+                    ct.motor_index = midx;
+                    ct.other_vel = cb_v3(0.0f, 0.0f, 0.0f);
+                    contact_add(out, &count, &ct);
+                }
+            }
+        }
     }
 
     contact_sort(out, count);
@@ -525,29 +562,11 @@ int cb_ccd_sweep(const cb_world* w, mt_vec3 p0, mt_vec3 dpos, mt_quat rot,
     float dlen = mt_vec3_len(dpos);
     if (!(dlen > 1.0e-6f) || !mt_is_finite(dlen)) return 0;
 
-    mt_vec3 offsets[7];
-    float radii[7];
-    uint16_t base_flags[7];
-    int16_t motor_idx[7];
-    uint32_t nprim = 0;
-    float L = w->desc.body_half_len_m;
-    float rb = w->desc.body_radius_m;
-    offsets[nprim] = cb_v3(-L, 0.0f, 0.0f); radii[nprim] = rb;
-    base_flags[nprim] = CB_CONTACT_BODY; motor_idx[nprim] = -1; nprim++;
-    offsets[nprim] = cb_v3(0.0f, 0.0f, 0.0f); radii[nprim] = rb;
-    base_flags[nprim] = CB_CONTACT_BODY; motor_idx[nprim] = -1; nprim++;
-    offsets[nprim] = cb_v3(L, 0.0f, 0.0f); radii[nprim] = rb;
-    base_flags[nprim] = CB_CONTACT_BODY; motor_idx[nprim] = -1; nprim++;
-    if (mask & CB_COL_PROPS) {
-        for (uint32_t i = 0; i < CB_MAX_MOTORS; i++) {
-            offsets[nprim] = cb_v3(w->desc.arm_pos_m[i][0], w->desc.arm_pos_m[i][1],
-                                   w->desc.arm_pos_m[i][2]);
-            radii[nprim] = w->desc.prop_hit_radius_m;
-            base_flags[nprim] = CB_CONTACT_PROP;
-            motor_idx[nprim] = (int16_t)i;
-            nprim++;
-        }
-    }
+    mt_vec3 offsets[2u * CB_MAX_MOTORS];
+    float radii[2u * CB_MAX_MOTORS];
+    uint16_t base_flags[2u * CB_MAX_MOTORS];
+    int16_t motor_idx[2u * CB_MAX_MOTORS];
+    uint32_t nprim = cb_build_primitives(w, mask, offsets, radii, base_flags, motor_idx);
 
     float best_t = 2.0f;
     cb_contact best_ct;

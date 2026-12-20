@@ -680,7 +680,7 @@ if(MT_BUILD_TESTS)
   add_test(NAME core_math_extra COMMAND test_core_math_extra)
 
   add_executable(test_core_body tests/unit/test_core_body.c)
-  target_include_directories(test_core_body PRIVATE src/core/math)
+  target_include_directories(test_core_body PRIVATE src/core/body src/core/math)
   target_link_libraries(test_core_body PRIVATE core_body core_math)
   set_target_properties(test_core_body PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   if(MT_WERROR)
@@ -1064,6 +1064,32 @@ if(MT_BUILD_TESTS)
         ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME level_colliders_test COMMAND test_level_colliders)
+
+    # T-125: устойчивая контактная опора на земле (4 сферы в точках лучей,
+    # дедупликация ground_y_m/OBB-пола, покой на 3"/5"/7" и yaw 0/30/60/90,
+    # наклонные/краевые поверхности, посадка, равенство тяг в покое).
+    add_executable(test_ground_support
+      tests/unit/test_ground_support.c
+      src/app/mt_preset.c)
+    target_include_directories(test_ground_support PRIVATE
+      src/app src/core/body src/core/physics src/core/math)
+    target_link_libraries(test_ground_support PRIVATE
+      core_physics core_body core_powertrain core_math mt_api)
+    if(NOT WIN32)
+      target_link_libraries(test_ground_support PRIVATE m)
+    endif()
+    target_compile_definitions(test_ground_support PRIVATE
+      MT_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+    set_target_properties(test_ground_support PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_ground_support PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME ground_support_test COMMAND test_ground_support
+      "${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_3_cinewhoop.json"
+      "${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_5_freestyle.json"
+      "${CMAKE_CURRENT_SOURCE_DIR}/presets/drone_7_longrange.json")
   endif()
 
   # T-023: mock-GL shader runtime test (render_retro already contains rr_shader.c
