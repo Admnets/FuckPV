@@ -1317,3 +1317,12 @@
 - decisions: T-107 done (2135632); T-108 done (ec74fb9); Queue 1 (T-104…T-108) завершена: clang-cl 20.1.8 закреплён, pragma void-фикс T-105, prepare_betaflight идемпотентен T-106, build-reuse/headless preset T-107, cleanroom clang-cl CI preset T-108; T-095 разблокирована (wip, draft PR #91, ветка fix/T-095-osd-render-levels, коммит aacc336); Queue 2 (T-109…T-112) не запускать без указания PO
 - next: По указанию PO дозавершить T-095 (betaflight-сборка/тесты, handoff/perf, check_*, обновить draft PR #91, снять draft после зелёного CI, принять); затем Queue 2 перед AUDIT-010
 - refs: T-107; T-108; PR #95; PR #96; 2135632; ec74fb9; T-095; L-139; L-140
+
+## L-142 — 2026-12-20 — Запущено завершение T-095 после Queue 1; проверка новой сборки
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO завершить T-095: синхронизировать ветку с main после T-104…T-108, выполнить betaflight/cleanroom сборки/тесты по новым правилам (20.1.8/идемпотентный prepare/переиспользуемые каталоги/новые пресеты), замерить ускорение, обновить handoff/PR, затем принять и перейти к следующим задачам
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка fix/T-095-osd-render-levels
+- checks: docs-only старт; T-095 worktree wt_T-095 на aacc336, draft PR #91; main b9c5197; локально 20.1.8 нет (19.1.7 fallback), CI использует закреплённый 20.1.8
+- decisions: T-095 in_progress — завершение; субагент T-095 должен обновить ветку на main b9c5197, прогнать сборки/тесты с минимальными пересборками и замерить эффект от новых правил; после merge T-095 перейти к следующей волне ближайших задач (HR-002 T-094/T-096/T-097 и др. — по отдельному выбору оркестратора)
+- next: Получить завершённый PR #91 с зелёным CI; проверить/слить T-095; обновить STATUS/журнал; запустить следующую волну
+- refs: T-095; PR #91; aacc336; T-104…T-108; L-141
