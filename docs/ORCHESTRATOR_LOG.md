@@ -1542,3 +1542,12 @@
 - decisions: запись hy4 `L-162` переименована в `L-162-hy4` во избежание конфликта ID с записью main `L-162`; обе записи сохранены неизменными по содержанию; T-125 помечен done (из main), T-126/T-127/T-128 — done (из hy4), T-138 — done; в handoff/mt_app сохранены разделы T-114, T-125, T-128
 - next: после разрешения конфликтов — перегенерация goldens, полные гейты и один CI-прогон на hy4-p0-parity
 - refs: T-114; T-125; T-126; T-127; T-128; T-138; L-162; L-162-hy4; L-164
+
+## L-166 — 2026-12-20 — CI после merge main в hy4 зелёный; исправлена линковка libm
+- actor: orchestrator (hy4-flash-free/high)
+- task: Принять слияние main в hy4-p0-parity, устранить красный CI linux-x64 betaflight-desktop, перепроверить оба workflow и обновить артефакты output/last-build
+- files: CMakeLists.txt; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/last-build/** (не коммитится)
+- checks: локально cleanroom ctest -LE "slow|level" -j4 — 58/58 PASS; betaflight — 67/67 PASS; check_deps/flags/symbols/mojibake и encoding_hygiene_test — PASS; первый betaflight-desktop run 50645292208 — FAIL: undefined reference to acosf при линковке test_fc_sitl_bf_rc_smoothing на linux-x64; после фикса 7bda4ef повторный run 50645678607 — success (Linux + Windows); ci run 50645288970 — success (7/7 job, включая linux-arm64 QEMU)
+- decisions: в CMakeLists для test_fc_sitl_bf_rc_smoothing добавлен if(NOT MSVC) target_link_libraries(... PRIVATE m) endif() — по образцу test_flight_control_e2e; на Windows clang-cl/MSVC libm не линкуется; golden hover_fc/hover_bf после merge не менялись, перегенерация не потребовалась; артефакты output/last-build обновлены со слитого кода; main не изменялся
+- next: ждать указаний PO — либо продолжить P1/P2 паритета в hy4-p0-parity, либо слить ветку в main с глобальной перенумерацией по §15.5
+- refs: T-127; L-165; CI 50645288970; CI 50645292208; CI 50645678607; 7bda4ef

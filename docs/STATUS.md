@@ -46,7 +46,9 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-162`);
+**Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-166`);
+после merge `main` в `hy4-p0-parity` CI зелёный: `ci` run `50645288970` (7/7 job),
+`betaflight-desktop` run `50645678607` (2/2 job);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
 `docs/AUDITOR.md`, отчёты в `docs/audit/` (последний: `AUDIT-008-stage3-reaudit.md`,
 PASS WITH FINDINGS — Stage 3 закрыт; `docs/audit/README.md` обновлён).
