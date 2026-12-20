@@ -1578,3 +1578,12 @@
 - decisions: PR #126 закрыт с пометкой, что squash-слитие сделано только в hy4-p0-parity; include/mt_api не менялся; hover_bf не трогался; BF host-HAL и e2e-компаратор остаются за T-131-hy4-p0-parity и T-133-hy4-p0-parity; main не изменялся
 - next: дождаться зелёного CI 50658138279/50658141082; затем по указанию PO запустить T-131-hy4-p0-parity (BF host-HAL) и T-132-hy4-p0-parity (yaw limit)
 - refs: T-130-hy4-p0-parity; ADR-040; PR #126; fde589e; L-001-hy4-p0-parity
+
+## L-003-hy4-p0-parity — 2026-12-21 — CI-fix T-130 принят, CI запущен повторно
+- actor: orchestrator (hy4-flash-free/high)
+- task: Разобрать красный CI после слияния T-130, принять фикс владельца задачи и повторить прогон workflow на hy4-p0-parity
+- files: src/fc_sitl/fc_parity.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: первый ci run 50658138279 — FAIL: GCC -Werror=stringop-overread в fc_parity.c:780 (сигнатура rc_us[16] при вызове с 4 каналами) и windows-msvc det_hover_fc mismatch (tick 2700, final 0x9d0bcf1477fc90d0 вместо 0x178bb4a0ef24bd8d); PR #128 / 9e7d9db: rc_us[4] и канонический +0.0f в fc_parity_rates_actual_dps; det_hover_fc PASS на clang-cl 23.1.3, MSVC cl 14.32 и GCC MinGW 16.2.0 с одним хешом; clang-cl ctest 58/58; check_deps/flags/symbols/mojibake и clang-format PASS; повторные CI — ci run 50659559110, betaflight-desktop run 50659563316
+- decisions: PR #128 squash-слит в hy4-p0-parity коммитом 2c350a0; golden hover_fc не менялся; старые записи о красном CI сохранены как история; main не трогался; открытые вопросы T-130 (BF host-HAL, e2e-компаратор) остаются за T-131-hy4-p0-parity и T-133-hy4-p0-parity
+- next: дождаться зелёного CI 50659559110/50659563316; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по указанию PO
+- refs: T-130-hy4-p0-parity; PR #128; 2c350a0; 9e7d9db; L-002-hy4-p0-parity
