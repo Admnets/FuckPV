@@ -1,7 +1,8 @@
 /* rr_gl_loader.h — private desktop GL 2.1 loader for render_retro (T-032).
  *
- * Fills the complete rr_gl_api table (all 63 pointers from rr_gl.h) from the
- * currently active mt_platform GL context, using the private mt_platform hook
+ * Fills the required rr_gl_api pointers from rr_gl.h (and the optional T-118
+ * glBlitFramebuffer / glBlitFramebufferEXT when present) from the currently
+ * active mt_platform GL context, using the private mt_platform hook
  * mt__platform_gl_proc (WGL/opengl32 on Windows, dlopen/EGL/GLX on Linux,
  * compile-time stub on Emscripten). No GL headers or GL libraries are linked
  * into render_retro; all OS access stays in src/platform.

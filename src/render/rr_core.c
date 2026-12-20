@@ -344,14 +344,57 @@ const char* rr__core_post_select_vtx_variant(uint32_t analog_flags,
     return "base";
 }
 
+const char* rr__core_post_select_grade_variant_ex(int identity_params,
+                                                  int scanlines, int dither,
+                                                  int osd_composite) {
+    if (osd_composite) {
+        if (identity_params) {
+            if (scanlines) return dither ? "identity" : "identity_no_dither";
+            return dither ? "identity_no_scan" : "identity_no_scan_no_dither";
+        }
+        if (scanlines) return dither ? "base" : "no_dither";
+        return dither ? "no_scan" : "no_scan_no_dither";
+    }
+    if (identity_params) {
+        if (scanlines) {
+            return dither ? "identity_no_osd" : "identity_no_dither_no_osd";
+        }
+        return dither ? "identity_no_scan_no_osd"
+                      : "identity_no_scan_no_dither_no_osd";
+    }
+    if (scanlines) return dither ? "no_osd" : "no_dither_no_osd";
+    return dither ? "no_scan_no_osd" : "no_scan_no_dither_no_osd";
+}
+
 const char* rr__core_post_select_grade_variant(int identity_params,
                                                int scanlines, int dither) {
-    if (identity_params) {
-        if (scanlines) return dither ? "identity" : "identity_no_dither";
-        return dither ? "identity_no_scan" : "identity_no_scan_no_dither";
-    }
-    if (scanlines) return dither ? "base" : "no_dither";
-    return dither ? "no_scan" : "no_scan_no_dither";
+    return rr__core_post_select_grade_variant_ex(identity_params, scanlines,
+                                                 dither, 1);
+}
+
+const char* rr__core_post_select_final_variant(const char* vtx_variant,
+                                               int scanlines, int dither) {
+    static const char* const k_final_variants[2][2] = {
+        { "clean_no_scan_no_dither", "clean_no_scan_dither" },
+        { "clean_scan_no_dither", "clean_scan_dither" }
+    };
+    /* Only the neutral VTX copy can be fused into the 1080p pass: measured
+     * on GeForce 9600 GT, specialized VTX effects evaluated at 1080p cost
+     * +3..+7 ms versus the internal-RT post_vtx pass (RESEARCH-09). */
+    if (!vtx_variant || strcmp(vtx_variant, "clean") != 0) return NULL;
+    return k_final_variants[scanlines ? 1 : 0][dither ? 1 : 0];
+}
+
+/* T-118: legacy two-pass chain hook (0 = fused post_final, default). */
+static int g_post_legacy_final = 0;
+
+void rr__core_post_legacy_final_set(int enabled) {
+    g_post_legacy_final = enabled ? 1 : 0;
+    rr__clear_error();
+}
+
+int rr__core_post_legacy_final_get(void) {
+    return g_post_legacy_final;
 }
 
 static void destroy_post_target_b(void) {
@@ -3229,6 +3272,7 @@ mt_status rr_init(const rr_config* cfg) {
     g_frame_vp[2] = rt_w;
     g_frame_vp[3] = rt_h;
     osd_reset_state();
+    g_post_legacy_final = 0;
     g_initialized = 1;
     rr__clear_error();
     return (mt_status)RR_OK;
@@ -3243,6 +3287,7 @@ void rr_shutdown(void) {
         osd_reset_state();
         post_controls_set_defaults(&g_post_controls);
         visibility_controls_set_defaults(&g_visibility_controls);
+        g_post_legacy_final = 0;
         rr__clear_error();
         return;
     }
@@ -3277,6 +3322,7 @@ void rr_shutdown(void) {
     g_dialect = RR_SHADER_GLSL120;
     post_controls_set_defaults(&g_post_controls);
     visibility_controls_set_defaults(&g_visibility_controls);
+    g_post_legacy_final = 0;
     g_capture_valid = 0;
     g_capture_source_post = 0;
     g_frame_vp[0] = 0u;
@@ -5660,6 +5706,32 @@ static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
     return RR_OK;
 }
 
+/* T-118: shared VTX parameter normalization for the fused final pass. Returns
+ * the post_vtx variant selected by the same CPU rules as frame_emit_post_vtx
+ * and the vignette/AGC/interlace values the post_final variants consume. */
+static const char* frame_vtx_variant_for(const rr_frame_desc* f,
+                                         float* out_vig, float* out_agc,
+                                         float* out_interlace) {
+    const mt_analog_params* a = f->analog;
+    uint32_t af = a ? a->flags : 0u;
+    uint32_t effects = g_post_controls.effects;
+    float saturation = 1.0f;
+    float vig = 0.0f;
+    float agc = 1.0f;
+    float interlace = 0.0f;
+    if (a) {
+        saturation = frame_clampf(a->saturation, 0.0f, 1.0f);
+        vig = frame_clampf(a->vignette, 0.0f, 1.0f);
+        agc = frame_clampf(a->agc_gain, 0.2f, 4.0f);
+        interlace = frame_clampf(a->interlace, 0.0f, 1.0f);
+        if ((effects & RR__POST_FX_SATURATION) == 0u) saturation = 1.0f;
+    }
+    if (out_vig) *out_vig = vig;
+    if (out_agc) *out_agc = agc;
+    if (out_interlace) *out_interlace = interlace;
+    return rr__core_post_select_vtx_variant(af, saturation, agc, effects);
+}
+
 /* Pass 2 (ADR-035): analog VTX channel. Source is postA (color[1], with the
  * realistic OSD burned in) when optics ran, otherwise the scene RT (color[0]).
  * Writes FBO postB when post_grade follows, otherwise the default framebuffer
@@ -5757,13 +5829,115 @@ static rr_status frame_emit_post_vtx(rr_frame_ctx* ctx,
     return RR_OK;
 }
 
+/* T-118: hardware upscale fast path (glBlitFramebuffer). Used when the last
+ * enabled post operation is a pure bilinear upscale of the source target:
+ * clean VTX and identity grade with scanlines and dither both off. Replaces
+ * the full 1080p shader pass; readable OSD/UI are drawn afterwards as usual.
+ * Only called when g_gl.blit_framebuffer is non-NULL. */
+static rr_status frame_emit_post_blit(rr_frame_ctx* ctx,
+                                      rr_gl_uint src_fbo,
+                                      const uint32_t present_vp[4]) {
+    if (g_rt.width == 0u || g_rt.height == 0u || g_bb_w == 0u ||
+        g_bb_h == 0u) {
+        rr__set_error("rr_render_frame: empty render target for post blit");
+        return RR_ERR_STATE;
+    }
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.disable(RR_GL_BLEND);
+    g_gl.color_mask(RR_GL_TRUE, RR_GL_TRUE, RR_GL_TRUE, RR_GL_TRUE);
+    g_gl.bind_framebuffer(RR_GL_READ_FRAMEBUFFER, src_fbo);
+    g_gl.bind_framebuffer(RR_GL_DRAW_FRAMEBUFFER, 0u);
+    g_gl.blit_framebuffer(0, 0, (rr_gl_int)g_rt.width,
+                          (rr_gl_int)g_rt.height,
+                          (rr_gl_int)present_vp[0], (rr_gl_int)present_vp[1],
+                          (rr_gl_int)(present_vp[0] + present_vp[2]),
+                          (rr_gl_int)(present_vp[1] + present_vp[3]),
+                          (rr_gl_bitfield)RR_GL_COLOR_BUFFER_BIT,
+                          (rr_gl_enum)RR_GL_LINEAR);
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+    (void)ctx;
+    return RR_OK;
+}
+
+/* T-118: fused final composite (post_vtx/clean + identity post_grade in one
+ * 1080p pass). Source is postA/scene with the realistic OSD already burned
+ * in; writes the default framebuffer at the presented viewport. Scanlines
+ * and dither are compile-time variants, so there is no postB target and no
+ * runtime branch in the hot pass. VTX effects (vignette/interlace/AGC) are
+ * NOT fused: on the 9600 GT evaluating them at 1080p measured +3..+7 ms
+ * versus the internal-RT post_vtx pass, so those configs keep the legacy
+ * post_vtx -> postB -> post_grade chain (also kept by the legacy hook). */
+static rr_status frame_emit_post_final(rr_frame_ctx* ctx,
+                                       const rr_frame_desc* f,
+                                       rr_gl_uint src_tex,
+                                       const uint32_t present_vp[4]) {
+    rr_shader_program* prog = NULL;
+    uint32_t effects = g_post_controls.effects;
+    int scanlines = (g_quality == RR_QUALITY_HIGH) &&
+                    ((effects & RR__POST_FX_CRT) != 0u);
+    int dither = (effects & RR__POST_FX_DITHER) != 0u;
+    const char* variant =
+        rr__core_post_select_final_variant("clean", scanlines, dither);
+    rr_status st;
+
+    if (!variant) {
+        rr__set_error("rr_render_frame: no fused final variant");
+        return RR_ERR_STATE;
+    }
+    if (g_rt.width == 0u || g_rt.height == 0u || g_bb_w == 0u ||
+        g_bb_h == 0u) {
+        rr__set_error("rr_render_frame: empty render target for post final");
+        return RR_ERR_STATE;
+    }
+
+    st = rr_shader_use_named("post_final", variant, &prog);
+    if (st != RR_OK) return st;
+    ctx->prog = prog;
+    ctx->batches++;
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+    g_gl.viewport((rr_gl_int)present_vp[0], (rr_gl_int)present_vp[1],
+                  (rr_gl_int)present_vp[2], (rr_gl_int)present_vp[3]);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.disable(RR_GL_BLEND);
+
+    frame_bind_tex(ctx, 0u, src_tex);
+    if (dither) frame_bind_tex(ctx, 1u, g_post_dither_tex);
+    frame_u1i(prog, RR_UNIFORM_SCENE, 0);
+    if (dither) frame_u1i(prog, RR_UNIFORM_DITHER, 1);
+    if (scanlines) {
+        frame_u4f(prog, RR_UNIFORM_SCAN, 0.15f, 2.0f, 0.0f, f->time_s);
+    }
+    if (dither) {
+        frame_u4f(prog, RR_UNIFORM_DITHER_PARAMS, 1.0f / 255.0f,
+                  (float)present_vp[2] * 0.125f,
+                  (float)present_vp[3] * 0.125f, 0.0f);
+        frame_u4f(prog, RR_UNIFORM_OSD_PARAMS, 0.0f,
+                  (float)present_vp[0] * 0.125f,
+                  (float)present_vp[1] * 0.125f, 0.0f);
+    }
+
+    frame_fullscreen_attribs(ctx, k_frame_sky_quad);
+    g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
+    ctx->draw_calls++;
+    ctx->triangles += 2u;
+    return RR_OK;
+}
+
 /* Pass 3 (ADR-035): grade/display — lift/gamma/gain, scanlines (HIGH only),
  * 8x8 Bayer dither. Source is postB when vtx ran, else postA/scene; always
  * renders into the default framebuffer. T-115: identity-grade variant is
  * selected when lift=0/gamma=1/gain=1/contrast=1/saturation=1 (no pow/mix);
  * scanlines (FX_CRT) and dither (FX_DITHER) are separate compile-time
  * variants; base remains the fallback for non-identity parameters. The core
- * currently feeds constant identity grade parameters. */
+ * currently feeds constant identity grade parameters. T-118: the core always
+ * passes u_osd_params.x = 0, so it selects the RR_GRADE_NO_OSD variants
+ * (no runtime OSD branch in the 1080p pass; the T-115 variants stay for the
+ * public selector and fallback). */
 static rr_status frame_emit_post_grade(rr_frame_ctx* ctx,
                                        const rr_frame_desc* f,
                                        rr_gl_uint src_tex,
@@ -5774,7 +5948,7 @@ static rr_status frame_emit_post_grade(rr_frame_ctx* ctx,
                     ((effects & RR__POST_FX_CRT) != 0u);
     int dither = (effects & RR__POST_FX_DITHER) != 0u;
     const char* variant =
-        rr__core_post_select_grade_variant(1, scanlines, dither);
+        rr__core_post_select_grade_variant_ex(1, scanlines, dither, 0);
     rr_status st;
 
     if (g_rt.width == 0u || g_rt.height == 0u || g_bb_w == 0u ||
@@ -5807,9 +5981,12 @@ static rr_status frame_emit_post_grade(rr_frame_ctx* ctx,
     frame_u4f(prog, RR_UNIFORM_GAIN, 1.0f, 1.0f, 1.0f, 1.0f);
     frame_u4f(prog, RR_UNIFORM_SCAN, scanlines ? 0.15f : 0.0f, 2.0f, 0.0f,
               f->time_s);
-    frame_u4f(prog, RR_UNIFORM_OSD_PARAMS, 0.0f, 0.0f, 0.0f, 0.0f);
+    frame_u4f(prog, RR_UNIFORM_OSD_PARAMS, 0.0f,
+              (float)present_vp[0] * 0.125f,
+              (float)present_vp[1] * 0.125f, 0.0f);
     frame_u4f(prog, RR_UNIFORM_DITHER_PARAMS, dither ? (1.0f / 255.0f) : 0.0f,
-              0.0f, 0.0f, 0.0f);
+              (float)present_vp[2] * 0.125f,
+              (float)present_vp[3] * 0.125f, 0.0f);
 
     frame_fullscreen_attribs(ctx, k_frame_sky_quad);
     g_gl.draw_arrays(RR_GL_TRIANGLES, 0, 6);
@@ -6700,6 +6877,8 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
     int post_optics = 0;
     int post_vtx = 0;
     int post_grade = 0;
+    int post_fused = 0;
+    int post_blit = 0;
     int ui_drawn = 0;
 
     rr__clear_error();
@@ -6720,11 +6899,39 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
         post_optics = (post_passes & RR__POST_PASS_OPTICS) != 0u;
         post_vtx = (post_passes & RR__POST_PASS_VTX) != 0u;
         post_grade = (post_passes & RR__POST_PASS_GRADE) != 0u;
-        if (post_optics || post_grade) {
+        if (post_vtx || post_grade) {
+            int scanlines = (g_quality == RR_QUALITY_HIGH) &&
+                            ((g_post_controls.effects & RR__POST_FX_CRT) !=
+                             0u);
+            int dither = (g_post_controls.effects & RR__POST_FX_DITHER) !=
+                         0u;
+            const char* vtx_variant =
+                frame_vtx_variant_for(f, NULL, NULL, NULL);
+            int vtx_clean = strcmp(vtx_variant, "clean") == 0;
+            int final_clean = 0;
+            if (post_grade) {
+                final_clean = !scanlines && !dither &&
+                              (!post_vtx || vtx_clean);
+            } else if (post_vtx) {
+                final_clean = vtx_clean;
+            }
+            /* T-118: the fused clean composite and the hardware upscale fast
+             * path share the blit-capable final policy (GL 3.0 /
+             * EXT_framebuffer_blit). Contexts without blit (WebGL1, plain GL
+             * 2.1) keep the two-pass chain with the RR_GRADE_NO_OSD variant. */
+            if (final_clean && g_gl.blit_framebuffer != NULL &&
+                !g_post_legacy_final) {
+                post_blit = 1;
+            } else if (post_vtx && post_grade && !g_post_legacy_final &&
+                       vtx_clean && g_gl.blit_framebuffer != NULL) {
+                post_fused = 1;
+            }
+        }
+        if (post_optics || (post_grade && !post_blit)) {
             st = post_ensure_resources("rr_render_frame");
             if (st != RR_OK) return (mt_status)st;
         }
-        if (post_vtx && post_grade) {
+        if (post_vtx && post_grade && !post_fused && !post_blit) {
             st = post_ensure_target_b("rr_render_frame");
             if (st != RR_OK) return (mt_status)st;
         }
@@ -6903,27 +7110,47 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
                 return (mt_status)st;
             }
         }
-        if (post_vtx) {
-            rr_gl_uint src_tex =
-                post_optics ? g_rt.tex.color[1] : g_rt.tex.color[0];
-            st = frame_emit_post_vtx(&ctx, f, src_tex, post_grade ? 0 : 1,
-                                     present_vp);
+        if (post_blit) {
+            rr_gl_uint src_fbo =
+                post_optics ? g_rt.fbo.post : g_rt.fbo.scene;
+            st = frame_emit_post_blit(&ctx, src_fbo, present_vp);
             if (st != RR_OK) {
                 frame_disable_all_attribs(&ctx);
                 g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
                 return (mt_status)st;
             }
-        }
-        if (post_grade) {
+        } else if (post_fused) {
             rr_gl_uint src_tex =
-                post_vtx ? g_post_tex_b
-                         : (post_optics ? g_rt.tex.color[1]
-                                        : g_rt.tex.color[0]);
-            st = frame_emit_post_grade(&ctx, f, src_tex, present_vp);
+                post_optics ? g_rt.tex.color[1] : g_rt.tex.color[0];
+            st = frame_emit_post_final(&ctx, f, src_tex, present_vp);
             if (st != RR_OK) {
                 frame_disable_all_attribs(&ctx);
                 g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
                 return (mt_status)st;
+            }
+        } else {
+            if (post_vtx) {
+                rr_gl_uint src_tex =
+                    post_optics ? g_rt.tex.color[1] : g_rt.tex.color[0];
+                st = frame_emit_post_vtx(&ctx, f, src_tex, post_grade ? 0 : 1,
+                                         present_vp);
+                if (st != RR_OK) {
+                    frame_disable_all_attribs(&ctx);
+                    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+                    return (mt_status)st;
+                }
+            }
+            if (post_grade) {
+                rr_gl_uint src_tex =
+                    post_vtx ? g_post_tex_b
+                             : (post_optics ? g_rt.tex.color[1]
+                                            : g_rt.tex.color[0]);
+                st = frame_emit_post_grade(&ctx, f, src_tex, present_vp);
+                if (st != RR_OK) {
+                    frame_disable_all_attribs(&ctx);
+                    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+                    return (mt_status)st;
+                }
             }
         }
     }

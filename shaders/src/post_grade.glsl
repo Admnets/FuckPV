@@ -5,8 +5,10 @@
 // Variants: RR_NO_SCANLINES (skip the scanline modulation); T-115:
 // RR_GRADE_IDENTITY (lift=0/gamma=1/gain=1/contrast=1/sat=1: drop pow and
 // saturation, keep OSD composite, scanlines and dither) and RR_NO_DITHER
-// (skip the ordered-dither texture tap). base stays the fallback for any
-// non-identity grade parameters.
+// (skip the ordered-dither texture tap). T-118: RR_GRADE_NO_OSD removes the
+// runtime OSD composite branch (the core always passes u_osd_params.x = 0;
+// burn-in OSD is composited before post_vtx, readable OSD after the post
+// chain). base stays the fallback for any non-identity grade parameters.
 // Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
 // Uniform budget: VS 0 vec4, FS 7 vec4 + 3 samplers. Varyings: 1.
 
@@ -37,12 +39,14 @@ varying vec2 v_uv;
 void main() {
     vec3 c = texture2D(u_scene, v_uv).rgb;
 
+#ifndef RR_GRADE_NO_OSD
     if (u_osd_params.x > 0.5) {
         vec4 o = texture2D(u_osd, v_uv);
         vec3 oc = mix(o.rgb, vec3(1.0) - o.rgb, u_osd_params.z);
         float oa = clamp(o.a * u_osd_params.y, 0.0, 1.0);
         c = mix(c, oc, oa);
     }
+#endif
 
 #ifndef RR_GRADE_IDENTITY
     c *= u_gain.a;
@@ -61,9 +65,23 @@ void main() {
 #endif
 
 #ifndef RR_NO_DITHER
+#ifdef RR_GRADE_NO_OSD
+    /* T-118: dither phase from the presented viewport instead of
+     * gl_FragCoord (u_dither_params.yz = viewport/8, u_osd_params.yz =
+     * viewport origin/8; identical texel selection). */
+    float dth = texture2D(u_dither,
+                          v_uv * u_dither_params.yz + u_osd_params.yz).r -
+                0.5;
+#else
     float dth = texture2D(u_dither, gl_FragCoord.xy * 0.125).r - 0.5;
+#endif
     c += vec3(dth * u_dither_params.x);
 #endif
 
+#ifdef RR_GRADE_NO_OSD
+    /* T-118: fixed-point framebuffer conversion clamps to [0,1]. */
+    gl_FragColor = vec4(c, 1.0);
+#else
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+#endif
 }

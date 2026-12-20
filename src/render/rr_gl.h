@@ -69,6 +69,8 @@ typedef float         rr_gl_float;
 /* Textures / framebuffer objects. */
 #define RR_GL_TEXTURE_2D              0x0DE1u
 #define RR_GL_FRAMEBUFFER             0x8D40u
+#define RR_GL_READ_FRAMEBUFFER        0x8CA8u
+#define RR_GL_DRAW_FRAMEBUFFER        0x8CA9u
 #define RR_GL_COLOR_ATTACHMENT0       0x8CE0u
 #define RR_GL_DEPTH_ATTACHMENT        0x8D00u
 #define RR_GL_RGBA8                   0x8058u
@@ -244,6 +246,15 @@ typedef struct rr_gl_api {
     void (*uniform_matrix4fv)(rr_gl_int location, rr_gl_sizei count,
                               rr_gl_boolean transpose,
                               const rr_gl_float* value);
+    /* --- T-118 optional framebuffer blit (appended; may be NULL) --------
+     * GL 3.0 glBlitFramebuffer or EXT_framebuffer_blit glBlitFramebufferEXT.
+     * Optional: mock tables and GL 2.1 contexts without the extension leave
+     * it NULL and the renderer keeps the shader final pass. */
+    void (*blit_framebuffer)(rr_gl_int src_x0, rr_gl_int src_y0,
+                             rr_gl_int src_x1, rr_gl_int src_y1,
+                             rr_gl_int dst_x0, rr_gl_int dst_y0,
+                             rr_gl_int dst_x1, rr_gl_int dst_y1,
+                             rr_gl_bitfield mask, rr_gl_enum filter);
 } rr_gl_api;
 
 #ifdef __cplusplus

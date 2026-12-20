@@ -1558,3 +1558,93 @@ HID synthetic, пресеты по умолчанию (`snr`/`stage4` — race_r
   на native/SSAA он автоматически no-op.
 - Это замеры корректности/эффекта T-116, а не финальная перф-приёмка: логи в temp, скриншоты/SSIM
   и человеческая оценка читаемости — T-122.
+
+## 31. T-118: финальный 1080p-композит — fused clean / NO_OSD / blit, замеры 9600 GT
+
+**Статус:** T-118 (2026-12-20), ветка `task/T-118-final-1080p-composite` (от `main` `9b02e5e`).
+Основание: RESEARCH-09 §10 P0.4, решения PO 2026-12-20. Зона: `shaders/src/post_*.glsl`,
+`shaders/variants.json`, `shaders/README.md`, `tools/shader_gen.py`, `src/render/rr_core.c/.h`,
+`src/render/rr_gl.h`, `src/render/rr_gl_loader.c/.h`, `tests/unit/test_rr_*`,
+`tests/tooling/test_shader_gen.py`, `docs/handoff/render_retro.md`, `docs/perf/render_retro.md`.
+
+### Что выбрано по результатам анализа/замеров
+
+1. **`post_final` — fused-проход только для clean VTX + identity grade** (4 варианта
+   `clean {no_scan|scan} {no_dither|dither}`): убирает `post_vtx/clean -> postB` и лишний
+   промежуточный RT; 1080p-проход без runtime-ветвлений, dither по `v_uv` (viewport/8 +
+   origin/8), scanlines (`HIGH`) и dither — compile-time. Эффекты (`vignette`/`interlace`/`AGC`)
+   **не встраиваются**: замеры на 9600 GT показали, что их расчёт в 1080p-шейдере дороже
+   внутреннего RT-прохода на +3 мс (vignette) и +4 мс (interlace) — для них сохранена цепочка
+   `post_vtx (480×270) -> postB -> post_grade`.
+2. **`RR_GRADE_NO_OSD`** (8 вариантов `post_grade`): ядро всегда передаёт `u_osd_params.x = 0`,
+   поэтому runtime-ветка OSD-композита из горячего шейдера удалена; старые T-115-варианты
+   оставлены для публичного селектора/fallback. В no-OSD вариантах dither берёт фазу из
+   `v_uv`/viewport (а не `gl_FragCoord` — замер на 9600 GT дал −0.6…−1.0 мс), явный `clamp`
+   убран (RGBA8 framebuffer клампит при конвертации), `u_dither_params.yz`/`u_osd_params.yz` —
+   viewport/8 и origin/8.
+3. **Аппаратный `glBlitFramebuffer` fast-path** (опциональное поле `rr_gl_api.blit_framebuffer`,
+   загрузка `glBlitFramebuffer`/`glBlitFramebufferEXT`): при чистом апскейле (clean VTX/identity
+   grade без scanlines и dither) 1080p draw заменяется одним `glBlitFramebuffer` (GL_LINEAR,
+   COLOR, source rect RT -> dest rect presented viewport). На 9600 GT (GL 3.3) доступен; на
+   WebGL1/GL2.1 без EXT остаётся shader-вариант `identity_no_osd`/`*_no_osd`.
+4. **Отклонены по замерам:** аналитический 8×8 Bayer dither (+11…+12 мс на 1080p, старый
+   9600 GT драйвер крайне медленно исполняет `fract/step`-цепочку); RGBA8 вместо LUMINANCE8
+   dither-текстуры (в пределах шума); NEAREST-фильтр postB (в пределах шума); `gl_FragCoord`
+   заменён на `v_uv`-координаты.
+
+Fused/blit включаются только при наличии `blit_framebuffer` в таблице GL (мок-GL без blit и
+WebGL1 остаются на двухпроходной цепочке с no-OSD grade, пиксельно совместимой). Legacy-хук
+`rr__core_post_legacy_final_set(1)` (только для тестов/диагностики) принудительно возвращает
+`post_vtx -> postB -> post_grade`.
+
+### Фактические замеры 9600 GT 1920×1080 (25 %, borderless)
+
+**Стенд:** Windows 10 x64, AMD Ryzen 5 3600, NVIDIA GeForce 9600 GT (драйвер 21.21.13.4201,
+`GL_RENDERER=GeForce 9600 GT/PCIe/SSE2`, OpenGL 3.3.0, GLSL 3.30 NVIDIA via Cg compiler),
+рабочий стол 1920×1080, clang-cl 20.1.8 + lld-link, Release/Ninja, `MT_ENABLE_SDL=ON`, cleanroom,
+build-каталог вне репозитория. Команда:
+
+```powershell
+mt_app.exe --scenario <snr|stage4|stage4-bando> --frames <200|140> --width 1920 --height 1080 `
+  --vsync 0 --no-save --profile --window-mode borderless --internal-scale 25 --visibility <off|contrast_presharp>
+```
+
+HID synthetic, пресеты по умолчанию (`snr`/`stage4` — race_ring + `drone_5_freestyle.json`,
+`stage4-bando` — bando + `drone_3_cinewhoop.json`), OSD SD, SNR 40 дБ, `mean/median/p95/max` —
+по интервалам `PROFILE` (включают стартовые спайки), `fps` — сводка `mt_app: OK`. Логи — в
+temp (`t118_logs/final_*.log`, `final_measurements.csv`), в репозиторий не входят. Прогоны
+base/branch чередовались в одной сессии. Фоновые спайки системы (stalls) видны в `max_ms`;
+повторы stage4/bando r2/r3 с общими простоями (mean 33–45 мс у обеих сборок) не использованы.
+
+| Сцена / прогон | Сборка | mean, мс | median, мс | p95, мс | max, мс | FPS (OK) | draw_calls |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `snr` r1 | main base | 17,165 | 15,602 | 22,248 | 106,938 | 58,02 | 101 |
+| `snr` r1 | ветка | 15,176 | 13,562 | 21,071 | 116,827 | 65,61 | 101 |
+| `snr` r2 | main base | 16,753 | 15,313 | 23,626 | 129,319 | 59,42 | 101 |
+| `snr` r2 | ветка | 14,995 | 13,519 | 21,419 | 115,038 | 66,36 | 101 |
+| `snr` r3 | main base | 16,886 | 15,862 | 23,420 | 124,798 | 58,97 | 101 |
+| `snr` r3 | ветка | 15,116 | 13,569 | 20,845 | 115,872 | 65,89 | 101 |
+| `stage4` r1 | main base | 19,745 | 16,435 | 31,576 | 125,798 | 50,25 | 505 |
+| `stage4` r1 | ветка | 17,021 | 13,535 | 27,332 | 118,356 | 58,27 | 505 |
+| `stage4-bando` r1 | main base | 20,078 | 19,598 | 30,004 | 97,910 | 49,42 | 545 |
+| `stage4-bando` r1 | ветка | 18,173 | 19,072 | 29,242 | 92,032 | 54,61 | 545 |
+| `snr`, visibility `contrast_presharp` | main base | 30,311 | 30,082 | 38,697 | 222,475 | 32,83 | 101 |
+| `snr`, visibility `contrast_presharp` | ветка | 28,264 | 28,220 | 36,156 | 113,994 | 35,20 | 101 |
+
+- **Итог default `snr` (25 %, borderless):** mean −1,6…−2,0 мс (16,75–17,17 → 15,00–15,18;
+  ≈−10 %), median −1,7…−2,3 мс (15,31–15,86 → 13,52–13,57), p95 −0,4…−2,5 мс, mean FPS
+  58,0–59,4 → 65,6–66,4 (+6,6…+7,9). **Стабильные 60+ по p95 не достигнуты** (p95 20,8–21,4 мс
+  > 16,7 мс; стартовые stalls остаются) — не заявлять. `stage4`/`bando` (чистые пары): mean
+  −1,9…−2,7 мс, median −0,5…−2,9 мс, FPS 50,3→58,3 и 49,4→54,6; итоговая приёмка — T-122.
+- **Почему нет −5…−10 мс на default-конфиге:** T-115 уже заменил grade на identity (без `pow`),
+  а включённый по умолчанию dither оставляет один 1080p shader-pass. Диагностика на временных
+  патчах (не в коммите): кадр без draw grade — 10,30 мс mean / 96,7 FPS (median 8,93); dither
+  в 1080p стоит ~2–3 мс (dither off — 13,35 мс mean / 74,6 FPS); fused-эффекты VTX на 1080p
+  +3…+7 мс (отклонено); аналитический Bayer +11…+12 мс (отклонено). Аппаратный blit снимает
+  1080p draw целиком при scanlines+dither off (в mock-тестах `draw_calls` 6→4 / 5→4) — эффект
+  проявится в пресетах T-114 (Performance/Competitive) и приёмке T-122.
+- **Точность:** детерминированные скриншоты `mt_app --screenshot` default `snr` 25 %:
+  main vs ветка — `max|ΔRGB|=0`, 0 различающихся пикселей, SSIM 1,0 на 320×240 и 1920×1080
+  (полное совпадение, включая dither/OSD/UI). В `render_retro_post_gl_test` (real GL, 25 %):
+  fused clean (dither/scanlines) и OSD/visibility bit-exact к legacy-цепочке; blit vs shader
+  upscale без dither — в пределах 1 LSB; `render_golden_test` — PASS без изменения порогов.

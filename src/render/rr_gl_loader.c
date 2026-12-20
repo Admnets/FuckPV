@@ -153,6 +153,18 @@ rr_status rr_gl_api_load(rr_gl_api* out) {
     RR_LOAD_FIELD(uniform_matrix3fv, "glUniformMatrix3fv");
     RR_LOAD_FIELD(uniform_matrix4fv, "glUniformMatrix4fv");
 #undef RR_LOAD_FIELD
+    /* T-118: optional glBlitFramebuffer (GL 3.0) or EXT_framebuffer_blit. */
+    {
+        void* fp = mt__platform_gl_proc("glBlitFramebuffer");
+        if (!fp) fp = mt__platform_gl_proc("glBlitFramebufferEXT");
+        if (fp) {
+            memset(&api.blit_framebuffer, 0, sizeof(api.blit_framebuffer));
+            memcpy(&api.blit_framebuffer, &fp,
+                   sizeof(api.blit_framebuffer) < sizeof(fp)
+                       ? sizeof(api.blit_framebuffer)
+                       : sizeof(fp));
+        }
+    }
 
     ver = api.get_string(RR_GL_VERSION);
     if (!ver) {

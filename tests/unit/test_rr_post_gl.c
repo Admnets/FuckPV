@@ -344,6 +344,24 @@ static void post_image_diff(const unsigned char* a, const unsigned char* b,
     *out_sum = sum;
 }
 
+/* T-118: max absolute RGB channel difference between two frames. */
+static int post_max_abs_diff(const unsigned char* a, const unsigned char* b) {
+    int maxd = 0;
+    int x;
+    int y;
+    for (y = 0; y < H; y++) {
+        for (x = 0; x < W; x++) {
+            int i = (y * W + x) * 4;
+            int c;
+            for (c = 0; c < 3; c++) {
+                int d = abs((int)a[i + c] - (int)b[i + c]);
+                if (d > maxd) maxd = d;
+            }
+        }
+    }
+    return maxd;
+}
+
 /* T-116 metrics: luma spread around mid-grey (contrast) and total absolute
  * edge energy (presharp). */
 static long long post_luma_abs_dev(const unsigned char* pix) {
@@ -834,9 +852,9 @@ int main(int argc, char** argv) {
             memset(&st_post, 0, sizeof(st_post));
             st_post.struct_size = (uint32_t)sizeof(st_post);
             rr_get_stats(&st_post);
-            CHECK(st_post.draw_calls == 6u && st_post.triangles == 32u &&
-                      st_post.batches == 6u,
-                  "three fullscreen post passes counted (3 scene + 3 post)");
+            CHECK(st_post.draw_calls == 5u && st_post.triangles == 30u &&
+                      st_post.batches == 5u,
+                  "T-118 fused clean final counted (3 scene + optics + final)");
 
             fd.osd = &ofr;
             fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
@@ -1520,8 +1538,8 @@ int main(int argc, char** argv) {
         memset(&vst, 0, sizeof(vst));
         vst.struct_size = (uint32_t)sizeof(vst);
         rr_get_stats(&vst);
-        CHECK(vst.draw_calls == 6u && vst.batches == 6u,
-              "t116 off keeps 6 draws (no extra pass)");
+        CHECK(vst.draw_calls == 5u && vst.batches == 5u,
+              "t116 off keeps fused final draws (no extra pass)");
         base_dev = post_luma_abs_dev(pix_a);
         base_edge = post_edge_energy_x(pix_a) + post_edge_energy_y(pix_a);
 
@@ -1565,7 +1583,7 @@ int main(int argc, char** argv) {
         memset(&vst, 0, sizeof(vst));
         vst.struct_size = (uint32_t)sizeof(vst);
         rr_get_stats(&vst);
-        CHECK(vst.draw_calls == 6u && vst.batches == 6u,
+        CHECK(vst.draw_calls == 5u && vst.batches == 5u,
               "t116 contrast adds no fullscreen pass");
         post_image_diff(pix_a, pix_b, &changed, &sum);
         CHECK(changed > 1000 && sum > changed * 2,
@@ -1725,6 +1743,325 @@ int main(int argc, char** argv) {
         rr__core_post_controls_reset();
         fd.osd = NULL;
         fd.flags = RR_FLAG_CAPTURE;
+    }
+
+    /* 10. T-118: final 1080p composite optimizations on real GL at 25%
+     *     internal scale (80x60 -> 320x240):
+     *     - clean VTX + identity grade fused into post_final (no postB),
+     *       bit-exact vs the legacy post_vtx -> postB -> post_grade chain;
+     *     - specialized VTX effects (vignette/interlace) stay in the
+     *       internal-RT post_vtx pass (hook-independent, deterministic);
+     *     - dither-off pure upscale uses glBlitFramebuffer (no 1080p shader
+     *       draw), within 1 LSB of the shader grade path;
+     *     - partial pass chains, OSD burn-in/readable and visibility prep
+     *       keep the same pixels; readable OSD stays sharp;
+     *     - HIGH scanlines + dither fused variant matches the legacy chain. */
+    {
+        static unsigned char t118_font[FC_OSD_FONT_BYTES];
+        fc_osd_frame t118_fr;
+        mt_analog_params med118;
+        rr_stats s118;
+        rr_draw_list* dl118;
+        rr_draw_cmd ucmd118;
+        uint64_t ha, hb, hc;
+        int md118;
+        long long ch118, sum118;
+        int ok118;
+
+        rr_shutdown();
+        cfg.internal_scale_pct = 25;
+        CHECK(rr_init(&cfg) == MT_OK, "t118 init 25%");
+        CHECK(rr_upload_level(lvl) == MT_OK, "t118 upload 25%");
+        id = rr_level_id();
+        CHECK(id != 0u, "t118 level id");
+        rr__core_post_controls_reset();
+        rr__core_visibility_controls_reset();
+        CHECK(rr__core_post_legacy_final_get() == 0,
+              "t118 legacy final hook default off");
+        rr__core_post_legacy_final_set(1);
+        CHECK(rr__core_post_legacy_final_get() == 1,
+              "t118 legacy final hook set/get");
+        rr__core_post_legacy_final_set(0);
+
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE;
+        fd.cam.lens_k1 = 0.0f;
+        fd.cam.lens_k2 = 0.0f;
+
+        /* (a) clean analog + dither: legacy two-pass vs fused post_final. */
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 legacy clean render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 6u && s118.batches == 6u,
+              "t118 legacy clean uses vtx+grade draws");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 fused clean render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 5u && s118.batches == 5u,
+              "t118 fused clean saves one fullscreen pass");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 fused clean dither bit-exact vs legacy chain");
+
+        /* (b) medium@40dB (vignette+interlace, unity AGC): effects stay in
+         * the internal-RT post_vtx; hook is a no-op and frames match. */
+        memset(&med118, 0, sizeof(med118));
+        med118.saturation = 1.0f;
+        med118.agc_gain = 1.0f;
+        med118.vignette = 0.35f;
+        med118.interlace = 0.25f;
+        med118.flags = (uint32_t)(MT_POSTF_VIGNETTE | MT_POSTF_INTERLACE |
+                                  MT_POSTF_AGC);
+        fd.analog = &med118;
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)RR__POST_FX_ALL),
+              "t118 med set all effects");
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 med legacy render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 6u,
+              "t118 med keeps RT vtx + grade (not fused at 1080p)");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 med optimized render");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 med optimized equals legacy chain bit-exact");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &hc),
+              "t118 med repeat");
+        CHECK(hb == hc && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t118 med optimized deterministic");
+        fd.analog = NULL;
+
+        /* (c) dither off + clean: hardware blit vs legacy shader upscale. */
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t118 set all passes no dither");
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 no-dither legacy render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 6u,
+              "t118 no-dither legacy uses vtx+grade draws");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 no-dither blit render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 4u && s118.batches == 4u,
+              "t118 blit replaces the 1080p shader draw (3 scene + optics)");
+        post_image_diff(pix_a, pix_b, &ch118, &sum118);
+        md118 = post_max_abs_diff(pix_a, pix_b);
+        CHECK(md118 <= 1,
+              "t118 blit upscale within 1 LSB of shader upscale");
+
+        /* optics+vtx (grade off) clean no dither -> blit. */
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                         RR__POST_PASS_VTX),
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t118 set optics+vtx");
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 optics+vtx legacy render");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 optics+vtx blit render");
+        md118 = post_max_abs_diff(pix_a, pix_b);
+        CHECK(md118 <= 1,
+              "t118 optics+vtx blit within 1 LSB of vtx clean upscale");
+
+        /* vtx+grade (optics off) clean no dither -> blit from scene. */
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_VTX |
+                                         RR__POST_PASS_GRADE),
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t118 set vtx+grade no dither");
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 vtx+grade no-dither legacy render");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 vtx+grade no-dither blit render");
+        md118 = post_max_abs_diff(pix_a, pix_b);
+        CHECK(md118 <= 1,
+              "t118 vtx+grade blit from scene within 1 LSB");
+
+        /* vtx+grade (optics off) clean + dither -> fused post_final. */
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_VTX |
+                                         RR__POST_PASS_GRADE),
+                          (uint32_t)RR__POST_FX_ALL),
+              "t118 set vtx+grade dither");
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 vtx+grade dither legacy render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 5u,
+              "t118 vtx+grade legacy draws vtx+grade");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 vtx+grade dither fused render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 4u,
+              "t118 vtx+grade fused from scene saves one pass");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 fused from scene bit-exact vs legacy");
+
+        /* optics+grade (vtx off) dither on: same path either way. */
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                         RR__POST_PASS_GRADE),
+                          (uint32_t)RR__POST_FX_ALL),
+              "t118 set optics+grade");
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 optics+grade legacy render");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 optics+grade optimized render");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 optics+grade unchanged by T-118");
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)RR__POST_FX_ALL),
+              "t118 restore all passes");
+
+        /* (d) OSD burn-in + visibility prep + readable OSD at 25%. */
+        post_make_osd_font(t118_font);
+        CHECK((rr_status)rr_osd_set_font(t118_font,
+                                         (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+              "t118 osd font");
+        CHECK((rr_status)rr_osd_set_mode(RR_OSD_SD) == RR_OK,
+              "t118 osd mode");
+        rr_osd_set_enabled(1u);
+        rr_osd_set_invert(0u);
+        rr_osd_set_palette(0xFFFAF5F2u, 0xE6140E0Bu, 0xB3BDA79Au);
+        rr_osd_set_layout(0.0f, 0.0f, 60.0f, 48.0f);
+        post_osd_frame_init(&t118_fr, 41u);
+        post_osd_put(&t118_fr, 4u, 5u, 2u, 0u);
+        CHECK(rr_osd_upload(&t118_fr) == 41u, "t118 osd upload");
+        make_frame(&fd, &cam, id);
+        fd.osd = &t118_fr;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+        {
+            rr__visibility_controls vc118;
+            memset(&vc118, 0, sizeof(vc118));
+            vc118.struct_size = (uint32_t)sizeof(vc118);
+            vc118.enabled = 1u;
+            vc118.contrast_strength = 1.5f;
+            vc118.presharp_strength = 1.0f;
+            CHECK(rr__core_visibility_controls_set(&vc118) == RR_OK,
+                  "t118 visibility combo set");
+            rr__core_post_legacy_final_set(1);
+            CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+                  "t118 osd burn-in legacy render");
+            rr__core_post_legacy_final_set(0);
+            CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+                  "t118 osd burn-in fused render");
+            CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+                  "t118 burn-in OSD + visibility fused bit-exact");
+            rr__core_visibility_controls_reset();
+            CHECK(render_capture(&fd, pix_c, pix_cap, &hc),
+                  "t118 osd burn-in visibility off render");
+            CHECK(hc != hb, "t118 visibility prep still changes scene");
+            rr__core_visibility_controls_set(&vc118);
+        }
+        /* readable OSD drawn after fused post stays sharp and identical. */
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 readable OSD legacy render");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 readable OSD fused render");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 readable OSD identical with fused post");
+        CHECK(post_pixel_near(pix_b, 146, 90, 0xF2, 0xF5, 0xFA, 1),
+              "t118 readable OSD sharp after fused post");
+        rr__core_visibility_controls_reset();
+        fd.osd = NULL;
+        fd.flags = RR_FLAG_CAPTURE;
+
+        /* (e) UI list after fused post: identical pixels. */
+        dl118 = rr_draw_list_begin(RR_PASS_UI);
+        CHECK(dl118 != NULL, "t118 ui begin");
+        if (dl118) {
+            memset(&ucmd118, 0, sizeof(ucmd118));
+            ucmd118.struct_size = (uint32_t)sizeof(ucmd118);
+            ucmd118.kind = (uint32_t)RR_CMD_QUAD;
+            ucmd118.layer = 1u;
+            ucmd118.rect[0] = 10.0f;
+            ucmd118.rect[1] = 10.0f;
+            ucmd118.rect[2] = 40.0f;
+            ucmd118.rect[3] = 20.0f;
+            ucmd118.color = 0xFF00FFFFu;
+            CHECK(rr_draw_list_push(dl118, &ucmd118) == (mt_status)RR_OK,
+                  "t118 ui push");
+            rr_draw_list_end(dl118);
+        }
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI;
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 ui legacy render");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 ui fused render");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 UI pixels identical after fused post");
+        ok118 = 0;
+        if (dl118) ok118 = 1;
+        (void)ok118;
+        fd.flags = RR_FLAG_CAPTURE;
+        rr__core_post_legacy_final_set(0);
+
+        /* (f) HIGH quality: scanlines + dither fused clean variant. */
+        rr_shutdown();
+        cfg.quality = RR_QUALITY_HIGH;
+        cfg.internal_scale_pct = 25;
+        CHECK(rr_init(&cfg) == MT_OK, "t118 init HIGH 25%");
+        CHECK(rr_upload_level(lvl) == MT_OK, "t118 upload HIGH");
+        id = rr_level_id();
+        rr__core_post_controls_reset();
+        rr__core_visibility_controls_reset();
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE;
+        fd.cam.lens_k1 = 0.0f;
+        fd.cam.lens_k2 = 0.0f;
+        rr__core_post_legacy_final_set(1);
+        CHECK(render_capture(&fd, pix_a, pix_cap, &ha),
+              "t118 HIGH legacy render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 6u, "t118 HIGH legacy draws");
+        rr__core_post_legacy_final_set(0);
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hb),
+              "t118 HIGH fused render");
+        memset(&s118, 0, sizeof(s118));
+        s118.struct_size = (uint32_t)sizeof(s118);
+        rr_get_stats(&s118);
+        CHECK(s118.draw_calls == 5u, "t118 HIGH fused saves one pass");
+        CHECK(ha == hb && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t118 HIGH scanlines+dither fused bit-exact");
+        rr__core_post_legacy_final_set(0);
+        rr__core_visibility_controls_reset();
+        rr__core_post_controls_reset();
+        cfg.quality = RR_QUALITY_MEDIUM;
     }
 
     mt_gl_swap(glctx);

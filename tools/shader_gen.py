@@ -65,6 +65,8 @@ DEFINE_BITS = {
     # T-116 visibility prep (source-resolution contrast / 5-tap presharp).
     "RR_VIS_CONTRAST": 1 << 18,
     "RR_VIS_PRESHARP": 1 << 19,
+    # T-118 post_grade without the runtime OSD composite branch.
+    "RR_GRADE_NO_OSD": 1 << 20,
 }
 
 # Material flag bits shared with src/render/rr_shader.h / shaders/README.md §5.

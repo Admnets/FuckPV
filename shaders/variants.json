@@ -224,7 +224,33 @@
         { "id": "identity", "defines": ["RR_GRADE_IDENTITY"] },
         { "id": "identity_no_scan", "defines": ["RR_GRADE_IDENTITY", "RR_NO_SCANLINES"] },
         { "id": "identity_no_dither", "defines": ["RR_GRADE_IDENTITY", "RR_NO_DITHER"] },
-        { "id": "identity_no_scan_no_dither", "defines": ["RR_GRADE_IDENTITY", "RR_NO_SCANLINES", "RR_NO_DITHER"] }
+        { "id": "identity_no_scan_no_dither", "defines": ["RR_GRADE_IDENTITY", "RR_NO_SCANLINES", "RR_NO_DITHER"] },
+        { "id": "no_osd", "defines": ["RR_GRADE_NO_OSD"] },
+        { "id": "no_scan_no_osd", "defines": ["RR_NO_SCANLINES", "RR_GRADE_NO_OSD"] },
+        { "id": "no_dither_no_osd", "defines": ["RR_NO_DITHER", "RR_GRADE_NO_OSD"] },
+        { "id": "no_scan_no_dither_no_osd", "defines": ["RR_NO_SCANLINES", "RR_NO_DITHER", "RR_GRADE_NO_OSD"] },
+        { "id": "identity_no_osd", "defines": ["RR_GRADE_IDENTITY", "RR_GRADE_NO_OSD"] },
+        { "id": "identity_no_scan_no_osd", "defines": ["RR_GRADE_IDENTITY", "RR_NO_SCANLINES", "RR_GRADE_NO_OSD"] },
+        { "id": "identity_no_dither_no_osd", "defines": ["RR_GRADE_IDENTITY", "RR_NO_DITHER", "RR_GRADE_NO_OSD"] },
+        { "id": "identity_no_scan_no_dither_no_osd", "defines": ["RR_GRADE_IDENTITY", "RR_NO_SCANLINES", "RR_NO_DITHER", "RR_GRADE_NO_OSD"] }
+      ]
+    },
+    {
+      "name": "post_final",
+      "source": "src/post_final.glsl",
+      "used_by": "RR_POST_FINAL",
+      "vs_uniform_vec4": 0,
+      "fs_uniform_vec4": 6,
+      "fs_samplers": 2,
+      "varyings": 1,
+      "fs_alu": 22,
+      "fs_tex": 2,
+      "vs_alu": 3,
+      "variants": [
+        { "id": "clean_no_scan_no_dither", "defines": ["RR_NO_SCANLINES", "RR_NO_DITHER"] },
+        { "id": "clean_no_scan_dither", "defines": ["RR_NO_SCANLINES"] },
+        { "id": "clean_scan_no_dither", "defines": ["RR_NO_DITHER"] },
+        { "id": "clean_scan_dither", "defines": [] }
       ]
     },
     {

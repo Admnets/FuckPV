@@ -110,6 +110,7 @@ enum {
     EV_UNIFORM4FV,
     EV_UNIFORM_MATRIX3FV,
     EV_UNIFORM_MATRIX4FV,
+    EV_BLIT_FRAMEBUFFER,
     EV_COUNT
 };
 
@@ -195,6 +196,7 @@ typedef struct {
 #define MOCK_TRAIT_GRADE_DITHER    (1u << 15)
 #define MOCK_TRAIT_OPTICS_VIS_CONTRAST (1u << 16)
 #define MOCK_TRAIT_OPTICS_VIS_PRESHARP (1u << 17)
+#define MOCK_TRAIT_FINAL (1u << 18)
 
 typedef struct {
     int alive;
@@ -244,9 +246,21 @@ static int mock_saw_grade_dither;
 static unsigned int mock_last_optics_traits;
 static unsigned int mock_last_vtx_traits;
 static unsigned int mock_last_grade_traits;
+static unsigned int mock_last_final_traits;
 static int mock_cur_tex;
 static int mock_cur_fbo;
+static int mock_read_fbo;
+static int mock_draw_fbo;
 static int mock_cur_buf;
+#ifndef __EMSCRIPTEN__
+static int mock_blit_calls;
+static int mock_blit_read_fbo;
+static int mock_blit_draw_fbo;
+static int mock_blit_src[4];
+static int mock_blit_dst[4];
+static int mock_blit_mask;
+static int mock_blit_filter;
+#endif
 static int mock_cur_program;
 static int mock_protocol_errors;
 static int mock_active_unit;
@@ -362,8 +376,20 @@ static void reset_mock(void) {
     mock_last_optics_traits = 0u;
     mock_last_vtx_traits = 0u;
     mock_last_grade_traits = 0u;
+    mock_last_final_traits = 0u;
     mock_cur_tex = 0;
     mock_cur_fbo = 0;
+    mock_read_fbo = 0;
+    mock_draw_fbo = 0;
+#ifndef __EMSCRIPTEN__
+    mock_blit_calls = 0;
+    mock_blit_read_fbo = 0;
+    mock_blit_draw_fbo = 0;
+    memset(mock_blit_src, 0, sizeof(mock_blit_src));
+    memset(mock_blit_dst, 0, sizeof(mock_blit_dst));
+    mock_blit_mask = 0;
+    mock_blit_filter = 0;
+#endif
     mock_cur_buf = 0;
     mock_cur_program = 0;
     mock_protocol_errors = 0;
@@ -553,12 +579,13 @@ static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
             }
         }
         if (mock_src_has(s, len, "u_dither_params") &&
-            mock_src_has(s, len, "u_osd_params")) {
+            mock_src_has(s, len, "u_lift")) {
+            /* post_grade (T-115 variants and T-118 RR_GRADE_NO_OSD). */
             traits |= MOCK_TRAIT_GRADE;
             if (mock_src_has(s, len, "pow(max(c * u_gain.rgb")) {
                 traits |= MOCK_TRAIT_GRADE_NONID;
                 mock_saw_grade_nonidentity = 1;
-            } else if (mock_src_has(s, len, "if (u_osd_params.x > 0.5)")) {
+            } else {
                 traits |= MOCK_TRAIT_GRADE_ID;
                 mock_saw_grade_identity = 1;
             }
@@ -567,7 +594,26 @@ static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
                 mock_saw_grade_scan = 1;
             }
             if (mock_src_has(s, len,
-                             "texture2D(u_dither, gl_FragCoord.xy * 0.125)")) {
+                             "texture2D(u_dither, gl_FragCoord.xy * 0.125)") ||
+                mock_src_has(s, len,
+                             "v_uv * u_dither_params.yz + u_osd_params.yz")) {
+                traits |= MOCK_TRAIT_GRADE_DITHER;
+                mock_saw_grade_dither = 1;
+            }
+        }
+        if (mock_src_has(s, len, "u_scene") &&
+            !mock_src_has(s, len, "u_lift") &&
+            !mock_src_has(s, len, "u_feat3") &&
+            !mock_src_has(s, len, "u_lens_lut")) {
+            /* T-118 fused post_final (clean VTX + identity grade). */
+            traits |= MOCK_TRAIT_FINAL | MOCK_TRAIT_GRADE_ID;
+            mock_saw_grade_identity = 1;
+            if (mock_src_has(s, len, "sin(gl_FragCoord.y * 6.2831853")) {
+                traits |= MOCK_TRAIT_GRADE_SCAN;
+                mock_saw_grade_scan = 1;
+            }
+            if (mock_src_has(s, len,
+                             "v_uv * u_dither_params.yz + u_osd_params.yz")) {
                 traits |= MOCK_TRAIT_GRADE_DITHER;
                 mock_saw_grade_dither = 1;
             }
@@ -732,6 +778,7 @@ static void mock_use_program(rr_gl_uint program) {
         if (t & MOCK_TRAIT_OPTICS) mock_last_optics_traits = t;
         if (t & MOCK_TRAIT_VTX) mock_last_vtx_traits = t;
         if (t & MOCK_TRAIT_GRADE) mock_last_grade_traits = t;
+        if (t & MOCK_TRAIT_FINAL) mock_last_final_traits = t;
     }
 }
 
@@ -1123,7 +1170,8 @@ static void mock_gen_framebuffers(rr_gl_sizei n, rr_gl_uint* framebuffers) {
 
 static void mock_bind_framebuffer(rr_gl_enum target, rr_gl_uint framebuffer) {
     log_call(EV_BIND_FRAMEBUFFER, (int)target, (int)framebuffer);
-    if (target != RR_GL_FRAMEBUFFER) {
+    if (target != RR_GL_FRAMEBUFFER && target != RR_GL_READ_FRAMEBUFFER &&
+        target != RR_GL_DRAW_FRAMEBUFFER) {
         mock_protocol_errors++;
         return;
     }
@@ -1132,8 +1180,43 @@ static void mock_bind_framebuffer(rr_gl_enum target, rr_gl_uint framebuffer) {
         mock_protocol_errors++;
         return;
     }
-    mock_cur_fbo = (int)framebuffer;
+    if (target == RR_GL_FRAMEBUFFER) {
+        mock_cur_fbo = (int)framebuffer;
+        mock_read_fbo = (int)framebuffer;
+        mock_draw_fbo = (int)framebuffer;
+    } else if (target == RR_GL_READ_FRAMEBUFFER) {
+        mock_read_fbo = (int)framebuffer;
+    } else {
+        mock_draw_fbo = (int)framebuffer;
+    }
 }
+
+#ifndef __EMSCRIPTEN__
+static void mock_blit_framebuffer(rr_gl_int src_x0, rr_gl_int src_y0,
+                                  rr_gl_int src_x1, rr_gl_int src_y1,
+                                  rr_gl_int dst_x0, rr_gl_int dst_y0,
+                                  rr_gl_int dst_x1, rr_gl_int dst_y1,
+                                  rr_gl_bitfield mask, rr_gl_enum filter) {
+    log_call(EV_BLIT_FRAMEBUFFER, (int)mask, (int)filter);
+    mock_blit_calls++;
+    mock_blit_read_fbo = mock_read_fbo;
+    mock_blit_draw_fbo = mock_draw_fbo;
+    mock_blit_src[0] = (int)src_x0;
+    mock_blit_src[1] = (int)src_y0;
+    mock_blit_src[2] = (int)src_x1;
+    mock_blit_src[3] = (int)src_y1;
+    mock_blit_dst[0] = (int)dst_x0;
+    mock_blit_dst[1] = (int)dst_y0;
+    mock_blit_dst[2] = (int)dst_x1;
+    mock_blit_dst[3] = (int)dst_y1;
+    mock_blit_mask = (int)mask;
+    mock_blit_filter = (int)filter;
+    if (mask != (rr_gl_bitfield)RR_GL_COLOR_BUFFER_BIT ||
+        filter != (rr_gl_enum)RR_GL_LINEAR) {
+        mock_protocol_errors++;
+    }
+}
+#endif
 
 static void mock_framebuffer_texture2d(rr_gl_enum target,
                                        rr_gl_enum attachment,
@@ -1590,6 +1673,15 @@ static void reset_event_log(void) {
     mock_read_pixels_last_w = 0;
     mock_read_pixels_last_h = 0;
     mock_read_pixels_fbo = 0;
+#ifndef __EMSCRIPTEN__
+    mock_blit_calls = 0;
+    mock_blit_read_fbo = 0;
+    mock_blit_draw_fbo = 0;
+    memset(mock_blit_src, 0, sizeof(mock_blit_src));
+    memset(mock_blit_dst, 0, sizeof(mock_blit_dst));
+    mock_blit_mask = 0;
+    mock_blit_filter = 0;
+#endif
     memset(mock_u4_by_loc, 0, sizeof(mock_u4_by_loc));
     memset(mock_u4_seen, 0, sizeof(mock_u4_seen));
     mock_saw_lines_draw = 0;
@@ -1612,6 +1704,7 @@ static void reset_event_log(void) {
     mock_last_optics_traits = 0u;
     mock_last_vtx_traits = 0u;
     mock_last_grade_traits = 0u;
+    mock_last_final_traits = 0u;
 }
 #endif
 
@@ -8093,6 +8186,293 @@ static void test_visibility_controls_and_prep(void) {
     rr_level_free(lvl);
 }
 
+/* T-118: final composite selection (fused post_final, RR_GRADE_NO_OSD,
+ * software-selectable glBlitFramebuffer fast path) with mock-GL. */
+static void test_final_composite_t118(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    mt_analog_params med;
+    const uint32_t all_passes = (uint32_t)RR__POST_PASS_ALL;
+    const uint32_t all_fx = (uint32_t)RR__POST_FX_ALL;
+    const uint32_t fx_no_dither =
+        (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER);
+    int loc;
+    int progs_before;
+
+    ensure_clean();
+    rr__core_post_controls_reset();
+    rr__core_visibility_controls_reset();
+    rr__core_post_legacy_final_set(0);
+
+    /* ---- 1. pure selectors: grade no-OSD matrix + final matrix ------ */
+    CHECK(strcmp(rr__core_post_select_grade_variant_ex(1, 1, 1, 0),
+                 "identity_no_osd") == 0 &&
+              strcmp(rr__core_post_select_grade_variant_ex(1, 0, 1, 0),
+                     "identity_no_scan_no_osd") == 0 &&
+              strcmp(rr__core_post_select_grade_variant_ex(1, 1, 0, 0),
+                     "identity_no_dither_no_osd") == 0 &&
+              strcmp(rr__core_post_select_grade_variant_ex(1, 0, 0, 0),
+                     "identity_no_scan_no_dither_no_osd") == 0,
+          "t118 grade selector no-OSD identity matrix");
+    CHECK(strcmp(rr__core_post_select_grade_variant_ex(0, 1, 1, 0),
+                 "no_osd") == 0 &&
+              strcmp(rr__core_post_select_grade_variant_ex(0, 0, 1, 0),
+                     "no_scan_no_osd") == 0 &&
+              strcmp(rr__core_post_select_grade_variant_ex(0, 1, 0, 0),
+                     "no_dither_no_osd") == 0 &&
+              strcmp(rr__core_post_select_grade_variant_ex(0, 0, 0, 0),
+                     "no_scan_no_dither_no_osd") == 0,
+          "t118 grade selector no-OSD non-identity matrix");
+    CHECK(strcmp(rr__core_post_select_grade_variant_ex(1, 1, 1, 1),
+                 "identity") == 0 &&
+              strcmp(rr__core_post_select_grade_variant(1, 0, 1),
+                     "identity_no_scan") == 0,
+          "t118 old grade selector keeps OSD-branch variants");
+    CHECK(strcmp(rr__core_post_select_final_variant("clean", 0, 0),
+                 "clean_no_scan_no_dither") == 0 &&
+              strcmp(rr__core_post_select_final_variant("clean", 0, 1),
+                     "clean_no_scan_dither") == 0 &&
+              strcmp(rr__core_post_select_final_variant("clean", 1, 0),
+                     "clean_scan_no_dither") == 0 &&
+              strcmp(rr__core_post_select_final_variant("clean", 1, 1),
+                     "clean_scan_dither") == 0,
+          "t118 final selector clean matrix");
+    CHECK(rr__core_post_select_final_variant("vignette", 0, 1) == NULL &&
+              rr__core_post_select_final_variant("vignette_interlace", 0,
+                                                 1) == NULL &&
+              rr__core_post_select_final_variant(
+                  "vignette_interlace_agc", 0, 1) == NULL &&
+              rr__core_post_select_final_variant("base", 0, 1) == NULL &&
+              rr__core_post_select_final_variant(NULL, 0, 1) == NULL,
+          "t118 final selector rejects effect/base VTX variants");
+    CHECK(rr__core_post_legacy_final_get() == 0,
+          "t118 legacy final hook default off");
+    rr__core_post_legacy_final_set(1);
+    CHECK(rr__core_post_legacy_final_get() == 1,
+          "t118 legacy final hook set");
+    rr__core_post_legacy_final_set(0);
+
+    /* ---- 2. mock-GL with optional blit pointer ---------------------- */
+    gl = make_mock_gl();
+    gl.blit_framebuffer = mock_blit_framebuffer;
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "t118 bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 25, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "t118 init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "t118 synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "t118 upload");
+    id = rr_level_id();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.analog = NULL;
+    fd.osd = NULL;
+    fd.cam.lens_k1 = 0.0f;
+    fd.cam.lens_k2 = 0.0f;
+
+    /* (a) clean + dither: fused post_final instead of vtx+grade/postB. */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 fused frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
+          "t118 fused stats (3 scene + optics + final)");
+    CHECK(mock_last_final_traits ==
+              (MOCK_TRAIT_FINAL | MOCK_TRAIT_GRADE_ID |
+               MOCK_TRAIT_GRADE_DITHER),
+          "t118 fused clean+dither selects post_final");
+    CHECK(mock_last_vtx_traits == 0u && mock_last_grade_traits == 0u,
+          "t118 fused does not compile vtx/grade programs");
+    CHECK(mock_live_programs == 5,
+          "t118 fused compiles 3 scene + optics + final");
+    CHECK(mock_live_tex == 9,
+          "t118 fused skips postB texture (3 post res + base)");
+    CHECK(mock_calls[EV_GEN_FRAMEBUFFERS] == 0,
+          "t118 fused creates no postB target");
+    CHECK(mock_blit_calls == 0, "t118 dither path does not blit");
+    loc = mock_loc_of("u_dither_params");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.0f / 255.0f) &&
+              test_near_f(test_mock_u4(loc, 1), 40.0f) &&
+              test_near_f(test_mock_u4(loc, 2), 30.0f),
+          "t118 fused dither params strength + viewport/8 (25% 320x240)");
+    loc = mock_loc_of("u_osd_params");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 1) == 0.0f &&
+              test_mock_u4(loc, 2) == 0.0f,
+          "t118 fused dither origin offset zero for full viewport");
+    CHECK(mock_u4_seen[mock_loc_of("u_anim")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_look")] == 0,
+          "t118 fused uploads no VTX effect uniforms");
+    progs_before = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 fused repeat");
+    CHECK(mock_live_programs == progs_before,
+          "t118 fused repeat reuses cached programs");
+    CHECK(mock_blit_calls == 0, "t118 fused repeat still no blit");
+
+    /* (b) clean + dither off: hardware blit replaces the final draw. */
+    CHECK(pc_set(1u, all_passes, fx_no_dither), "t118 set no dither");
+    reset_event_log();
+    progs_before = mock_live_programs;
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 blit frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.batches == 4u && st.triangles == 28u,
+          "t118 blit draws only 3 scene + optics");
+    CHECK(mock_blit_calls == 1, "t118 blit called once");
+    CHECK(mock_blit_read_fbo != 0 && mock_blit_draw_fbo == 0,
+          "t118 blit postA FBO -> default framebuffer");
+    CHECK(mock_blit_src[0] == 0 && mock_blit_src[1] == 0 &&
+              mock_blit_src[2] == 80 && mock_blit_src[3] == 60,
+          "t118 blit source rect is internal RT (80x60)");
+    CHECK(mock_blit_dst[0] == 0 && mock_blit_dst[1] == 0 &&
+              mock_blit_dst[2] == 320 && mock_blit_dst[3] == 240,
+          "t118 blit dest rect is presented viewport");
+    CHECK(mock_blit_mask == (int)RR_GL_COLOR_BUFFER_BIT &&
+              mock_blit_filter == (int)RR_GL_LINEAR,
+          "t118 blit uses COLOR buffer + GL_LINEAR");
+    CHECK(mock_live_programs == progs_before,
+          "t118 blit compiles no extra shader program");
+    CHECK(mock_last_final_traits == 0u && mock_last_grade_traits == 0u &&
+              mock_last_vtx_traits == 0u,
+          "t118 blit uses no post programs");
+
+    /* (c) partial pass chains with blit/fused selection. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS | RR__POST_PASS_VTX),
+                 all_fx),
+          "t118 set optics+vtx (dither ignored)");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 optics+vtx blit");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && mock_blit_calls == 1 &&
+              mock_last_vtx_traits == 0u,
+          "t118 optics+vtx clean uses blit instead of vtx shader");
+
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_VTX | RR__POST_PASS_GRADE),
+                 fx_no_dither),
+          "t118 set vtx+grade no dither");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "t118 vtx+grade no-dither blit");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && mock_blit_calls == 1 &&
+              mock_blit_read_fbo != 0 && mock_blit_draw_fbo == 0 &&
+              mock_last_final_traits == 0u && mock_last_vtx_traits == 0u,
+          "t118 vtx+grade clean no-dither blits scene -> default");
+
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_VTX | RR__POST_PASS_GRADE),
+                 all_fx),
+          "t118 set vtx+grade dither");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "t118 vtx+grade fused");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && mock_blit_calls == 0 &&
+              mock_last_final_traits ==
+                  (MOCK_TRAIT_FINAL | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_DITHER),
+          "t118 vtx+grade clean+dither fuses from scene");
+
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                RR__POST_PASS_GRADE),
+                 all_fx),
+          "t118 set optics+grade");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "t118 optics+grade frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && mock_blit_calls == 0 &&
+              mock_last_grade_traits ==
+                  (MOCK_TRAIT_GRADE | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_DITHER) &&
+              mock_u4_seen[mock_loc_of("u_dither_params")] == 1,
+          "t118 optics+grade uses RR_GRADE_NO_OSD draw");
+
+    /* (d) legacy hook forces vtx+grade two-pass even with blit present. */
+    CHECK(pc_set(1u, all_passes, all_fx), "t118 restore all");
+    rr__core_post_legacy_final_set(1);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 legacy frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.batches == 6u && mock_blit_calls == 0 &&
+              mock_last_vtx_traits ==
+                  (MOCK_TRAIT_VTX | MOCK_TRAIT_VTX_CLEAN) &&
+              mock_last_grade_traits ==
+                  (MOCK_TRAIT_GRADE | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_DITHER),
+          "t118 legacy hook uses vtx+postB+grade no-OSD");
+    CHECK(mock_live_programs == 7,
+          "t118 legacy compiles optics+clean+grade lazily");
+    rr__core_post_legacy_final_set(0);
+
+    /* (e) specialized VTX effects stay in the internal-RT post_vtx pass. */
+    memset(&med, 0, sizeof(med));
+    med.saturation = 1.0f;
+    med.agc_gain = 1.0f;
+    med.vignette = 0.35f;
+    med.interlace = 0.25f;
+    med.flags = (uint32_t)(MT_POSTF_VIGNETTE | MT_POSTF_INTERLACE |
+                           MT_POSTF_AGC);
+    fd.analog = &med;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 med frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && mock_blit_calls == 0 &&
+              mock_last_final_traits == 0u &&
+              mock_last_vtx_traits ==
+                  (MOCK_TRAIT_VTX | MOCK_TRAIT_VTX_SPEC |
+                   MOCK_TRAIT_VTX_SPEC_VIG | MOCK_TRAIT_VTX_SPEC_INTER) &&
+              mock_last_grade_traits ==
+                  (MOCK_TRAIT_GRADE | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_DITHER),
+          "t118 medium analog keeps vtx at internal RT + grade no-OSD");
+    fd.analog = NULL;
+
+    /* (f) HIGH quality scanlines + dither fused clean variant. */
+    rr__core_post_controls_reset();
+    rr_shutdown();
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_HIGH, 25, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "t118 init HIGH");
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "t118 upload HIGH");
+    id = rr_level_id();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.analog = NULL;
+    fd.osd = NULL;
+    fd.cam.lens_k1 = 0.0f;
+    fd.cam.lens_k2 = 0.0f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "t118 HIGH fused frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u &&
+              mock_last_final_traits ==
+                  (MOCK_TRAIT_FINAL | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_SCAN | MOCK_TRAIT_GRADE_DITHER),
+          "t118 HIGH selects post_final scan+dither");
+    loc = mock_loc_of("u_scan");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.15f) &&
+              test_near_f(test_mock_u4(loc, 1), 2.0f),
+          "t118 HIGH fused scanline uniforms");
+    loc = mock_loc_of("u_dither_params");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.0f / 255.0f),
+          "t118 HIGH fused dither strength");
+
+    /* ---- 3. legacy hook resets on shutdown ------------------------- */
+    rr__core_post_legacy_final_set(1);
+    rr_shutdown();
+    CHECK(rr__core_post_legacy_final_get() == 0,
+          "t118 legacy hook reset on shutdown");
+    CHECK(mock_protocol_errors == 0, "t118 protocol errors");
+    CHECK(rr__core_unbind_gl() == RR_OK, "t118 unbind");
+    rr_level_free(lvl);
+}
+
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -8128,6 +8508,7 @@ int main(void) {
     test_frame_motion_roll();
     test_post_controls_and_variants();
     test_visibility_controls_and_prep();
+    test_final_composite_t118();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif

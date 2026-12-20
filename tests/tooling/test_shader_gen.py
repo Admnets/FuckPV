@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """test_shader_gen.py - ctest driver for tools/shader_gen.py (T-020).
 
-Checks: 13 programs / 50 variants x 2 dialects = 100 headers (post_distort split into post_optics + post_vtx in T-081; motion variants in T-083; T-115 compile-time post specializations), determinism of two runs,
+Checks: 14 programs / 62 variants x 2 dialects = 124 headers (post_distort split into post_optics + post_vtx in T-081; motion variants in T-083; T-115 compile-time post specializations), determinism of two runs,
 manifest consistency and hashes, preprocessor (#if/defined/#include/#pragma once),
 include path confinement, BOM/CRLF normalization, forbidden construct rejection,
 checked-in source sanity and optional glslangValidator compilation of GLSL 120.
@@ -200,7 +200,7 @@ def main() -> int:
         (shaders_dir / "variants.json").read_text(encoding="utf-8-sig")
     )
     programs = variants_doc["programs"]
-    check(len(programs) == 13, f"variants.json has 13 programs (got {len(programs)})")
+    check(len(programs) == 14, f"variants.json has 14 programs (got {len(programs)})")
     expected_variants = {}
     source_names = set()
     for program in programs:
@@ -210,11 +210,11 @@ def main() -> int:
             vname = f"{program['name']}_{variant['id']}"
             expected_variants[vname] = (program["name"], variant["id"],
                                         list(variant.get("defines", [])))
-    check(len(expected_variants) == 50,
-          f"variants.json has 50 variants (got {len(expected_variants)})")
+    check(len(expected_variants) == 62,
+          f"variants.json has 62 variants (got {len(expected_variants)})")
 
     src_files = sorted((shaders_dir / "src").glob("*.glsl"))
-    check(len(src_files) == 13, f"shaders/src has 13 .glsl files (got {len(src_files)})")
+    check(len(src_files) == 14, f"shaders/src has 14 .glsl files (got {len(src_files)})")
     check({p.name for p in src_files} == source_names,
           "shaders/src files match variants.json sources")
     for src in src_files:
@@ -457,6 +457,10 @@ def main() -> int:
         check(grade_code.index("if (u_osd_params.x > 0.5) {") <
               grade_code.index("#ifndef RR_GRADE_IDENTITY"),
               "post_grade.glsl: OSD composite stays outside identity branch")
+        for needle in ("#ifndef RR_GRADE_NO_OSD",
+                       "v_uv * u_dither_params.yz + u_osd_params.yz"):
+            check(needle in grade_code,
+                  f"post_grade.glsl: T-118 no-OSD/v_uv dither has {needle!r}")
         check(grade_code.index("texture2D(u_dither") >
               grade_code.index("#ifndef RR_NO_DITHER"),
               "post_grade.glsl: dither tap is inside RR_NO_DITHER guard")
@@ -535,37 +539,40 @@ def main() -> int:
         # ---- 2. full generation: 54 headers + manifest -------------------
         r = run_tool(tool, ["--shaders", str(shaders_dir), "--out", str(out1)])
         check(r.returncode == 0, f"generator exit 0: {r.stderr}")
-        check("13 programs" in r.stdout and "50 variants" in r.stdout
-              and "100 files" in r.stdout,
-              f"CLI summary mentions 13/50/100: {r.stdout!r}")
+        check("14 programs" in r.stdout and "62 variants" in r.stdout
+              and "124 files" in r.stdout,
+              f"CLI summary mentions 14/62/124: {r.stdout!r}")
         header_re = re.compile(r".+\.(?:glsl120|es100)\.[0-9a-f]{16}\.h")
         headers = sorted(p for p in out1.iterdir() if header_re.fullmatch(p.name))
-        check(len(headers) == 100, f"100 headers generated (got {len(headers)})")
+        check(len(headers) == 124, f"124 headers generated (got {len(headers)})")
         catalog_h = out1 / "shader_catalog.h"
         catalog_c = out1 / "shader_catalog.c"
         check(catalog_h.is_file(), "shader_catalog.h generated")
         check(catalog_c.is_file(), "shader_catalog.c generated")
         if catalog_h.is_file():
             catalog_h_text = catalog_h.read_text(encoding="utf-8")
-            check("RR_SHADER_CATALOG_PROGRAM_COUNT 13u" in catalog_h_text,
-                  "catalog header declares 13 programs")
-            check("RR_SHADER_CATALOG_VARIANT_COUNT 50u" in catalog_h_text,
-                  "catalog header declares 50 variants")
+            check("RR_SHADER_CATALOG_PROGRAM_COUNT 14u" in catalog_h_text,
+                  "catalog header declares 14 programs")
+            check("RR_SHADER_CATALOG_VARIANT_COUNT 62u" in catalog_h_text,
+                  "catalog header declares 62 variants")
             check("RR_SHADER_CATALOG_DIALECT_COUNT 2u" in catalog_h_text,
                   "catalog header declares 2 dialects")
-            check("RR_SHADER_CATALOG_BLOB_COUNT 100u" in catalog_h_text,
-                  "catalog header declares 100 blobs")
+            check("RR_SHADER_CATALOG_BLOB_COUNT 124u" in catalog_h_text,
+                  "catalog header declares 124 blobs")
             check("RR_SHADER_CATALOG_BINDING_COUNT 18u" in catalog_h_text,
                   "catalog header declares 18 material bindings")
             for macro in ("RR_SHADER_MATF_TWO_SIDED", "RR_SHADER_MATF_EMISSIVE",
                           "RR_SHADER_MATF_DETAIL", "RR_SHADER_MATF_WIND",
                           "RR_SHADER_MATF_NO_CLOUDS", "RR_SHADER_MATF_CUTOUT",
                           "RR_SHADER_DEF_VIS_CONTRAST",
-                          "RR_SHADER_DEF_VIS_PRESHARP"):
+                          "RR_SHADER_DEF_VIS_PRESHARP",
+                          "RR_SHADER_DEF_GRADE_NO_OSD"):
                 check(macro in catalog_h_text, f"catalog header defines {macro}")
             check("0x00040000u" in catalog_h_text and
                   "0x00080000u" in catalog_h_text,
                   "catalog header has T-116 visibility define bits 18/19")
+            check("0x00100000u" in catalog_h_text,
+                  "catalog header has T-118 RR_GRADE_NO_OSD define bit 20")
         if catalog_c.is_file():
             catalog_c_text = catalog_c.read_text(encoding="utf-8")
             check("rr_shader_catalog_programs" in catalog_c_text and
@@ -579,7 +586,7 @@ def main() -> int:
                     if f"{entry_name}.{dialect}." not in catalog_c_text:
                         missing_includes.append(f"{entry_name}/{dialect}")
             check(not missing_includes,
-                  f"catalog source includes all 100 blobs: {missing_includes[:3]}")
+                  f"catalog source includes all 124 blobs: {missing_includes[:3]}")
         manifest_path = out1 / "shader_manifest.json"
         check(manifest_path.is_file(), "shader_manifest.json written")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -589,7 +596,7 @@ def main() -> int:
               and "shader_gen" in manifest["generator"],
               f"manifest generator present: {manifest.get('generator')}")
         mvariants = manifest.get("variants", [])
-        check(len(mvariants) == 50, f"manifest lists 50 variants (got {len(mvariants)})")
+        check(len(mvariants) == 62, f"manifest lists 62 variants (got {len(mvariants)})")
         check({v.get("name") for v in mvariants} == set(expected_variants),
               "manifest variant names match variants.json")
 
@@ -641,7 +648,7 @@ def main() -> int:
                       f"{filename}: manifest hash matches payload")
                 if dialect == "glsl120":
                     payloads[vname] = text
-        check(len(seen_files) == 100, f"manifest references 100 unique files (got {len(seen_files)})")
+        check(len(seen_files) == 124, f"manifest references 124 unique files (got {len(seen_files)})")
         # T-115 compile-time specialization: preprocessed payloads keep only
         # the selected effects (the base feature branches are preprocessed out).
         vt_vi = payloads.get("post_vtx_vignette_interlace", "")
@@ -708,6 +715,58 @@ def main() -> int:
               "texture2D(u_dither, gl_FragCoord.xy * 0.125)" not in gr_nsnd and
               "sin(gl_FragCoord.y" not in gr_nsnd,
               "post_grade_no_scan_no_dither: non-identity without scan/dither")
+        # T-118: RR_GRADE_NO_OSD variants drop the runtime OSD composite
+        # branch and use the viewport-based (v_uv) dither lookup.
+        gr_no_osd = payloads.get("post_grade_identity_no_osd", "")
+        gr_ns_no_osd = payloads.get("post_grade_identity_no_scan_no_osd", "")
+        gr_nd_no_osd = payloads.get("post_grade_identity_no_dither_no_osd", "")
+        gr_nsnd_no_osd = payloads.get(
+            "post_grade_identity_no_scan_no_dither_no_osd", "")
+        check("pow(max(c * u_gain.rgb" not in gr_no_osd and
+              "if (u_osd_params.x > 0.5)" not in gr_no_osd and
+              "sin(gl_FragCoord.y" in gr_no_osd and
+              "v_uv * u_dither_params.yz + u_osd_params.yz" in gr_no_osd and
+              "gl_FragCoord.xy * 0.125" not in gr_no_osd,
+              "post_grade_identity_no_osd: no OSD branch, scan+v_uv dither")
+        check("pow(max(c * u_gain.rgb" not in gr_ns_no_osd and
+              "if (u_osd_params.x > 0.5)" not in gr_ns_no_osd and
+              "sin(gl_FragCoord.y" not in gr_ns_no_osd and
+              "v_uv * u_dither_params.yz + u_osd_params.yz" in gr_ns_no_osd,
+              "post_grade_identity_no_scan_no_osd: no OSD/scan, v_uv dither")
+        check("pow(max(c * u_gain.rgb" not in gr_nd_no_osd and
+              "if (u_osd_params.x > 0.5)" not in gr_nd_no_osd and
+              "u_dither_params.yz" not in gr_nd_no_osd and
+              "sin(gl_FragCoord.y" in gr_nd_no_osd,
+              "post_grade_identity_no_dither_no_osd: scan only, no dither")
+        check("pow(max(c * u_gain.rgb" not in gr_nsnd_no_osd and
+              "if (u_osd_params.x > 0.5)" not in gr_nsnd_no_osd and
+              "u_dither_params.yz" not in gr_nsnd_no_osd and
+              "sin(gl_FragCoord.y" not in gr_nsnd_no_osd and
+              "gl_FragColor = vec4(c, 1.0);" in gr_nsnd_no_osd,
+              "post_grade_identity_no_scan_no_dither_no_osd: pure copy")
+        # T-118 fused post_final (clean VTX + identity grade) matrix.
+        pf_nsnd = payloads.get("post_final_clean_no_scan_no_dither", "")
+        pf_nsd = payloads.get("post_final_clean_no_scan_dither", "")
+        pf_snd = payloads.get("post_final_clean_scan_no_dither", "")
+        pf_sd = payloads.get("post_final_clean_scan_dither", "")
+        check("texture2D(u_scene, v_uv).rgb" in pf_nsnd and
+              "u_dither" not in pf_nsnd and "u_scan" not in pf_nsnd and
+              "gl_FragColor = vec4(c, 1.0);" in pf_nsnd,
+              "post_final_clean_no_scan_no_dither: pure copy variant")
+        check("sin(gl_FragCoord.y" not in pf_nsd and
+              "v_uv * u_dither_params.yz + u_osd_params.yz" in pf_nsd and
+              "u_scan" not in pf_nsd,
+              "post_final_clean_no_scan_dither: dither only")
+        check("sin(gl_FragCoord.y" in pf_snd and
+              "u_dither" not in pf_snd,
+              "post_final_clean_scan_no_dither: scanlines only")
+        check("sin(gl_FragCoord.y" in pf_sd and
+              "v_uv * u_dither_params.yz + u_osd_params.yz" in pf_sd and
+              "if (" not in pf_sd,
+              "post_final_clean_scan_dither: scanlines+dither, no branches")
+        check("u_look" not in pf_sd and "u_disp" not in pf_sd and
+              "u_anim" not in pf_sd,
+              "post_final: no VTX effect uniforms in clean variants")
         # T-116 compile-time visibility variants: each keeps only its
         # selected prep (no runtime visibility branches).
         op_nc = payloads.get("post_optics_no_ca", "")
@@ -950,8 +1009,8 @@ def main() -> int:
                     check(gr.returncode == 0,
                           f"glslangValidator {entry['name']} {stage}: {gr.stdout}{gr.stderr}")
                 checked += 1
-            check(checked == 50,
-                  f"glslangValidator checked 50 GLSL 120 variants (got {checked})")
+            check(checked == 62,
+                  f"glslangValidator checked 62 GLSL 120 variants (got {checked})")
         else:
             print(
                 "INFO: glslangValidator not found in PATH; GLSL compilation validation "

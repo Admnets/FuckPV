@@ -143,6 +143,25 @@ const char* rr__core_post_select_vtx_variant(uint32_t analog_flags,
                                              uint32_t effects);
 const char* rr__core_post_select_grade_variant(int identity_params,
                                                int scanlines, int dither);
+/* T-118: grade selector with an explicit OSD composite choice.
+ * osd_composite != 0 returns the T-115 variants (runtime OSD branch);
+ * osd_composite == 0 returns the compile-time RR_GRADE_NO_OSD variants.
+ * The core always passes 0: u_osd_params.x is always 0 (burn-in OSD is
+ * composited before post_vtx, readable OSD after the post chain). */
+const char* rr__core_post_select_grade_variant_ex(int identity_params,
+                                                  int scanlines, int dither,
+                                                  int osd_composite);
+/* T-118 fused final composite selector: maps a specialized post_vtx variant
+ * ("clean", "vignette", "vignette_interlace", "vignette_interlace_agc") plus
+ * the grade scanline/dither flags to a post_final variant, or NULL when the
+ * VTX variant is the complex "base" fallback (keep the two-pass chain). */
+const char* rr__core_post_select_final_variant(const char* vtx_variant,
+                                               int scanlines, int dither);
+/* T-118 test/diagnostic hook: force the legacy post_vtx -> postB ->
+ * post_grade two-pass chain instead of the fused post_final pass. Default 0
+ * (fused). Reset by rr_init/rr_shutdown. */
+void rr__core_post_legacy_final_set(int enabled);
+int  rr__core_post_legacy_final_get(void);
 
 /* T-116: internal visibility prep controls (not in include/mt_api/).
  *
