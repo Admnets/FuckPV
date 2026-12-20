@@ -1434,3 +1434,12 @@
 - decisions: T-118 done c36718d + fix c0e408d; T-120 done 0ab8d0e (merged main c36718d, docs conflicts resolved); T-118 fused post_final только clean VTX+identity grade; glBlitFramebuffer fast-path при off scanlines/dither (WebGL1/GL2.1 fallback на shader); T-118 замеры 25% borderless race: 16.75–17.17->15.00–15.18 мс (58–59.4->65.6–66.4 FPS), stage4 19.75->17.02, bando 20.08->18.17, p95 >16.7; T-120 scene-only −0.42…−1.26 мс, полный кадр 100% −1.1 мс, 25% в шуме; golden/SSIM не ослаблялись
 - next: Ждать указаний PO; следующие задачи второй очереди: T-114, T-119, T-121, T-122, T-123
 - refs: T-118; T-120; PR #108; PR #109; PR #110; T-115; T-116; T-117; L-153
+
+## L-155 — 2026-12-20 — Запланирована T-124: ресёрч единой оценки влияния графических настроек на FPS
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запланировать ресёрч оценки влияния на FPS каждой настройки графики (не срочная, блокируется T-122, не блокирует Stage 4/AUDIT-010); использовать RESEARCH-09 и очень подробные замеры при необходимости; единый подход для всех настроек, предварительные замеры на 2×9600GT (DDR2/DDR3), 1050 Ti, при возможности RX 550
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; check_mojibake при коммите; код/сборки не запускались
+- decisions: T-124 planned (research); зависимость T-122; не блокирует Stage 4/AUDIT-010; цель — единый протокол и формула оценки FPS для пресетов/Custom, данные RESEARCH-09 и T-115…T-120/T-122, предварительные замеры на двух 9600GT DDR2/DDR3, GTX 1050 Ti и возможно RX 550; подробные замеры каждой настройки — если предварительных недостаточно
+- next: Ждать указаний PO; ближайшие задачи: T-114, T-119, T-121, T-122, T-123; T-124 — после T-122
+- refs: T-124; T-122; RESEARCH-09; T-115…T-120; L-154
