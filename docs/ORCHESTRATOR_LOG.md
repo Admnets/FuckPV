@@ -1596,3 +1596,12 @@
 - decisions: это не регрессия T-130 (изменён только fc_parity.c), а шум wall-clock бенчмарка на general-purpose GitHub runner; бюджет C4 ≤25 мкс/тик не ослабляется; задача T-001-hy4-p0-parity — сделать измерение устойчивым, например лучший из нескольких прогонов, без изменения физики и без пропуска проверки; ci run 50659559110 ещё в работе
 - next: получить PR T-001-hy4-p0-parity, проверить гейты, слить в hy4-p0-parity, повторить CI; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по указанию PO
 - refs: T-130-hy4-p0-parity; T-001-hy4-p0-parity; CI 50659563316; L-003-hy4-p0-parity
+
+## L-005-hy4-p0-parity — 2026-12-21 — T-001-hy4-p0-parity принята; CI запущен повторно
+- actor: orchestrator (hy4-flash-free/high)
+- task: Код-ревью PR #129, локальные проверки, squash-слитие в hy4-p0-parity и повторный прогон workflow
+- files: tests/unit/test_ground_support.c; docs/perf/core_body.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: clang-cl и GCC/MinGW ground_support_test 187/0; clang-cl ctest -LE "slow|level" -j4 — 58/58 PASS, det_hover_fc PASS; cp_step best of 3 — 9.91–10.04 мкс/тик (clang-cl), 9.43–9.49 (GCC), cb_step 8.82–8.93 / 8.26–8.27; лимит 25.0 не повышался, MT_EMULATED для натива не добавлялся; check_deps/flags/symbols/mojibake, clang-format, git diff --check PASS; повторные CI — ci run 50660817194, betaflight-desktop run 50660820842
+- decisions: PR #129 закрыт с пометкой, что squash-слитие сделано только в hy4-p0-parity; Best-of-3 печатает все прогоны и отсекает только транзиентные выбросы runner, устойчивая регрессия поднимет все три и будет поймана; локальный Linux/WSL отсутствует — финальная проверка остаётся за CI; main не трогался
+- next: дождаться зелёного CI 50660817194/50660820842; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по указанию PO
+- refs: T-001-hy4-p0-parity; PR #129; 4e2df1f; 1ca7a99; L-004-hy4-p0-parity
