@@ -29,6 +29,7 @@ typedef int bridge_socklen_t;
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <termios.h>
@@ -95,6 +96,19 @@ static int sock_set_nonblocking(bridge_sock_t fd) {
     const int fl = fcntl(fd, F_GETFL, 0);
     if (fl < 0) return -1;
     return fcntl(fd, F_SETFL, fl | O_NONBLOCK) >= 0 ? 0 : -1;
+#endif
+}
+
+/* T-102: MSP — малые запросы/ответы; отключаем алгоритм Нагла, иначе
+ * разбитый на части кадр может задерживаться до ACK (Linux delayed ACK). */
+static void sock_set_nodelay(bridge_sock_t fd) {
+    const int one = 1;
+#ifdef _WIN32
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+                     (const char*)&one, (bridge_socklen_t)sizeof(one));
+#else
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+                     (const void*)&one, (bridge_socklen_t)sizeof(one));
 #endif
 }
 
@@ -398,6 +412,7 @@ int fc_transport_wait(fc_transport* t, int timeout_ms) {
                 BRIDGE_SOCK_CLOSE(c);
                 return FC_TRANSPORT_ERROR;
             }
+            sock_set_nodelay(c);
             tcp_close_client(t);
             t->client_fd = c;
             t->connected = 1;

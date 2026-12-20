@@ -47,6 +47,7 @@ static int test_sock_init(void) {
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 typedef int test_sock_t;
@@ -161,6 +162,16 @@ static test_sock_t client_open(uint16_t port) {
     if (connect(s, (struct sockaddr *)&a, (test_socklen_t)sizeof(a)) != 0) {
         test_sock_close(s);
         return TEST_SOCK_INVALID;
+    }
+    {
+        const int one = 1;
+#ifdef _WIN32
+        (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY,
+                         (const char *)&one, (test_socklen_t)sizeof(one));
+#else
+        (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY,
+                         (const void *)&one, (test_socklen_t)sizeof(one));
+#endif
     }
 #ifdef _WIN32
     u_long mode = 1;
