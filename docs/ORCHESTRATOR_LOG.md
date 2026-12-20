@@ -1290,3 +1290,12 @@
 - decisions: Волна 1: T-104 (infra/T-104-pin-clangcl-20-1-8, .github/workflows+DEV_SETUP version), T-105 (fix/T-105-post-update-lut-pragma, src/render+тесты), T-106 (fix/T-106-idempotent-prepare-betaflight, bf_host/scripts/CMake); T-107/T-108 после merge; T-095 ждёт T-104…T-108; T-104/T-105/T-106 не пересекаются по файлам; build только минимальные/целевые
 - next: Получить PR/отчёты T-104/T-105/T-106; ревью и merge волны 1; затем запустить T-107/T-108
 - refs: T-104; T-105; T-106; T-095; L-137
+
+## L-139 — 2026-12-20 — Волна 1 Queue 1 принята: T-104/T-105/T-106; запускается T-107
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить волну 1 Queue 1 (T-104 PR #93, T-105 PR #92, T-106 PR #94) с зелёным CI; зафиксировать в STATUS/журнале; запустить T-107 (переиспользуемые build-каталоги + Windows headless-preset без SDL) с минимальными сборками
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; .github/workflows/{betaflight,ci}.yml; docs/DEV_SETUP.md; src/render/rr_core.c; docs/handoff/{render_retro,fc_sitl}.md; docs/perf/render_retro.md; src/fc_sitl/bf_host/prepare_betaflight.cmake; CMakeLists.txt; tests/tooling/test_betaflight_prepare_idempotent.py
+- checks: PR #93 (T-104) CI ci 50560552447/betaflight 50560552427 success, логи clang/lld 20.1.8; PR #92 (T-105) CI зелёный; PR #94 (T-106) CI зелёный, tooling 49/49; локально T-105 TU компиляция 23.1.3 0.79s; T-106 повторный configure 0.63s vs 4.92s, ninja fc_sitl_bf 0 объектов vs 106; docs-only check_mojibake проверяется при коммите
+- decisions: T-104 done (4601417), T-105 done (ffe2dde), T-106 done (d85e486); T-107 in_progress (infra/T-107-build-reuse-headless-preset) после merge волны 1; T-108 после T-107; T-095 остаётся заблокирована до T-107/T-108; T-109…T-112 Queue 2 не запускать
+- next: Принять T-107; затем запустить T-108 (валидация/переход cleanroom на clang-cl 20.1.8); после T-108 разблокировать T-095
+- refs: T-104; T-105; T-106; T-107; T-095; PR #92; PR #93; PR #94; L-137; L-138
