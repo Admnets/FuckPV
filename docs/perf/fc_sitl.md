@@ -259,3 +259,17 @@ CMake/Ninja, Python 3.12.4; `-DMT_FC_BACKEND=betaflight` (`bf-src` = submodule 4
 `check_mojibake` OK (640), `check_flags` OK (30 gcc / 140 clang-cl), `check_symbols --platform windows`
 OK (9/63143 и 10/144302 инстр.). `hover_fc`/`hover_bf` 60 с: финальные хеши `0x6a8aa9167f7804fd` /
 `0x9de6277f64abd453`; повторная генерация/прогон бит-в-бит.
+
+
+
+## T-121 (2026-12-21): вклад `fc_step` в CPU-кадр bando (код не менялся)
+
+**Замер в составе `mt_app` (Windows, clang-cl 20.1.8, headless `stage4-bando --frames 600
+--width 1280 --height 720 --no-save --profile --profile-cpu`, 3 повтора, медиана):**
+`fc_step` cleanroom 0,059 → 0,060 мс/кадр (~0,46 мкс/тик при 129 тиках/кадр);
+Betaflight 0,151 → 0,126 мс/кадр (~0,97–1,17 мкс/тик). В полётном 90-кадровом участке:
+cleanroom 0,051 → 0,049 мс/кадр, Betaflight 0,141 → 0,134 мс/кадр. Код `src/fc_sitl/*` в
+T-121 не менялся; бюджет `fc_step` ≤60 мкс/тик соблюдён с большим запасом. Основной вклад
+в CPU-кадр bando давал `cp_step` (OBB-broadphase в `core_body`, см. `docs/perf/core_physics.md`
+и `docs/perf/mt_app.md` §9). `fc_sitl_unit` PASS в cleanroom (59/59 ctest) и Betaflight
+(65/65 ctest), `det_hover_fc`/`det_hover_bf` без изменений.

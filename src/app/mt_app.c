@@ -148,6 +148,7 @@ typedef struct {
     int no_save;
     int settings_explicit;
     int profile;
+    int profile_cpu;
     int bf_bridge_port; /* T-102: TCP-порт моста Betaflight Configurator (0=эфемерный) */
     int snr_override_set;
     float snr_override_db;
@@ -1032,6 +1033,58 @@ typedef struct {
     uint32_t samples_us[APP_PROFILE_SAMPLES];
 } app_profile;
 
+/* T-121: диагностическое CPU-разложение кадра (--profile-cpu), не влияет на симуляцию. */
+typedef struct {
+    int enabled;
+    uint64_t frames;
+    uint64_t ticks;
+    uint64_t t_hid_ns;
+    uint64_t t_fc_rc_ns;
+    uint64_t t_cp_ns;
+    uint64_t t_sensors_ns;
+    uint64_t t_fc_ns;
+    uint64_t t_tick_ns;
+    uint64_t t_pre_ns;
+    uint64_t t_post_ticks_ns;
+    uint64_t t_ui_update_ns;
+    uint64_t t_ui_build_ns;
+    uint64_t t_build_frame_ns;
+    uint64_t t_render_ns;
+    uint64_t t_swap_ns;
+    uint64_t t_frame_ns;
+} app_cpu_prof;
+
+static app_cpu_prof g_cpu_prof;
+
+static void app_cpu_prof_reset(int enabled) {
+    memset(&g_cpu_prof, 0, sizeof(g_cpu_prof));
+    g_cpu_prof.enabled = enabled;
+}
+
+static void app_cpu_prof_print(void) {
+    const app_cpu_prof *c = &g_cpu_prof;
+    double n;
+    double other_ns;
+    if (!c->enabled || c->frames == 0u)
+        return;
+    n = (double)c->frames;
+    other_ns = (double)c->t_tick_ns - (double)c->t_hid_ns - (double)c->t_fc_rc_ns -
+               (double)c->t_cp_ns - (double)c->t_sensors_ns - (double)c->t_fc_ns;
+    printf("mt_app: PROFILE_CPU frames=%llu ticks=%llu tick_ms=%.3f hid_ms=%.3f "
+           "fc_set_rc_ms=%.3f cp_step_ms=%.3f sensors_ms=%.3f fc_step_ms=%.3f "
+           "tick_other_ms=%.3f pre_ms=%.3f post_ticks_ms=%.3f ui_update_ms=%.3f "
+           "ui_build_ms=%.3f build_frame_ms=%.3f render_ms=%.3f swap_ms=%.3f "
+           "frame_total_ms=%.3f\n",
+           (unsigned long long)c->frames, (unsigned long long)c->ticks,
+           (double)c->t_tick_ns / n / 1e6, (double)c->t_hid_ns / n / 1e6,
+           (double)c->t_fc_rc_ns / n / 1e6, (double)c->t_cp_ns / n / 1e6,
+           (double)c->t_sensors_ns / n / 1e6, (double)c->t_fc_ns / n / 1e6, other_ns / n / 1e6,
+           (double)c->t_pre_ns / n / 1e6, (double)c->t_post_ticks_ns / n / 1e6,
+           (double)c->t_ui_update_ns / n / 1e6, (double)c->t_ui_build_ns / n / 1e6,
+           (double)c->t_build_frame_ns / n / 1e6, (double)c->t_render_ns / n / 1e6,
+           (double)c->t_swap_ns / n / 1e6, (double)c->t_frame_ns / n / 1e6);
+}
+
 static void app_profile_frame(app_profile *p, uint64_t now_ns) {
     if (!p || !p->enabled)
         return;
@@ -1369,6 +1422,13 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
     app_sim *s = &ctx->sim;
     cp_esc_input in;
     fc_sensors fs;
+    uint64_t t0 = 0u;
+    uint64_t ta;
+    uint64_t tb;
+    if (g_cpu_prof.enabled) {
+        t0 = mt_app_now_ns();
+        ta = t0;
+    }
     if (hid_tick_enabled && ctx->hid_ready) {
         mt_input_tick_sample ts;
         mt_rc_frame rf;
@@ -1380,7 +1440,17 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
             rc_frame_to_fc(&rf, &s->rc);
         }
     }
+    if (g_cpu_prof.enabled) {
+        tb = mt_app_now_ns();
+        g_cpu_prof.t_hid_ns += tb - ta;
+        ta = tb;
+    }
     fc_set_rc(s->fc, &s->rc);
+    if (g_cpu_prof.enabled) {
+        tb = mt_app_now_ns();
+        g_cpu_prof.t_fc_rc_ns += tb - ta;
+        ta = tb;
+    }
     memset(&in, 0, sizeof(in));
     if (s->have_out) {
         int k;
@@ -1389,6 +1459,11 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
         in.dshot_valid = 0x0Fu;
     }
     cp_step(s->world, &in, &s->st);
+    if (g_cpu_prof.enabled) {
+        tb = mt_app_now_ns();
+        g_cpu_prof.t_cp_ns += tb - ta;
+        ta = tb;
+    }
     if ((s->st.flags & CP_STATE_FLAG_CRASHED) != 0u) {
         if (!ctx->was_crashed)
             ctx->crash_count++;
@@ -1399,7 +1474,18 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
     if ((s->st.flags & CP_STATE_FLAG_RESPAWNED) != 0u)
         ctx->respawn_count++;
     mt_sim_fc_fill_sensors(&s->st, s->fc_tick, &fs);
+    if (g_cpu_prof.enabled) {
+        tb = mt_app_now_ns();
+        g_cpu_prof.t_sensors_ns += tb - ta;
+        ta = tb;
+    }
     fc_step(s->fc, &fs, &s->fcout);
+    if (g_cpu_prof.enabled) {
+        tb = mt_app_now_ns();
+        g_cpu_prof.t_fc_ns += tb - ta;
+        g_cpu_prof.t_tick_ns += tb - t0;
+        g_cpu_prof.ticks++;
+    }
     s->have_out = 1;
     s->fc_tick++;
     s->tick_count++;
@@ -3071,6 +3157,9 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
     ui_input_frame in;
     mt_input_sample hs;
     ui_pointer pin;
+    uint64_t p0 = g_cpu_prof.enabled ? mt_app_now_ns() : 0u;
+    uint64_t pq = p0;
+    uint64_t pt;
 
     ctx->gl_ready_now = gl_ready;
     if (ctx->opt.scenario != SCEN_NONE)
@@ -3085,6 +3174,11 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         return 1;
 
     app_inject_frame_hid(ctx, frame_no);
+    if (g_cpu_prof.enabled) {
+        pt = mt_app_now_ns();
+        g_cpu_prof.t_pre_ns += pt - pq;
+        pq = pt;
+    }
     sim_running = (!ctx->focus_lost && ctx->uist.screen != UI_SCREEN_PAUSE);
     hid_enabled =
         !(ctx->uist.screen == UI_SCREEN_CALIBRATION || ctx->uist.screen == UI_SCREEN_BINDINGS);
@@ -3093,8 +3187,17 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         if (sim_running && ctx->sim.world && ctx->sim.fc)
             sim_step_tick(ctx, hid_enabled);
     }
+    if (g_cpu_prof.enabled) {
+        pt = mt_app_now_ns();
+        pq = pt;
+    }
     app_bf_bridge_poll(ctx);
     app_bf_poll_info(ctx);
+    if (g_cpu_prof.enabled) {
+        pt = mt_app_now_ns();
+        g_cpu_prof.t_post_ticks_ns += pt - pq;
+        pq = pt;
+    }
 
     memset(&in, 0, sizeof(in));
     memset(&pin, 0, sizeof(pin));
@@ -3127,11 +3230,27 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
     app_poll_ui_events(ctx);
     if (ctx->quit_requested)
         return 1;
+    if (g_cpu_prof.enabled) {
+        pt = mt_app_now_ns();
+        g_cpu_prof.t_ui_update_ns += pt - pq;
+        pq = pt;
+    }
 
     if (!app_build_ui_frame(ctx, width, height, gl_ready, &ui_present))
         return 0;
+    if (g_cpu_prof.enabled) {
+        pt = mt_app_now_ns();
+        g_cpu_prof.t_ui_build_ns += pt - pq;
+        pq = pt;
+    }
     if (!build_frame(ctx, width, height, dt_s, gl_ready, capture, ui_present, fd))
         return 0;
+    if (g_cpu_prof.enabled) {
+        pt = mt_app_now_ns();
+        g_cpu_prof.t_build_frame_ns += pt - pq;
+        g_cpu_prof.t_frame_ns += pt - p0;
+        g_cpu_prof.frames++;
+    }
     return 1;
 }
 
@@ -3155,7 +3274,7 @@ static void usage(FILE *out) {
             "              [--visibility-strength <0..2>]\n"
             "              [--visibility-contrast-strength <0..2>]\n"
             "              [--visibility-presharp-strength <0..2>]\n"
-            "              [--osd-readable] [--throttle-us N] [--profile]\n"
+            "              [--osd-readable] [--throttle-us N] [--profile] [--profile-cpu]\n"
             "              [--bf-bridge-port <0..65535>] [--help]\n"
             "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
             "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
@@ -3733,6 +3852,8 @@ int main(int argc, char **argv) {
             o->no_save = 1;
         } else if (strcmp(a, "--profile") == 0) {
             o->profile = 1;
+        } else if (strcmp(a, "--profile-cpu") == 0) {
+            o->profile_cpu = 1;
         } else if (strcmp(a, "--bf-bridge-port") == 0 && i + 1 < argc) {
             if (!parse_int_arg(argv[++i], 0, 65535, &o->bf_bridge_port)) {
                 err_msg("MT-E-ARG", "--bf-bridge-port expects 0..65535");
@@ -3861,6 +3982,7 @@ int main(int argc, char **argv) {
             app_profile prof;
             memset(&prof, 0, sizeof(prof));
             prof.enabled = o->profile;
+            app_cpu_prof_reset(o->profile_cpu);
             for (f = 0; f < target; f++) {
                 uint64_t steps;
                 rr_frame_desc fd;
@@ -3884,6 +4006,7 @@ int main(int argc, char **argv) {
                     break;
             }
             app_profile_print(&prof, o);
+            app_cpu_prof_print();
         }
         print_summary(&ctx, "headless", o->width, o->height, executed, 0.0, 0.0, 0);
         rc = 0;
@@ -4055,6 +4178,7 @@ int main(int argc, char **argv) {
 
         memset(&prof, 0, sizeof(prof));
         prof.enabled = o->profile;
+        app_cpu_prof_reset(o->profile_cpu);
         for (;;) {
             mt_app_events ev;
             uint64_t now;
@@ -4148,7 +4272,14 @@ int main(int argc, char **argv) {
                 mt_app_window_set_cursor(win, ctx.uist.hover_id != 0u ? 1 : 0);
             if (ctx.quit_requested)
                 break;
-            st = rr_render_frame(&fd);
+            {
+                uint64_t r0 = g_cpu_prof.enabled ? mt_app_now_ns() : 0u;
+                st = rr_render_frame(&fd);
+                if (g_cpu_prof.enabled) {
+                    uint64_t r1 = mt_app_now_ns();
+                    g_cpu_prof.t_render_ns += r1 - r0;
+                }
+            }
             if (st != MT_OK) {
                 err_msg("MT-E-RENDER", "rr_render_frame failed: %s (%s)",
                         rr_status_string((rr_status)st), rr_last_error());
@@ -4167,7 +4298,14 @@ int main(int argc, char **argv) {
                        o->screenshot_path, width, height, (unsigned)rendered + 1u,
                        ui_screen_id(ctx.uist.screen));
             }
-            mt_app_gl_swap(gl);
+            {
+                uint64_t s0 = g_cpu_prof.enabled ? mt_app_now_ns() : 0u;
+                mt_app_gl_swap(gl);
+                if (g_cpu_prof.enabled) {
+                    uint64_t s1 = mt_app_now_ns();
+                    g_cpu_prof.t_swap_ns += s1 - s0;
+                }
+            }
             rendered++;
             if (rendered == 1u)
                 first_ns = now;
@@ -4197,6 +4335,7 @@ int main(int argc, char **argv) {
                             ? elapsed_s * 1000.0 / (double)(rendered - 1u)
                             : 0.0;
             app_profile_print(&prof, o);
+            app_cpu_prof_print();
             print_summary(&ctx, "window", width, height, (int)rendered, fps, ms, vsync_eff);
         }
     }
