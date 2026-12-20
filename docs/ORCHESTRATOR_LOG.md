@@ -1335,3 +1335,12 @@
 - decisions: T-095 done (80c6118); новые правила сборки подтверждены на T-095: clang-cl 20.1.8, windows-clangcl-cleanroom/windows-clangcl, prepare stamp, чистые build-каталоги; следующая волна: T-094 (fix/T-094-collisions-restart-r), T-096 (task/T-096-signal-snr-variant-c), T-097 (fix/T-097-ui-layout-interaction); остальные planned не запускать; T-095 worktree можно не использовать
 - next: Получить PR/отчёты T-094/T-096/T-097; ревью и merge; затем следующие ближайшие задачи (T-098…T-102, T-089, Queue 2) по указанию PO
 - refs: T-095; PR #91; 80c6118; T-094; T-096; T-097; L-141; L-142
+
+## L-144 — 2026-12-20 — Волна T-094/T-096/T-097 принята; T-095 закрыта
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить PR #98 (T-094), PR #97 (T-096), PR #99 (T-097) после синхронизации с main и зелёного CI; зафиксировать в STATUS/журнале
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; src/app/app_level_colliders.c/.h; src/core/physics/cp_world*.c/.h; src/app/mt_app.c; src/app/video_link.c/.h; src/platform/mt_window_sdl.c/.h; src/ui/**; tests/**; docs/handoff/**; docs/perf/**
+- checks: PR #98 (T-094) CI зелёный: level_colliders 29, e2e 150, det_* PASS; PR #97 (T-096) после merge T-094 CI зелёный: video_link 285, e2e 164; PR #99 (T-097) после merge T-094/T-096 CI зелёный: ui_layer_unit 647, e2e 175; локально headless-nosdl clang-cl 20.1.8 проверки 5/5 PASS; docs-only check_mojibake проверяется при коммите
+- decisions: T-094 done (fb7784e), T-096 done (729c44c), T-097 done (d1ed0f6); T-095 done (80c6118); волна завершена; остаются planned T-098/T-099/T-100/T-101/T-102, T-089, Queue 2 (T-109…T-112), AUDIT-010; новые задачи не запускались
+- next: По указанию PO запустить следующую волну ближайших задач (например T-098/T-099/T-100 или T-089/Queue 2); затем AUDIT-010
+- refs: T-094; T-096; T-097; T-095; PR #91; PR #97; PR #98; PR #99; L-143
