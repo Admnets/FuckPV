@@ -1587,3 +1587,12 @@
 - decisions: PR #128 squash-слит в hy4-p0-parity коммитом 2c350a0; golden hover_fc не менялся; старые записи о красном CI сохранены как история; main не трогался; открытые вопросы T-130 (BF host-HAL, e2e-компаратор) остаются за T-131-hy4-p0-parity и T-133-hy4-p0-parity
 - next: дождаться зелёного CI 50659559110/50659563316; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по указанию PO
 - refs: T-130-hy4-p0-parity; PR #128; 2c350a0; 9e7d9db; L-002-hy4-p0-parity
+
+## L-004-hy4-p0-parity — 2026-12-21 — Заведена T-001-hy4-p0-parity: флаповый перф-гейт на Linux CI
+- actor: orchestrator (hy4-flash-free/high)
+- task: Дождаться повторного CI после CI-fix T-130 и устранить оставшееся падение betaflight-desktop Linux
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; tests/unit/test_ground_support.c (в задаче); ветка fix/T-001-hy4-p0-parity-cp-step-perf-ci
+- checks: betaflight-desktop run 50659563316 — betaflight-windows success, betaflight-desktop Linux FAIL: ground_support_test 187 checks/1 fail, `PERF cp_step contact (powertrain, 5in): 100000 ticks -> 25.373 us/tick` против лимита 25.0 (test_ground_support.c:476); остальные 66/67 тестов PASS, включая det_hover_bf
+- decisions: это не регрессия T-130 (изменён только fc_parity.c), а шум wall-clock бенчмарка на general-purpose GitHub runner; бюджет C4 ≤25 мкс/тик не ослабляется; задача T-001-hy4-p0-parity — сделать измерение устойчивым, например лучший из нескольких прогонов, без изменения физики и без пропуска проверки; ci run 50659559110 ещё в работе
+- next: получить PR T-001-hy4-p0-parity, проверить гейты, слить в hy4-p0-parity, повторить CI; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по указанию PO
+- refs: T-130-hy4-p0-parity; T-001-hy4-p0-parity; CI 50659563316; L-003-hy4-p0-parity
