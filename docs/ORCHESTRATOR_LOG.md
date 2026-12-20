@@ -1560,3 +1560,12 @@
 - decisions: ADR-040 принят без изменения include/mt_api: приватный fc_parity_profile со struct_size/version, дефолты BF 4.5.1, Level A/B допуски из RESEARCH-08 §5.3, zero => default; публичное расширение профиля — отдельный ADR после v0.1; T-130 зависит от ADR-040 и запускается после его принятия; T-131/T-132/T-133/T-134/T-135 остаются planned; golden hover_fc перегенерируется владельцем T-130 по процедуре docs/perf/mt_sim.md
 - next: дождаться PR/отчёта T-130, код-ревью и локальные гейты, слияние в hy4-p0-parity; затем T-131 (BF host-HAL) и T-132
 - refs: T-129; T-130; ADR-040; RESEARCH-08; L-166
+
+## L-001-hy4-p0-parity — 2026-12-21 — Задачи, начатые до правила §0, переименованы в локальные ID ветки
+- actor: orchestrator (hy4-flash-free/high)
+- task: По указанию PO переименовать в hy4-p0-parity задачи, которые были заведены до введения правила §0 и сохраняли глобальные номера main
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка task/T-130-cleanroom-parity-profile и её PR
+- checks: замена идентификаторов в STATUS выполнена точечно по границам слов (11+3+3+6+7+6+1 вхождение); check_mojibake и git diff --check — перед коммитом; код/тесты не менялись
+- decisions: соответствие T-125 -> T-125-hy4-p0-parity, T-126 -> T-126-hy4-p0-parity, T-127 -> T-127-hy4-p0-parity, T-128 -> T-128-hy4-p0-parity, T-129 -> T-129-hy4-p0-parity, T-130 -> T-130-hy4-p0-parity, T-138 -> T-138-hy4-p0-parity. Старые номера остаются только в исторических записях журнала L-162...L-167, названиях веток и заголовках уже закрытых PR — эти записи не переписываются. Новые локальные ID не резервируют глобальные номера main; при слиянии hy4-p0-parity в main оркестратор main присвоит глобальные номера и зафиксирует соответствие. T-130 ещё в работе: владельцу задачи передано имя нового ID для коммита/PR.
+- next: дождаться PR T-130-hy4-p0-parity, принять и слить в hy4-p0-parity; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по зависимостям
+- refs: §0; T-125-hy4-p0-parity; T-126-hy4-p0-parity; T-127-hy4-p0-parity; T-128-hy4-p0-parity; T-129-hy4-p0-parity; T-130-hy4-p0-parity; T-138-hy4-p0-parity; L-167
