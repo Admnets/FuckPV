@@ -297,3 +297,43 @@ OK (9/63143 и 10/144302 инстр.). `hover_fc`/`hover_bf` 60 с: финаль
 `det_hover_bf` PASS в полном betaflight `ctest` 63/63 PASS + 1 SKIP. Другие golden не
 изменены. Открытый вопрос про 2000 мкс сохраняется отдельно (подробности —
 `docs/handoff/fc_sitl.md`, T-127).
+
+---
+
+## T-128 — единый RC-центр и карта газ→мотор (2026-12-20)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 20.1.8 + lld-link, headless без SDL;
+cleanroom и betaflight (`MT_FC_BACKEND=betaflight`) в отдельных build-каталогах; база —
+`origin/hy4-p0-parity` `e04f8af` (T-138, T-127). **Характер изменения:** общий профиль RC/газа
+`src/fc_sitl/bf_host/fc_rc_parity.h` (`midrc=1500`, deadband ±2 мкс, газ
+`0.070+0.930*clamp((us−1050)/950,0,1)`), CRSF-центр-снап в кодере/декодере BF; в установившемся
+тике дополнительных аллокаций/I/O нет.
+
+| Контур | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| cleanroom `fc_step` (High 8k) | 0.091–0.113 мкс/тик | ≤60 мкс/тик | PASS |
+| betaflight `test_fc_sitl_bf_bench` | 0.80 с (N=100 000) | ≤60 мкс/тик | PASS |
+
+**Golden `hover_fc`/`hover_bf` перегенерированы после одобрения оркестратора:**
+- `hover_fc`: финальный хеш `0x2460f92da3643505` (было `0x6a8aa9167f7804fd`), реплей 38 528 Б
+  SHA-256 `9a66c2d4d213a6098a56e4e032c379d147de5ff75061ec35af0caa48ac03a16e`, golden (4801 хеш)
+  SHA-256 `56158e54de30392fe2e974496675fede575dee7d436181fa2713838ba09d5a9d`,
+  `platform=windows-gcc-local`, `replay_crc32=0xeb3ca436`.
+- `hover_bf`: финальный хеш `0x3f88c1548340c81e` (было `0xa59d15027b25ce1e` после T-127), реплей
+  38 528 Б SHA-256 `169aa9714a3f6866f39099a317dcaddf6b934163ef8c0912c713d3a3ceaa4802`, golden
+  (4801 хеш) SHA-256 `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
+  `platform=windows-gcc-local`, `replay_crc32=0x37918213`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_<fc|bf>.mtreplay --scenario
+  hover_<fc|bf> --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
+  tests/replays/hover_<fc|bf>.mtreplay --out tests/determinism/golden/hover_<fc|bf>.hashes
+  --platform windows-gcc-local --scenario hover_<fc|bf>`; `run_determinism.py --scenario
+  hover_<fc|bf>`.
+- Детерминизм: 2 независимые генерации каждого реплея байт-идентичны, 3 replay-прогона
+  бит-идентичны, `run_determinism.py` → OK (4801 hashes) для обоих сценариев.
+
+**Тесты/гейты:** cleanroom `ctest -LE "slow|level" -j4` **55/55 PASS** (включая
+`det_hover_fc`), betaflight **64/64 PASS** (включая `det_hover_bf`); `rc_center_throttle` 101/123
+проверок, `fc_sitl_unit` 346/346; `check_deps` OK (14), `check_flags` OK (30 / 140 clang-cl),
+`check_symbols --platform windows` OK (9/73 836 и 10/144 570 инстр.), `check_mojibake` OK (673),
+`git diff --check` чистый. Открытый вопрос: ADR-040/T-129 (полный профиль BF) и возможная
+последующая перегенерация golden после T-126.
