@@ -2021,12 +2021,16 @@ mtime `bf-src` неизменны, `up to date`), инвалидацию при 
 **Решение PO:** 1500 мкс = ровно нулевой `rc_command` у обеих сборок; общий профиль RC/газа —
 дефолты Betaflight 4.5.1; ненулевой центр должен подсвечиваться на уровне приложения (T-134).
 `include/mt_api/fc_sitl.h` не менялся (ABI v3 / MT_API_VERSION 1.1): новый контракт — только
-через ADR-040/T-129.
+через ADR-040/T-129. Ветка перебазирована на `origin/hy4-p0-parity` (`e04f8af`, включает T-138
+и T-127 с seed pt3-фильтров и перегенерированным `hover_bf`)
 
 **Файлы:** `src/fc_sitl/bf_host/fc_rc_parity.h` (новый приватный профиль), `fc_cleanroom.c`,
 патч-сет `0017-host-hal-msp-cli-crsf-dshot.patch` (CRSF-кодер host-HAL), новый патч
 `0030-rc-center-crsf.patch` (CRSF-декодер BF), `tests/unit/test_rc_center_throttle.c`,
-`CMakeLists.txt` (регистрация ctest `rc_center_throttle`), оба handoff.
+`CMakeLists.txt` (регистрация ctest `rc_center_throttle`), перегенерированные эталоны
+`tests/replays/hover_fc.mtreplay`, `tests/replays/hover_bf.mtreplay`,
+`tests/determinism/golden/hover_fc.hashes`, `tests/determinism/golden/hover_bf.hashes`,
+handoff/perf-документы.
 
 **Общий профиль (`fc_rc_parity.h`):** `midrc=1500`, deadband центра ±2 мкс, стик
 `(us−1500)/500`, газ `motor_cmd = 0.070 + 0.930 * clamp((us−1050)/950, 0, 1)`.
@@ -2047,27 +2051,44 @@ OSD показывает процент *стика* 1000..2000 → 0..100% (к�
 sag-компенсация; Level A допуск PO 2–5%). `fc_sitl_unit` — 346 проверок, 0 падений в обеих
 сборках. `fc_step` cleanroom 0.113 мкс/тик (бюджет 60 мкс).
 
-**Golden (НЕ перегенерированы по требованию задачи):**
-- cleanroom `det_hover_fc`: первое расхождение на тике 2700, `want 0xd86858df035760a5`,
-  `got 0xac76e064e7f0439c`; финал `want 0x6a8aa9167f7804fd`, `got 0x2460f92da3643505`
-  (тик 2700 = момент подачи газа; причина — новая карта газа).
-- betaflight `det_hover_bf`: первое расхождение на тике 100, `want 0x7799455fed64d451`,
-  `got 0xdad6cc62a77b1fba`; финал `want 0x9de6277f64abd453`, `got 0x20214cbf2cc14acd`
-  (причина — snapping CRSF-центра, меняющий `rcData`/`rcCommand` с тика 0).
-Предложение: перегенерировать оба эталона согласованной волной вместе с T-129/ADR-040
-(единый профиль), не в рамках T-128; до этого `det_hover_fc`/`det_hover_bf` ожидаемо красные.
+**Golden перегенерированы (после одобрения оркестратора, процедура `docs/perf/mt_sim.md`):**
+- cleanroom `hover_fc`: старое первое расхождение на тике 2700 (`0xd86858df035760a5` →
+  `0xac76e064e7f0439c`, момент подачи газа — новая карта газа); новый финальный хеш
+  **`0x2460f92da3643505`** (было `0x6a8aa9167f7804fd`). Реплей `tests/replays/hover_fc.mtreplay`
+  38 528 Б, SHA-256 `9a66c2d4d213a6098a56e4e032c379d147de5ff75061ec35af0caa48ac03a16e`;
+  golden `tests/determinism/golden/hover_fc.hashes` (4801 хеш), SHA-256
+  `56158e54de30392fe2e974496675fede575dee7d436181fa2713838ba09d5a9d`,
+  `platform=windows-gcc-local`, `replay_crc32=0xeb3ca436`.
+- betaflight `hover_bf`: старое первое расхождение на тике 100 (`0x7799455fed64d451` →
+  `0xdad6cc62a77b1fba`, snapping CRSF-центра меняет `rcData`/`rcCommand` с тика 0; в базе уже
+  T-127 с `0xa59d15027b25ce1e`); новый финальный хеш **`0x3f88c1548340c81e`**. Реплей
+  `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `169aa9714a3f6866f39099a317dcaddf6b934163ef8c0912c713d3a3ceaa4802`; golden
+  `tests/determinism/golden/hover_bf.hashes` (4801 хеш), SHA-256
+  `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
+  `platform=windows-gcc-local`, `replay_crc32=0x37918213`.
+- Команды: `mt_sim --headless --gen-replay <replay> --scenario hover_fc|hover_bf --ticks 480000
+  --hash-every 100` и `mt_sim --headless --replay <replay> --out <golden> --platform
+  windows-gcc-local --scenario hover_fc|hover_bf`.
+- Детерминизм: по две независимые генерации каждого реплея байт-идентичны (SHA-256 совпали),
+  по три replay-прогона бит-идентичны, `run_determinism.py --scenario hover_fc` → OK (4801
+  hashes), `--scenario hover_bf` → OK (4801 hashes); `det_hover_fc`/`det_hover_bf` PASS в полном
+  `ctest`.
 
 **Гейты (clang-cl 20.1.8 + lld-link, headless без SDL, отдельные build-каталоги):**
-cleanroom `ctest -LE "slow|level"` 54/55 PASS (только `det_hover_fc` — golden), betaflight
-`ctest -LE "slow|level"` 62/63 PASS (только `det_hover_bf` — golden); `check_deps` OK (14),
-`check_flags` OK (30 cleanroom / 140 betaflight), `check_symbols --platform windows` OK
-(9 / 10 библиотек), `check_mojibake` OK, `git diff --check` чистый, clang-format LLVM 19.1.7
+cleanroom `ctest -LE "slow|level" -j4` **55/55 PASS** (включая `det_hover_fc`), betaflight
+**64/64 PASS** (включая `det_hover_bf`); `check_deps` OK (14), `check_flags` OK (30 cleanroom /
+140 betaflight), `check_symbols --platform windows` OK (9 / 10 библиотек, 73 836 / 144 570
+инстр.), `check_mojibake` OK (673), `git diff --check` чистый, clang-format LLVM 19.1.7
 новые файлы и изменённые участки чистые.
 
 **Отклонения/открытые вопросы:**
 - Индикация/предупреждение о ненулевом центре в UI не реализована: `src/app/mt_app.c` и
   `src/ui/*` вне зоны T-128; запланировано T-134. Примитив `fc_parity_center_nonzero()`
   уже есть в общем профиле.
-- Полный ADR-040-профиль (рейты/PID/фильтры/тримы) не вводился: требуется ADR и T-129…T-131.
-- T-127 (RC smoothing) и T-126 (IMU) не трогались; патч 0030 меняет только CRSF-декодер,
-  патч 0017 — только CRSF-кодер, пересечений с RC smoothing нет.
+- Полный ADR-040-профиль (рейты/PID/фильтры/тримы) не вводился: требуется ADR и T-129…T-131;
+  после внедрения профиля T-129 возможна согласованная перегенерация `hover_fc`/`hover_bf`.
+- T-127 (RC smoothing, уже в базе) и T-126 (IMU/калибровка) не трогались; после изменений
+  T-126 возможна последующая перегенерация golden `hover_fc`/`hover_bf` по той же процедуре.
+- Патч 0030 меняет только CRSF-декодер, патч 0017 — только CRSF-кодер; пересечений с RC
+  smoothing (0024) нет.
