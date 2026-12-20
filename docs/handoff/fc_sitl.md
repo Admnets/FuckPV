@@ -2092,3 +2092,65 @@ cleanroom `ctest -LE "slow|level" -j4` **55/55 PASS** (включая `det_hover
   T-126 возможна последующая перегенерация golden `hover_fc`/`hover_bf` по той же процедуре.
 - Патч 0030 меняет только CRSF-декодер, патч 0017 — только CRSF-кодер; пересечений с RC
   smoothing (0024) нет.
+
+---
+
+## T-126 — единая семантика IMU и калибровка гироскопа при ARM (паритет P0)
+
+**Дата:** 2026-12-20. **Зона:** `src/fc_sitl/fc_cleanroom.c`, `src/app/mt_sim_fc.c`,
+`tests/unit/imu_semantics.h`, `tests/unit/test_fc_sitl.c`, `tests/unit/test_fc_sitl_bf_smoke.c`.
+Контракт `include/mt_api/fc_sitl.h` **не менялся** (ABI v3, `MT_API_VERSION 1.1`) — новые
+поля `fc_config` не потребовались; при необходимости расширения профиля — ADR-040/T-129.
+
+**Решение (по решениям PO 2026-12-20 и RESEARCH-08 §4.2/§10.1 п.2):**
+- `fc_cleanroom` уважает `gyro_model`: модель шума (`bias_const` + OU + ARW + broadband)
+  работает **только** при `imu_mode == FC_IMU_INTERNAL && gyro_model != FC_GYRO_IDEAL`.
+  При `FC_GYRO_IDEAL` гироскоп отдаёт входной чистый сигнал без шума и смещения — как
+  Betaflight (`bf_imu_model.c`: `enabled = imu_mode==1 && gyro_model!=0`). Раньше
+  `fc_inject_noise` проверял только `imu_mode`, из-за чего app-конфиг (`IDEAL+INTERNAL`)
+  давал в cleanroom шум, а в Betaflight — нет.
+- Калибровка нуля гироскопа на фронте ARM для реалистичного профиля: усреднение
+  зашумлённых показаний за `FC_GYRO_CALIB_S = 0.5f` с (4000 шагов контура при 8 кГц;
+  BF `gyroCalibrationDuration=50` = 500 мс), затем вычитание оценённого смещения.
+  На завершении калибровки сбрасываются `i_term`/`d_filt`/`gyro_prev` (иначе
+  интегратор, накопленный под старое смещение, даёт остаточный момент). DISARM
+  сбрасывает состояние калибровки; следующий ARM калибруется заново. В IDEAL/
+  EXTERNAL калибровки нет — выход равен входу.
+- `fc_state_hash` дополнен состоянием калибровки (`calib_bias[3]`, `calib_samples`,
+  `calib_active`, `calib_just_done`) после RNG/bias (общий префикс с betaflight
+  не тронут); буфер хеша 256 → 288 Б.
+
+**Тест `imu_semantics`:** общее тело в `tests/unit/imu_semantics.h` вызывается из
+`fc_sitl_unit` (cleanroom) и `fc_sitl_bf_smoke` (betaflight). Проверки:
+IDEAL+INTERNAL на земле и в воздухе (10 с, 80 000 тиков) — конечные выходы,
+отпечаток `dshot[4]` не зависит от `master_seed`, гиро-вход доходит до контура,
+нет внедрённого `bias0=30 dps`; EXTERNAL — чистый сенсор, seed-инвариантен;
+ICM42688P+INTERNAL — шум активен (в cleanroom отпечаток `dshot[4]` зависит от
+seed, в betaflight — `fc_state_hash`, т.к. целочисленный выход квантуется) и в
+cleanroom калибровка на ARM убирает `bias0=30 dps` (размах `motor_cmd[4]`
+< 0.05 за последние 2 с; в betaflight синтетический bias 30 dps упирается в
+проверку small_angle при ARM, поэтому калибровочная проверка только для CR).
+`test_imu_internal_determinism` теперь явно задаёт `gyro_model=FC_GYRO_ICM42688P`
+(ранее неявно полагался на IDEAL+шум).
+
+**Проверки (Windows GCC 16.2.0, headless без SDL, `build/windows-headless-nosdl-gcc`):**
+- сборка OK; `fc_sitl_unit` **358/0 PASS**; `ctest -LE slow -j4` **55/56 PASS**,
+  1 skipped (GL), единственный FAIL — `det_hover_fc` по устаревшему golden.
+- Betaflight (локально clang-cl 23.1.3 + `-Wno-error=unused-but-set-global`,
+  `build/windows-headless-bf`): `fc_sitl_bf_smoke` **135/0 PASS** (включая
+  `imu_semantics`) и после rebase на `hy4-p0-parity` (включая T-127)
+  `ctest -LE slow -j4` **65/65 PASS** (1 skipped GL), в т.ч. `det_hover_bf` и
+  `fc_sitl_bf_rc_smoothing` PASS.
+- `check_deps` OK (14), `check_flags` OK (30 файлов, gcc), `check_symbols --platform windows`
+  OK (9 библиотек, 64 844 инструкции), `check_mojibake` OK (671 файл).
+
+**Golden (НЕ перегенерированы — требуется согласованная перегенерация оркестратором):**
+`hover_fc` при новом общем профиле `ICM42688P+INTERNAL` + калибровке: tick 0
+`0x7fd0b22b934e3bbc` → `0xa1c4078a22fc7a76`, final `0x6a8aa9167f7804fd` →
+`0x0fa95e0ad910bbdf`. Два независимых `--gen-replay` во временном каталоге дали
+бит-в-бит одинаковый файл (SHA-256
+`0D35C2F7D674C0B02943ED6EB500F817C9A4862740F71F654E93A45BE165143E`) и прошли
+`--replay` — детерминизм сохранён, изменилась только эталонная траектория.
+Нашим изменением `hover_bf` не затронут (явный оверрайд в `mt_sim_main.c`
+совпадает с новым дефолтом); после rebase на `hy4-p0-parity` (включая
+T-127/golden `hover_bf`) локальный `det_hover_bf` PASS.

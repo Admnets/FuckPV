@@ -189,3 +189,32 @@ Golden-реплеи/хеши не менялись. Проверки (Windows GC
 - betaflight: `hover_bf` (480000) финал `0x9de6277f64abd453`.
 `free_fall`/`terminal`/`crash` не изменились. Локально cleanroom `ctest -LE slow` 54/54, betaflight
 62/62 (Windows); повторная генерация/прогон реплеев бит-в-бит.
+
+---
+
+## T-126 — единый IMU-профиль в `mt_sim_fc_default_config` и golden `hover_fc`
+
+**Дата:** 2026-12-20. `src/app/mt_sim_fc.c`: `mt_sim_fc_default_config` теперь задаёт
+`gyro_model = FC_GYRO_ICM42688P`, `imu_mode = FC_IMU_INTERNAL` для обеих сборок
+(CR и BF) — реалистичный детерминированный шум из `master_seed` и калибровка
+гироскопа на ARM (~500 мс, как BF). Раньше дефолт был `FC_GYRO_IDEAL + INTERNAL`:
+cleanroom всё равно шумел (не уважал `gyro_model`), а Betaflight — нет; теперь
+скрытая разница устранена. Явный оверрайд `fcfg.gyro_model = FC_GYRO_ICM42688P`
+в `mt_sim_main.c` для `hover_bf` становится избыточным, но безвредным (то же
+значение; файл вне зоны задачи).
+
+Тесты задают чистый сенсор явно: `tests/unit/test_flight_control_e2e.c` и
+`make_cfg()` в `test_fc_sitl.c` используют `FC_GYRO_IDEAL + FC_IMU_EXTERNAL`;
+общий контракт `tests/unit/imu_semantics.h` проверяет обе семантики в сборках
+cleanroom и betaflight (10 с на земле/в воздухе, дрейф/смещение в допусках).
+
+**Golden/replay (НЕ перегенерированы):** `hover_fc` изменил хеши из-за нового
+профиля и калибровки: tick 0 `0x7fd0b22b934e3bbc` → `0xa1c4078a22fc7a76`,
+final `0x6a8aa9167f7804fd` → `0x0fa95e0ad910bbdf`. Детерминизм подтверждён:
+двойная генерация во временном каталоге бит-в-бит (SHA-256
+`0D35C2F7D674C0B02943ED6EB500F817C9A4862740F71F654E93A45BE165143E`), `--replay`
+проходит. Нашим изменением `hover_bf` не затронут (после rebase на
+`hy4-p0-parity` с T-127 локальный `det_hover_bf` PASS).
+Перегенерацию `tests/replays/hover_fc.mtreplay` и
+`tests/determinism/golden/hover_fc.hashes` передать оркестратору отдельной
+согласованной задачей — в этой задаче эталоны молча не перегенерируются.
