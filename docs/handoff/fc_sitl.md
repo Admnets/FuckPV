@@ -1854,3 +1854,79 @@ blink-фаза 2 Гц сохранена). Строки телеметрии (т
   `bf_msp_crsf_rpm` 1.190, `bf_osd_bb` 1.010, `bf_imu_noise` 2.100 мкс/тик (checks=28/28).
 - Открытый вопрос: коэффициент роторного демпфирования 8 1/с — инженерная оценка по `physics_model.md §5.2`
   (масштаб по тяге); стендовая идентификация/параметризация в пресете — пост-MVP.
+
+---
+
+## T-106 — идемпотентный `prepare_betaflight` (stamp/force)
+
+**Дата:** 2026-12-20. **Зона:** `src/fc_sitl/bf_host/prepare_betaflight.cmake`,
+`CMakeLists.txt`, `tests/tooling/test_betaflight_prepare_idempotent.py`.
+
+### Как работает stamp
+
+- После успешного копирования submodule и применения патч-сета в
+  `${BF_SRC_DIR}/.mt_bf_prepare_stamp` **атомарно** (`tmp` + `file(RENAME)`) пишется
+  ключ подготовки `mt_bf_prepare_stamp=1`:
+  - `submodule=git:<HEAD>` — `git -C third_party/betaflight rev-parse HEAD` (если в
+    каталоге submodule есть `.git` и найден `git`); иначе детерминированный fallback
+    `content-fallback:<SHA-256>` по содержимому ключевых файлов submodule
+    (`target.h`, `utils.h`, `maths.c`, `pg.h`, `atomic.h`, `version.c`, `scheduler.c`,
+    `core.c`);
+  - `patch=<имя>:<SHA-256>` для каждого `src/fc_sitl/patches/*.patch` (отсортировано);
+  - `patchset_script=<SHA-256>` (`scripts/betaflight_patchset.py`),
+    `prepare_script=<SHA-256>` (`prepare_betaflight.cmake`);
+  - пути подготовки `submodule_dir`, `patch_dir`.
+- При каждом configure (`MT_FC_BACKEND=betaflight`) скрипт пересчитывает ключ. Если
+  он совпадает с содержимым stamp **и** на месте ключевые файлы `bf-src`
+  (`target.h`, `fc_host.c`, `fc_vspi.c`, `utils.h`, `strtol.c`, `strtol.h`, `pg.h`,
+  `atomic.h`), `bf-src` не удаляется, не копируется и не перепатчивается: в лог
+  выводится `bf-src: up to date (stamp совпадает, подготовка пропущена)`, mtime
+  файлов не меняются, `ninja` не пересобирает объекты Betaflight.
+- Инвалидация: любое изменение содержимого любого `*.patch`, `betaflight_patchset.py`
+  или `prepare_betaflight.cmake`, смена HEAD submodule, повреждение/отсутствие stamp
+  или ключевого файла `bf-src` приводят к полной подготовке (удаление и копирование
+  `bf-src` заново + применение всех патчей). `git`-SHA и fallback также различаются,
+  поэтому появление/исчезновение `.git` у submodule сбрасывает stamp.
+- Ошибка применения патч-сета: `FATAL_ERROR`, сборка останавливается; старый stamp
+  удаляется до начала подготовки, новый не пишется — после исправления патча
+  следующий configure выполнит полную подготовку (не останется «ложного» успеха).
+- Принудительная переподготовка: `cmake ... -DBF_PREPARE_FORCE=ON` (cache-опция
+  `BF_PREPARE_FORCE`, по умолчанию `OFF`; при `ON` stamp игнорируется, после чего
+  ключ stamp перезаписывается тем же значением). Ручные правки внутри `bf-src`
+  stamp не отслеживает — для их сброса используйте `-DBF_PREPARE_FORCE=ON`.
+- Параметр `BF_PREPARE_FORCE` — cache-опция: после `-DBF_PREPARE_FORCE=ON` она
+  остаётся `ON` в `CMakeCache.txt` до явного `-DBF_PREPARE_FORCE=OFF` (иначе каждый
+  configure будет заново готовить `bf-src`).
+
+### Тест идемпотентности
+
+`tests/tooling/test_betaflight_prepare_idempotent.py` (ctest
+`betaflight_prepare_idempotency_test`, только Python + CMake, без сборки Betaflight):
+на фиктивном mini-submodule и копиях `prepare_betaflight.cmake` /
+`betaflight_patchset.py` проверяет первую подготовку, пропуск по stamp (содержимое и
+mtime `bf-src` неизменны, `up to date`), инвалидацию при изменении патча, обоих
+скриптов, git HEAD submodule и `content-fallback` без `.git`, force-переподготовку
+(совпадение SHA содержимого), удаление ключевого файла, повреждение stamp, ошибку
+патча (rc != 0, stamp отсутствует) и восстановление после неё — **49 проверок PASS**.
+
+### Проверки (Windows, temp-build `MT_ENABLE_SDL=OFF -DMT_FC_BACKEND=betaflight -DMT_BUILD_TESTS=OFF`, clang-cl 23.1.3 + lld-link)
+
+- Первый configure (с копированием/патчами 23 патчей): **4,92 с**; повторный
+  configure: **0,63 с**, в выводе `bf-src: up to date`; force-configure: **5,38 с**
+  (`.mt_bf_prepare_stamp` переписан, 23 патча применены заново).
+- Снимок `bf-src` (3822 файла): SHA-256 содержимого
+  `5a28dc9208740574091d18750d6f624f38d36da5157199c5cc0fa1b63592e824` совпадает
+  после первого configure, повторного configure (пропуск) и force-подготовки;
+  mtime всех файлов при пропуске не изменились (`SAME_CONTENT=True`,
+  `SAME_MTIME=True`), при force изменились только mtime (содержимое то же).
+- `ninja fc_sitl_bf` после повторного configure: `ninja: no work to do`
+  (**0** пересобранных BF-объектов); после force-подготовки: **106** BF-объектов
+  пересобрано (как и до T-106 на каждом configure; 110 объектов в архиве,
+  `coff_rename_sections` 110/110).
+- Тест: `betaflight_prepare_idempotency_test` — 49/49 PASS.
+- Отклонение локального прогона: установленный дома clang-cl **23.1.3** даёт 4
+  новых `-Wunused-but-set-global` в `bf-src/.../fc_host.c` при `/W4 /WX` (вне
+  рамок T-106; закрепление компилятора — T-104). Для проверки идемпотентности
+  сборка `fc_sitl_bf` выполнена с `-DCMAKE_C_FLAGS=/clang:-Wno-error=unused-but-set-global`;
+  на PR проверяются штатные CI job'ы `ci` и `betaflight-desktop`/`betaflight-windows`
+  с закреплённым компилятором.
