@@ -344,6 +344,17 @@ static void post_image_diff(const unsigned char* a, const unsigned char* b,
     *out_sum = sum;
 }
 
+
+static int post_pc_set(uint8_t enabled, uint32_t passes, uint32_t effects) {
+    rr__post_controls c;
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.enabled = enabled;
+    c.passes = passes;
+    c.effects = effects;
+    return rr__core_post_controls_set(&c) == RR_OK ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     const char* level_path;
     unsigned char* bytes = NULL;
@@ -1259,6 +1270,172 @@ int main(int argc, char** argv) {
             (void)th_roll_rep;
         }
     }
+
+    /* 9. T-115: post controls + compile-time post specializations on real GL.
+     *    - master off / empty pass mask are the NO_POST fast path bit-exactly;
+     *    - partial pass chains reconnect without changing clean pixels;
+     *    - dither/AGC/vignette toggles change pixels deterministically;
+     *    - OSD burn-in survives partial chains (no grade pass);
+     *    - all new specialized variants compile on the real GLSL driver. */
+    {
+        uint64_t th_all, th_np, th_off, th_novtx, th_optvtx, th_optics;
+        uint64_t th_nd, th_nd2, th_aoff, th_aoff2, th_osd_all, th_osd_part;
+        uint64_t th_med, th_med_novig;
+        static unsigned char t115_font[FC_OSD_FONT_BYTES];
+        fc_osd_frame tfr;
+        mt_analog_params med;
+
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)RR__POST_FX_ALL),
+              "t115 set default controls");
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &th_all),
+              "t115 all passes render");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_np),
+              "t115 all passes repeat");
+        CHECK(th_all == th_np && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t115 default post deterministic");
+
+        /* NO_POST baseline vs master off / empty pass mask. */
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_np),
+              "t115 NO_POST baseline");
+        CHECK(post_pc_set(0u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)RR__POST_FX_ALL),
+              "t115 set master off");
+        fd.flags = RR_FLAG_CAPTURE;
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_off),
+              "t115 master off render");
+        CHECK(th_off == th_np && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t115 master off equals NO_POST bit-exact");
+        CHECK(post_pc_set(1u, 0u, (uint32_t)RR__POST_FX_ALL),
+              "t115 set empty pass mask");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_off),
+              "t115 empty passes render");
+        CHECK(th_off == th_np && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t115 empty pass mask equals NO_POST bit-exact");
+
+        /* Clean analog: disabling VTX (pure copy) keeps pixels identical. */
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                         RR__POST_PASS_GRADE),
+                          (uint32_t)RR__POST_FX_ALL),
+              "t115 set optics+grade");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_novtx),
+              "t115 optics+grade render");
+        CHECK(th_novtx == th_all && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t115 optics+grade equals all passes with clean VTX");
+
+        /* Dither off: identity grade becomes a pure copy; optics+vtx (no
+         * grade) and optics-only also match the full chain bit-exactly. */
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t115 set dither off");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_nd),
+              "t115 dither off render");
+        CHECK(th_nd != th_all, "t115 dither toggle changes pixels");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_nd2),
+              "t115 dither off repeat");
+        CHECK(th_nd2 == th_nd && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t115 dither off deterministic");
+
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                         RR__POST_PASS_VTX),
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t115 set optics+vtx");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_optvtx),
+              "t115 optics+vtx render");
+        CHECK(th_optvtx == th_nd && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t115 optics+vtx equals full chain without dither");
+
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_OPTICS,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t115 set optics only");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_optics),
+              "t115 optics only render");
+        CHECK(th_optics == th_nd && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t115 optics only equals full chain without dither");
+
+        /* OSD burn-in survives a partial chain (grade disabled). */
+        post_make_osd_font(t115_font);
+        CHECK((rr_status)rr_osd_set_font(t115_font,
+                                         (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+              "t115 osd font");
+        post_osd_frame_init(&tfr, 21u);
+        post_osd_put(&tfr, 2u, 3u, 2u, 0u);
+        post_osd_put(&tfr, 4u, 5u, 2u, 0u);
+        CHECK(rr_osd_upload(&tfr) == 21u, "t115 osd upload");
+        make_frame(&fd, &cam, id);
+        fd.osd = &tfr;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t115 osd set all passes no dither");
+        CHECK(render_capture(&fd, pix_a, pix_cap, &th_osd_all),
+              "t115 osd all passes render");
+        CHECK(post_pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                         RR__POST_PASS_VTX),
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t115 osd set optics+vtx");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_osd_part),
+              "t115 osd optics+vtx render");
+        CHECK(th_osd_part == th_osd_all &&
+                  memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t115 osd burn-in identical without grade pass");
+        CHECK(th_osd_all != th_nd, "t115 OSD burn-in changes pixels");
+
+        /* AGC/vignette toggles on medium@40dB-like analog; new specialized
+         * variants (vignette_interlace / _agc) compile and render. */
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        memset(&med, 0, sizeof(med));
+        med.saturation = 1.0f;
+        med.agc_gain = 1.25f;
+        med.vignette = 0.35f;
+        med.interlace = 0.25f;
+        med.flags = (uint32_t)(MT_POSTF_VIGNETTE | MT_POSTF_INTERLACE |
+                               MT_POSTF_AGC);
+        fd.analog = &med;
+        fd.flags = RR_FLAG_CAPTURE;
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)RR__POST_FX_ALL),
+              "t115 med set all effects");
+        CHECK(render_capture(&fd, pix_a, pix_cap, &th_med),
+              "t115 medium analog render");
+        med.agc_gain = 1.0f;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_np),
+              "t115 medium unity AGC render");
+        CHECK(th_np != th_med, "t115 AGC gain changes pixels");
+        med.agc_gain = 1.25f;
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_AGC)),
+              "t115 med set AGC off");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &th_aoff),
+              "t115 AGC off render");
+        CHECK(th_aoff == th_np,
+              "t115 FX_AGC off equals unity AGC render");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_aoff2),
+              "t115 AGC off repeat");
+        CHECK(th_aoff2 == th_aoff && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t115 AGC off deterministic");
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_VIGNETTE)),
+              "t115 med set vignette off");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &th_med_novig),
+              "t115 vignette off render");
+        CHECK(th_med_novig != th_med,
+              "t115 FX_VIGNETTE off changes pixels");
+
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)RR__POST_FX_ALL),
+              "t115 restore default controls");
+        fd.analog = NULL;
+        fd.osd = NULL;
+    }
+
     mt_gl_swap(glctx);
     CHECK(1, "mt_gl_swap present");
     printf("checks=%d fails=%d\n", checks, fails);

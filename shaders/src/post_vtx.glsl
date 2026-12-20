@@ -6,7 +6,10 @@
 // ringing, deterministic noise, snow, ghost, analog vignette, dirt, saturation,
 // AGC, interlace. No lens distortion, CA, lens vignette or grade here.
 //
-// Variants: RR_POST_VTX_CLEAN (neutral copy, analog == NULL or clean).
+// Variants: RR_POST_VTX_CLEAN (neutral copy, analog == NULL or clean);
+// T-115 compile-time specializations built from RR_POST_VTX_VIGNETTE,
+// RR_POST_VTX_INTERLACE and RR_POST_VTX_AGC (no feature branches; base stays
+// the fallback for every other combination).
 // Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
 // Uniform budget: VS 0 vec4, FS 8 vec4 + 1 sampler. Varyings: 1.
 
@@ -61,7 +64,37 @@ vec3 rr_yuv2rgb(vec3 y) {
 }
 
 void main() {
-#ifdef RR_POST_VTX_CLEAN
+#if defined(RR_POST_VTX_VIGNETTE) || defined(RR_POST_VTX_INTERLACE) || defined(RR_POST_VTX_AGC)
+    /* T-115 compile-time specialized path: only the defined effects are linked
+     * in, so there are no runtime feature branches (9600 GT: monolithic base
+     * costs +12..18 ms regardless of inactive work). The math/order matches
+     * base: vignette -> (dirt/saturation absent) -> AGC -> interlace. */
+    vec3 rgbv = texture2D(u_scene, v_uv).rgb;
+#ifdef RR_POST_VTX_VIGNETTE
+    {
+        vec2 vv = v_uv - 0.5;
+        rgbv *= 1.0 - u_look.y * dot(vv, vv) * 3.2;
+    }
+#endif
+#ifdef RR_POST_VTX_AGC
+    {
+        float gain = max(u_disp.y, 0.2);
+        rgbv = clamp(rgbv * gain, 0.0, 0.999);
+        rgbv = 1.0 - pow(1.0 - rgbv, vec3(1.0 / gain));
+        rgbv = clamp(rgbv, 0.0, 1.0);
+    }
+#endif
+#ifdef RR_POST_VTX_INTERLACE
+    {
+        float resy = max(u_anim.y, 1.0);
+        float out_line = floor(v_uv.y * resy);
+        float field = fract(floor(u_anim.z * 50.0) * 0.5);
+        float par = fract(out_line * 0.5);
+        rgbv *= 1.0 - 0.06 * u_disp.w * abs(field - par);
+    }
+#endif
+    gl_FragColor = vec4(clamp(rgbv, 0.0, 1.0), 1.0);
+#elif defined(RR_POST_VTX_CLEAN)
     gl_FragColor = vec4(texture2D(u_scene, v_uv).rgb, 1.0);
 #else
     float resx = max(u_anim.x, 1.0);

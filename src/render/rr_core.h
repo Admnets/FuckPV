@@ -73,6 +73,70 @@ void rr__core_notify_overflow(uint32_t n);
 rr_status rr__core_resource_stats_get(rr__core_resource_stats* out);
 rr_status rr__core_mesh_info_get(mt_id_t id, rr__core_mesh_info* out);
 
+/* T-115: internal post-processing controls (not in include/mt_api/).
+ *
+ * Master switch + per-pass toggles + effect toggles. Defaults equal the
+ * pre-T-115 behaviour bit-for-bit (enabled=1, all passes, all effects).
+ * enabled=0 or passes=0 (with enabled=1) is the NO_POST fast path: no post
+ * resources are created and none of the three fullscreen passes run; OSD and
+ * UI go into the scene target exactly like RR_FLAG_NO_POST. RR_FLAG_NO_POST
+ * always wins over these controls (per-frame override).
+ *
+ * Partial pass toggles skip the disabled pass and reconnect the remaining
+ * chain: scene -> (optics) -> (vtx) -> (grade) -> default framebuffer, where
+ * the last enabled pass renders directly into the default framebuffer at the
+ * presented viewport. OSD burn-in is drawn into the current intermediate
+ * target before the next enabled pass (scene if optics is off; postA if
+ * optics is on) so vtx/grade still process it; if only optics is enabled the
+ * burn-in OSD is drawn into the default framebuffer after optics. Readable
+ * OSD (RR_FLAG_OSD_READABLE) and UI are always drawn after the post chain in
+ * the default framebuffer while post is active. */
+#define RR__POST_PASS_OPTICS (1u << 0)
+#define RR__POST_PASS_VTX    (1u << 1)
+#define RR__POST_PASS_GRADE  (1u << 2)
+#define RR__POST_PASS_ALL \
+    (RR__POST_PASS_OPTICS | RR__POST_PASS_VTX | RR__POST_PASS_GRADE)
+
+#define RR__POST_FX_AGC        (1u << 0) /* AGC block in post_vtx */
+#define RR__POST_FX_CRT        (1u << 1) /* scanline/CRT modulation in post_grade */
+#define RR__POST_FX_VIGNETTE   (1u << 2) /* lens (optics) + analog (vtx) vignette */
+#define RR__POST_FX_DITHER     (1u << 3) /* ordered dither in post_grade */
+#define RR__POST_FX_SATURATION (1u << 4) /* analog saturation in post_vtx */
+#define RR__POST_FX_CA         (1u << 5) /* radial chromatic aberration in optics */
+#define RR__POST_FX_ALL                                                    \
+    (RR__POST_FX_AGC | RR__POST_FX_CRT | RR__POST_FX_VIGNETTE |            \
+     RR__POST_FX_DITHER | RR__POST_FX_SATURATION | RR__POST_FX_CA)
+
+/* Validated internally via struct_size/enabled/reserved/passes/effects:
+ * NULL, wrong struct_size, enabled > 1, non-zero reserved, unknown pass or
+ * effect bits return RR_ERR_INVALID and leave the current state unchanged. */
+typedef struct {
+    uint32_t struct_size;
+    uint8_t  enabled;     /* master post-processing switch (0 = fast path) */
+    uint8_t  reserved[3]; /* must be zero */
+    uint32_t passes;      /* RR__POST_PASS_* */
+    uint32_t effects;     /* RR__POST_FX_* */
+} rr__post_controls;
+
+rr_status rr__core_post_controls_set(const rr__post_controls* controls);
+rr_status rr__core_post_controls_get(rr__post_controls* out);
+void      rr__core_post_controls_reset(void);
+
+/* T-115 CPU variant selectors (pure/deterministic; exposed for unit tests).
+ * Return the catalog variant id string for the corresponding post program;
+ * the frame path uses the same helpers, so tests cover the real selection. */
+const char* rr__core_post_select_optics_variant(int quality_low,
+                                                int ca_flag, float ca_px,
+                                                int motion_active,
+                                                uint32_t effects);
+uint32_t    rr__core_post_effective_vtx_flags(uint32_t analog_flags,
+                                              uint32_t effects);
+const char* rr__core_post_select_vtx_variant(uint32_t analog_flags,
+                                             float saturation, float agc_gain,
+                                             uint32_t effects);
+const char* rr__core_post_select_grade_variant(int identity_params,
+                                               int scanlines, int dither);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1422,3 +1422,50 @@ strict-FP (`/FI mt_fp_strict.h`, `/clang:-ffp-contract=off`) зависал в `
 
 - Сравнение с прошлыми проблемами: `build-t095-bf` на clang-cl 23.1.3 зависал на `rr_core.c` при `/O2` (T-103: 539 записей/86,9 с CPU/23,3 с wall до зависания, `rr_core.c.obj` отсутствовал); T-093 использовал fallback 19.1.7; T-091-bf требовал ручной подмены `/O2`→`/O1`. Новый прогон на 20.1.8 + guard pragma T-105 + идемпотентный `prepare_betaflight` T-106: полная сборка и 61/61 тестов PASS, повторный configure/build не пересобирает BF/SDL-объекты.
 - Ограничение: локальный замер выполнен на официальном LLVM 20.1.8, распакованном в temp; в CI версия 20.1.8 проверяется workflow `windows-clangcl-cleanroom` и `betaflight-windows`.
+## 29. T-115: переключаемая постобработка и compile-time специализация шейдеров
+
+**Статус:** T-115 (2026-12-20), ветка `task/T-115-postproc-toggle-shaders`. Основание:
+RESEARCH-09 (`docs/current_research/09_9600gt_perf/report.md` §4.4, §10 P0, §13, §14), ответы PO
+2026-12-20. Изменения — только графика/производительность: внутренние контролы постобработки
+(`rr__post_controls` в `src/render/rr_core.h/.c`), compile-time варианты `post_optics`/`post_vtx`/
+`post_grade`, тесты и каталог 13/38/76.
+
+### Ожидаемый эффект на GeForce 9600 GT (1920×1080; по RESEARCH-09, НЕ измерялся в T-115)
+
+| Оптимизация | Ожидание по RESEARCH-09 | Примечание |
+|---|---|---|
+| `post_optics` выбор `no_ca`/`no_ca_motion` при неактивном CA | ~−1…−2 мс (оценка) | MEDIUM с выключенным CA больше не берёт 3-выборочный `base` |
+| `post_vtx` compile-time `vignette_interlace` (medium@40 дБ, без identity AGC) | ~−18,9 мс (прототип: 97,4→78,5 мс) | с AGC-веткой при gain≠1 — ~−11 мс (`vignette_interlace_agc`); clean/fallback как раньше |
+| `post_grade` `identity` без `pow`/saturation (dither/OSD сохранены) | ~−13,8 мс (прототип: 97,5→83,7 мс) | без dither (переключатель) — до −15,8 мс; scanlines отдельным define |
+| **Суммарно (ожидание)** | **−11…−25 мс на кадр 1080p** | зависит от профиля/сцены; фактический замер — T-122 |
+
+Фактических замеров FPS/мс на 9600 GT в этой задаче нет: локально проверены только корректность
+(mock-GL unit, `shader_gen_test`, реальный GL `render_retro_post_gl_test` — 227 проверок PASS на
+NVIDIA GeForce 9600 GT, драйвер 21.21.13.4201), но не тайминги. Приведённые выше значения —
+оценка по RESEARCH-09, не результат замера T-115; подтверждение — в T-122.
+
+### Команды для T-122 (приёмка на чистом стенде, 1920×1080)
+
+```powershell
+# сборка cleanroom (clang-cl 20.1.8, vcvars64) и прогоны stage4/race_ring, stage4-bando, snr
+.\output\latest-build\cleanroom\mt_app.exe --scenario stage4 --frames 140 --width 1920 --height 1080 --vsync 0 --no-save
+.\output\latest-build\cleanroom\mt_app.exe --scenario stage4-bando --frames 140 --width 1920 --height 1080 --vsync 0 --no-save
+.\output\latest-build\cleanroom\mt_app.exe --scenario snr --frames 200 --width 1920 --height 1080 --vsync 0 --no-save
+
+# при необходимости — безрамочный/полноэкранный режим и переключатели постобработки из настроек
+# (T-117/T-114): сравнить дефолт (все проходы/эффекты), выключенный master/NO_POST,
+# medium@40 дБ и пресеты Performance/Competitive; повторить ≥3 прогона на одной точке нагрева.
+```
+
+Методика и целевые бюджеты — RESEARCH-09 §7/§10 (avg/median/p95/p99, min/max, DC/tris/VRAM,
+цель 60+ FPS и p95 ≤16,7 мс, скриншоты/SSIM для вариантов и пресетов).
+
+### Локальные проверки T-115 (корректность, clang-cl 20.1.8)
+
+- `shader_gen_test`: PASS (1199 проверок; 13 программ / 38 вариантов / 76 заголовков; `glslangValidator`
+  отсутствует — структурная проверка).
+- `render_retro_core_unit` (`test_rr_core`): PASS (1745 проверок; контролы, fast-path = NO_POST
+  бит-в-бит, матрица вариантов, частичные проходы, OSD/UI/capture).
+- `render_retro_shader_unit`: PASS (2342 проверки; 38 вариантов/76 блобов).
+- `render_retro_post_gl_test`: PASS (227 проверок; реальный GL на локальной 9600 GT: компиляция
+  новых вариантов, пиксельные сравнения частичных цепочек и переключателей; это не perf-замер).

@@ -23,11 +23,11 @@
 | 8 | `osd_glyph` | OSD | глифы 12×18 из атласа 256×512 (`GL_ALPHA`/R8), канон MAX7456 (0=bg, 1/3=transparent, 2=fg), палитра/инверсия/bold | 1 | 4 | 1 | 9 | расширен T-071 (parity-правка референса) |
 | 9 | `ui_quad` | UI | меню/гараж: текст и панели через `rr_draw_list` | 1 | 3 | 1 | 6 | исходник |
 | 10 | `post_optics` | POST 1 (оптика) | линза (Brown-Conrady через LUT 256×1), хроматическая аберрация (`RR_NO_CA` для LOW), motion blur 4 тапа (`RR_MOTION`, T-083/ADR-036), линзовая виньетка и border falloff; сцена → FBO postA | 0 | 3 | 2 | 36 | выделен в T-081 (ADR-035) из `post_distort` (parity с research); motion-варианты в T-083 |
-| 11 | `post_vtx` | POST 2 (VTX) | аналоговый канал T-070/T-081 (sync/tear/roll, chroma/ringing, шум, ghost, снег, виньетка, грязь, насыщенность, AGC, interlace); вариант `clean` (`RR_POST_VTX_CLEAN`) — нейтральная копия при `analog == NULL`; postA (с вожжённым OSD) → FBO postB | 0 | 8 | 1 | 64 | выделен в T-081 (ADR-035) из `post_distort` |
-| 12 | `post_grade` | POST 3 (грейд) | lift/gamma/gain, насыщенность, dither 16 бит, скан-линии (HIGH), композит OSD (зарезервировано); postB → default framebuffer | 1 | 9 | 3 | 34 | исходник |
+| 11 | `post_vtx` | POST 2 (VTX) | аналоговый канал T-070/T-081 (sync/tear/roll, chroma/ringing, шум, ghost, снег, виньетка, грязь, насыщенность, AGC, interlace); вариант `clean` (`RR_POST_VTX_CLEAN`) — нейтральная копия при `analog == NULL`; T-115 compile-time варианты `vignette` (`RR_POST_VTX_VIGNETTE`), `vignette_interlace` (+`RR_POST_VTX_INTERLACE`, medium@40 дБ без тождественного AGC) и `vignette_interlace_agc` (+`RR_POST_VTX_AGC`, gain≠1); `base` — fallback для остальных комбинаций; postA (с вожжённым OSD) → FBO postB | 0 | 8 | 1 | 64 | выделен в T-081 (ADR-035) из `post_distort`; T-115 специализации |
+| 12 | `post_grade` | POST 3 (грейд) | lift/gamma/gain, насыщенность, dither 16 бит, скан-линии (HIGH), композит OSD (зарезервировано); T-115 `RR_GRADE_IDENTITY` (без `pow`/насыщенности при identity-параметрах, OSD/скан-линии/dither сохраняются) и `RR_NO_DITHER`; `base` — fallback для не-identity; postB/postA/scene → default framebuffer | 1 | 9 | 3 | 34 | исходник; T-115 специализации |
 | 13 | `debug_line` | DEBUG | линии/боксы коллайдеров и коридоров ворот | 1 | 1 | 0 | 3 | исходник |
 
-Всего 29 линкуемых программ (13 базовых × варианты), ×2 диалекта = 58 `char[]`-блоба.
+Всего 38 линкуемых программ (13 базовых × варианты), ×2 диалекта = 76 `char[]`-блобов.
 Три референсных исходника (`world_lightmap.glsl`, `alpha_test.glsl`, `osd_glyph.glsl`)
 перенесены из `research/05_graphics_levels/shaders/src/`; `post_distort.glsl` в T-070 был
 расширен аналоговыми правками, а в T-081 (ADR-035) разделён на `post_optics.glsl` (оптика;
@@ -46,7 +46,18 @@ research (см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro
 `post_optics` — 3 vec4 + 2 сэмплера (motion-вариант; base/no_ca — 2 vec4), `post_vtx` — 8 vec4 + 1 сэмплер (оба в пределах 16 vec4
 минимума WebGL1), `post_grade` — 7 vec4 + 3 сэмплера. Число программ/вариантов изменилось
 в T-081: 13/27/54 (было 12/25/50); в T-083 добавлены motion-варианты `post_optics`
-и `u_roll` в VS сцены: **13/29/58**.
+и `u_roll` в VS сцены: 13/29/58; в T-115 добавлены compile-time пост-варианты `post_vtx`
+(+3) и `post_grade` (+6): **13/38/76**.
+
+Матрица T-115 (компактная): `post_optics` — `base`/`no_ca`/`motion`/`no_ca_motion`
+(CA выбирается на CPU по фактической активности: флаг, качество ≠ LOW, ненулевой сдвиг,
+переключатель CA); `post_vtx` — `base`, `clean`, `vignette`, `vignette_interlace`,
+`vignette_interlace_agc` (vignette→AGC→interlace в том же порядке/формулах, что в base;
+identity-AGC при |gain−1|<1e-4 отбрасывается, sat=1 требуется для специализаций);
+`post_grade` — 2×2×2: {identity, base} × {scanlines, no_scan} × {dither, no_dither}
+(`identity`, `identity_no_scan`, `identity_no_dither`, `identity_no_scan_no_dither`,
+`base`, `no_scan`, `no_dither`, `no_scan_no_dither`). `identity` не удаляет OSD-композит,
+скан-линии и dither; dither/CRT отключаются только переключателями `RR__POST_FX_*`.
 
 Бюджет выведен из минимума WebGL1: `MAX_FRAGMENT_UNIFORM_VECTORS = 16`,
 `MAX_VARYING_VECTORS = 8`, `MAX_VERTEX_ATTRIBS = 8`, `MAX_TEXTURE_IMAGE_UNITS = 8`.
@@ -141,8 +152,8 @@ research (см. `tests/tooling/test_shader_gen.py` и `docs/handoff/render_retro
 | `particle` | `a_pos`, `a_uv0`, `a_color` | `u_mvp`, `u_roll` | `u_particle`, `u_tint`, `u_params` | `alpha`, `RR_ADDITIVE` |
 | `decal` | `a_pos`, `a_uv0` | `u_mvp`, `u_decal`, `u_roll` | `u_mask`, `u_color`, `u_params` | `blob`, `RR_CUTOUT` |
 | `post_optics` | `a_pos` (vec2) | — | `u_scene`, `u_lens_lut`, `u_lens`, `u_aspect`, `u_motion` (`RR_MOTION`) | `base`, `RR_NO_CA`, `motion` (`RR_MOTION`), `no_ca_motion` (`RR_NO_CA`+`RR_MOTION`) |
-| `post_vtx` | `a_pos` (vec2) | — | `u_scene`, `u_sig`, `u_ghost`, `u_look`, `u_disp`, `u_feat`, `u_feat2`, `u_feat3`, `u_anim` | `base`, `RR_POST_VTX_CLEAN` |
-| `post_grade` | `a_pos` (vec2) | — | `u_scene`, `u_osd`, `u_dither`, `u_lift`, `u_gamma`, `u_gain`, `u_scan`, `u_osd_params`, `u_dither_params` | `base`, `RR_NO_SCANLINES` |
+| `post_vtx` | `a_pos` (vec2) | — | `u_scene`, `u_sig`, `u_ghost`, `u_look`, `u_disp`, `u_feat`, `u_feat2`, `u_feat3`, `u_anim` | `base`, `RR_POST_VTX_CLEAN`, `vignette` (`RR_POST_VTX_VIGNETTE`), `vignette_interlace` (+`RR_POST_VTX_INTERLACE`), `vignette_interlace_agc` (+`RR_POST_VTX_AGC`) |
+| `post_grade` | `a_pos` (vec2) | — | `u_scene`, `u_osd`, `u_dither`, `u_lift`, `u_gamma`, `u_gain`, `u_scan`, `u_osd_params`, `u_dither_params` | `base`, `RR_NO_SCANLINES`, `no_dither` (`RR_NO_DITHER`), `no_scan_no_dither`, `identity` (`RR_GRADE_IDENTITY`), `identity_no_scan`, `identity_no_dither`, `identity_no_scan_no_dither` |
 | `debug_line` | `a_pos`, `a_color` | `u_view_proj` | `u_color` | `base` |
 
 Имена униформов референсных/выделенных программ (`world_lightmap`, `alpha_test`,
@@ -191,13 +202,16 @@ python tools/shader_gen.py [--shaders shaders] [--out build/gen/shaders]
    `dialects.glsl120|es100` → `{file, hash}`. Файлы и JSON детерминированы (два прогона
    байт-в-байт); сгенерированные заголовки — артефакт сборки, в репозиторий не коммитятся.
 8. `build/gen/shaders/shader_catalog.h` + `shader_catalog.c` (T-023): метаданные 13 программ,
-   29 вариантов × 2 диалекта (58 блобов с длиной, hash/hash64 и NUL-terminated `source`),
+   38 вариантов × 2 диалекта (76 блобов с длиной, hash/hash64 и NUL-terminated `source`),
    префиксы диалектов (`prefix`, `prefix_length`) и таблица material bindings (18 правил:
    `material_class` 0…7 → вариант по `flags_mask/flags_value`; биты 0…5 — канонические
    `MATL.flags`, биты 8…12 — внутренние селекторы `detail`, `wind`, `no_clouds`, `cutout`,
-   `fog_exp2`). `shader_catalog.c` включает все 58 заголовков; рантайм `src/render/rr_shader.c`
+   `fog_exp2`). `shader_catalog.c` включает все 76 заголовков; рантайм `src/render/rr_shader.c`
    делит блоб по `//#stage fragment` и компилирует стадии через таблицу GL-функций.
-   В T-083 добавлен define-бит `RR_MOTION` (`1<<12`), число блобов — 58 (13 программ/29 вариантов).
+   В T-083 добавлен define-бит `RR_MOTION` (`1<<12`), в T-115 — биты `RR_POST_VTX_VIGNETTE`
+   (`1<<13`), `RR_POST_VTX_INTERLACE` (`1<<14`), `RR_POST_VTX_AGC` (`1<<15`),
+   `RR_GRADE_IDENTITY` (`1<<16`), `RR_NO_DITHER` (`1<<17`); число блобов — 76
+   (13 программ/38 вариантов).
 
 Запрещённые конструкции (проверяются по коду без комментариев, ошибка с файлом/строкой):
 `in`/`out`, `texture(`, `textureLod(`, `texture2DLod(`, `textureCubeLod(`, `layout(`,

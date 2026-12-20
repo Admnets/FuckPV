@@ -3193,3 +3193,114 @@ ADR-035) и T-083 (motion blur/rolling shutter, ADR-036) выполнены; с�
 perf-бюджет с постобработкой; ограничения канона COLL (per-collider convex-хвост >1
 коллайдера и ссылка на меш для trimesh отсутствуют в формате v1); BSP-лимит 256 листьев;
 V-37 mesh-дубликаты trimesh; перевод уровней на каталог `prefab://` (бэклог).
+## T-115: управляемость постобработки и compile-time специализация пост-шейдеров
+
+**Статус:** T-115 (2026-12-20), ветка `task/T-115-postproc-toggle-shaders`. Зона: `shaders/`,
+`tools/shader_gen.py`, `src/render/rr_core.*`, `tests/unit/test_rr_*`, `tests/tooling/test_shader_gen.py`,
+`docs/handoff/render_retro.md`, `docs/perf/render_retro.md`. `include/mt_api/*`, `research/`,
+`src/app/mt_app.c`, `src/platform/mt_window_sdl.*`, `src/ui/*`, `docs/STATUS.md` не менялись.
+
+### Внутренний API управления постобработкой (`src/render/rr_core.h`)
+
+Не публичный контракт (`include/mt_api/` заморожен). Структура и сеттеры/геттеры:
+
+- `rr__post_controls { uint32_t struct_size; uint8_t enabled; uint8_t reserved[3];
+  uint32_t passes; uint32_t effects; }`;
+- `rr_status rr__core_post_controls_set(const rr__post_controls*)`,
+  `rr_status rr__core_post_controls_get(rr__post_controls*)`,
+  `void rr__core_post_controls_reset(void)`;
+- валидация: NULL, неверный `struct_size`, `enabled > 1`, ненулевые `reserved`, неизвестные биты
+  `passes`/`effects` → `RR_ERR_INVALID`, текущее состояние не меняется; успешный вызов очищает ошибку;
+- значения по умолчанию: `enabled=1`, `passes=RR__POST_PASS_ALL` (optics|vtx|grade),
+  `effects=RR__POST_FX_ALL` (AGC|CRT|vignette|dither|saturation|CA) — поведение и uniform-поток
+  дефолтного кадра сохранены (сменился только выбранный вариант шейдеров, см. ниже).
+  `rr_shutdown()` сбрасывает контролы к дефолтам.
+
+Семантика:
+
+- **Мастер-выключатель / пустой `passes`**: `enabled=0` или `passes=0` — точный fast-path
+  `RR_FLAG_NO_POST`: три полноэкранных прохода не выполняются, пост-ресурсы не создаются, OSD/UI
+  рисуются в scene-FBO, capture читает scene-FBO. `RR_FLAG_NO_POST` во фрейме всегда перекрывает
+  контролы. Для дефолтного кадра GL-поток и статистика не изменены (mock-тест сравнивает потоки
+  событий).
+- **Переключатели проходов**: отключённый проход пропускается, оставшаяся цепочка
+  `scene → (optics) → (vtx) → (grade) → default framebuffer` переподключается; последний включённый
+  проход рисует напрямую в default framebuffer в presented viewport (`frame_compute_present_vp`,
+  та же арифметика, что у grade). Источник следующего прохода: scene (color[0]) при выключенном
+  optics, postA (color[1]) после optics, postB при vtx перед grade. `postB` создаётся только когда
+  включены и vtx, и grade; LUT обновляется только при включённом optics.
+- **OSD burn-in (не READABLE)**: рисуется в текущий промежуточный таргет перед следующим включённым
+  проходом — postA после optics, иначе scene (если optics выключен), чтобы vtx/grade применили свои
+  эффекты; если включён только optics, burn-in рисуется в default framebuffer после optics.
+  `RR_FLAG_OSD_READABLE` и UI при активной пост-цепочке всегда рисуются после неё в default
+  framebuffer. Capture при активной цепочке читает default framebuffer.
+- **Переключатели эффектов**: `RR__POST_FX_AGC` — ветка AGC в `post_vtx` (снимается флаг
+  `u_feat3.z`, выбор варианта исключает AGC); `RR__POST_FX_CRT` — scanlines/CRT в `post_grade`
+  (интенсивность 0 + вариант без scanlines); `RR__POST_FX_VIGNETTE` — линзовая виньетка
+  `post_optics` (`u_lens.y=0`) и аналоговая виньетка `post_vtx` (`u_feat2.w=0`); `RR__POST_FX_DITHER`
+  — dither в `post_grade` (вариант без dither + сила 0); `RR__POST_FX_SATURATION` — аналоговая
+  насыщенность `post_vtx` (принудительно 1, выбор допускает специализацию); `RR__POST_FX_CA` —
+  radial CA в `post_optics` (`ca_scale=0`, выбор `no_ca*`). Дефолт сохраняет dither и номинальный вид.
+
+### Compile-time варианты (матрица)
+
+- `post_optics` (без изменений исходника; исправлен выбор на CPU): `no_ca`/`no_ca_motion`
+  выбираются, когда CA фактически неактивен (флаг, качество ≠ LOW, ненулевой `chroma_shift_px`,
+  переключатель CA); `base`/`motion` — только при активном CA. На MEDIUM с выключенным CA больше
+  не берётся 3-выборочный `base` (RESEARCH-09 §4.4/§10). Результат при `ca_scale=0` эквивалентен.
+- `post_vtx`: к `base` и `clean` добавлены `vignette`, `vignette_interlace`, `vignette_interlace_agc`
+  (defines `RR_POST_VTX_VIGNETTE`, `RR_POST_VTX_INTERLACE`, `RR_POST_VTX_AGC`). Специализированная
+  ветка компилирует только выбранные эффекты без runtime-ветвлений и сохраняет порядок/формулы base
+  (vignette → AGC → interlace). medium@40 дБ (vignette+interlace, AGC gain=1) выбирает
+  `vignette_interlace`; AGC-вариант — только при `|gain−1| ≥ 1e-4` и включённом FX_AGC; при
+  saturation≠1 или прочих флагах (chroma/ringing/ghost/noise/snow/sync/dirt) — fallback `base`;
+  нулевые флаги и sat=1 — `clean`.
+- `post_grade`: 8 вариантов = {identity, base} × {scanlines, no_scan} × {dither, no_dither}.
+  `RR_GRADE_IDENTITY` убирает `pow`/lift/gamma/gain/contrast/saturation, сохраняя OSD-композит,
+  scanlines и dither (каждый отключается своим define/переключателем); `RR_NO_DITHER` убирает выборку
+  dither-текстуры. Ядро сейчас всегда передаёт identity-параметры grade, поэтому дефолт выбирает
+  `identity_no_scan` (MEDIUM/LOW, dither включён) или `identity` (HIGH, scanlines+dither); `base`/
+  `no_scan`/`no_dither`/`no_scan_no_dither` остаются fallback для не-identity параметров.
+  Селекторы (`rr__core_post_select_*_variant`, `rr__core_post_effective_vtx_flags`) вынесены в
+  `rr_core.h` и покрыты unit-тестами.
+- Каталог: 13 программ / 38 вариантов × 2 диалекта = 76 блобов; в `tools/shader_gen.py`
+  `DEFINE_BITS` добавлены биты 13…17 (`RR_POST_VTX_VIGNETTE`, `RR_POST_VTX_INTERLACE`,
+  `RR_POST_VTX_AGC`, `RR_GRADE_IDENTITY`, `RR_NO_DITHER`). `shaders/README.md` обновлён.
+
+### Тесты и проверки (локально, clang-cl 20.1.8, headless `MT_ENABLE_SDL=OFF`)
+
+- `test_rr_core` (mock-GL, `render_retro_core_unit`): **1745 проверок, 0 FAIL** — контролы
+  (дефолты/валидация/атомарность/reset при shutdown), матрица селекторов, fast-path master off и
+  `passes=0` бит-в-бит равны `NO_POST` (поток событий), дефолтный выбор `no_ca`/`clean`/
+  `identity_no_scan` с dither, medium@40 дБ → `vignette_interlace`, gain≠1 → `_agc`, эффекты
+  AGC/VIGNETTE/SATURATION/CA/CRT/DITHER, все частичные комбинации проходов (FBO-цепочка,
+  отсутствие лишних проходов/postB/униформ), OSD burn-in/readable и UI/capture при частичных
+  проходах.
+- `test_rr_shader` (`render_retro_shader_unit`): **2342 проверки, 0 FAIL** (38 вариантов/76 блобов,
+  новые варианты в каталоге).
+- `test_shader_gen.py` (`shader_gen_test`): **1199 проверок, 0 FAIL** — 13/38/76, новые define-биты,
+  специализированные preprocessed-варианты (base-ветки вырезаны, OSD/dither/scanlines guards),
+  glslangValidator на машине отсутствует (структурная проверка).
+- `test_rr_post_gl` (`render_retro_post_gl_test`, реальный GL на локальной NVIDIA GeForce 9600 GT,
+  драйвер 21.21.13.4201): **227 проверок, 0 FAIL** — компиляция/рендер новых вариантов на реальном
+  GLSL-драйвере, master off/`passes=0` бит-в-бит равны `NO_POST`, частичные цепочки
+  (`optics+grade`, `optics+vtx`, только `optics`) дают пиксельно идентичный результат полной
+  цепочке при clean-VTX/выключенном dither, OSD burn-in без grade идентичен, переключатели
+  dither/AGC/vignette меняют пиксели детерминированно. Это проверка корректности/контракта, **не**
+  замер производительности.
+- Прочие `render_retro_*` unit-тесты и `check_deps/check_flags/check_symbols` — см. отчёт PR.
+
+### Отклонения и ограничения
+
+- Фактический замер FPS/мс на 9600 GT в T-115 не проводился (ожидаемый эффект и команды — в
+  `docs/perf/render_retro.md`); приёмка — T-122.
+- `post_grade` в ядре по-прежнему получает константные identity-параметры (публичного API для
+  lift/gamma/gain нет); fallback-ветки `base/no_dither/...` проверены селекторами и каталогом, но
+  не реальным рендером с не-identity параметрами.
+- Специализация `vignette_interlace` при AGC gain=1 отбрасывает identity-AGC (как в прототипе
+  RESEARCH-09); отличие от `base` только для пикселей у 1.0 из-за клампа `0.999` в AGC (≤1 LSB).
+- При выключенном `post_grade` последний активный проход рисует прямо в default framebuffer:
+  `post_vtx` использует `u_anim` в разрешении внутреннего RT (как и раньше), а OSD burn-in при
+  единственном `post_optics` рисуется в default framebuffer (без промежуточного RT).
+- Публичный контракт `include/mt_api/*`, UI/настройки (`T-114`), масштаб/окно (`T-117`) не
+  затрагивались.

@@ -177,15 +177,34 @@ typedef struct {
     int data_nonnull;
 } mock_buf;
 
+#define MOCK_TRAIT_OPTICS          (1u << 0)
+#define MOCK_TRAIT_OPTICS_CA       (1u << 1)
+#define MOCK_TRAIT_OPTICS_NOCA     (1u << 2)
+#define MOCK_TRAIT_OPTICS_MOTION   (1u << 3)
+#define MOCK_TRAIT_VTX             (1u << 4)
+#define MOCK_TRAIT_VTX_BASE        (1u << 5)
+#define MOCK_TRAIT_VTX_CLEAN       (1u << 6)
+#define MOCK_TRAIT_VTX_SPEC        (1u << 7)
+#define MOCK_TRAIT_VTX_SPEC_VIG    (1u << 8)
+#define MOCK_TRAIT_VTX_SPEC_INTER  (1u << 9)
+#define MOCK_TRAIT_VTX_SPEC_AGC    (1u << 10)
+#define MOCK_TRAIT_GRADE           (1u << 11)
+#define MOCK_TRAIT_GRADE_ID        (1u << 12)
+#define MOCK_TRAIT_GRADE_NONID     (1u << 13)
+#define MOCK_TRAIT_GRADE_SCAN      (1u << 14)
+#define MOCK_TRAIT_GRADE_DITHER    (1u << 15)
+
 typedef struct {
     int alive;
     int type;
+    unsigned int traits;
 } mock_shader;
 
 typedef struct {
     int alive;
     int attached;
     int linked;
+    unsigned int traits;
 } mock_program;
 
 static mock_event mock_events[MOCK_MAX_EVENTS];
@@ -204,6 +223,25 @@ static int mock_live_programs;
 static int mock_saw_detail_shader;
 static int mock_saw_motion_shader;
 static int mock_saw_roll_shader;
+/* T-115: detected post shader variants in compiled mock sources. */
+static int mock_saw_optics_ca;
+static int mock_saw_optics_no_ca;
+static int mock_saw_optics_motion_ca;
+static int mock_saw_optics_motion_no_ca;
+static int mock_saw_vtx_base;
+static int mock_saw_vtx_clean;
+static int mock_saw_vtx_spec;
+static int mock_saw_vtx_spec_vignette;
+static int mock_saw_vtx_spec_interlace;
+static int mock_saw_vtx_spec_agc;
+static int mock_saw_grade_identity;
+static int mock_saw_grade_nonidentity;
+static int mock_saw_grade_scan;
+static int mock_saw_grade_dither;
+/* T-115: traits of the last program used per post stage in the current frame. */
+static unsigned int mock_last_optics_traits;
+static unsigned int mock_last_vtx_traits;
+static unsigned int mock_last_grade_traits;
 static int mock_cur_tex;
 static int mock_cur_fbo;
 static int mock_cur_buf;
@@ -305,6 +343,23 @@ static void reset_mock(void) {
     mock_saw_detail_shader = 0;
     mock_saw_motion_shader = 0;
     mock_saw_roll_shader = 0;
+    mock_saw_optics_ca = 0;
+    mock_saw_optics_no_ca = 0;
+    mock_saw_optics_motion_ca = 0;
+    mock_saw_optics_motion_no_ca = 0;
+    mock_saw_vtx_base = 0;
+    mock_saw_vtx_clean = 0;
+    mock_saw_vtx_spec = 0;
+    mock_saw_vtx_spec_vignette = 0;
+    mock_saw_vtx_spec_interlace = 0;
+    mock_saw_vtx_spec_agc = 0;
+    mock_saw_grade_identity = 0;
+    mock_saw_grade_nonidentity = 0;
+    mock_saw_grade_scan = 0;
+    mock_saw_grade_dither = 0;
+    mock_last_optics_traits = 0u;
+    mock_last_vtx_traits = 0u;
+    mock_last_grade_traits = 0u;
     mock_cur_tex = 0;
     mock_cur_fbo = 0;
     mock_cur_buf = 0;
@@ -400,6 +455,7 @@ static rr_gl_uint mock_create_shader(rr_gl_enum type) {
         if (!mock_shaders[i].alive) {
             mock_shaders[i].alive = 1;
             mock_shaders[i].type = (int)type;
+            mock_shaders[i].traits = 0u;
             mock_live_shaders++;
             id = (rr_gl_uint)(i + 1);
             break;
@@ -422,6 +478,7 @@ static int mock_src_has(const rr_gl_char* s, rr_gl_int len,
 static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
                                const rr_gl_char* const* string,
                                const rr_gl_int* length) {
+    unsigned int traits = 0u;
     log_call(EV_SHADER_SOURCE, (int)shader, (int)count);
     if (shader == 0u || shader > MOCK_MAX_SHADERS ||
         !mock_shaders[shader - 1u].alive || !string || !length) {
@@ -429,19 +486,85 @@ static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
         return;
     }
     for (rr_gl_sizei i = 0u; i < count; i++) {
-        if (string[i] && length[i] > 0 &&
-            mock_src_has(string[i], length[i], "u_detail")) {
+        const rr_gl_char* s = string[i];
+        rr_gl_int len = length[i];
+        if (s && len > 0 && mock_src_has(s, len, "u_detail")) {
             mock_saw_detail_shader = 1;
         }
-        if (string[i] && length[i] > 0 &&
-            mock_src_has(string[i], length[i], "muv = u_motion")) {
+        if (s && len > 0 && mock_src_has(s, len, "muv = u_motion")) {
             mock_saw_motion_shader = 1;
         }
-        if (string[i] && length[i] > 0 &&
-            mock_src_has(string[i], length[i], "u_roll")) {
+        if (s && len > 0 && mock_src_has(s, len, "u_roll")) {
             mock_saw_roll_shader = 1;
         }
+        if (!s || len <= 0) continue;
+        /* T-115 variant detection from preprocessed shader text. */
+        if (mock_src_has(s, len, "u_lens_lut")) {
+            traits |= MOCK_TRAIT_OPTICS;
+            if (mock_src_has(s, len, "texture2D(u_scene, uv + d)")) {
+                traits |= MOCK_TRAIT_OPTICS_CA;
+                mock_saw_optics_ca = 1;
+            }
+            if (mock_src_has(s, len, "vec3 c0 = texture2D(u_scene, uv).rgb;")) {
+                traits |= MOCK_TRAIT_OPTICS_NOCA;
+                mock_saw_optics_no_ca = 1;
+            }
+            if (mock_src_has(s, len, "vec2 muv = u_motion.xy * 0.5;")) {
+                traits |= MOCK_TRAIT_OPTICS_MOTION;
+                if (traits & MOCK_TRAIT_OPTICS_CA) {
+                    mock_saw_optics_motion_ca = 1;
+                }
+                if (traits & MOCK_TRAIT_OPTICS_NOCA) {
+                    mock_saw_optics_motion_no_ca = 1;
+                }
+            }
+        }
+        if (mock_src_has(s, len, "u_feat3")) {
+            traits |= MOCK_TRAIT_VTX;
+            if (mock_src_has(s, len, "if (u_feat2.z > 0.5)")) {
+                traits |= MOCK_TRAIT_VTX_BASE;
+                mock_saw_vtx_base = 1;
+            } else if (mock_src_has(s, len,
+                                    "gl_FragColor = vec4(texture2D(u_scene, v_uv).rgb, 1.0);")) {
+                traits |= MOCK_TRAIT_VTX_CLEAN;
+                mock_saw_vtx_clean = 1;
+            } else if (mock_src_has(s, len,
+                                    "u_look.y * dot(vv, vv) * 3.2")) {
+                traits |= MOCK_TRAIT_VTX_SPEC | MOCK_TRAIT_VTX_SPEC_VIG;
+                mock_saw_vtx_spec = 1;
+                mock_saw_vtx_spec_vignette = 1;
+                if (mock_src_has(s, len, "u_disp.w * abs(field - par)")) {
+                    traits |= MOCK_TRAIT_VTX_SPEC_INTER;
+                    mock_saw_vtx_spec_interlace = 1;
+                }
+                if (mock_src_has(s, len, "pow(1.0 - rgbv")) {
+                    traits |= MOCK_TRAIT_VTX_SPEC_AGC;
+                    mock_saw_vtx_spec_agc = 1;
+                }
+            }
+        }
+        if (mock_src_has(s, len, "u_dither_params") &&
+            mock_src_has(s, len, "u_osd_params")) {
+            traits |= MOCK_TRAIT_GRADE;
+            if (mock_src_has(s, len, "pow(max(c * u_gain.rgb")) {
+                traits |= MOCK_TRAIT_GRADE_NONID;
+                mock_saw_grade_nonidentity = 1;
+            } else if (mock_src_has(s, len, "if (u_osd_params.x > 0.5)")) {
+                traits |= MOCK_TRAIT_GRADE_ID;
+                mock_saw_grade_identity = 1;
+            }
+            if (mock_src_has(s, len, "sin(gl_FragCoord.y * 6.2831853")) {
+                traits |= MOCK_TRAIT_GRADE_SCAN;
+                mock_saw_grade_scan = 1;
+            }
+            if (mock_src_has(s, len,
+                             "texture2D(u_dither, gl_FragCoord.xy * 0.125)")) {
+                traits |= MOCK_TRAIT_GRADE_DITHER;
+                mock_saw_grade_dither = 1;
+            }
+        }
     }
+    mock_shaders[shader - 1u].traits |= traits;
 }
 
 static void mock_compile_shader(rr_gl_uint shader) {
@@ -506,6 +629,7 @@ static rr_gl_uint mock_create_program(void) {
             mock_programs[i].alive = 1;
             mock_programs[i].attached = 0;
             mock_programs[i].linked = 0;
+            mock_programs[i].traits = 0u;
             mock_live_programs++;
             id = (rr_gl_uint)(i + 1);
             break;
@@ -524,6 +648,7 @@ static void mock_attach_shader(rr_gl_uint program, rr_gl_uint shader) {
         return;
     }
     mock_programs[program - 1u].attached++;
+    mock_programs[program - 1u].traits |= mock_shaders[shader - 1u].traits;
 }
 
 static void mock_bind_attrib_location(rr_gl_uint program, rr_gl_uint index,
@@ -593,6 +718,12 @@ static void mock_use_program(rr_gl_uint program) {
         return;
     }
     mock_cur_program = (int)program;
+    if (program != 0u) {
+        unsigned int t = mock_programs[program - 1u].traits;
+        if (t & MOCK_TRAIT_OPTICS) mock_last_optics_traits = t;
+        if (t & MOCK_TRAIT_VTX) mock_last_vtx_traits = t;
+        if (t & MOCK_TRAIT_GRADE) mock_last_grade_traits = t;
+    }
 }
 
 static void mock_delete_program(rr_gl_uint program) {
@@ -1453,6 +1584,23 @@ static void reset_event_log(void) {
     mock_saw_lines_draw = 0;
     mock_saw_motion_shader = 0;
     mock_saw_roll_shader = 0;
+    mock_saw_optics_ca = 0;
+    mock_saw_optics_no_ca = 0;
+    mock_saw_optics_motion_ca = 0;
+    mock_saw_optics_motion_no_ca = 0;
+    mock_saw_vtx_base = 0;
+    mock_saw_vtx_clean = 0;
+    mock_saw_vtx_spec = 0;
+    mock_saw_vtx_spec_vignette = 0;
+    mock_saw_vtx_spec_interlace = 0;
+    mock_saw_vtx_spec_agc = 0;
+    mock_saw_grade_identity = 0;
+    mock_saw_grade_nonidentity = 0;
+    mock_saw_grade_scan = 0;
+    mock_saw_grade_dither = 0;
+    mock_last_optics_traits = 0u;
+    mock_last_vtx_traits = 0u;
+    mock_last_grade_traits = 0u;
 }
 #endif
 
@@ -4855,8 +5003,8 @@ static void test_frame_post_analog_ui(void) {
     loc = mock_loc_of("u_lens");
     CHECK(test_near_f(test_mock_u4(loc, 0), 2.0f / 320.0f),
           "u_lens CA scale from chroma_shift_px/width");
-    CHECK(mock_live_programs == 7,
-          "analog frame compiles post_vtx/base lazily");
+    CHECK(mock_live_programs == 8,
+          "analog frame compiles post_optics/base (active CA) and post_vtx/base lazily");
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post analog warmup");
     test_snap_events(sk1, sa1, sb1, &sn1);
@@ -4986,7 +5134,7 @@ static void test_frame_post_analog_ui(void) {
           "UI pass counted in draw_calls/triangles/batches");
     CHECK(st.state_changes == 14u, "UI texture bind counted in state_changes");
     CHECK(mock_saw_lines_draw == 1, "UI LINE draws GL_LINES");
-    CHECK(mock_live_programs == 9 && mock_live_tex == 11,
+    CHECK(mock_live_programs == 10 && mock_live_tex == 11,
           "UI compiles solid/textured ui_quad");
     CHECK(rr__draw_list_ready(RR_PASS_UI) != 0,
           "UI list remains for repeat after frame");
@@ -6802,6 +6950,835 @@ static void test_frame_motion_roll(void) {
     CHECK(rr__core_unbind_gl() == RR_OK, "motion unbind");
 }
 
+
+/* T-115: internal post-processing controls and compile-time variant choice. */
+static int pc_set(uint8_t enabled, uint32_t passes, uint32_t effects) {
+    rr__post_controls c;
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.enabled = enabled;
+    c.passes = passes;
+    c.effects = effects;
+    return rr__core_post_controls_set(&c) == RR_OK ? 1 : 0;
+}
+
+static void test_post_controls_and_variants(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    mt_analog_params an;
+    rr__post_controls pc;
+    rr__post_controls got;
+    static int k1[MOCK_MAX_EVENTS], a1[MOCK_MAX_EVENTS], b1[MOCK_MAX_EVENTS];
+    static int k2[MOCK_MAX_EVENTS], a2[MOCK_MAX_EVENTS], b2[MOCK_MAX_EVENTS];
+    int n1 = 0;
+    int n2 = 0;
+    int loc;
+    int before_progs;
+    unsigned char font[FC_OSD_FONT_BYTES];
+    fc_osd_frame fr;
+    const uint32_t all_passes = (uint32_t)RR__POST_PASS_ALL;
+    const uint32_t all_fx = (uint32_t)RR__POST_FX_ALL;
+    const uint32_t fx_no_agc =
+        (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_AGC);
+    const uint32_t fx_no_agc_vig =
+        (uint32_t)(RR__POST_FX_ALL &
+                   ~(RR__POST_FX_AGC | RR__POST_FX_VIGNETTE));
+    const uint32_t fx_no_sat =
+        (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_SATURATION);
+    const uint32_t fx_no_ca = (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_CA);
+    const uint32_t fx_no_crt = (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_CRT);
+    const uint32_t fx_no_dither =
+        (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER);
+    const uint32_t fx_no_crt_dither =
+        (uint32_t)(RR__POST_FX_ALL &
+                   ~(RR__POST_FX_CRT | RR__POST_FX_DITHER));
+    const uint32_t trails_opt = MOCK_TRAIT_OPTICS;
+    const uint32_t trails_vtx = MOCK_TRAIT_VTX;
+    const uint32_t trails_grade = MOCK_TRAIT_GRADE;
+
+    ensure_clean();
+
+    /* ---- 1. controls API: defaults, validation, atomic failure ------- */
+    rr__core_post_controls_reset();
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_post_controls_get(&got) == RR_OK, "pc get defaults ok");
+    CHECK(got.enabled == 1u && got.passes == all_passes &&
+              got.effects == all_fx,
+          "pc defaults preserve enabled/all passes/all effects");
+    CHECK(rr__core_post_controls_get(NULL) == RR_ERR_INVALID,
+          "pc get NULL invalid");
+    got.struct_size = 1u;
+    CHECK(rr__core_post_controls_get(&got) == RR_ERR_INVALID,
+          "pc get bad struct_size invalid");
+    CHECK(rr__core_post_controls_set(NULL) == RR_ERR_INVALID,
+          "pc set NULL invalid");
+    memset(&pc, 0, sizeof(pc));
+    pc.struct_size = (uint32_t)sizeof(pc);
+    pc.enabled = 1u;
+    pc.passes = all_passes;
+    pc.effects = all_fx;
+    pc.struct_size = 1u;
+    CHECK(rr__core_post_controls_set(&pc) == RR_ERR_INVALID,
+          "pc set bad struct_size invalid");
+    pc.struct_size = (uint32_t)sizeof(pc);
+    pc.enabled = 2u;
+    CHECK(rr__core_post_controls_set(&pc) == RR_ERR_INVALID,
+          "pc set enabled>1 invalid");
+    pc.enabled = 1u;
+    pc.reserved[1] = 1u;
+    CHECK(rr__core_post_controls_set(&pc) == RR_ERR_INVALID,
+          "pc set non-zero reserved invalid");
+    pc.reserved[1] = 0u;
+    pc.passes = all_passes | 0x80000000u;
+    CHECK(rr__core_post_controls_set(&pc) == RR_ERR_INVALID,
+          "pc set unknown pass bit invalid");
+    pc.passes = all_passes;
+    pc.effects = all_fx | 0x80000000u;
+    CHECK(rr__core_post_controls_set(&pc) == RR_ERR_INVALID,
+          "pc set unknown effect bit invalid");
+    pc.effects = all_fx;
+    pc.enabled = 0u;
+    pc.passes = (uint32_t)RR__POST_PASS_VTX;
+    pc.effects = (uint32_t)RR__POST_FX_DITHER;
+    CHECK(rr__core_post_controls_set(&pc) == RR_OK, "pc set partial ok");
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_post_controls_get(&got) == RR_OK && got.enabled == 0u &&
+              got.passes == (uint32_t)RR__POST_PASS_VTX &&
+              got.effects == (uint32_t)RR__POST_FX_DITHER,
+          "pc partial state round-trips");
+    pc.enabled = 5u;
+    CHECK(rr__core_post_controls_set(&pc) == RR_ERR_INVALID,
+          "pc invalid set rejected");
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_post_controls_get(&got) == RR_OK && got.enabled == 0u &&
+              got.passes == (uint32_t)RR__POST_PASS_VTX &&
+              got.effects == (uint32_t)RR__POST_FX_DITHER,
+          "pc failed set leaves state unchanged");
+    rr__core_post_controls_reset();
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_post_controls_get(&got) == RR_OK && got.enabled == 1u &&
+              got.passes == all_passes && got.effects == all_fx,
+          "pc reset restores defaults");
+
+    /* ---- 2. pure CPU selectors (variant matrix) ----------------------- */
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 0, 0.0f, 0, all_fx),
+                 "no_ca") == 0,
+          "optics MEDIUM CA off -> no_ca");
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 1, 2.0f, 0, all_fx),
+                 "base") == 0,
+          "optics MEDIUM CA on -> base");
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 1, 0.0f, 0, all_fx),
+                 "no_ca") == 0,
+          "optics CA flag but zero shift -> no_ca");
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 1, 2.0f, 0, fx_no_ca),
+                 "no_ca") == 0,
+          "optics FX_CA off -> no_ca");
+    CHECK(strcmp(rr__core_post_select_optics_variant(1, 1, 2.0f, 0, all_fx),
+                 "no_ca") == 0,
+          "optics LOW -> no_ca");
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 0, 0.0f, 1, all_fx),
+                 "no_ca_motion") == 0,
+          "optics motion + no CA -> no_ca_motion");
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 1, 2.0f, 1, all_fx),
+                 "motion") == 0,
+          "optics motion + CA -> motion");
+    CHECK(strcmp(rr__core_post_select_optics_variant(1, 1, 2.0f, 1, all_fx),
+                 "no_ca_motion") == 0,
+          "optics motion + LOW -> no_ca_motion");
+
+    {
+        uint32_t f0 = (uint32_t)(MT_POSTF_VIGNETTE | MT_POSTF_AGC |
+                                 MT_POSTF_NOISE);
+        uint32_t f1 = (uint32_t)MT_POSTF_VIGNETTE;
+        uint32_t f2 = (uint32_t)MT_POSTF_AGC;
+        uint32_t f3 = (uint32_t)MT_POSTF_NOISE;
+        CHECK(rr__core_post_effective_vtx_flags(f0, all_fx) == f0,
+              "vtx effective flags unchanged at defaults");
+        CHECK(rr__core_post_effective_vtx_flags(f0, fx_no_agc) ==
+                  (uint32_t)(f0 & ~(uint32_t)MT_POSTF_AGC),
+              "FX_AGC off masks AGC flag");
+        CHECK(rr__core_post_effective_vtx_flags(f0, fx_no_agc_vig) ==
+                  (uint32_t)(f0 & ~(uint32_t)(MT_POSTF_AGC |
+                                              MT_POSTF_VIGNETTE)),
+              "FX_VIGNETTE off masks vignette flag");
+        CHECK(rr__core_post_effective_vtx_flags(f1, fx_no_agc_vig) == 0u &&
+                  rr__core_post_effective_vtx_flags(f2, fx_no_agc) == 0u &&
+                  rr__core_post_effective_vtx_flags(f3, all_fx) == f3,
+              "vtx flag mask edge cases");
+    }
+
+    {
+        const uint32_t V = (uint32_t)MT_POSTF_VIGNETTE;
+        const uint32_t I = (uint32_t)MT_POSTF_INTERLACE;
+        const uint32_t A = (uint32_t)MT_POSTF_AGC;
+        const uint32_t N = (uint32_t)MT_POSTF_NOISE;
+        CHECK(strcmp(rr__core_post_select_vtx_variant(0, 1.0f, 1.0f,
+                                                      all_fx),
+                     "clean") == 0,
+              "vtx clean selection");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V | I | A, 1.0f, 1.0f,
+                                                      all_fx),
+                     "vignette_interlace") == 0,
+              "vtx medium@40dB (unity AGC) -> vignette_interlace");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V | I | A, 1.0f, 1.2f,
+                                                      all_fx),
+                     "vignette_interlace_agc") == 0,
+              "vtx medium AGC gain!=1 -> vignette_interlace_agc");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V | I | A, 1.0f,
+                                                      1.00005f, all_fx),
+                     "vignette_interlace") == 0,
+              "vtx unity AGC tolerance");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V, 1.0f, 1.0f, all_fx),
+                     "vignette") == 0,
+              "vtx vignette-only selection");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V | A, 1.0f, 1.2f,
+                                                      all_fx),
+                     "base") == 0,
+              "vtx unsupported combo falls back to base");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(I, 1.0f, 1.0f, all_fx),
+                     "base") == 0,
+              "vtx interlace-only falls back to base");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V | I | A, 1.0f, 1.2f,
+                                                      fx_no_agc),
+                     "vignette_interlace") == 0,
+              "vtx FX_AGC off drops AGC variant");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(V | I, 1.0f, 1.0f,
+                                                      fx_no_agc_vig),
+                     "base") == 0,
+              "vtx FX_VIGNETTE off falls back");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(0, 0.5f, 1.0f, all_fx),
+                     "base") == 0,
+              "vtx saturation!=1 falls back to base");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(0, 0.5f, 1.0f,
+                                                      fx_no_sat),
+                     "clean") == 0,
+              "vtx FX_SATURATION off forces neutral saturation");
+        CHECK(strcmp(rr__core_post_select_vtx_variant(N | V | I, 1.0f, 1.0f,
+                                                      all_fx),
+                     "base") == 0,
+              "vtx other feature falls back to base");
+    }
+
+    CHECK(strcmp(rr__core_post_select_grade_variant(1, 1, 1), "identity") ==
+              0 &&
+              strcmp(rr__core_post_select_grade_variant(1, 0, 1),
+                     "identity_no_scan") == 0 &&
+              strcmp(rr__core_post_select_grade_variant(1, 1, 0),
+                     "identity_no_dither") == 0 &&
+              strcmp(rr__core_post_select_grade_variant(1, 0, 0),
+                     "identity_no_scan_no_dither") == 0,
+          "grade identity variants matrix");
+    CHECK(strcmp(rr__core_post_select_grade_variant(0, 1, 1), "base") == 0 &&
+              strcmp(rr__core_post_select_grade_variant(0, 0, 1),
+                     "no_scan") == 0 &&
+              strcmp(rr__core_post_select_grade_variant(0, 1, 0),
+                     "no_dither") == 0 &&
+              strcmp(rr__core_post_select_grade_variant(0, 0, 0),
+                     "no_scan_no_dither") == 0,
+          "grade non-identity fallback variants matrix");
+
+    /* ---- 3. mock-GL: fast path, default variants, effects, passes ----- */
+    rr_reset_stats();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "pc bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "pc init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "pc synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "pc upload");
+    id = rr_level_id();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    memset(&an, 0, sizeof(an));
+    an.saturation = 1.0f;
+    an.agc_gain = 1.0f;
+    an.vignette = 0.35f;
+    an.interlace = 0.25f;
+    an.flags = (uint32_t)(MT_POSTF_VIGNETTE | MT_POSTF_INTERLACE |
+                          MT_POSTF_AGC);
+    fd.analog = &an;
+    fd.cam.lens_k1 = 0.3f;
+    fd.cam.lens_k2 = 0.1f;
+
+    /* NO_POST baseline stream (warm up scene shaders first). */
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc NO_POST warmup");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc NO_POST baseline");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u && st.batches == 3u &&
+              st.state_changes == 7u,
+          "pc NO_POST baseline stats");
+    CHECK(mock_live_programs == 3 && mock_live_tex == 6 &&
+              mock_calls[EV_GEN_TEXTURES] == 0,
+          "pc NO_POST creates no post resources/programs");
+    test_snap_events(k1, a1, b1, &n1);
+
+    /* Master switch off == NO_POST fast path (bit-exact GL stream). */
+    CHECK(pc_set(0u, all_passes, all_fx), "pc set master off");
+    fd.flags = RR_FLAG_CAPTURE;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc master off frame");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "pc master off GL stream equals NO_POST");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u && st.batches == 3u &&
+              st.state_changes == 7u,
+          "pc master off stats equal NO_POST");
+    CHECK(mock_live_programs == 3 && mock_live_tex == 6,
+          "pc master off creates no post resources");
+
+    /* enabled=1 + passes=0 is the same fast path. */
+    CHECK(pc_set(1u, 0u, all_fx), "pc set empty passes");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc empty passes frame");
+    test_snap_events(k2, a2, b2, &n2);
+    CHECK(test_events_equal(k1, a1, b1, n1, k2, a2, b2, n2),
+          "pc empty pass mask equals NO_POST");
+    CHECK(mock_live_programs == 3 && mock_live_tex == 6,
+          "pc empty pass mask creates no post resources");
+
+    /* Defaults: MEDIUM analog NULL -> optics no_ca, vtx clean,
+     * grade identity_no_scan (dither kept). */
+    rr__core_post_controls_reset();
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.analog = NULL;
+    fd.cam.lens_k1 = 0.0f;
+    fd.cam.lens_k2 = 0.0f;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc default post frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.triangles == 32u && st.batches == 6u &&
+              st.state_changes == 13u,
+          "pc default post stats unchanged");
+    CHECK(mock_live_programs == 6 && mock_live_tex == 10,
+          "pc default post compiles 3 post variants + 4 textures");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA),
+          "pc default MEDIUM CA off selects optics/no_ca");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_CLEAN),
+          "pc default analog NULL selects vtx/clean");
+    CHECK(mock_last_grade_traits ==
+              (trails_grade | MOCK_TRAIT_GRADE_ID |
+               MOCK_TRAIT_GRADE_DITHER),
+          "pc default MEDIUM selects identity grade (dither, no scanlines)");
+    loc = mock_loc_of("u_lens");
+    CHECK(mock_u4_seen[loc] == 1 && test_near_f(test_mock_u4(loc, 0), 0.0f) &&
+              test_near_f(test_mock_u4(loc, 1), 0.20f),
+          "pc default lens CA=0, vignette=0.20");
+    loc = mock_loc_of("u_dither_params");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.0f / 255.0f),
+          "pc default dither strength kept");
+    loc = mock_loc_of("u_scan");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f,
+          "pc default MEDIUM scanline intensity 0");
+
+    /* Medium@40dB-like analog: vignette+interlace+AGC(gain=1). */
+    fd.analog = &an;
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc medium analog frame");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_SPEC | MOCK_TRAIT_VTX_SPEC_VIG |
+               MOCK_TRAIT_VTX_SPEC_INTER),
+          "pc medium@40dB selects vignette_interlace (no AGC)");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc vignette_interlace compiled lazily");
+    loc = mock_loc_of("u_feat2");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 3) == 1.0f,
+          "pc medium analog vignette flag");
+    loc = mock_loc_of("u_feat3");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 1) == 1.0f,
+          "pc medium analog interlace flag");
+
+    /* AGC gain != 1 -> separate AGC variant. */
+    an.agc_gain = 1.25f;
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc medium AGC frame");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_SPEC | MOCK_TRAIT_VTX_SPEC_VIG |
+               MOCK_TRAIT_VTX_SPEC_INTER | MOCK_TRAIT_VTX_SPEC_AGC),
+          "pc gain!=1 selects vignette_interlace_agc");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc vignette_interlace_agc compiled lazily");
+    loc = mock_loc_of("u_disp");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 1), 1.25f),
+          "pc AGC gain uniform passed");
+
+    /* FX_AGC off -> drops AGC from selection and uniform flag. */
+    CHECK(pc_set(1u, all_passes, fx_no_agc), "pc set AGC off");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc AGC off frame");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_SPEC | MOCK_TRAIT_VTX_SPEC_VIG |
+               MOCK_TRAIT_VTX_SPEC_INTER),
+          "pc FX_AGC off selects vignette_interlace");
+    loc = mock_loc_of("u_feat3");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 2) == 0.0f,
+          "pc FX_AGC off clears vtx AGC feature flag");
+
+    /* FX_VIGNETTE off -> lens vignette 0 and base fallback (interlace only). */
+    CHECK(pc_set(1u, all_passes, fx_no_agc_vig),
+          "pc set AGC+vignette off");
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc vignette off frame");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_BASE),
+          "pc FX_VIGNETTE off falls back to base");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc base compiled lazily for fallback");
+    loc = mock_loc_of("u_feat2");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 3) == 0.0f,
+          "pc FX_VIGNETTE off clears vtx vignette flag");
+    loc = mock_loc_of("u_lens");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 1) == 0.0f,
+          "pc FX_VIGNETTE off zeroes lens vignette");
+
+    /* Saturation toggle. */
+    rr__core_post_controls_reset();
+    memset(&an, 0, sizeof(an));
+    an.saturation = 0.5f;
+    an.agc_gain = 1.0f;
+    an.flags = 0u;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc low saturation frame");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_BASE),
+          "pc saturation!=1 falls back to base");
+    CHECK(pc_set(1u, all_passes, fx_no_sat), "pc set saturation off");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc saturation off frame");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_CLEAN),
+          "pc FX_SATURATION off selects clean");
+    loc = mock_loc_of("u_look");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 1.0f,
+          "pc FX_SATURATION off forces neutral saturation uniform");
+
+    /* CA toggle on MEDIUM (CA flag + nonzero shift). */
+    rr__core_post_controls_reset();
+    memset(&an, 0, sizeof(an));
+    an.saturation = 1.0f;
+    an.agc_gain = 1.0f;
+    an.chroma_shift_px = 2.0f;
+    an.flags = (uint32_t)MT_POSTF_CA;
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc CA active frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_CA),
+          "pc MEDIUM active CA selects optics/base");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_CLEAN),
+          "pc CA flag alone keeps vtx/clean");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc optics/base compiled lazily for CA");
+    loc = mock_loc_of("u_lens");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 2.0f / 320.0f),
+          "pc CA scale uniform applied");
+    CHECK(pc_set(1u, all_passes, fx_no_ca), "pc set CA off");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc CA off frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA),
+          "pc FX_CA off selects optics/no_ca");
+    loc = mock_loc_of("u_lens");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f,
+          "pc FX_CA off zeroes CA scale");
+
+    /* HIGH quality scanlines + dither toggles. */
+    rr__core_post_controls_reset();
+    fd.analog = NULL;
+    rr_set_quality(RR_QUALITY_HIGH);
+    CHECK(rr_get_quality() == RR_QUALITY_HIGH, "pc quality HIGH");
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc HIGH default frame");
+    CHECK(mock_last_grade_traits ==
+              (trails_grade | MOCK_TRAIT_GRADE_ID |
+               MOCK_TRAIT_GRADE_SCAN | MOCK_TRAIT_GRADE_DITHER),
+          "pc HIGH identity grade with scanlines+dither");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc identity (scan+dither) compiled lazily");
+    loc = mock_loc_of("u_scan");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.15f),
+          "pc HIGH scanline intensity 0.15");
+
+    CHECK(pc_set(1u, all_passes, fx_no_crt), "pc set CRT off");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc CRT off frame");
+    CHECK(mock_last_grade_traits ==
+              (trails_grade | MOCK_TRAIT_GRADE_ID |
+               MOCK_TRAIT_GRADE_DITHER),
+          "pc FX_CRT off removes scanlines from grade");
+    loc = mock_loc_of("u_scan");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f,
+          "pc FX_CRT off zeroes scanline intensity");
+
+    CHECK(pc_set(1u, all_passes, fx_no_dither), "pc set dither off");
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc dither off frame");
+    CHECK(mock_last_grade_traits ==
+              (trails_grade | MOCK_TRAIT_GRADE_ID |
+               MOCK_TRAIT_GRADE_SCAN),
+          "pc FX_DITHER off removes dither from grade");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc identity_no_dither compiled lazily");
+    loc = mock_loc_of("u_dither_params");
+    CHECK(mock_u4_seen[loc] == 1 && test_mock_u4(loc, 0) == 0.0f,
+          "pc FX_DITHER off zeroes dither strength");
+
+    CHECK(pc_set(1u, all_passes, fx_no_crt_dither),
+          "pc set CRT+dither off");
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc CRT+dither off frame");
+    CHECK(mock_last_grade_traits ==
+              (trails_grade | MOCK_TRAIT_GRADE_ID),
+          "pc CRT+dither off keeps identity grade only");
+    CHECK(mock_live_programs == before_progs + 1,
+          "pc identity_no_scan_no_dither compiled lazily");
+
+    /* ---- 4. per-pass toggles (no OSD): reconnected chain ------------- */
+    rr__core_post_controls_reset();
+    rr_set_quality(RR_QUALITY_MEDIUM);
+    CHECK(rr_get_quality() == RR_QUALITY_MEDIUM, "pc quality back MEDIUM");
+    fd.analog = NULL;
+    fd.cam.lens_k1 = 0.0f;
+    fd.cam.lens_k2 = 0.0f;
+    fd.osd = NULL;
+    fd.flags = RR_FLAG_CAPTURE;
+
+    /* optics+grade: no vtx pass, no postB. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                RR__POST_PASS_GRADE),
+                 all_fx),
+          "pc set optics+grade");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc optics+grade frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
+          "pc optics+grade uses two fullscreen passes");
+    CHECK(mock_draw_count == 5 && mock_draws[3].fbo != 0 &&
+              mock_draws[4].fbo == 0 &&
+              mock_draws[4].fbo != mock_draws[3].fbo,
+          "pc optics->postA then grade->default");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA) &&
+              mock_last_vtx_traits == 0u &&
+              mock_last_grade_traits ==
+                  (trails_grade | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_DITHER),
+          "pc optics+grade uses optics+grade variants only");
+    CHECK(mock_calls[EV_GEN_FRAMEBUFFERS] == 0,
+          "pc optics+grade creates no postB target");
+
+    /* optics+vtx: grade off -> vtx is final to default framebuffer. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                RR__POST_PASS_VTX),
+                 all_fx),
+          "pc set optics+vtx");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc optics+vtx frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
+          "pc optics+vtx uses two fullscreen passes");
+    CHECK(mock_draw_count == 5 && mock_draws[3].fbo != 0 &&
+              mock_draws[4].fbo == 0 && mock_draws[4].vp_w == 320 &&
+              mock_draws[4].vp_h == 240,
+          "pc optics->postA then vtx->default presented viewport");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA) &&
+              mock_last_vtx_traits ==
+                  (trails_vtx | MOCK_TRAIT_VTX_CLEAN) &&
+              mock_last_grade_traits == 0u,
+          "pc optics+vtx uses optics+vtx variants only");
+    loc = mock_loc_of("u_gain");
+    CHECK(mock_u4_seen[loc] == 0, "pc grade off uploads no u_gain");
+    CHECK(mock_calls[EV_GEN_FRAMEBUFFERS] == 0,
+          "pc optics+vtx creates no postB target");
+
+    /* optics only: one pass directly to default. */
+    CHECK(pc_set(1u, (uint32_t)RR__POST_PASS_OPTICS, all_fx),
+          "pc set optics only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc optics only frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u && st.batches == 4u,
+          "pc optics only draws one post pass");
+    CHECK(mock_draw_count == 4 && mock_draws[3].fbo == 0 &&
+              mock_draws[3].vp_w == 320 && mock_draws[3].vp_h == 240,
+          "pc optics only draws to default framebuffer");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA) &&
+              mock_last_vtx_traits == 0u && mock_last_grade_traits == 0u,
+          "pc optics only uses optics variant only");
+    CHECK(mock_u4_seen[mock_loc_of("u_anim")] == 0 &&
+              mock_u4_seen[mock_loc_of("u_gain")] == 0,
+          "pc optics only uploads no vtx/grade uniforms");
+
+    /* vtx+grade: optics off, vtx reads scene. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_VTX |
+                                RR__POST_PASS_GRADE),
+                 all_fx),
+          "pc set vtx+grade");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc vtx+grade frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 30u && st.batches == 5u,
+          "pc vtx+grade uses two fullscreen passes");
+    CHECK(mock_draw_count == 5 && mock_draws[3].fbo != 0 &&
+              mock_draws[4].fbo == 0 &&
+              mock_draws[4].fbo != mock_draws[3].fbo,
+          "pc vtx->postB then grade->default");
+    CHECK(mock_last_optics_traits == 0u &&
+              mock_last_vtx_traits ==
+                  (trails_vtx | MOCK_TRAIT_VTX_CLEAN) &&
+              mock_last_grade_traits ==
+                  (trails_grade | MOCK_TRAIT_GRADE_ID |
+                   MOCK_TRAIT_GRADE_DITHER),
+          "pc vtx+grade uses vtx+grade variants only");
+    CHECK(mock_u4_seen[mock_loc_of("u_lens")] == 0,
+          "pc vtx+grade uploads no u_lens");
+
+    /* vtx only: one pass directly to default. */
+    CHECK(pc_set(1u, (uint32_t)RR__POST_PASS_VTX, all_fx),
+          "pc set vtx only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc vtx only frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u && st.batches == 4u,
+          "pc vtx only draws one post pass");
+    CHECK(mock_draw_count == 4 && mock_draws[3].fbo == 0 &&
+              mock_draws[3].vp_w == 320 && mock_draws[3].vp_h == 240,
+          "pc vtx only draws to default framebuffer");
+    CHECK(mock_last_vtx_traits ==
+              (trails_vtx | MOCK_TRAIT_VTX_CLEAN) &&
+              mock_last_optics_traits == 0u && mock_last_grade_traits == 0u,
+          "pc vtx only uses vtx variant only");
+
+    /* grade only: one pass directly to default. */
+    CHECK(pc_set(1u, (uint32_t)RR__POST_PASS_GRADE, all_fx),
+          "pc set grade only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc grade only frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 28u && st.batches == 4u,
+          "pc grade only draws one post pass");
+    CHECK(mock_draw_count == 4 && mock_draws[3].fbo == 0 &&
+              mock_draws[3].vp_w == 320 && mock_draws[3].vp_h == 240,
+          "pc grade only draws to default framebuffer");
+    CHECK(mock_last_grade_traits ==
+              (trails_grade | MOCK_TRAIT_GRADE_ID |
+               MOCK_TRAIT_GRADE_DITHER) &&
+              mock_last_optics_traits == 0u && mock_last_vtx_traits == 0u,
+          "pc grade only uses grade variant only");
+
+    /* RR_FLAG_NO_POST overrides enabled controls. */
+    CHECK(pc_set(1u, all_passes, all_fx), "pc restore all passes");
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc NO_POST override frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 3u && st.triangles == 26u &&
+              mock_last_optics_traits == 0u &&
+              mock_last_vtx_traits == 0u &&
+              mock_last_grade_traits == 0u,
+          "pc RR_FLAG_NO_POST overrides enabled controls");
+
+    /* ---- 5. OSD burn-in / readable placement with partial passes ----- */
+    test_make_osd_font(font);
+    CHECK((rr_status)rr_osd_set_font(font,
+                                     (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+          "pc osd font");
+    CHECK((rr_status)rr_osd_set_mode(RR_OSD_SD) == RR_OK, "pc osd mode");
+    test_osd_frame_init(&fr, 1u);
+    test_osd_put(&fr, 2u, 3u, 2u, 0u);
+    CHECK(rr_osd_upload(&fr) == 1u, "pc osd upload");
+    fd.osd = &fr;
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+    rr__core_post_controls_reset();
+
+    /* All passes: burn-in between optics and vtx (postA). */
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd all passes");
+    CHECK(mock_draw_count == 7 && mock_draws[3].vbo == 0 &&
+              mock_draws[3].fbo != 0 && mock_draws[4].vbo != 0 &&
+              mock_draws[4].fbo == mock_draws[3].fbo &&
+              mock_draws[5].vbo == 0 && mock_draws[5].fbo != 0 &&
+              mock_draws[5].fbo != mock_draws[3].fbo &&
+              mock_draws[6].vbo == 0 && mock_draws[6].fbo == 0,
+          "pc osd all passes: optics->postA, burn-in postA, vtx->postB, grade->default");
+
+    /* optics+grade (no vtx): burn-in still into postA before grade. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                RR__POST_PASS_GRADE),
+                 all_fx),
+          "pc osd set optics+grade");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd optics+grade");
+    CHECK(mock_draw_count == 6 && mock_draws[3].vbo == 0 &&
+              mock_draws[3].fbo != 0 && mock_draws[4].vbo != 0 &&
+              mock_draws[4].fbo == mock_draws[3].fbo &&
+              mock_draws[5].vbo == 0 && mock_draws[5].fbo == 0,
+          "pc osd optics+grade burns into postA before grade");
+
+    /* optics+vtx (no grade): burn-in postA, vtx final to default. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                RR__POST_PASS_VTX),
+                 all_fx),
+          "pc osd set optics+vtx");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd optics+vtx");
+    CHECK(mock_draw_count == 6 && mock_draws[3].vbo == 0 &&
+              mock_draws[3].fbo != 0 && mock_draws[4].vbo != 0 &&
+              mock_draws[4].fbo == mock_draws[3].fbo &&
+              mock_draws[5].vbo == 0 && mock_draws[5].fbo == 0,
+          "pc osd optics+vtx burns into postA before vtx");
+
+    /* vtx+grade (no optics): burn-in into scene before vtx. */
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_VTX |
+                                RR__POST_PASS_GRADE),
+                 all_fx),
+          "pc osd set vtx+grade");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd vtx+grade");
+    CHECK(mock_draw_count == 6 && mock_draws[3].vbo != 0 &&
+              mock_draws[3].fbo == mock_draws[0].fbo &&
+              mock_draws[4].vbo == 0 && mock_draws[4].fbo != 0 &&
+              mock_draws[4].fbo != mock_draws[0].fbo &&
+              mock_draws[5].vbo == 0 && mock_draws[5].fbo == 0,
+          "pc osd vtx+grade burns into scene before vtx");
+
+    /* grade only: burn-in into scene before grade. */
+    CHECK(pc_set(1u, (uint32_t)RR__POST_PASS_GRADE, all_fx),
+          "pc osd set grade only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd grade only");
+    CHECK(mock_draw_count == 5 && mock_draws[3].vbo != 0 &&
+              mock_draws[3].fbo == mock_draws[0].fbo &&
+              mock_draws[4].vbo == 0 && mock_draws[4].fbo == 0,
+          "pc osd grade only burns into scene before grade");
+
+    /* vtx only: burn-in into scene before vtx. */
+    CHECK(pc_set(1u, (uint32_t)RR__POST_PASS_VTX, all_fx),
+          "pc osd set vtx only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd vtx only");
+    CHECK(mock_draw_count == 5 && mock_draws[3].vbo != 0 &&
+              mock_draws[3].fbo == mock_draws[0].fbo &&
+              mock_draws[4].vbo == 0 && mock_draws[4].fbo == 0,
+          "pc osd vtx only burns into scene before vtx");
+
+    /* optics only: burn-in goes to default after optics. */
+    CHECK(pc_set(1u, (uint32_t)RR__POST_PASS_OPTICS, all_fx),
+          "pc osd set optics only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc osd optics only");
+    CHECK(mock_draw_count == 5 && mock_draws[3].vbo == 0 &&
+              mock_draws[3].fbo == 0 && mock_draws[4].vbo != 0 &&
+              mock_draws[4].fbo == 0 && mock_draws[4].vp_w == 320 &&
+              mock_draws[4].vp_h == 240,
+          "pc osd optics only draws burn-in into default framebuffer");
+
+    /* Readable OSD after partial chart: always default framebuffer. */
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
+          "pc osd readable optics only");
+    CHECK(mock_draw_count == 5 && mock_draws[3].vbo == 0 &&
+              mock_draws[3].fbo == 0 && mock_draws[4].vbo != 0 &&
+              mock_draws[4].fbo == 0,
+          "pc readable OSD after optics-only in default framebuffer");
+    fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+
+    /* ---- 6. UI and capture with partial passes (grade off) ----------- */
+    {
+        rr_draw_list* dl;
+        rr_draw_cmd c;
+        unsigned char cap[16 * 8 * 4];
+        rr_image img;
+        CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_OPTICS |
+                                    RR__POST_PASS_VTX),
+                     all_fx),
+              "pc ui set optics+vtx");
+        dl = rr_draw_list_begin(RR_PASS_UI);
+        CHECK(dl != NULL, "pc ui begin");
+        memset(&c, 0, sizeof(c));
+        c.struct_size = (uint32_t)sizeof(c);
+        c.kind = (uint32_t)RR_CMD_QUAD;
+        c.rect[2] = 8.0f;
+        c.rect[3] = 8.0f;
+        c.color = 0xFFFFFFFFu;
+        CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "pc ui push");
+        rr_draw_list_end(dl);
+        fd.osd = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI;
+        reset_event_log();
+        CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "pc ui partial frame");
+        fetch_stats(&st);
+        CHECK(st.draw_calls == 6u, "pc ui partial stats");
+        CHECK(mock_draw_count == 6 && mock_draws[4].fbo == 0 &&
+                  mock_draws[5].fbo == 0,
+              "pc UI drawn to default framebuffer after last pass");
+        memset(&img, 0, sizeof(img));
+        img.struct_size = (uint32_t)sizeof(img);
+        img.width = 16;
+        img.height = 8;
+        img.stride = 64;
+        img.format = 0u;
+        img.data = cap;
+        img.capacity = sizeof(cap);
+        reset_event_log();
+        CHECK(rr_capture(&img) == (mt_status)RR_OK, "pc partial capture ok");
+        CHECK(mock_read_pixels_fbo == 0,
+              "pc partial post capture reads default framebuffer");
+    }
+
+    /* ---- 7. shutdown resets controls to defaults --------------------- */
+    CHECK(pc_set(0u, (uint32_t)RR__POST_PASS_OPTICS,
+                 (uint32_t)RR__POST_FX_DITHER),
+          "pc set before shutdown");
+    rr_shutdown();
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_post_controls_get(&got) == RR_OK && got.enabled == 1u &&
+              got.passes == all_passes && got.effects == all_fx,
+          "pc shutdown resets controls to defaults");
+    CHECK(mock_live_tex == 0 && mock_live_programs == 0 &&
+              mock_live_fbo == 0,
+          "pc shutdown frees post resources");
+    CHECK(mock_protocol_errors == 0, "pc protocol errors");
+    CHECK(rr__core_unbind_gl() == RR_OK, "pc unbind");
+    rr_level_free(lvl);
+}
+
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -6835,6 +7812,7 @@ int main(void) {
     test_frame_post_analog_ui();
     test_frame_osd_composite();
     test_frame_motion_roll();
+    test_post_controls_and_variants();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif

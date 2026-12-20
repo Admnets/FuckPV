@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """test_shader_gen.py - ctest driver for tools/shader_gen.py (T-020).
 
-Checks: 13 programs / 29 variants x 2 dialects = 58 headers (post_distort split into post_optics + post_vtx in T-081; motion variants in T-083), determinism of two runs,
+Checks: 13 programs / 38 variants x 2 dialects = 76 headers (post_distort split into post_optics + post_vtx in T-081; motion variants in T-083; T-115 compile-time post specializations), determinism of two runs,
 manifest consistency and hashes, preprocessor (#if/defined/#include/#pragma once),
 include path confinement, BOM/CRLF normalization, forbidden construct rejection,
 checked-in source sanity and optional glslangValidator compilation of GLSL 120.
@@ -210,8 +210,8 @@ def main() -> int:
             vname = f"{program['name']}_{variant['id']}"
             expected_variants[vname] = (program["name"], variant["id"],
                                         list(variant.get("defines", [])))
-    check(len(expected_variants) == 29,
-          f"variants.json has 29 variants (got {len(expected_variants)})")
+    check(len(expected_variants) == 38,
+          f"variants.json has 38 variants (got {len(expected_variants)})")
 
     src_files = sorted((shaders_dir / "src").glob("*.glsl"))
     check(len(src_files) == 13, f"shaders/src has 13 .glsl files (got {len(src_files)})")
@@ -388,7 +388,7 @@ def main() -> int:
                        "if (u_feat3.z > 0.5)",
                        "if (u_feat3.y > 0.5)",
                        "abs(u_look.x - 1.0) > 0.0001",
-                       "#ifdef RR_POST_VTX_CLEAN",
+                       "#elif defined(RR_POST_VTX_CLEAN)",
                        "gl_FragColor = vec4(texture2D(u_scene, v_uv).rgb, 1.0);"):
             check(needle in vtx_code,
                   f"post_vtx.glsl: analog channel has {needle!r}")
@@ -396,6 +396,30 @@ def main() -> int:
                     "smoothstep(0.985, 1.0"):
             check(bad not in vtx_code,
                   f"post_vtx.glsl: no optics token {bad!r}")
+        for needle in ("#if defined(RR_POST_VTX_VIGNETTE) || defined(RR_POST_VTX_INTERLACE) || defined(RR_POST_VTX_AGC)",
+                       "#ifdef RR_POST_VTX_VIGNETTE",
+                       "#ifdef RR_POST_VTX_AGC",
+                       "#ifdef RR_POST_VTX_INTERLACE",
+                       "vec3 rgbv = texture2D(u_scene, v_uv).rgb;",
+                       "rgbv *= 1.0 - u_look.y * dot(vv, vv) * 3.2;",
+                       "rgbv = 1.0 - pow(1.0 - rgbv, vec3(1.0 / gain));",
+                       "rgbv *= 1.0 - 0.06 * u_disp.w * abs(field - par);"):
+            check(needle in vtx_code,
+                  f"post_vtx.glsl: T-115 specialized path has {needle!r}")
+        cur_grade = _norm_ref(shaders_dir / "src" / "post_grade.glsl")
+        grade_code = strip_comments(cur_grade)
+        for needle in ("#ifndef RR_GRADE_IDENTITY",
+                       "#ifndef RR_NO_DITHER",
+                       "if (u_osd_params.x > 0.5) {",
+                       "float dth = texture2D(u_dither, gl_FragCoord.xy * 0.125).r - 0.5;"):
+            check(needle in grade_code,
+                  f"post_grade.glsl: T-115 identity/dither split has {needle!r}")
+        check(grade_code.index("if (u_osd_params.x > 0.5) {") <
+              grade_code.index("#ifndef RR_GRADE_IDENTITY"),
+              "post_grade.glsl: OSD composite stays outside identity branch")
+        check(grade_code.index("texture2D(u_dither") >
+              grade_code.index("#ifndef RR_NO_DITHER"),
+              "post_grade.glsl: dither tap is inside RR_NO_DITHER guard")
         check(not (shaders_dir / "src" / "post_distort.glsl").exists(),
               "post_distort.glsl removed after T-081 split")
 
@@ -471,12 +495,12 @@ def main() -> int:
         # ---- 2. full generation: 54 headers + manifest -------------------
         r = run_tool(tool, ["--shaders", str(shaders_dir), "--out", str(out1)])
         check(r.returncode == 0, f"generator exit 0: {r.stderr}")
-        check("13 programs" in r.stdout and "29 variants" in r.stdout
-              and "58 files" in r.stdout,
-              f"CLI summary mentions 13/29/58: {r.stdout!r}")
+        check("13 programs" in r.stdout and "38 variants" in r.stdout
+              and "76 files" in r.stdout,
+              f"CLI summary mentions 13/38/76: {r.stdout!r}")
         header_re = re.compile(r".+\.(?:glsl120|es100)\.[0-9a-f]{16}\.h")
         headers = sorted(p for p in out1.iterdir() if header_re.fullmatch(p.name))
-        check(len(headers) == 58, f"58 headers generated (got {len(headers)})")
+        check(len(headers) == 76, f"76 headers generated (got {len(headers)})")
         catalog_h = out1 / "shader_catalog.h"
         catalog_c = out1 / "shader_catalog.c"
         check(catalog_h.is_file(), "shader_catalog.h generated")
@@ -485,12 +509,12 @@ def main() -> int:
             catalog_h_text = catalog_h.read_text(encoding="utf-8")
             check("RR_SHADER_CATALOG_PROGRAM_COUNT 13u" in catalog_h_text,
                   "catalog header declares 13 programs")
-            check("RR_SHADER_CATALOG_VARIANT_COUNT 29u" in catalog_h_text,
-                  "catalog header declares 29 variants")
+            check("RR_SHADER_CATALOG_VARIANT_COUNT 38u" in catalog_h_text,
+                  "catalog header declares 38 variants")
             check("RR_SHADER_CATALOG_DIALECT_COUNT 2u" in catalog_h_text,
                   "catalog header declares 2 dialects")
-            check("RR_SHADER_CATALOG_BLOB_COUNT 58u" in catalog_h_text,
-                  "catalog header declares 58 blobs")
+            check("RR_SHADER_CATALOG_BLOB_COUNT 76u" in catalog_h_text,
+                  "catalog header declares 76 blobs")
             check("RR_SHADER_CATALOG_BINDING_COUNT 18u" in catalog_h_text,
                   "catalog header declares 18 material bindings")
             for macro in ("RR_SHADER_MATF_TWO_SIDED", "RR_SHADER_MATF_EMISSIVE",
@@ -510,7 +534,7 @@ def main() -> int:
                     if f"{entry_name}.{dialect}." not in catalog_c_text:
                         missing_includes.append(f"{entry_name}/{dialect}")
             check(not missing_includes,
-                  f"catalog source includes all 58 blobs: {missing_includes[:3]}")
+                  f"catalog source includes all 76 blobs: {missing_includes[:3]}")
         manifest_path = out1 / "shader_manifest.json"
         check(manifest_path.is_file(), "shader_manifest.json written")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -520,11 +544,12 @@ def main() -> int:
               and "shader_gen" in manifest["generator"],
               f"manifest generator present: {manifest.get('generator')}")
         mvariants = manifest.get("variants", [])
-        check(len(mvariants) == 29, f"manifest lists 29 variants (got {len(mvariants)})")
+        check(len(mvariants) == 38, f"manifest lists 38 variants (got {len(mvariants)})")
         check({v.get("name") for v in mvariants} == set(expected_variants),
               "manifest variant names match variants.json")
 
         seen_files = set()
+        payloads = {}
         for entry in mvariants:
             vname = entry["name"]
             program_name, variant_id, defines = expected_variants[vname]
@@ -569,7 +594,75 @@ def main() -> int:
                           f"{filename}: web prefix + precision block")
                 check(expected_hash(dialect, defines, text) == hash16,
                       f"{filename}: manifest hash matches payload")
-        check(len(seen_files) == 58, f"manifest references 58 unique files (got {len(seen_files)})")
+                if dialect == "glsl120":
+                    payloads[vname] = text
+        check(len(seen_files) == 76, f"manifest references 76 unique files (got {len(seen_files)})")
+        # T-115 compile-time specialization: preprocessed payloads keep only
+        # the selected effects (the base feature branches are preprocessed out).
+        vt_vi = payloads.get("post_vtx_vignette_interlace", "")
+        vt_agc = payloads.get("post_vtx_vignette_interlace_agc", "")
+        vt_v = payloads.get("post_vtx_vignette", "")
+        vt_base = payloads.get("post_vtx_base", "")
+        vt_clean = payloads.get("post_vtx_clean", "")
+        check("u_look.y * dot(vv, vv) * 3.2" in vt_vi and
+              "u_disp.w * abs(field - par)" in vt_vi and
+              "pow(1.0 - rgbv" not in vt_vi and
+              "if (u_feat2.z > 0.5)" not in vt_vi,
+              "post_vtx_vignette_interlace: only vignette+interlace code")
+        check("pow(1.0 - rgbv" in vt_agc and
+              "u_disp.w * abs(field - par)" in vt_agc and
+              "if (u_feat2.z > 0.5)" not in vt_agc,
+              "post_vtx_vignette_interlace_agc: AGC+interlace+vignette code")
+        check("u_look.y * dot(vv, vv) * 3.2" in vt_v and
+              "u_disp.w * abs(field - par)" not in vt_v and
+              "pow(1.0 - rgbv" not in vt_v and
+              "if (u_feat2.z > 0.5)" not in vt_v,
+              "post_vtx_vignette: only vignette code")
+        check("if (u_feat2.z > 0.5)" in vt_base and
+              "if (u_feat3.z > 0.5)" in vt_base and
+              "abs(u_look.x - 1.0) > 0.0001" in vt_base and
+              "rr_hash21" in vt_base,
+              "post_vtx_base: monolithic fallback preserved")
+        check("gl_FragColor = vec4(texture2D(u_scene, v_uv).rgb, 1.0);" in
+              vt_clean and "if (u_feat2.z > 0.5)" not in vt_clean,
+              "post_vtx_clean: neutral copy preserved")
+        gr_id = payloads.get("post_grade_identity", "")
+        gr_ids = payloads.get("post_grade_identity_no_scan", "")
+        gr_idnd = payloads.get("post_grade_identity_no_dither", "")
+        gr_idnsd = payloads.get("post_grade_identity_no_scan_no_dither", "")
+        gr_base = payloads.get("post_grade_base", "")
+        gr_nd = payloads.get("post_grade_no_dither", "")
+        gr_nsnd = payloads.get("post_grade_no_scan_no_dither", "")
+        check("pow(max(c * u_gain.rgb" not in gr_id and
+              "if (u_osd_params.x > 0.5)" in gr_id and
+              "sin(gl_FragCoord.y" in gr_id and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" in gr_id,
+              "post_grade_identity: no pow, OSD+scanlines+dither kept")
+        check("pow(max(c * u_gain.rgb" not in gr_ids and
+              "sin(gl_FragCoord.y" not in gr_ids and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" in gr_ids,
+              "post_grade_identity_no_scan: scanlines removed, dither kept")
+        check("pow(max(c * u_gain.rgb" not in gr_idnd and
+              "sin(gl_FragCoord.y" in gr_idnd and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" not in gr_idnd,
+              "post_grade_identity_no_dither: dither removed, scanlines kept")
+        check("pow(max(c * u_gain.rgb" not in gr_idnsd and
+              "sin(gl_FragCoord.y" not in gr_idnsd and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" not in gr_idnsd and
+              "if (u_osd_params.x > 0.5)" in gr_idnsd,
+              "post_grade_identity_no_scan_no_dither: OSD kept, no pow/scan/dither")
+        check("pow(max(c * u_gain.rgb" in gr_base and
+              "sin(gl_FragCoord.y" in gr_base and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" in gr_base,
+              "post_grade_base: non-identity fallback preserved")
+        check("pow(max(c * u_gain.rgb" in gr_nd and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" not in gr_nd and
+              "sin(gl_FragCoord.y" in gr_nd,
+              "post_grade_no_dither: non-identity without dither")
+        check("pow(max(c * u_gain.rgb" in gr_nsnd and
+              "texture2D(u_dither, gl_FragCoord.xy * 0.125)" not in gr_nsnd and
+              "sin(gl_FragCoord.y" not in gr_nsnd,
+              "post_grade_no_scan_no_dither: non-identity without scan/dither")
         check({p.name for p in headers} == seen_files,
               "no unreferenced headers in output directory")
 
@@ -778,8 +871,8 @@ def main() -> int:
                     check(gr.returncode == 0,
                           f"glslangValidator {entry['name']} {stage}: {gr.stdout}{gr.stderr}")
                 checked += 1
-            check(checked == 29,
-                  f"glslangValidator checked 29 GLSL 120 variants (got {checked})")
+            check(checked == 38,
+                  f"glslangValidator checked 38 GLSL 120 variants (got {checked})")
         else:
             print(
                 "INFO: glslangValidator not found in PATH; GLSL compilation validation "

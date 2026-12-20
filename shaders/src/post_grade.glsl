@@ -2,7 +2,11 @@
 // rr_post_grade - fullscreen pass B of 2: lift/gamma/gain, saturation, OSD composite,
 // scanlines and 16-bit ordered dither.
 //
-// Variants: RR_NO_SCANLINES (skip the scanline modulation).
+// Variants: RR_NO_SCANLINES (skip the scanline modulation); T-115:
+// RR_GRADE_IDENTITY (lift=0/gamma=1/gain=1/contrast=1/sat=1: drop pow and
+// saturation, keep OSD composite, scanlines and dither) and RR_NO_DITHER
+// (skip the ordered-dither texture tap). base stays the fallback for any
+// non-identity grade parameters.
 // Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
 // Uniform budget: VS 0 vec4, FS 7 vec4 + 3 samplers. Varyings: 1.
 
@@ -40,6 +44,7 @@ void main() {
         c = mix(c, oc, oa);
     }
 
+#ifndef RR_GRADE_IDENTITY
     c *= u_gain.a;
     vec3 g = max(u_gamma.rgb, vec3(0.01));
     c = pow(max(c * u_gain.rgb + u_lift.rgb, vec3(0.0)), vec3(1.0) / g);
@@ -47,6 +52,7 @@ void main() {
 
     float luma = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(luma), c, u_lift.a);
+#endif
 
 #ifndef RR_NO_SCANLINES
     float sl = 0.5 + 0.5 * sin(gl_FragCoord.y * 6.2831853 / max(u_scan.y, 1.0)
@@ -54,8 +60,10 @@ void main() {
     c *= 1.0 - u_scan.x * sl;
 #endif
 
+#ifndef RR_NO_DITHER
     float dth = texture2D(u_dither, gl_FragCoord.xy * 0.125).r - 0.5;
     c += vec3(dth * u_dither_params.x);
+#endif
 
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }

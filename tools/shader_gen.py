@@ -56,6 +56,12 @@ DEFINE_BITS = {
     "RR_NO_SCANLINES": 1 << 10,
     "RR_POST_VTX_CLEAN": 1 << 11,
     "RR_MOTION": 1 << 12,
+    # T-115 compile-time post specializations.
+    "RR_POST_VTX_VIGNETTE": 1 << 13,
+    "RR_POST_VTX_INTERLACE": 1 << 14,
+    "RR_POST_VTX_AGC": 1 << 15,
+    "RR_GRADE_IDENTITY": 1 << 16,
+    "RR_NO_DITHER": 1 << 17,
 }
 
 # Material flag bits shared with src/render/rr_shader.h / shaders/README.md §5.
