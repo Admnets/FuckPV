@@ -8541,6 +8541,11 @@ int main(void) {
     (void)mock_last_optics_traits;
     (void)mock_last_vtx_traits;
     (void)mock_last_grade_traits;
+    /* T-118 fused/blit mock state is read only by native-only tests; keep
+     * it used under Emscripten -Wunused-but-set-global. */
+    (void)mock_last_final_traits;
+    (void)mock_read_fbo;
+    (void)mock_draw_fbo;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }
