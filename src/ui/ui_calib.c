@@ -789,7 +789,236 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
 
 /* ------------------------------------------------------------------ bindings */
 
+/* T-100 (HR-002-8j1): функция привязывается по фронту «меньшее -> большее»
+ * с приростом не меньше порога (по умолчанию 15% полного диапазона канала). */
+static const char *const ui_bind_func_names[UI_BINDING_COUNT] = {
+    "arm", "prearm", "mode", "flip", "beeper", "vtx_pit", "blackbox", "free_aux"};
+
+static int ui_bind_name_to_func(const char *name) {
+    int i;
+    if (!name)
+        return -1;
+    for (i = 0; i < (int)UI_BINDING_COUNT; i++) {
+        if (strcmp(name, ui_bind_func_names[i]) == 0)
+            return i;
+    }
+    if (strcmp(name, "turtle") == 0)
+        return 3;
+    return -1;
+}
+
+static void ui_bind_set_name(char dst[16], const char *name) {
+    size_t i = 0u;
+    if (!dst || !name)
+        return;
+    while (i < 15u && name[i] != '\0') {
+        dst[i] = name[i];
+        i++;
+    }
+    while (i < 16u)
+        dst[i++] = '\0';
+}
+
+static int16_t ui_bind_us_to_milli(uint16_t us) {
+    int32_t v;
+    int32_t m;
+    v = (int32_t)us - (int32_t)UI_BIND_US_MIN;
+    if (v < 0)
+        v = 0;
+    if (v > (int32_t)(UI_BIND_US_MAX - UI_BIND_US_MIN))
+        v = (int32_t)(UI_BIND_US_MAX - UI_BIND_US_MIN);
+    m = (v * 2000 + 550) / 1100 - 1000;
+    if (m < -999)
+        m = -999;
+    if (m > 1000)
+        m = 1000;
+    return (int16_t)m;
+}
+
+static uint16_t ui_bind_milli_to_us(int16_t milli) {
+    int32_t m = (int32_t)milli;
+    int32_t v;
+    if (m < -1000)
+        m = -1000;
+    if (m > 1000)
+        m = 1000;
+    v = (m + 1000) * 1100;
+    return (uint16_t)((int32_t)UI_BIND_US_MIN + (v + 1000) / 2000);
+}
+
+static void ui_binding_fix_span(uint16_t *lo, uint16_t *hi) {
+    int l = (int)*lo;
+    int h = (int)*hi;
+    if (l < (int)UI_BIND_US_MIN)
+        l = (int)UI_BIND_US_MIN;
+    if (h > (int)UI_BIND_US_MAX)
+        h = (int)UI_BIND_US_MAX;
+    if (h < l + (int)UI_BIND_US_MIN_SPAN)
+        h = l + (int)UI_BIND_US_MIN_SPAN;
+    if (h > (int)UI_BIND_US_MAX) {
+        h = (int)UI_BIND_US_MAX;
+        if (l > h - (int)UI_BIND_US_MIN_SPAN)
+            l = h - (int)UI_BIND_US_MIN_SPAN;
+    }
+    *lo = (uint16_t)l;
+    *hi = (uint16_t)h;
+}
+
+static const hid_switch_cfg *ui_bind_switch_for_aux(const hid_profile *p, uint8_t aux) {
+    uint32_t i;
+    if (!p)
+        return NULL;
+    for (i = 0u; i < p->switch_count && i < HID_MAX_SWITCHES; i++) {
+        if (p->switches[i].aux_channel == aux)
+            return &p->switches[i];
+    }
+    return NULL;
+}
+
+static void ui_bind_pick_source(const hid_profile *p, uint8_t aux, uint8_t *src, uint8_t *idx) {
+    const hid_switch_cfg *s = ui_bind_switch_for_aux(p, aux);
+    if (s) {
+        *src = s->source ? 1u : 0u;
+        *idx = s->index;
+        return;
+    }
+    *src = 0u;
+    *idx = (uint8_t)(4u + (aux % 4u));
+}
+
+static void ui_bindings_load_profile(struct ui_ctx *ctx) {
+    const hid_profile *p = hid_get_profile();
+    uint32_t i;
+    int any = 0;
+    if (!ctx || !p || p->switch_count == 0u)
+        return;
+    for (i = 0u; i < p->switch_count && i < HID_MAX_SWITCHES; i++) {
+        const hid_switch_cfg *s = &p->switches[i];
+        if (s->aux_channel != 0xFFu && s->aux_channel < UI_BIND_AUX_COUNT &&
+            ui_bind_name_to_func(s->name) >= 0) {
+            any = 1;
+            break;
+        }
+    }
+    if (!any)
+        return;
+    for (i = 0u; i < UI_BINDING_COUNT; i++) {
+        ui_binding *b = &ctx->bindings[i];
+        b->aux = 0xFFu;
+        b->positions = 2u;
+        b->lo = (uint16_t)UI_BIND_US_MIN;
+        b->hi = (uint16_t)UI_BIND_US_MAX;
+        b->set = 0u;
+        b->source = 0u;
+        b->index = (uint8_t)(4u + (i % 4u));
+    }
+    for (i = 0u; i < p->switch_count && i < HID_MAX_SWITCHES; i++) {
+        const hid_switch_cfg *s = &p->switches[i];
+        int f = ui_bind_name_to_func(s->name);
+        ui_binding *b;
+        uint16_t lo;
+        uint16_t hi;
+        if (f < 0 || s->aux_channel == 0xFFu || s->aux_channel >= UI_BIND_AUX_COUNT)
+            continue;
+        b = &ctx->bindings[f];
+        b->set = 1u;
+        b->aux = s->aux_channel;
+        b->positions = (s->positions == 3u) ? 3u : 2u;
+        b->source = s->source ? 1u : 0u;
+        b->index = s->index;
+        lo = ui_bind_milli_to_us(s->threshold_milli[0]);
+        if (s->threshold_milli[1] > s->threshold_milli[0])
+            hi = ui_bind_milli_to_us(s->threshold_milli[1]);
+        else
+            hi = (uint16_t)UI_BIND_US_MAX;
+        ui_binding_fix_span(&lo, &hi);
+        b->lo = lo;
+        b->hi = hi;
+    }
+}
+
+static int ui_bindings_sync_profile(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
+    const hid_profile *cur = hid_get_profile();
+    hid_profile prof;
+    int changed = 0;
+    uint32_t i;
+    if (!ctx || !cur)
+        return -1;
+    prof = *cur;
+    for (i = 0u; i < UI_BINDING_COUNT; i++) {
+        const ui_binding *b = &ctx->bindings[i];
+        int idx = -1;
+        uint32_t k;
+        for (k = 0u; k < prof.switch_count && k < HID_MAX_SWITCHES; k++) {
+            if (ui_bind_name_to_func(prof.switches[k].name) == (int)i) {
+                idx = (int)k;
+                break;
+            }
+        }
+        if (idx < 0 && b->set) {
+            if (prof.switch_count >= HID_MAX_SWITCHES)
+                continue;
+            idx = (int)prof.switch_count++;
+            memset(&prof.switches[idx], 0, sizeof(prof.switches[idx]));
+            ui_bind_set_name(prof.switches[idx].name, ui_bind_func_names[i]);
+            prof.switches[idx].positions = (b->positions == 3u) ? 3u : 2u;
+            prof.switches[idx].source = b->source;
+            prof.switches[idx].index = b->index;
+            changed = 1;
+        }
+        if (idx >= 0) {
+            hid_switch_cfg *s = &prof.switches[idx];
+            uint8_t new_aux = b->set ? b->aux : 0xFFu;
+            uint8_t new_pos = (b->positions == 3u) ? 3u : 2u;
+            int16_t t0 = ui_bind_us_to_milli(b->lo);
+            int16_t t1 = ui_bind_us_to_milli(b->hi);
+            if (s->aux_channel != new_aux || s->positions != new_pos ||
+                s->threshold_milli[0] != t0 || s->threshold_milli[1] != t1 ||
+                (b->set && (s->source != b->source || s->index != b->index)))
+                changed = 1;
+            s->aux_channel = new_aux;
+            s->positions = new_pos;
+            s->threshold_milli[0] = t0;
+            s->threshold_milli[1] = t1;
+            if (b->set) {
+                s->source = b->source;
+                s->index = b->index;
+            }
+        }
+    }
+    if (!changed)
+        return 0;
+    if (hid_set_profile(&prof) != 0)
+        return -1;
+    ctx->bind_dirty = 1u;
+    if (st) {
+        st->dirty = 1u;
+        st->flags |= UI_STATE_FLAG_DIRTY;
+        st->state_rev++;
+        ui_request(ctx, st, UI_REQ_SAVE_HID_PROFILE, tick);
+    }
+    return 1;
+}
+
+void ui_bindings_set_rise_threshold_permille(struct ui_ctx *ctx, uint16_t permille) {
+    if (!ctx)
+        return;
+    if (permille < 1u)
+        permille = 1u;
+    if (permille > 1000u)
+        permille = 1000u;
+    ctx->bind_rise_permille = permille;
+}
+
+uint16_t ui_bindings_get_rise_threshold_permille(const struct ui_ctx *ctx) {
+    if (!ctx)
+        return (uint16_t)UI_BIND_RISE_PERMILLE_DEFAULT;
+    return ctx->bind_rise_permille ? ctx->bind_rise_permille
+                                   : (uint16_t)UI_BIND_RISE_PERMILLE_DEFAULT;
+}
+
 void ui_bindings_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
+    uint32_t i;
     (void)st;
     (void)tick;
     if (!ctx)
@@ -804,6 +1033,23 @@ void ui_bindings_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ctx->detect_conflict_aux = 0xFFu;
     ctx->detect_conflict_func = 0xFFu;
     ctx->detect_conflict_reason = 0u;
+    ctx->detect_dir = 0u;
+    ctx->detect_pending_lo_pos = 0u;
+    ctx->detect_pending_hi_pos = 0u;
+    ctx->detect_prev_switches = 0u;
+    ctx->bind_aux_scroll = 0u;
+    ctx->bind_aux_connected = 0u;
+    ctx->bind_dirty = 0u;
+    ctx->bind_edit_field = 0u;
+    ctx->bind_candidate_lo = 0.0f;
+    ctx->bind_candidate_hi = 0.0f;
+    ctx->bind_candidate_source = 0u;
+    ctx->bind_candidate_index = 4u;
+    for (i = 0u; i < UI_BIND_AUX_COUNT; i++) {
+        ctx->bind_aux_val[i] = 0.0f;
+        ctx->bind_prev_val[i] = 0.0f;
+    }
+    ui_bindings_load_profile(ctx);
 }
 
 static uint8_t ui_binding_channel_used(const ui_state *st, const ui_ctx *ctx, uint8_t func,
@@ -832,25 +1078,28 @@ static uint8_t ui_binding_channel_owner(const ui_ctx *ctx, uint8_t func, uint8_t
 
 static void ui_binding_apply_pending(ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ui_binding *b;
-    uint8_t dir;
-    uint8_t pos = 1u;
     uint8_t other;
+    uint16_t lo;
+    uint16_t hi;
+    const hid_switch_cfg *sw;
+    int lo_us;
+    int hi_us;
     if (!ctx || ctx->detect_func >= UI_BINDING_COUNT)
         return;
-    if (ctx->detect_pending_aux == 0xFFu) {
+    if (ctx->detect_pending_aux == 0xFFu || ctx->detect_pending_aux >= UI_BIND_AUX_COUNT) {
         /* no valid channel detected: do not assign */
         ctx->detect_active = 0u;
         ctx->detect_conflict = 0u;
         ctx->detect_timeout = 0u;
         ctx->detect_hold_started = 0u;
         ctx->detect_seen = 0u;
+        ctx->detect_pending_aux = 0xFFu;
         ctx->detect_conflict_reason = 0u;
         if (st)
             st->state_rev++;
         return;
     }
     b = &ctx->bindings[ctx->detect_func];
-    dir = ctx->detect_dir;
     /* replacement: clear the previous owner of the same channel */
     other = ui_binding_channel_owner(ctx, ctx->detect_func, ctx->detect_pending_aux);
     if (other < UI_BINDING_COUNT) {
@@ -861,39 +1110,45 @@ static void ui_binding_apply_pending(ui_ctx *ctx, ui_state *st, mt_tick_t tick) 
         ctx->bindings[other].hi = 0u;
         ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + other, 6u, tick);
     }
-    if (dir == 2u) {
-        b->lo = 1700u;
-        b->hi = 2100u;
-        pos = 1u;
-    } else if (dir == 1u) {
-        b->lo = 1300u;
-        b->hi = 1700u;
-        pos = 1u;
+    /* диапазон по умолчанию: верхнее/среднее/нижнее положение после фронта */
+    if (ctx->bind_candidate_hi > 0.35f) {
+        lo_us = 1700;
+        hi_us = 2100;
+    } else if (ctx->bind_candidate_hi > -0.35f) {
+        lo_us = 1300;
+        hi_us = 1700;
     } else {
-        b->lo = 1000u;
-        b->hi = 1300u;
-        pos = 0u;
+        lo_us = 1000;
+        hi_us = 1300;
     }
+    lo = (uint16_t)lo_us;
+    hi = (uint16_t)hi_us;
+    ui_binding_fix_span(&lo, &hi);
+    b->lo = lo;
+    b->hi = hi;
     b->aux = ctx->detect_pending_aux;
-    b->positions = (uint8_t)(ctx->detect_pending_hi_pos - ctx->detect_pending_lo_pos + 1u);
-    if (b->positions < 2u || b->positions > 3u)
-        b->positions = 2u;
-    (void)pos;
+    sw = ui_bind_switch_for_aux(hid_get_profile(), b->aux);
+    b->positions = (sw && sw->positions == 3u) ? 3u : 2u;
+    b->source = ctx->bind_candidate_source;
+    b->index = ctx->bind_candidate_index;
     b->set = 1u;
     ctx->detect_active = 0u;
     ctx->detect_conflict = 0u;
     ctx->detect_timeout = 0u;
     ctx->detect_hold_started = 0u;
     ctx->detect_seen = 0u;
+    ctx->detect_pending_aux = 0xFFu;
     ctx->detect_conflict_reason = 0u;
     ctx->detect_conflict_aux = 0xFFu;
     ctx->detect_conflict_func = 0xFFu;
+    (void)ui_bindings_sync_profile(ctx, st, tick);
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, b->aux, tick);
     if (st)
         st->state_rev++;
 }
 
 void ui_bindings_start_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
+    uint32_t i;
     if (!ctx || !st)
         return;
     if (st->focus >= UI_BINDING_COUNT)
@@ -911,6 +1166,15 @@ void ui_bindings_start_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) 
     ctx->detect_start_tick = tick;
     ctx->detect_change_tick = tick;
     ctx->detect_prev_switches = 0u;
+    ctx->detect_dir = 0u;
+    ctx->detect_pending_lo_pos = 0u;
+    ctx->detect_pending_hi_pos = 0u;
+    ctx->bind_candidate_lo = 0.0f;
+    ctx->bind_candidate_hi = 0.0f;
+    ctx->bind_candidate_source = 0u;
+    ctx->bind_candidate_index = 4u;
+    for (i = 0u; i < UI_BIND_AUX_COUNT; i++)
+        ctx->bind_prev_val[i] = ctx->bind_aux_val[i];
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 0u, tick);
     st->state_rev++;
 }
@@ -923,9 +1187,12 @@ void ui_bindings_cancel_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick)
     ctx->detect_timeout = 0u;
     ctx->detect_hold_started = 0u;
     ctx->detect_seen = 0u;
+    ctx->detect_pending_aux = 0xFFu;
     ctx->detect_conflict_reason = 0u;
     ctx->detect_conflict_aux = 0xFFu;
     ctx->detect_conflict_func = 0xFFu;
+    ctx->bind_candidate_lo = 0.0f;
+    ctx->bind_candidate_hi = 0.0f;
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 2u, tick);
     if (st)
         st->state_rev++;
@@ -949,74 +1216,273 @@ void ui_bindings_clear(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         return;
     ctx->bindings[st->focus].set = 0u;
     ctx->bindings[st->focus].aux = 0xFFu;
+    ctx->bindings[st->focus].positions = 2u;
+    ctx->bindings[st->focus].lo = 0u;
+    ctx->bindings[st->focus].hi = 0u;
     ctx->detect_active = 0u;
     ctx->detect_conflict = 0u;
     ctx->detect_timeout = 0u;
+    ctx->detect_hold_started = 0u;
+    ctx->detect_seen = 0u;
+    ctx->detect_pending_aux = 0xFFu;
     ctx->detect_conflict_reason = 0u;
     ctx->detect_conflict_aux = 0xFFu;
     ctx->detect_conflict_func = 0xFFu;
+    (void)ui_bindings_sync_profile(ctx, st, tick);
     ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + st->focus, 3u, tick);
     st->state_rev++;
 }
 
-static uint32_t ui_bindings_read_switches(ui_ctx *ctx, const ui_input_frame *in,
-                                          uint8_t *out_positions, uint8_t *out_aux) {
-    const hid_profile *prof = hid_get_profile();
-    hid_raw_sample raws[4];
-    int n = hid_poll_raw(raws, 4);
-    if (n > 0) {
-        const hid_raw_sample *r = &raws[n - 1];
-        if (prof) {
-            float axes[8];
-            uint32_t i;
-            for (i = 0u; i < 8u; i++)
-                axes[i] = 0.0f;
-            for (i = 0u; i < 8u && i < (uint32_t)prof->layout.axis_count; i++) {
-                int32_t lo = prof->layout.axis[i].logical_min;
-                int32_t hi = prof->layout.axis[i].logical_max;
-                int32_t raw = r->axis_raw[i];
-                float v = 0.0f;
-                if (hi > lo) {
-                    v = ((float)(raw - lo) / (float)(hi - lo)) * 2.0f - 1.0f;
-                    if (v < -1.0f)
-                        v = -1.0f;
-                    if (v > 1.0f)
-                        v = 1.0f;
+void ui_bindings_adjust_range(struct ui_ctx *ctx, ui_state *st, uint8_t func, int field, int dir,
+                              mt_tick_t tick) {
+    ui_binding *b;
+    int lo;
+    int hi;
+    int old_lo;
+    int old_hi;
+    if (!ctx || !st || dir == 0 || func >= UI_BINDING_COUNT)
+        return;
+    b = &ctx->bindings[func];
+    if (!b->set)
+        return;
+    field = field ? 1 : 0;
+    old_lo = (int)b->lo;
+    old_hi = (int)b->hi;
+    lo = old_lo;
+    hi = old_hi;
+    if (field == 0) {
+        int max_lo = hi - (int)UI_BIND_US_MIN_SPAN;
+        if (max_lo < (int)UI_BIND_US_MIN)
+            max_lo = (int)UI_BIND_US_MIN;
+        lo += (dir > 0 ? (int)UI_BIND_US_STEP : -(int)UI_BIND_US_STEP);
+        if (lo < (int)UI_BIND_US_MIN)
+            lo = (int)UI_BIND_US_MIN;
+        if (lo > max_lo)
+            lo = max_lo;
+    } else {
+        int min_hi = lo + (int)UI_BIND_US_MIN_SPAN;
+        if (min_hi > (int)UI_BIND_US_MAX)
+            min_hi = (int)UI_BIND_US_MAX;
+        hi += (dir > 0 ? (int)UI_BIND_US_STEP : -(int)UI_BIND_US_STEP);
+        if (hi > (int)UI_BIND_US_MAX)
+            hi = (int)UI_BIND_US_MAX;
+        if (hi < min_hi)
+            hi = min_hi;
+    }
+    if (lo == old_lo && hi == old_hi)
+        return;
+    b->lo = (uint16_t)lo;
+    b->hi = (uint16_t)hi;
+    (void)ui_bindings_sync_profile(ctx, st, tick);
+    ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2300u + (uint32_t)func * 2u + (uint32_t)field,
+                  (uint32_t)(int32_t)dir, tick);
+    st->state_rev++;
+}
+
+static float ui_bind_norm_raw_axis(const hid_profile *p, const hid_raw_sample *r, uint8_t axis) {
+    int32_t lmin = 0;
+    int32_t lmax = 2047;
+    int32_t raw;
+    int64_t den;
+    float x;
+    if (!r || axis >= HID_MAX_AXES)
+        return 0.0f;
+    if (p && axis < p->layout.axis_count &&
+        p->layout.axis[axis].logical_max > p->layout.axis[axis].logical_min) {
+        lmin = p->layout.axis[axis].logical_min;
+        lmax = p->layout.axis[axis].logical_max;
+    }
+    raw = (axis < r->axis_count) ? r->axis_raw[axis] : (int32_t)((lmin + lmax) / 2);
+    den = (int64_t)lmax - (int64_t)lmin;
+    if (den <= 0)
+        return 0.0f;
+    x = ((float)((int64_t)raw - (int64_t)lmin) / (float)den) * 2.0f - 1.0f;
+    if (x < -1.0f)
+        x = -1.0f;
+    if (x > 1.0f)
+        x = 1.0f;
+    return x;
+}
+
+static void ui_bind_vals_from_raw(const hid_profile *p, const hid_raw_sample *r,
+                                  float out[UI_BIND_AUX_COUNT]) {
+    float axes[HID_MAX_AXES];
+    uint32_t i;
+    for (i = 0u; i < HID_MAX_AXES; i++)
+        axes[i] = ui_bind_norm_raw_axis(p, r, (uint8_t)i);
+    for (i = 0u; i < UI_BIND_AUX_COUNT; i++) {
+        const hid_switch_cfg *s = ui_bind_switch_for_aux(p, (uint8_t)i);
+        float v = 0.0f;
+        if (s) {
+            if (s->source == 0u)
+                v = axes[s->index < HID_MAX_AXES ? s->index : 0u];
+            else {
+                uint32_t bit = (s->index < 32u) ? ((r->buttons >> s->index) & 1u) : 0u;
+                v = bit ? 1.0f : -1.0f;
+            }
+            if (s->flags & 0x01u)
+                v = -v;
+        } else if (4u + i < HID_MAX_AXES) {
+            v = axes[4u + i];
+        }
+        if (!(v == v))
+            v = 0.0f;
+        if (v < -1.0f)
+            v = -1.0f;
+        if (v > 1.0f)
+            v = 1.0f;
+        out[i] = v;
+    }
+}
+
+static void ui_bind_vals_from_input(const hid_profile *p, const ui_input_frame *in,
+                                    float out[UI_BIND_AUX_COUNT]) {
+    uint32_t a;
+    int have = (in && in->hid && in->hid->connected) ? 1 : 0;
+    for (a = 0u; a < UI_BIND_AUX_COUNT; a++) {
+        float v = 0.0f;
+        if (have) {
+            int swidx = -1;
+            uint32_t k;
+            int positions = 3;
+            if (p) {
+                for (k = 0u; k < p->switch_count && k < HID_MAX_SWITCHES; k++) {
+                    if (p->switches[k].aux_channel == (uint8_t)a) {
+                        swidx = (int)k;
+                        positions = (p->switches[k].positions == 2u) ? 2 : 3;
+                        break;
+                    }
                 }
-                axes[i] = v;
             }
-            if (out_positions)
-                *out_positions = 3u;
-            if (out_aux) {
-                int idx = (int)ctx->detect_sw_index;
-                if (idx >= 0 && idx < (int)prof->switch_count)
-                    *out_aux = prof->switches[idx].aux_channel;
+            if (swidx < 0 && a >= 4u && (a - 4u) < HID_MAX_SWITCHES) {
+                swidx = (int)(a - 4u);
+                positions = 3;
+            }
+            if (swidx >= 0) {
+                uint32_t pos = ((uint32_t)in->hid->switches >> (2u * (uint32_t)swidx)) & 3u;
+                if (positions == 2)
+                    v = (pos == 0u) ? -1.0f : 1.0f;
                 else
-                    *out_aux = (uint8_t)idx;
+                    v = (pos == 0u) ? -1.0f : ((pos == 1u) ? 0.0f : 1.0f);
+                if (p && swidx < (int)p->switch_count && (p->switches[swidx].flags & 0x01u))
+                    v = -v;
+            } else {
+                v = in->hid->ch[4u + a];
+                if (!(v == v))
+                    v = 0.0f;
+                if (v < -1.0f)
+                    v = -1.0f;
+                if (v > 1.0f)
+                    v = 1.0f;
             }
-            return hid_eval_switches(prof, axes, r->buttons);
+        }
+        out[a] = v;
+    }
+}
+
+/* T-100 (HR-002-8j1): сэмпл -> живые значения AUX и детектор фронта
+ * «меньшее -> большее». Переход «большее -> меньшее» не привязывается. */
+static void ui_bind_feed(struct ui_ctx *ctx, const float vals[UI_BIND_AUX_COUNT], uint8_t connected,
+                         mt_tick_t tick) {
+    uint32_t a;
+    float thr;
+    ctx->bind_aux_connected = connected ? 1u : 0u;
+    for (a = 0u; a < UI_BIND_AUX_COUNT; a++) {
+        float v = vals[a];
+        if (!(v == v))
+            v = 0.0f;
+        if (v < -1.0f)
+            v = -1.0f;
+        if (v > 1.0f)
+            v = 1.0f;
+        ctx->bind_aux_val[a] = v;
+    }
+    if (!connected || !ctx->detect_active)
+        return;
+    thr = 2.0f * ((float)ui_bindings_get_rise_threshold_permille(ctx) / 1000.0f);
+    if (!(thr > 0.0f))
+        thr = 0.3f;
+    if (ctx->detect_seen == 0u) {
+        for (a = 0u; a < UI_BIND_AUX_COUNT; a++)
+            ctx->bind_prev_val[a] = ctx->bind_aux_val[a];
+        ctx->detect_seen = 1u;
+        return;
+    }
+    if (ctx->detect_hold_started) {
+        uint8_t cand = ctx->detect_pending_aux;
+        if (cand < UI_BIND_AUX_COUNT) {
+            float v = ctx->bind_aux_val[cand];
+            if (v < ctx->bind_candidate_hi - thr) {
+                ctx->detect_hold_started = 0u;
+                ctx->detect_pending_aux = 0xFFu;
+                ctx->bind_candidate_lo = 0.0f;
+                ctx->bind_candidate_hi = 0.0f;
+            } else if (v > ctx->bind_candidate_hi) {
+                ctx->bind_candidate_hi = v;
+            }
+        } else {
+            ctx->detect_hold_started = 0u;
+        }
+    } else {
+        int best = -1;
+        float best_rise = 0.0f;
+        for (a = 0u; a < UI_BIND_AUX_COUNT; a++) {
+            float rise = ctx->bind_aux_val[a] - ctx->bind_prev_val[a];
+            if (rise >= thr && (best < 0 || rise > best_rise)) {
+                best = (int)a;
+                best_rise = rise;
+            }
+        }
+        if (best >= 0) {
+            const hid_profile *p = hid_get_profile();
+            ctx->detect_pending_aux = (uint8_t)best;
+            ctx->detect_sw_index = (uint8_t)best;
+            ctx->bind_candidate_lo = ctx->bind_prev_val[best];
+            ctx->bind_candidate_hi = ctx->bind_aux_val[best];
+            ui_bind_pick_source(p, (uint8_t)best, &ctx->bind_candidate_source,
+                                &ctx->bind_candidate_index);
+            ctx->detect_hold_started = 1u;
+            ctx->detect_hold_tick = tick;
+            ctx->detect_seen = 2u;
+            ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, (uint32_t)best, 0u, tick);
         }
     }
-    if (in && in->hid) {
-        if (out_positions)
-            *out_positions = 3u;
-        if (out_aux)
-            *out_aux = (uint8_t)(4u + (ctx->detect_sw_index & 7u));
-        return in->hid->switches;
-    }
-    if (out_positions)
-        *out_positions = 3u;
-    if (out_aux)
-        *out_aux = 4u;
-    return 0u;
+    for (a = 0u; a < UI_BIND_AUX_COUNT; a++)
+        ctx->bind_prev_val[a] = ctx->bind_aux_val[a];
 }
 
 void ui_bindings_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *in,
                         mt_tick_t tick) {
-    uint32_t cur, changed;
-    uint8_t pos, aux = 0xFFu;
+    hid_raw_sample raws[32];
+    float vals[UI_BIND_AUX_COUNT];
+    const hid_profile *prof = hid_get_profile();
+    int n;
+    int i;
+    int got = 0;
     if (!ctx || !in)
         return;
+    n = hid_poll_raw(raws, 32);
+    if (n < 0)
+        n = 0;
+    if (n > 32)
+        n = 32;
+    for (i = 0; i < n; i++) {
+        if (raws[i].flags & HID_RAW_FLAG_DISCONNECT)
+            continue;
+        ui_bind_vals_from_raw(prof, &raws[i], vals);
+        ui_bind_feed(ctx, vals, 1u, tick);
+        got = 1;
+    }
+    if (!got) {
+        if (in->hid && in->hid->connected) {
+            ui_bind_vals_from_input(prof, in, vals);
+            ui_bind_feed(ctx, vals, 1u, tick);
+        } else {
+            for (i = 0; i < (int)UI_BIND_AUX_COUNT; i++)
+                vals[i] = 0.0f;
+            ui_bind_feed(ctx, vals, 0u, tick);
+        }
+    }
     if (!ctx->detect_active)
         return;
     if (tick >= ctx->detect_start_tick &&
@@ -1024,87 +1490,41 @@ void ui_bindings_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *
         ctx->detect_active = 0u;
         ctx->detect_timeout = 1u;
         ctx->detect_conflict = 0u;
+        ctx->detect_hold_started = 0u;
+        ctx->detect_seen = 0u;
+        ctx->detect_pending_aux = 0xFFu;
         ctx->detect_conflict_reason = 0u;
         ctx->detect_conflict_aux = 0xFFu;
         ctx->detect_conflict_func = 0xFFu;
-        ctx->detect_hold_started = 0u;
-        ctx->detect_seen = 0u;
         ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 4u, tick);
         if (st)
             st->state_rev++;
         return;
     }
-    cur = ui_bindings_read_switches(ctx, in, &pos, &aux);
-    if (ctx->detect_seen == 0u) {
-        ctx->detect_prev_switches = cur;
-        ctx->detect_seen = 1u;
-        return;
-    }
-    if (!ctx->detect_hold_started) {
-        changed = cur ^ ctx->detect_prev_switches;
-        if (changed != 0u) {
-            int idx;
-            for (idx = 0; idx < 16; idx++) {
-                if ((changed >> (idx * 2)) & 3u)
-                    break;
-            }
-            if (idx < 16) {
-                uint32_t oldp = (ctx->detect_prev_switches >> (idx * 2)) & 3u;
-                uint32_t newp = (cur >> (idx * 2)) & 3u;
-                uint32_t diff = cur ^ ctx->detect_prev_switches;
-                if (diff == (1u << (idx * 2)) || diff == (2u << (idx * 2))) {
-                    ctx->detect_sw_index = (uint8_t)idx;
-                    cur = ui_bindings_read_switches(ctx, in, &pos, &aux);
-                }
-                ctx->detect_pending_aux = aux;
-                ctx->detect_dir = (newp > oldp) ? 2u : ((newp == 1u && oldp != 1u) ? 1u : 0u);
-                if (pos >= 3u && newp == 1u)
-                    ctx->detect_dir = 1u;
-                ctx->detect_pending_lo_pos = (newp >= 2u) ? 2u : (newp == 1u ? 1u : 0u);
-                ctx->detect_pending_hi_pos = (pos >= 3u) ? 2u : 1u;
-                if (ctx->detect_pending_hi_pos < ctx->detect_pending_lo_pos)
-                    ctx->detect_pending_hi_pos = ctx->detect_pending_lo_pos;
-                ctx->detect_prev_switches = cur;
-                ctx->detect_hold_started = 1u;
-                ctx->detect_hold_tick = tick;
-                ctx->detect_seen = 2u;
-                ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, ctx->detect_pending_aux, 0u, tick);
-            }
-        }
-    } else {
-        /* verify the same switch stays at the new position; otherwise reset */
-        uint8_t idx = ctx->detect_sw_index;
-        uint32_t oldpos = (ctx->detect_prev_switches >> (idx * 2)) & 3u;
-        uint32_t newpos = (cur >> (idx * 2)) & 3u;
-        if (oldpos != newpos) {
-            ctx->detect_hold_started = 0u;
-            ctx->detect_seen = 1u;
-            ctx->detect_prev_switches = cur;
-        } else if (tick >= ctx->detect_hold_tick &&
-                   tick - ctx->detect_hold_tick >= UI_DETECT_HOLD_TICKS) {
-            if (ctx->detect_pending_aux == 0xFFu ||
-                ui_binding_channel_used(st, ctx, ctx->detect_func, ctx->detect_pending_aux)) {
-                ctx->detect_conflict = 1u;
-                ctx->detect_conflict_aux = ctx->detect_pending_aux;
-                if (ctx->detect_pending_aux == 0xFFu) {
-                    ctx->detect_conflict_reason = 2u;
-                    ctx->detect_conflict_func = 0xFFu;
-                } else {
-                    ctx->detect_conflict_reason = 1u;
-                    ctx->detect_conflict_func =
-                        ui_binding_channel_owner(ctx, ctx->detect_func, ctx->detect_pending_aux);
-                    if (ctx->detect_conflict_func >= UI_BINDING_COUNT)
-                        ctx->detect_conflict_func = 0xFFu;
-                }
-                ctx->detect_active = 0u;
-                ctx->detect_hold_started = 0u;
-                ctx->detect_seen = 0u;
-                ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 5u, tick);
-                if (st)
-                    st->state_rev++;
+    if (ctx->detect_hold_started && tick >= ctx->detect_hold_tick &&
+        tick - ctx->detect_hold_tick >= UI_DETECT_HOLD_TICKS) {
+        if (ctx->detect_pending_aux == 0xFFu ||
+            ui_binding_channel_used(st, ctx, ctx->detect_func, ctx->detect_pending_aux)) {
+            ctx->detect_conflict = 1u;
+            ctx->detect_conflict_aux = ctx->detect_pending_aux;
+            if (ctx->detect_pending_aux == 0xFFu) {
+                ctx->detect_conflict_reason = 2u;
+                ctx->detect_conflict_func = 0xFFu;
             } else {
-                ui_binding_apply_pending(ctx, st, tick);
+                ctx->detect_conflict_reason = 1u;
+                ctx->detect_conflict_func =
+                    ui_binding_channel_owner(ctx, ctx->detect_func, ctx->detect_pending_aux);
+                if (ctx->detect_conflict_func >= UI_BINDING_COUNT)
+                    ctx->detect_conflict_func = 0xFFu;
             }
+            ctx->detect_active = 0u;
+            ctx->detect_hold_started = 0u;
+            ctx->detect_seen = 0u;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2000u + ctx->detect_func, 5u, tick);
+            if (st)
+                st->state_rev++;
+        } else {
+            ui_binding_apply_pending(ctx, st, tick);
         }
     }
 }

@@ -919,6 +919,54 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(r.returncode == 0, f"e2e calib: profile reload rc={r.returncode}: {r.stderr.strip()}")
     chk.check("hid_profile_loaded=1" in r.stdout, "e2e calib: profile not reloaded")
 
+    # 5c) T-100 (HR-002-8j1..8j4): bindings — фронт AUX4 вверх привязывает FREE AUX,
+    #     нисходящий фронт AUX2 игнорируется, диапазон правится стрелками и
+    #     сохраняется/читается обратно из HID-профиля.
+    bind_settings = work / "bind_settings.json"
+    bind_out = work / "input_profile_bindings.json"
+    for p in (bind_settings, bind_out):
+        if p.exists():
+            p.unlink()
+    r = run([app, "--headless", "--scenario", "bindings", "--frames", "160",
+             "--settings", str(bind_settings), "--hid-profile-out", str(bind_out)],
+            work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e bindings rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=bindings frames=160" in out, "e2e bindings: scenario/frames")
+    chk.check("SCREEN from=settings to=bindings" in out, "e2e bindings: bindings not opened")
+    chk.check("SCREEN from=bindings to=settings" in out, "e2e bindings: bindings back")
+    chk.check("HID_PROFILE_SAVED" in out and "ok=1" in out,
+              "e2e bindings: profile save failed")
+    chk.check((_num(out, "hid_profile_saved") or 0) >= 1,
+              "e2e bindings: summary profile saved < 1")
+    chk.check(bind_out.exists(), "e2e bindings: HID profile file not created")
+    bcontent = bind_out.read_text(encoding="utf-8") if bind_out.exists() else ""
+    try:
+        bj = json.loads(bcontent)
+        bsw = bj["profile"]["switches"]
+    except Exception as exc:  # noqa: BLE001
+        bsw = []
+        chk.check(False, f"e2e bindings: profile JSON invalid: {exc}")
+    free_sw = next((s for s in bsw if s.get("name") == "free_aux"), None)
+    chk.check(free_sw is not None, "e2e bindings: free_aux switch not saved")
+    if free_sw is not None:
+        chk.check(free_sw.get("aux_channel") == 3,
+                  f"e2e bindings: free_aux aux_channel={free_sw.get('aux_channel')} (want 3)")
+        chk.check(free_sw.get("source") == "axis" and free_sw.get("index") == 7,
+                  "e2e bindings: free_aux source/index != axis/7")
+        chk.check(free_sw.get("positions") == 2, "e2e bindings: free_aux positions != 2")
+        th = free_sw.get("threshold_milli", [])
+        chk.check(len(th) == 2 and th[0] == 364 and th[1] == 955,
+                  f"e2e bindings: free_aux threshold_milli={th} (want [364, 955])")
+    arm_sw = next((s for s in bsw if s.get("name") == "arm"), None)
+    chk.check(arm_sw is not None and arm_sw.get("aux_channel") == 0,
+              "e2e bindings: arm binding changed unexpectedly")
+    r = run([app, "--headless", "--frames", "2", "--no-save",
+             "--hid-profile", str(bind_out)], work, timeout=60)
+    chk.check(r.returncode == 0,
+              f"e2e bindings: profile reload rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("hid_profile_loaded=1" in r.stdout, "e2e bindings: profile not reloaded")
+
     # 5b) T-094 (HR-002-2g): R в полёте после 3 с (раньше модалка не открывалась
     #     над FLIGHT и R молчал) и R в паузе (раньше UI игнорировал R в PAUSE).
     r = run([app, "--headless", "--scenario", "restart", "--no-save"], work, timeout=180)

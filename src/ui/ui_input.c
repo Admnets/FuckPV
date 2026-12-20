@@ -120,6 +120,21 @@ void ui_scroll_action(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int d
         ui_licenses_scroll_step(ctx, st, dir * (page ? 2 : 1), tick);
         return;
     }
+    if (scroll_id == UI_SCROLL_BINDINGS_AUX) {
+        int step = (page && UI_BIND_AUX_VISIBLE > 2u) ? ((int)UI_BIND_AUX_VISIBLE - 1) : 1;
+        int maxs = (int)UI_BIND_AUX_COUNT - (int)UI_BIND_AUX_VISIBLE;
+        int ns = (int)ctx->bind_aux_scroll + dir * step;
+        if (ns < 0)
+            ns = 0;
+        if (ns > maxs)
+            ns = maxs;
+        if (ns != (int)ctx->bind_aux_scroll) {
+            ctx->bind_aux_scroll = (uint8_t)ns;
+            st->state_rev++;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2401u, (uint32_t)ns, tick);
+        }
+        return;
+    }
     if (scroll_id == UI_SCROLL_SETTINGS) {
         int step = (page && st->visible_rows > 2u) ? ((int)st->visible_rows - 1) : 1;
         ui_focus_step_clamped(ctx, st, dir * step, tick);
@@ -142,6 +157,20 @@ void ui_scroll_set(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int scro
             ctx->licenses_scroll = (uint8_t)ns;
             st->state_rev++;
             ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1504u, (uint32_t)ns, tick);
+        }
+        return;
+    }
+    if (scroll_id == UI_SCROLL_BINDINGS_AUX) {
+        int maxs = (int)UI_BIND_AUX_COUNT - (int)UI_BIND_AUX_VISIBLE;
+        int ns = scroll;
+        if (ns < 0)
+            ns = 0;
+        if (ns > maxs)
+            ns = maxs;
+        if (ns != (int)ctx->bind_aux_scroll) {
+            ctx->bind_aux_scroll = (uint8_t)ns;
+            st->state_rev++;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x2401u, (uint32_t)ns, tick);
         }
         return;
     }
@@ -211,6 +240,20 @@ void ui_wheel_step(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t tick) {
             return;
         }
         ui_focus_step_clamped(ctx, st, dir, tick);
+        return;
+    }
+    if (st->screen == UI_SCREEN_BINDINGS) {
+        if (!ctx->pointer_connected) {
+            ui_scroll_action(ctx, st, UI_SCROLL_BINDINGS_AUX, dir, 0, 0u, tick);
+            return;
+        }
+        {
+            float mx = (float)ctx->tip_mouse_x;
+            float my = (float)ctx->tip_mouse_y;
+            if (mx >= UI_BIND_AUX_X && mx <= UI_BIND_AUX_X + UI_BIND_AUX_W && my >= UI_BIND_AUX_Y &&
+                my <= UI_BIND_AUX_Y + UI_BIND_AUX_H)
+                ui_scroll_action(ctx, st, UI_SCROLL_BINDINGS_AUX, dir, 0, 0u, tick);
+        }
         return;
     }
     if (st->focus_count > 0u)
@@ -568,6 +611,11 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, u
             if (hit->focus_row < st->focus_count)
                 ui_focus_set(ctx, st, hit->focus_row, tick);
             ui_settings_step(ctx, st, hit->row, hit->aux, tick);
+        } else if (st->screen == UI_SCREEN_BINDINGS) {
+            if (hit->focus_row < st->focus_count)
+                ui_focus_set(ctx, st, hit->focus_row, tick);
+            ui_bindings_adjust_range(ctx, st, (uint8_t)hit->focus_row, (int)hit->row, (int)hit->aux,
+                                     tick);
         }
         return;
     }
@@ -579,7 +627,10 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, u
             return;
         }
         if (st->screen == UI_SCREEN_BINDINGS) {
-            ui_bindings_confirm(ctx, st, tick);
+            if (hit->aux == 1)
+                ui_bindings_cancel_detect(ctx, st, tick);
+            else
+                ui_bindings_confirm(ctx, st, tick);
             return;
         }
         if (st->screen == UI_SCREEN_LEVELS) {
@@ -635,6 +686,8 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, u
 static int ui_scroll_max_for(const ui_ctx *ctx, const ui_state *st, uint8_t scroll_id) {
     if (scroll_id == UI_SCROLL_LICENSES)
         return 2;
+    if (scroll_id == UI_SCROLL_BINDINGS_AUX)
+        return (int)UI_BIND_AUX_COUNT - (int)UI_BIND_AUX_VISIBLE;
     if (scroll_id == UI_SCROLL_SETTINGS) {
         int total = ui_settings_row_count((int)st->tab);
         int max_scroll = total - (int)st->visible_rows;
@@ -647,6 +700,8 @@ static int ui_scroll_max_for(const ui_ctx *ctx, const ui_state *st, uint8_t scro
 static int ui_scroll_current_for(const ui_ctx *ctx, const ui_state *st, uint8_t scroll_id) {
     if (scroll_id == UI_SCROLL_LICENSES)
         return (int)ctx->licenses_scroll;
+    if (scroll_id == UI_SCROLL_BINDINGS_AUX)
+        return (int)ctx->bind_aux_scroll;
     if (scroll_id == UI_SCROLL_SETTINGS)
         return (int)st->scroll;
     return 0;

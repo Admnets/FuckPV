@@ -581,3 +581,22 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   2.1/-0.1/abc/3/abc (итого **104** проверки PASS); GL — прогон borderless/25% с combo
   (`visibility=contrast_presharp`, `visibility_strength=1.500`) PASS; e2e — **175** PASS.
 - Локальные замеры 9600 GT 1920×1080 и таблицы — `docs/perf/render_retro.md` §30.
+
+### T-100 (2026-12-20, HR-002-8j1–8j4): сценарий `bindings` и сохранение диапазонов
+
+- `src/app/mt_app.c`: новый детерминированный сценарий `--scenario bindings` (160 кадров):
+  MAIN→SETTINGS→INPUT→BINDINGS, выбор FREE AUX, старт автоопределения; синтетическая raw-инъекция
+  в `app_inject_frame_hid` подаёт AUX2 `high→low` на кадре 72 (нисходящий фронт игнорируется) и
+  AUX4 `low→high` на кадре 80 (привязка FREE AUX); далее `←/→`/`Q/E` правят МИН/МАКС (1700→1750,
+  MAX 2100→2075), `Esc` возвращает в настройки/меню; HID-профиль сохраняется (`HID_PROFILE_SAVED`).
+- UI-часть (алгоритм фронта +15 %, «Отмена» в конфликте, AUX1–AUX12 со скроллом и белой
+  полоской, редактор МИН/МАКС, синхронизация `hid_profile.switches`) — `src/ui/*`,
+  `tests/unit/test_ui_layer.c`; подробно `docs/handoff/ui_layer.md` §10.
+- `tests/tooling/test_mt_app.py`: e2e-блок `bindings` проверяет экраны, сохранение профиля,
+  `free_aux` (`aux_channel=3`, `source=axis/index=7`, `threshold_milli [364, 955]`) и перезагрузку
+  `--hid-profile`; после merge с T-101 (hot-plug) `mt_app_e2e` — 226 проверок PASS (cleanroom,
+  Windows GCC + SDL3-сборка).
+- Совместимость с T-101: в `mt_app.c` сохранены оба сценария (`bindings` и `hotplug`), общий
+  enum/usage/parse и обе ветки `app_apply_scenario_keys`; синтетическая инъекция T-100 работает
+  при `hid_synthetic` (headless-сценарии), hot-plug выбор устройства T-101 не затронут.
+- Ограничение: физический пульт в среде отсутствует; проверка синтетическая/виртуальная.

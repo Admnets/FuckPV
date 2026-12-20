@@ -811,6 +811,12 @@ ui_ctx *ui_create(const ui_config *cfg, const mt_alloc *alloc) {
     ctx->bindings[7].lo = 0u;
     ctx->bindings[7].hi = 0u;
     ctx->bindings[7].set = 0u;
+    for (i = 0u; i < UI_BINDING_COUNT; i++) {
+        ctx->bindings[i].source = 0u;
+        ctx->bindings[i].index = (uint8_t)(4u + (i % 4u));
+    }
+    ctx->bind_rise_permille = (uint16_t)UI_BIND_RISE_PERMILLE_DEFAULT;
+    ctx->bind_edit_field = 0u;
     ctx->gfx_res_idx = 0u;
     ctx->gfx_window_mode = 0u;
     ctx->gfx_quality = 1u;

@@ -10,12 +10,24 @@
 #include <stddef.h>
 
 #define UI_HIT_MAX 64u
-#define UI_SCROLL_COUNT 3u
+#define UI_SCROLL_COUNT 4u
 #define UI_DOUBLE_CLICK_TICKS (400u * MT_TICK_HZ / 1000u)
 #define UI_DOUBLE_CLICK_DIST_PX 8
 #define UI_TIP_TEXT_CAP 192u
 #define UI_FULL_TEXT_CAP 192u
 #define UI_BINDING_COUNT 8u
+/* T-100 (HR-002-8j): bindings screen geometry/behaviour thresholds. */
+#define UI_BIND_AUX_COUNT 12u
+#define UI_BIND_AUX_VISIBLE 5u
+#define UI_BIND_US_MIN 1000u
+#define UI_BIND_US_MAX 2100u
+#define UI_BIND_US_STEP 25u
+#define UI_BIND_US_MIN_SPAN 50u
+#define UI_BIND_RISE_PERMILLE_DEFAULT 150u
+#define UI_BIND_AUX_X 784.0f
+#define UI_BIND_AUX_Y 368.0f
+#define UI_BIND_AUX_W 408.0f
+#define UI_BIND_AUX_H 124.0f
 #define UI_CAL_STEP_COUNT 6u
 #define UI_CAL_TIMEOUT_TICKS (20u * MT_TICK_HZ)
 #define UI_DETECT_HOLD_TICKS (300u * MT_TICK_HZ / 1000u)
@@ -65,6 +77,7 @@ typedef enum {
 /* T-085: scrollbar containers (ui_hit.row for UI_HIT_SCROLL). */
 #define UI_SCROLL_SETTINGS 1u
 #define UI_SCROLL_LICENSES 2u
+#define UI_SCROLL_BINDINGS_AUX 3u
 
 typedef struct {
     int arrows;   /* 1 = value row with <- / -> zones */
@@ -96,6 +109,8 @@ typedef struct {
     uint16_t hi;
     uint8_t set;
     uint8_t reserved;
+    uint8_t source; /* T-100: HID switch source (0 axis, 1 button) */
+    uint8_t index;  /* T-100: axis 0..7 / button 0..31 */
 } ui_binding;
 
 struct ui_ctx {
@@ -223,6 +238,19 @@ struct ui_ctx {
     uint8_t detect_pending_lo_pos;
     uint8_t detect_pending_hi_pos;
 
+    /* T-100: HR-002-8j bindings — live AUX values, rise detection, range editor. */
+    uint8_t bind_aux_scroll;
+    uint8_t bind_aux_connected;
+    uint8_t bind_dirty;
+    uint8_t bind_edit_field; /* 0 = min, 1 = max */
+    uint16_t bind_rise_permille;
+    float bind_aux_val[UI_BIND_AUX_COUNT];
+    float bind_prev_val[UI_BIND_AUX_COUNT];
+    float bind_candidate_lo;
+    float bind_candidate_hi;
+    uint8_t bind_candidate_source;
+    uint8_t bind_candidate_index;
+
     /* flight / results */
     mt_tick_t flight_start_tick;
     uint8_t has_result;
@@ -321,6 +349,10 @@ void ui_bindings_start_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick);
 void ui_bindings_cancel_detect(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick);
 void ui_bindings_confirm(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick);
 void ui_bindings_clear(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick);
+void ui_bindings_adjust_range(struct ui_ctx *ctx, ui_state *st, uint8_t func, int field, int dir,
+                              mt_tick_t tick);
+void ui_bindings_set_rise_threshold_permille(struct ui_ctx *ctx, uint16_t permille);
+uint16_t ui_bindings_get_rise_threshold_permille(const struct ui_ctx *ctx);
 void ui_tip_hide(struct ui_ctx *ctx, uint8_t reason);
 void ui_tip_show(struct ui_ctx *ctx, const ui_hit *hit, uint8_t reason, mt_tick_t tick);
 void ui_tips_refresh_focus(struct ui_ctx *ctx, const ui_state *st, mt_tick_t tick);

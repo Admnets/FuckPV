@@ -879,8 +879,9 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
 /* ------------------------------------------------------------------ BINDINGS */
 
 void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
-    static const char *keys[4] = {"↑↓", "Enter/→", "Del", "Esc"};
-    static const char *labels[4] = {"hint.select", "hint.assign", "hint.clear", "hint.cancel"};
+    static const char *keys[5] = {"↑↓", "Enter", "←→", "Q/E", "Esc"};
+    static const char *labels[5] = {"hint.select", "hint.assign", "bind.hint_range",
+                                    "bind.hint_field", "hint.cancel"};
     static const char *fn_keys[8] = {"bind.arm",      "bind.prearm",  "bind.mode",
                                      "bind.flip",     "bind.beeper",  "bind.vtx_pit",
                                      "bind.blackbox", "bind.free_aux"};
@@ -968,6 +969,7 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
     {
         float dx = 784.0f, dy = 216.0f, dw = 408.0f, dh = 150.0f;
         int btn_hover = ui_hit_hovered(ctx, 0x9200u);
+        int cancel_hover = ui_hit_hovered(ctx, 0x9201u);
         ui_d_well(ctx, dx, dy, dw, dh);
         if (ctx->detect_conflict) {
             const uint8_t aux = ctx->detect_conflict_aux;
@@ -998,8 +1000,13 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             {
                 const char *blab = ui_tr(
                     ctx, ctx->detect_conflict_reason == 2u ? "bind.retry" : "bind.confirm_replace");
-                ui_d_button(ctx, dx + 12.0f, dy + 78.0f, dw - 24.0f, 40.0f, blab, 1, btn_hover);
-                ui_d_hit(ctx, 0x9200u, UI_HIT_ACTION, 0u, 0, 0u, dx + 12.0f, dy + 78.0f, dw - 24.0f,
+                /* T-100 (HR-002-8j2): «Отмена» рядом с подтверждением замены. */
+                ui_d_button(ctx, dx + 12.0f, dy + 78.0f, 232.0f, 40.0f, blab, 1, btn_hover);
+                ui_d_hit(ctx, 0x9200u, UI_HIT_ACTION, 0u, 0, 0u, dx + 12.0f, dy + 78.0f, 232.0f,
+                         40.0f);
+                ui_d_button(ctx, dx + 254.0f, dy + 78.0f, 142.0f, 40.0f, ui_tr(ctx, "bind.cancel"),
+                            0, cancel_hover);
+                ui_d_hit(ctx, 0x9201u, UI_HIT_ACTION, 1u, 1, 0u, dx + 254.0f, dy + 78.0f, 142.0f,
                          40.0f);
             }
         } else if (ctx->detect_timeout) {
@@ -1049,26 +1056,43 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                      40.0f);
         }
     }
+    /* T-100 (HR-002-8j3): окно со скроллбаром, 12 баров AUX, белая полоска — реальное значение. */
     {
-        float ax = 784.0f, ay = 386.0f;
-        for (i = 0; i < 4; i++) {
-            float y = ay + (float)i * 30.0f;
+        float wx = UI_BIND_AUX_X, wy = UI_BIND_AUX_Y, ww = UI_BIND_AUX_W, wh = UI_BIND_AUX_H;
+        int scroll = (int)ctx->bind_aux_scroll;
+        int row;
+        int max_scroll = (int)UI_BIND_AUX_COUNT - (int)UI_BIND_AUX_VISIBLE;
+        if (scroll < 0)
+            scroll = 0;
+        if (scroll > max_scroll)
+            scroll = max_scroll;
+        ui_d_well(ctx, wx, wy, ww, wh);
+        for (row = 0; row < (int)UI_BIND_AUX_VISIBLE; row++) {
+            int ci = scroll + row;
+            float y = wy + 6.0f + (float)row * 22.0f;
+            float lx = wx + 8.0f;
+            float bx = wx + 56.0f;
+            float bw = 236.0f;
             int used = 0;
             uint32_t k;
+            if (ci >= (int)UI_BIND_AUX_COUNT)
+                break;
             for (k = 0u; k < UI_BINDING_COUNT; k++) {
-                if (ctx->bindings[k].set && ctx->bindings[k].aux == (uint8_t)i)
+                if (ctx->bindings[k].set && ctx->bindings[k].aux == (uint8_t)ci) {
                     used = 1;
+                    break;
+                }
             }
             buf[0] = '\0';
             ui_s2_cat(buf, sizeof(buf), "AUX");
-            ui_s2_cat_int(buf, sizeof(buf), i + 1);
-            ui_d_text_clip(ctx, ax, y + 1.0f, 64.0f, buf, 1, used ? UI_COL_CYAN : UI_COL_DIM,
+            ui_s2_cat_int(buf, sizeof(buf), ci + 1);
+            ui_d_text_clip(ctx, lx, y + 1.0f, 46.0f, buf, 1, used ? UI_COL_CYAN : UI_COL_DIM,
                            UI_LAYER_CONTENT, 0, 0u, NULL);
-            ui_d_well(ctx, ax + 70.0f, y, 250.0f, 14.0f);
+            ui_d_well(ctx, bx, y, bw, 16.0f);
             if (used) {
                 uint32_t kk;
                 for (kk = 0u; kk < UI_BINDING_COUNT; kk++) {
-                    if (ctx->bindings[kk].set && ctx->bindings[kk].aux == (uint8_t)i) {
+                    if (ctx->bindings[kk].set && ctx->bindings[kk].aux == (uint8_t)ci) {
                         float lo = (float)ctx->bindings[kk].lo;
                         float hi2 = (float)ctx->bindings[kk].hi;
                         float x0, x1;
@@ -1080,27 +1104,45 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                             hi2 = lo;
                         if (hi2 > 2100.0f)
                             hi2 = 2100.0f;
-                        x0 = ax + 72.0f + (lo - 1000.0f) / 1100.0f * 246.0f;
-                        x1 = ax + 72.0f + (hi2 - 1000.0f) / 1100.0f * 246.0f;
-                        if (x0 < ax + 72.0f)
-                            x0 = ax + 72.0f;
-                        if (x1 > ax + 318.0f)
-                            x1 = ax + 318.0f;
+                        x0 = bx + 2.0f + (lo - 1000.0f) / 1100.0f * (bw - 4.0f);
+                        x1 = bx + 2.0f + (hi2 - 1000.0f) / 1100.0f * (bw - 4.0f);
+                        if (x0 < bx + 2.0f)
+                            x0 = bx + 2.0f;
+                        if (x1 > bx + bw - 2.0f)
+                            x1 = bx + bw - 2.0f;
                         if (x1 < x0 + 2.0f)
                             x1 = x0 + 2.0f;
-                        if (x1 > ax + 318.0f)
-                            x1 = ax + 318.0f;
-                        ui_d_quad(ctx, x0, y + 2.0f, x1 - x0, 10.0f, UI_COL_AMBER,
+                        if (x1 > bx + bw - 2.0f)
+                            x1 = bx + bw - 2.0f;
+                        ui_d_quad(ctx, x0, y + 3.0f, x1 - x0, 10.0f, UI_COL_AMBER,
                                   UI_LAYER_CONTENT + 1u);
                         break;
                     }
                 }
             }
+            if (ctx->bind_aux_connected) {
+                float v = ctx->bind_aux_val[ci];
+                float mx;
+                if (!(v == v))
+                    v = 0.0f;
+                if (v < -1.0f)
+                    v = -1.0f;
+                if (v > 1.0f)
+                    v = 1.0f;
+                mx = bx + 2.0f + (v + 1.0f) * 0.5f * (bw - 4.0f);
+                if (mx < bx + 2.0f)
+                    mx = bx + 2.0f;
+                if (mx > bx + bw - 2.0f)
+                    mx = bx + bw - 2.0f;
+                /* белая вертикальная полоска выступает на 2 px за границы бара */
+                ui_d_quad(ctx, mx - 1.5f, y - 2.0f, 3.0f, 20.0f, UI_COL_WHITE,
+                          UI_LAYER_CONTENT + 2u);
+            }
             buf2[0] = '\0';
             if (used) {
                 int found = 0;
                 for (k = 0u; k < UI_BINDING_COUNT; k++) {
-                    if (ctx->bindings[k].set && ctx->bindings[k].aux == (uint8_t)i) {
+                    if (ctx->bindings[k].set && ctx->bindings[k].aux == (uint8_t)ci) {
                         ui_s2_cat_int(buf2, sizeof(buf2), (int32_t)ctx->bindings[k].lo);
                         ui_s2_cat(buf2, sizeof(buf2), "–");
                         ui_s2_cat_int(buf2, sizeof(buf2), (int32_t)ctx->bindings[k].hi);
@@ -1112,13 +1154,56 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                     ui_s2_cat(buf2, sizeof(buf2), "—");
             } else
                 ui_s2_cat(buf2, sizeof(buf2), "—");
-            ui_d_text_clip(ctx, ax + 332.0f, y + 1.0f, 76.0f, buf2, 1, UI_COL_HI, UI_LAYER_CONTENT,
-                           0, 0u, NULL);
+            ui_d_text_clip(ctx, bx + bw + 4.0f, y + 1.0f, 76.0f, buf2, 1, UI_COL_HI,
+                           UI_LAYER_CONTENT, 0, 0u, NULL);
+        }
+        ui_d_scrollbar(ctx, wx + 386.0f, wy + 4.0f, 16.0f, wh - 8.0f, (uint16_t)scroll,
+                       (uint16_t)UI_BIND_AUX_VISIBLE, (uint16_t)UI_BIND_AUX_COUNT, 0x9400u,
+                       UI_SCROLL_BINDINGS_AUX);
+    }
+    /* T-100 (HR-002-8j4): редактируемые МИН/МАКС выбранной привязки со стрелками ←/→. */
+    {
+        float rx = 784.0f, ry = 496.0f, rw = 408.0f, rh = 42.0f;
+        const ui_binding *b = &ctx->bindings[sel];
+        int field;
+        ui_d_well(ctx, rx, ry, rw, rh);
+        for (field = 0; field < 2; field++) {
+            float fx = rx + 8.0f + (float)field * 204.0f;
+            uint32_t lid = 0x9310u + (uint32_t)field * 2u;
+            uint32_t rid = lid + 1u;
+            int hov_l = ui_hit_hovered(ctx, lid);
+            int hov_r = ui_hit_hovered(ctx, rid);
+            int en = b->set ? 1 : 0;
+            uint32_t cl = !en ? UI_COL_DIM : (hov_l ? UI_COL_AMBER : UI_COL_HI);
+            uint32_t cr = !en ? UI_COL_DIM : (hov_r ? UI_COL_AMBER : UI_COL_HI);
+            uint32_t cv = !en ? UI_COL_DIM
+                              : (((int)ctx->bind_edit_field == field) ? UI_COL_AMBER : UI_COL_HI);
+            ui_d_text_clip(ctx, fx, ry + 13.0f, 36.0f,
+                           ui_tr(ctx, field == 0 ? "bind.range_min" : "bind.range_max"), 1,
+                           UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u, NULL);
+            ui_d_text_clip_align(ctx, fx + 40.0f, ry + 11.0f, 24.0f, 24.0f, "←", 1, cl,
+                                 UI_LAYER_CONTENT, 0, 1, 0u, NULL);
+            buf[0] = '\0';
+            if (en) {
+                ui_s2_cat_int(buf, sizeof(buf), field == 0 ? (int32_t)b->lo : (int32_t)b->hi);
+            } else {
+                ui_s2_cat(buf, sizeof(buf), "—");
+            }
+            ui_d_text_clip_align(ctx, fx + 68.0f, ry + 11.0f, 68.0f, 68.0f, buf, 1, cv,
+                                 UI_LAYER_CONTENT, 0, 1, 0u, NULL);
+            ui_d_text_clip_align(ctx, fx + 140.0f, ry + 11.0f, 24.0f, 24.0f, "→", 1, cr,
+                                 UI_LAYER_CONTENT, 0, 1, 0u, NULL);
+            if (en) {
+                ui_d_hit(ctx, lid, UI_HIT_ARROW, (uint16_t)field, -1, (uint16_t)sel, fx + 38.0f,
+                         ry + 2.0f, 28.0f, 38.0f);
+                ui_d_hit(ctx, rid, UI_HIT_ARROW, (uint16_t)field, 1, (uint16_t)sel, fx + 138.0f,
+                         ry + 2.0f, 28.0f, 38.0f);
+            }
         }
     }
     {
         const ui_binding *b = &ctx->bindings[sel];
-        float y = 520.0f;
+        float y = 544.0f;
         ui_d_text(ctx, 784.0f, y, ui_tr(ctx, "bind.result"), 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
         buf[0] = '\0';
         if (ctx->detect_conflict)
@@ -1138,9 +1223,9 @@ void ui_d_screen_bindings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                              ctx->detect_conflict ? UI_COL_ERR : UI_COL_OK, UI_LAYER_CONTENT, 0, 2,
                              0u, NULL);
     }
-    ui_d_text_wrap(ctx, 784.0f, 552.0f, 408.0f, ui_tr(ctx, "bind.timeout_note"), 1, UI_COL_DIM,
+    ui_d_text_wrap(ctx, 784.0f, 566.0f, 408.0f, ui_tr(ctx, "bind.timeout_note"), 1, UI_COL_DIM,
                    UI_LAYER_CONTENT, 0);
-    ui_d_hintbar(ctx, st, in, keys, labels, 4);
+    ui_d_hintbar(ctx, st, in, keys, labels, 5);
 }
 
 /* ------------------------------------------------------------------ frame */

@@ -95,6 +95,7 @@ typedef enum {
     SCEN_SNR, /* T-096: полёт + ручное изменение SNR (вариант C) */
     SCEN_RESTART,
     SCEN_DBLCLICK,
+    SCEN_BINDINGS,
     SCEN_HOTPLUG /* T-101: hot-plug HID и выбор устройства */
 } app_scenario;
 
@@ -400,6 +401,21 @@ static const scen_key g_keys_calib[] = {
     {92, MT_APP_KEY_BACK, 1},
     {93, MT_APP_KEY_BACK, 0}};
 
+/* T-100 (HR-002-8j1..8j4): привязки — фронт AUX4 вверх (AUX2 вниз игнорируется),
+ * затем правка МИН/МАКС стрелками и сохранение HID-профиля. */
+static const scen_key g_keys_bindings[] = {
+    {5, MT_APP_KEY_DOWN, 1},       {6, MT_APP_KEY_DOWN, 0},       {7, MT_APP_KEY_CONFIRM, 1},
+    {8, MT_APP_KEY_CONFIRM, 0},    {12, MT_APP_KEY_TAB_NEXT, 1},  {13, MT_APP_KEY_TAB_NEXT, 0},
+    {16, MT_APP_KEY_TAB_NEXT, 1},  {17, MT_APP_KEY_TAB_NEXT, 0},  {20, MT_APP_KEY_DOWN, 1},
+    {21, MT_APP_KEY_DOWN, 0},      {22, MT_APP_KEY_DOWN, 1},      {23, MT_APP_KEY_DOWN, 0},
+    {24, MT_APP_KEY_DOWN, 1},      {25, MT_APP_KEY_DOWN, 0},      {28, MT_APP_KEY_CONFIRM, 1},
+    {29, MT_APP_KEY_CONFIRM, 0},   {34, MT_APP_KEY_UP, 1},        {35, MT_APP_KEY_UP, 0},
+    {38, MT_APP_KEY_CONFIRM, 1},   {39, MT_APP_KEY_CONFIRM, 0},   {110, MT_APP_KEY_RIGHT, 1},
+    {111, MT_APP_KEY_RIGHT, 0},    {116, MT_APP_KEY_RIGHT, 1},    {117, MT_APP_KEY_RIGHT, 0},
+    {122, MT_APP_KEY_TAB_NEXT, 1}, {123, MT_APP_KEY_TAB_NEXT, 0}, {128, MT_APP_KEY_LEFT, 1},
+    {129, MT_APP_KEY_LEFT, 0},     {134, MT_APP_KEY_BACK, 1},     {135, MT_APP_KEY_BACK, 0},
+    {140, MT_APP_KEY_BACK, 1},     {141, MT_APP_KEY_BACK, 0}};
+
 static const scen_key g_keys_input[] = {
     {5, MT_APP_KEY_DOWN, 1},        {6, MT_APP_KEY_DOWN, 0},        {7, MT_APP_KEY_UP, 1},
     {8, MT_APP_KEY_UP, 0},          {9, MT_APP_KEY_CONFIRM, 1},     {10, MT_APP_KEY_CONFIRM, 0},
@@ -576,6 +592,8 @@ static const char *scenario_name(app_scenario s) {
         return "restart";
     case SCEN_DBLCLICK:
         return "dblclick";
+    case SCEN_BINDINGS:
+        return "bindings";
     case SCEN_HOTPLUG:
         return "hotplug";
     default:
@@ -604,6 +622,8 @@ static int scenario_default_frames(app_scenario s) {
     case SCEN_RESTART:
         return 230;
     case SCEN_DBLCLICK:
+        return 160;
+    case SCEN_BINDINGS:
         return 160;
     case SCEN_HOTPLUG:
         return 190;
@@ -1776,6 +1796,18 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
             return;
         }
     }
+    if (ctx->opt.scenario == SCEN_BINDINGS && ctx->uist.screen == UI_SCREEN_BINDINGS) {
+        /* AUX2 (axis5): high -> low (descending) на кадре 72 — игнорируется;
+         * AUX4 (axis7): low -> high на кадре 80 — привязка FREE AUX. */
+        a[4] = 0;
+        a[5] = (frame_no < 72) ? 2047 : 0;
+        a[6] = 0;
+        a[7] = (frame_no < 80) ? 0 : 2047;
+        raw_fill(&r, a);
+        r.tick_hint = (uint32_t)ctx->app_tick;
+        (void)hid_inject_sample(&r);
+        return;
+    }
     if (ctx->uist.screen == UI_SCREEN_FLIGHT || ctx->uist.screen == UI_SCREEN_PAUSE) {
         if (ctx->opt.scenario == SCEN_STAGE4 || ctx->opt.scenario == SCEN_STAGE4_BANDO ||
             ctx->opt.scenario == SCEN_INPUT) {
@@ -2202,6 +2234,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
         keys = g_keys_dblclick;
         n = sizeof(g_keys_dblclick) / sizeof(g_keys_dblclick[0]);
         break;
+    case SCEN_BINDINGS:
+        keys = g_keys_bindings;
+        n = sizeof(g_keys_bindings) / sizeof(g_keys_bindings[0]);
+        break;
     case SCEN_HOTPLUG:
         keys = g_keys_hotplug;
         n = sizeof(g_keys_hotplug) / sizeof(g_keys_hotplug[0]);
@@ -2354,7 +2390,7 @@ static void usage(FILE *out) {
                  "              [--width W] [--height H] [--frames N]\n"
                  "              [--headless | --smoke]\n"
                  "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|"
-                 "select|snr|restart|dblclick|hotplug]\n"
+                 "select|snr|restart|dblclick|bindings|hotplug]\n"
                  "              [--settings <file>] [--no-save] [--snr <dB>]\n"
                  "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
                  "              [--input auto|synthetic|keyboard]\n"
@@ -2479,6 +2515,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_RESTART;
     else if (strcmp(s, "dblclick") == 0)
         *out = SCEN_DBLCLICK;
+    else if (strcmp(s, "bindings") == 0)
+        *out = SCEN_BINDINGS;
     else if (strcmp(s, "hotplug") == 0)
         *out = SCEN_HOTPLUG;
     else

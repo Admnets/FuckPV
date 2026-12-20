@@ -1,9 +1,10 @@
 /* test_ui_layer.c — unit/contract/golden tests for ui_layer (T-074).
  * Links ui_layer with no GL: mock rr_draw_list + platform_hid stubs.
  */
+#include "ui_internal.h"
 #include "mt_api/ui_layer.h"
-#include "mt_api/platform_hid.h"
 #include "mt_api/core_math.h"
+#include "mt_api/platform_hid.h"
 #include "mt_api/render_retro.h"
 
 #include <stdio.h>
@@ -403,6 +404,123 @@ static void setup_cal_profile(void) {
         g_profile.rate[i] = 1.0f;
     }
     g_profile_present = 1;
+}
+
+static void push_bind_raw8(const int32_t axes[8], uint32_t buttons) {
+    hid_raw_sample *r;
+    int i;
+    if (g_raw_count >= (int)(sizeof(g_raws) / sizeof(g_raws[0])))
+        return;
+    r = &g_raws[g_raw_count++];
+    memset(r, 0, sizeof(*r));
+    r->axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r->axis_raw[i] = axes ? axes[i] : 1024;
+    r->buttons = buttons;
+    r->button_count = 32u;
+    r->report_len = 19u;
+}
+
+static void bind_tick(ui_ctx *ctx, ui_state *st, mt_tick_t tick, const int32_t axes[8],
+                      uint32_t buttons) {
+    ui_input_frame f;
+    push_bind_raw8(axes, buttons);
+    make_input(&f, tick);
+    (void)ui_update(ctx, st, &f);
+}
+
+static void setup_bind_profile(void) {
+    int i;
+    memset(&g_profile, 0, sizeof(g_profile));
+    g_profile.struct_size = (uint32_t)sizeof(g_profile);
+    g_profile.format_version = 1u;
+    g_profile.channel_count = 8u;
+    g_profile.layout.axis_count = 8u;
+    for (i = 0; i < 8; i++) {
+        g_profile.layout.axis[i].usage = (uint16_t)(0x30 + i);
+        g_profile.layout.axis[i].bit_size = 16u;
+        g_profile.layout.axis[i].logical_min = 0;
+        g_profile.layout.axis[i].logical_max = 2047;
+    }
+    for (i = 0; i < 16; i++)
+        g_profile.src_axis[i] = 0xFFu;
+    for (i = 0; i < 4; i++) {
+        g_profile.src_axis[i] = (uint8_t)i;
+        g_profile.rate[i] = 1.0f;
+    }
+    g_profile.switch_count = 3u;
+    snprintf(g_profile.switches[0].name, sizeof(g_profile.switches[0].name), "%s", "arm");
+    g_profile.switches[0].source = 0u;
+    g_profile.switches[0].index = 4u;
+    g_profile.switches[0].positions = 2u;
+    g_profile.switches[0].aux_channel = 0u;
+    g_profile.switches[0].threshold_milli[0] = -350;
+    g_profile.switches[0].threshold_milli[1] = 350;
+    snprintf(g_profile.switches[1].name, sizeof(g_profile.switches[1].name), "%s", "mode");
+    g_profile.switches[1].source = 0u;
+    g_profile.switches[1].index = 5u;
+    g_profile.switches[1].positions = 3u;
+    g_profile.switches[1].aux_channel = 1u;
+    g_profile.switches[1].threshold_milli[0] = -350;
+    g_profile.switches[1].threshold_milli[1] = 350;
+    snprintf(g_profile.switches[2].name, sizeof(g_profile.switches[2].name), "%s", "beeper");
+    g_profile.switches[2].source = 0u;
+    g_profile.switches[2].index = 6u;
+    g_profile.switches[2].positions = 2u;
+    g_profile.switches[2].aux_channel = 2u;
+    g_profile.switches[2].threshold_milli[0] = -350;
+    g_profile.switches[2].threshold_milli[1] = 350;
+    g_profile_present = 1;
+}
+
+static const ui_hit *find_hit(const ui_ctx *ctx, uint32_t id) {
+    uint32_t i;
+    if (!ctx)
+        return NULL;
+    for (i = 0u; i < ctx->hit_count; i++) {
+        if (ctx->hits[i].id == id)
+            return &ctx->hits[i];
+    }
+    return NULL;
+}
+
+static void click_virtual(ui_ctx *ctx, ui_state *st, int x, int y, mt_tick_t tick) {
+    ui_input_frame f;
+    make_input(&f, tick);
+    f.pointer.connected = 1u;
+    f.pointer.x_px = x;
+    f.pointer.y_px = y;
+    f.pointer.buttons = 1u;
+    (void)ui_update(ctx, st, &f);
+    make_input(&f, tick + 1);
+    f.pointer.connected = 1u;
+    f.pointer.x_px = x;
+    f.pointer.y_px = y;
+    f.pointer.buttons = 0u;
+    (void)ui_update(ctx, st, &f);
+}
+
+static const hid_switch_cfg *find_sw(const hid_profile *p, const char *name) {
+    int i;
+    if (!p || !name)
+        return NULL;
+    for (i = 0; i < (int)p->switch_count && i < (int)HID_MAX_SWITCHES; i++) {
+        if (strcmp(p->switches[i].name, name) == 0)
+            return &p->switches[i];
+    }
+    return NULL;
+}
+
+static int count_white_markers(const struct rr_draw_list *dl) {
+    uint32_t i;
+    int n = 0;
+    for (i = 0u; i < dl->rec_count; i++) {
+        const rr_draw_cmd *c = &dl->rec[i];
+        if (c->kind == (uint32_t)RR_CMD_QUAD && c->color == UI_COL_WHITE && c->rect[2] > 2.0f &&
+            c->rect[2] < 4.0f && c->rect[3] > 16.5f && c->rect[3] < 22.0f)
+            n++;
+    }
+    return n;
 }
 
 static uint32_t poll_events(ui_ctx *ctx, ui_event *out, uint32_t cap) {
@@ -1436,7 +1554,7 @@ static void test_build_all_screens_and_golden(void) {
     {
         static const uint64_t g_main = 0xae53aeae368ab21aULL, g_set_input = 0xf586677c41d8665fULL,
                               g_flight = 0xad622f9b48b93bceULL, g_cal = 0x090e29af2ff4fe56ULL,
-                              g_bind = 0x21bea4763e367259ULL, g_modal = 0xd5ad499059fa2296ULL,
+                              g_bind = 0xec6720fa4ad8f336ULL, g_modal = 0xd5ad499059fa2296ULL,
                               g_640 = 0x66ebbbced466c6a9ULL;
         ui_state_init(ctx, &st);
         make_frame(&fi, 1000, 1280, 720);
@@ -3144,6 +3262,448 @@ static void test_hr001_levels_selection(void) {
     ui_destroy(ctx);
 }
 
+/* T-100 (HR-002-8j1): привязка по фронту меньшее->большее, порог ~15%. */
+static void test_t100_bindings_rise_algorithm(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_event ev[128];
+    uint32_t n;
+    mt_tick_t t = 2000;
+    int32_t base[8] = {1024, 1024, 1024, 1024, 0, 2047, 0, 0};
+    int32_t cur[8];
+    const hid_switch_cfg *sw;
+    reset_stubs();
+    setup_bind_profile();
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_BINDINGS, t);
+    t += 10;
+    CHECK(st.focus == 0u, "T-100: bindings focus ARM");
+    CHECK(ctx->bindings[0].set == 1u && ctx->bindings[0].aux == 0u,
+          "T-100: arm switch loaded from profile");
+    CHECK(ctx->bindings[2].set == 1u && ctx->bindings[2].aux == 1u &&
+              ctx->bindings[2].positions == 3u,
+          "T-100: 3-pos mode switch loaded from profile");
+    CHECK(ctx->bindings[7].set == 0u, "T-100: free aux unset from profile");
+    tap_key(ctx, &st, UI_KEY_UP, t);
+    t += 10;
+    CHECK(st.focus == 7u, "T-100: select FREE AUX row");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    /* baseline: AUX2 (axis5) high; AUX1/AUX3/AUX4 low */
+    bind_tick(ctx, &st, t, base, 0);
+    t += 133;
+    CHECK(ctx->bind_aux_connected == 1u && ctx->detect_seen == 1u, "T-100: baseline captured");
+    /* descending AUX2 high -> low: must not bind */
+    memcpy(cur, base, sizeof(cur));
+    cur[5] = 0;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 0u, "T-100: descending edge ignored");
+    bind_tick(ctx, &st, t + 2500, cur, 0);
+    t += 2650;
+    CHECK(ctx->bindings[7].set == 0u && ctx->detect_conflict == 0u,
+          "T-100: descending edge does not bind");
+    n = poll_events(ctx, ev, 128);
+    CHECK(!events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x2000u + 7u, 5u),
+          "T-100: no conflict on descending edge");
+    /* rising AUX4 (axis7) low -> high */
+    memcpy(cur, base, sizeof(cur));
+    cur[5] = 0;
+    cur[7] = 2047;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 1u && ctx->detect_pending_aux == 3u,
+          "T-100: rising edge on AUX4 detected");
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    bind_tick(ctx, &st, t + UI_DETECT_HOLD_TICKS, cur, 0);
+    t += (mt_tick_t)UI_DETECT_HOLD_TICKS + 100;
+    CHECK(ctx->bindings[7].set == 1u && ctx->bindings[7].aux == 3u,
+          "T-100: FREE AUX bound to AUX4");
+    CHECK(ctx->bindings[7].lo == 1700u && ctx->bindings[7].hi == 2100u,
+          "T-100: default range for high edge (1700-2100)");
+    CHECK(g_set_profile_calls >= 1u, "T-100: binding applied to HID profile");
+    sw = find_sw(&g_last_set_profile, "free_aux");
+    CHECK(sw != NULL && sw->aux_channel == 3u, "T-100: profile has free_aux on AUX4");
+    CHECK((st.pending_request & UI_REQ_SAVE_HID_PROFILE) != 0u,
+          "T-100: SAVE_HID_PROFILE requested");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x2000u + 7u, 3u),
+          "T-100: binding applied event");
+    /* emulate active profile updated by hid_set_profile */
+    g_profile = g_last_set_profile;
+    /* threshold 25%: a 20% 6-position step must not trigger */
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    CHECK(st.focus == 1u, "T-100: select PREARM row");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    ui_bindings_set_rise_threshold_permille(ctx, 250u);
+    CHECK(ui_bindings_get_rise_threshold_permille(ctx) == 250u,
+          "T-100: rise threshold configurable");
+    memcpy(cur, base, sizeof(cur));
+    cur[5] = 0;
+    cur[7] = 0;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    cur[5] = 410; /* ~20% of full 0..2047 range */
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 0u && ctx->detect_pending_aux == 0xFFu,
+          "T-100: 20% rise rejected at 25% threshold");
+    ui_bindings_set_rise_threshold_permille(ctx, 150u);
+    CHECK(ui_bindings_get_rise_threshold_permille(ctx) == 150u, "T-100: threshold back to 15%");
+    cur[5] = 0;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    cur[5] = 308; /* ~15.05% of full range */
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 1u && ctx->detect_pending_aux == 1u,
+          "T-100: 15% rise accepted at 15% threshold (AUX2)");
+    ui_bindings_cancel_detect(ctx, &st, t);
+    t += 134;
+    /* 14.6% rise rejected at 15%, accepted at 14% */
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    memcpy(cur, base, sizeof(cur));
+    cur[5] = 0;
+    cur[7] = 0;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    cur[5] = 300;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 0u, "T-100: 14.6% rise rejected at 15%");
+    ui_bindings_set_rise_threshold_permille(ctx, 140u);
+    cur[5] = 0;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    cur[5] = 300;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 1u && ctx->detect_pending_aux == 1u,
+          "T-100: 14.6% rise accepted at 14% threshold");
+    ui_bindings_cancel_detect(ctx, &st, t);
+    t += 134;
+    /* button source on another channel (AUX11 = button 0) */
+    if (g_profile.switch_count < HID_MAX_SWITCHES) {
+        hid_switch_cfg *bsw = &g_profile.switches[g_profile.switch_count++];
+        memset(bsw, 0, sizeof(*bsw));
+        snprintf(bsw->name, sizeof(bsw->name), "%s", "prearm");
+        bsw->source = 1u;
+        bsw->index = 0u;
+        bsw->positions = 2u;
+        bsw->aux_channel = 10u;
+        bsw->threshold_milli[0] = 0;
+        bsw->threshold_milli[1] = 0;
+    }
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    memset(cur, 0, sizeof(cur));
+    bind_tick(ctx, &st, t, cur, 0u);
+    t += 133;
+    bind_tick(ctx, &st, t, cur, 1u);
+    t += 133;
+    CHECK(ctx->detect_hold_started == 1u && ctx->detect_pending_aux == 10u,
+          "T-100: button rising edge on AUX11 detected");
+    bind_tick(ctx, &st, t, cur, 1u);
+    t += 133;
+    bind_tick(ctx, &st, t + UI_DETECT_HOLD_TICKS, cur, 1u);
+    CHECK(ctx->bindings[1].set == 1u && ctx->bindings[1].aux == 10u &&
+              ctx->bindings[1].source == 1u && ctx->bindings[1].index == 0u,
+          "T-100: PREARM bound from button switch to AUX11");
+    ui_destroy(ctx);
+}
+
+/* T-100 (HR-002-8j2): кнопка «Отмена» в конфликте занятого канала. */
+static void test_t100_bindings_cancel_button(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_event ev[128];
+    uint32_t n;
+    mt_tick_t t = 3000;
+    int32_t cur[8] = {1024, 1024, 1024, 1024, 0, 0, 0, 0};
+    ui_frame_in bfi;
+    const ui_hit *hit;
+    reset_stubs();
+    setup_bind_profile();
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_BINDINGS, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_UP, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
+    t += 10;
+    (void)poll_events(ctx, ev, 128);
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    cur[4] = 2047; /* AUX1 busy with ARM */
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 133;
+    bind_tick(ctx, &st, t + UI_DETECT_HOLD_TICKS, cur, 0);
+    t += (mt_tick_t)UI_DETECT_HOLD_TICKS + 100;
+    CHECK(ctx->detect_conflict == 1u && ctx->detect_conflict_aux == 0u &&
+              ctx->detect_conflict_reason == 1u,
+          "T-100: busy channel conflict raised");
+    make_frame(&bfi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &bfi) == UI_OK, "T-100: build conflict frame");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-100: emit conflict frame");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ПОДТВЕРДИТЬ ЗАМЕНУ") != NULL,
+          "T-100: confirm replace button drawn");
+    CHECK(strstr(g_dl.text_buf, "ОТМЕНА") != NULL, "T-100: cancel button drawn");
+    hit = find_hit(ctx, 0x9201u);
+    CHECK(hit != NULL && hit->kind == UI_HIT_ACTION && hit->aux == 1,
+          "T-100: cancel button hit zone");
+    n = poll_events(ctx, ev, 128);
+    (void)n;
+    if (hit) {
+        click_virtual(ctx, &st, (int)(hit->x + hit->w * 0.5f), (int)(hit->y + hit->h * 0.5f),
+                      t + 10);
+        t += 20;
+    }
+    CHECK(ctx->detect_conflict == 0u, "T-100: cancel clears conflict");
+    CHECK(ctx->bindings[7].set == 0u, "T-100: cancel keeps FREE AUX unbound");
+    CHECK(ctx->bindings[0].set == 1u && ctx->bindings[0].aux == 0u,
+          "T-100: cancel keeps ARM bound");
+    CHECK(g_set_profile_calls == 0u, "T-100: cancel does not modify HID profile");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x2000u + 7u, 2u),
+          "T-100: cancel event emitted");
+    ui_destroy(ctx);
+}
+
+/* T-100 (HR-002-8j3): AUX1..AUX12 в окне со скроллом, белая полоска значения. */
+static void test_t100_bindings_aux_bars_scroll(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    mt_tick_t t = 4000;
+    ui_frame_in fi;
+    int32_t cur[8] = {1024, 1024, 1024, 1024, 0, 0, 0, 2047};
+    int i;
+    int scroll_hits = 0;
+    const ui_hit *hit;
+    uint32_t k;
+    reset_stubs();
+    setup_bind_profile();
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_BINDINGS, t);
+    t += 10;
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: build bindings default");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-100: emit bindings default");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "AUX1\n") != NULL || strstr(g_dl.text_buf, "AUX1") != NULL,
+          "T-100: AUX1 bar drawn");
+    CHECK(strstr(g_dl.text_buf, "AUX5") != NULL, "T-100: AUX5 bar drawn in window");
+    CHECK(strstr(g_dl.text_buf, "AUX12") == NULL, "T-100: AUX12 hidden before scroll");
+    CHECK(count_white_markers(&g_dl) == 0, "T-100: no live marker before HID sample");
+    for (k = 0u; k < ctx->hit_count; k++) {
+        if (ctx->hits[k].kind == UI_HIT_SCROLL &&
+            ctx->hits[k].row == (uint16_t)UI_SCROLL_BINDINGS_AUX)
+            scroll_hits++;
+    }
+    CHECK(scroll_hits == 4, "T-100: AUX window scrollbar hit zones");
+    CHECK(ctx->bind_aux_scroll == 0u, "T-100: initial AUX scroll 0");
+    /* live value on AUX4 (axis7 high -> +1) */
+    bind_tick(ctx, &st, t, cur, 0);
+    t += 20;
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: build bindings with live value");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-100: emit bindings with live value");
+    rr_draw_list_end(&g_dl);
+    CHECK(count_white_markers(&g_dl) >= 1, "T-100: white channel value marker drawn");
+    {
+        int found_protrude = 0;
+        uint32_t r;
+        for (r = 0u; r < g_dl.rec_count; r++) {
+            const rr_draw_cmd *c = &g_dl.rec[r];
+            if (c->kind == (uint32_t)RR_CMD_QUAD && c->color == UI_COL_WHITE &&
+                c->rect[3] > 19.0f && c->rect[3] < 21.0f && c->rect[2] > 2.0f &&
+                c->rect[2] < 4.0f) {
+                if (c->rect[0] > 1060.0f && c->rect[0] < 1085.0f)
+                    found_protrude = 1;
+            }
+        }
+        CHECK(found_protrude, "T-100: white marker at AUX4 right edge, protrudes 2px");
+    }
+    /* wheel inside AUX window scrolls down */
+    {
+        ui_input_frame inp;
+        make_input(&inp, t);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 900;
+        inp.pointer.y_px = 420;
+        inp.pointer.wheel = -1;
+        (void)ui_update(ctx, &st, &inp);
+        t += 10;
+        CHECK(ctx->bind_aux_scroll == 1u, "T-100: wheel inside AUX window scrolls");
+    }
+    /* arrow click in scrollbar scrolls */
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: rebuild for scrollbar");
+    hit = NULL;
+    for (k = 0u; k < ctx->hit_count; k++) {
+        if (ctx->hits[k].kind == UI_HIT_SCROLL &&
+            ctx->hits[k].row == (uint16_t)UI_SCROLL_BINDINGS_AUX && ctx->hits[k].aux == 1)
+            hit = &ctx->hits[k];
+    }
+    CHECK(hit != NULL, "T-100: scrollbar down arrow hit");
+    if (hit) {
+        click_virtual(ctx, &st, (int)(hit->x + hit->w * 0.5f), (int)(hit->y + hit->h * 0.5f),
+                      t + 10);
+        t += 20;
+        CHECK(ctx->bind_aux_scroll == 2u, "T-100: scrollbar arrow step");
+    }
+    /* bounds: max scroll = 12 - 5 = 7, min = 0 */
+    for (i = 0; i < 20; i++)
+        ui_scroll_action(ctx, &st, UI_SCROLL_BINDINGS_AUX, 1, 1, 0u, t);
+    CHECK(ctx->bind_aux_scroll == 7u, "T-100: AUX scroll clamps at max (AUX12)");
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: build scrolled AUX list");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-100: emit scrolled AUX list");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "AUX12") != NULL, "T-100: AUX12 visible after scroll");
+    CHECK(strstr(g_dl.text_buf, "AUX8") != NULL, "T-100: AUX8 visible at max scroll");
+    CHECK(strstr(g_dl.text_buf, "AUX1\n") == NULL, "T-100: AUX1 hidden at max scroll");
+    for (i = 0; i < 20; i++)
+        ui_scroll_action(ctx, &st, UI_SCROLL_BINDINGS_AUX, -1, 1, 0u, t);
+    CHECK(ctx->bind_aux_scroll == 0u, "T-100: AUX scroll clamps at min (0)");
+    ui_destroy(ctx);
+}
+
+/* T-100 (HR-002-8j4): редактирование МИН/МАКС стрелками, границы, сохранение. */
+static void test_t100_bindings_range_editor(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_event ev[128];
+    uint32_t n;
+    mt_tick_t t = 5000;
+    ui_frame_in fi;
+    const ui_hit *hit;
+    int i;
+    hid_profile saved;
+    ui_ctx *ctx2;
+    ui_state st2;
+    reset_stubs();
+    setup_bind_profile();
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_BINDINGS, t);
+    t += 10;
+    CHECK(ctx->bindings[0].set == 1u && ctx->bindings[0].lo == 1358u &&
+              ctx->bindings[0].hi == 1743u,
+          "T-100: ARM range loaded from profile thresholds");
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: build range editor");
+    hit = find_hit(ctx, 0x9310u);
+    CHECK(hit != NULL && hit->kind == UI_HIT_ARROW && hit->row == 0u && hit->aux == -1,
+          "T-100: min left arrow hit");
+    hit = find_hit(ctx, 0x9311u);
+    CHECK(hit != NULL && hit->row == 0u && hit->aux == 1, "T-100: min right arrow hit");
+    hit = find_hit(ctx, 0x9313u);
+    CHECK(hit != NULL && hit->row == 1u && hit->aux == 1, "T-100: max right arrow hit");
+    hit = find_hit(ctx, 0x9311u);
+    if (hit) {
+        click_virtual(ctx, &st, (int)(hit->x + hit->w * 0.5f), (int)(hit->y + hit->h * 0.5f),
+                      t + 10);
+        t += 20;
+    }
+    CHECK(ctx->bindings[0].lo == 1383u, "T-100: min arrow increments by 25 us");
+    CHECK(g_set_profile_calls >= 1u, "T-100: range edit applied to profile");
+    CHECK((st.pending_request & UI_REQ_SAVE_HID_PROFILE) != 0u,
+          "T-100: range edit requests profile save");
+    {
+        const hid_switch_cfg *sw = find_sw(&g_last_set_profile, "arm");
+        CHECK(sw != NULL && sw->threshold_milli[0] != -350,
+              "T-100: profile threshold updated after min edit");
+    }
+    /* keyboard: min left back, clamp at 1000 */
+    tap_key(ctx, &st, UI_KEY_LEFT, t);
+    t += 10;
+    CHECK(ctx->bindings[0].lo == 1358u, "T-100: keyboard LEFT decrements min");
+    for (i = 0; i < 200; i++)
+        tap_key(ctx, &st, UI_KEY_LEFT, t + (mt_tick_t)i);
+    t += 210;
+    CHECK(ctx->bindings[0].lo == 1000u, "T-100: min clamps at 1000");
+    tap_key(ctx, &st, UI_KEY_LEFT, t);
+    t += 10;
+    CHECK(ctx->bindings[0].lo == 1000u, "T-100: min stays at lower bound");
+    /* switch to max with Q/E */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t);
+    t += 10;
+    CHECK(ctx->bind_edit_field == 1u, "T-100: Q/E toggles MIN/MAX field");
+    for (i = 0; i < 30; i++)
+        tap_key(ctx, &st, UI_KEY_RIGHT, t + (mt_tick_t)i);
+    t += 40;
+    CHECK(ctx->bindings[0].hi == 2100u, "T-100: max clamps at 2100");
+    for (i = 0; i < 60; i++)
+        tap_key(ctx, &st, UI_KEY_LEFT, t + (mt_tick_t)i);
+    t += 70;
+    CHECK(ctx->bindings[0].hi == 1050u, "T-100: max clamps at min + span (1050)");
+    tap_key(ctx, &st, UI_KEY_LEFT, t);
+    t += 10;
+    CHECK(ctx->bindings[0].hi == 1050u, "T-100: max stays at lower bound");
+    tap_key(ctx, &st, UI_KEY_RIGHT, t);
+    t += 10;
+    CHECK(ctx->bindings[0].hi == 1075u, "T-100: max increments by 25 us");
+    /* edit min cannot exceed max - span */
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t);
+    t += 10;
+    CHECK(ctx->bind_edit_field == 0u, "T-100: toggle back to MIN");
+    for (i = 0; i < 60; i++)
+        tap_key(ctx, &st, UI_KEY_RIGHT, t + (mt_tick_t)i);
+    t += 70;
+    CHECK(ctx->bindings[0].lo == 1025u, "T-100: min clamps at max - span (1025)");
+    /* pointer: max right arrow */
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: rebuild after keyboard edits");
+    hit = find_hit(ctx, 0x9313u);
+    if (hit) {
+        click_virtual(ctx, &st, (int)(hit->x + hit->w * 0.5f), (int)(hit->y + hit->h * 0.5f),
+                      t + 10);
+        t += 20;
+    }
+    CHECK(ctx->bindings[0].hi == 1100u, "T-100: pointer max arrow increments");
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x2300u),
+          "T-100: range change event emitted");
+    saved = g_last_set_profile;
+    /* reload from saved active profile */
+    g_profile = saved;
+    ctx2 = new_ctx_with_defaults(&st2);
+    (void)ui_go(ctx2, &st2, UI_SCREEN_BINDINGS, t + 100);
+    CHECK(ctx2->bindings[0].set == 1u && ctx2->bindings[0].lo == 1025u &&
+              ctx2->bindings[0].hi == 1100u,
+          "T-100: edited range restored from HID profile");
+    ui_destroy(ctx2);
+    /* clear -> switch aux becomes 0xFF, arrows hidden */
+    tap_key(ctx, &st, UI_KEY_DELETE, t);
+    t += 10;
+    CHECK(ctx->bindings[0].set == 0u && ctx->bindings[0].aux == 0xFFu,
+          "T-100: clear resets binding");
+    {
+        const hid_switch_cfg *sw = find_sw(&g_last_set_profile, "arm");
+        CHECK(sw != NULL && sw->aux_channel == 0xFFu, "T-100: clear disables profile switch");
+    }
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-100: build after clear");
+    CHECK(find_hit(ctx, 0x9310u) == NULL && find_hit(ctx, 0x9313u) == NULL,
+          "T-100: range arrows hidden for unset binding");
+    ui_destroy(ctx);
+}
+
 int main(void) {
     reset_stubs();
     test_header_contract();
@@ -3159,6 +3719,10 @@ int main(void) {
     test_hr001_ui_fixes();
     test_calibration_wizard();
     test_bindings_screen();
+    test_t100_bindings_rise_algorithm();
+    test_t100_bindings_cancel_button();
+    test_t100_bindings_aux_bars_scroll();
+    test_t100_bindings_range_editor();
     test_tips_and_pointer();
     test_sticks_and_switches();
     test_build_all_screens_and_golden();
