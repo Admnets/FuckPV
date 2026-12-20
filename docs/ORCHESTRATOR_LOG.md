@@ -1371,3 +1371,12 @@
 - decisions: T-113 done (6e054d9); T-089 done (b3d427b); README current_research обновлён строками 08/09; обязательный критерий 1920×1080 отражён в T-089 и отчёте; по указанию PO новые задачи после завершения ресёрчей НЕ начинать; AUDIT-010 остаётся planned; остановиться
 - next: Ждать указаний PO; новые задачи не начинать
 - refs: T-113; T-089; PR #100; PR #101; 6e054d9; b3d427b; L-146
+
+## L-148 — 2026-12-20 — T-089 addendum принят: пресеты графики/Ultra/True и кадры 60+ на 9600GT
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить PR #102 (addendum T-089): анализ гибких настроек vs пресетов, Ultra/True для сильных GPU, 6 PNG 1920×1080 кадров стресс-сцен с настройками 60+ и FRAMES.md; обновить STATUS/журнал
+- files: docs/current_research/09_9600gt_perf/report.md; docs/current_research/09_9600gt_perf/measurements.json; docs/current_research/09_9600gt_perf/frames/*.png; docs/current_research/09_9600gt_perf/frames/FRAMES.md; docs/current_research/README.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #102 CI: оба workflow зелёные (linux-x64/arm64, wasm-node, windows-msvc, windows-clangcl-cleanroom, betaflight-desktop/windows, llvmpipe-smoke); 6 PNG 1920×1080 RGB8, SHA-256 в FRAMES.md; в PR только docs/current_research/09_9600gt_perf/** + README; check_mojibake проверяется при коммите
+- decisions: T-089 addendum done (686b717): §12 рекомендует 5 курируемых пресетов по умолчанию (Performance/Competitive/Quality/Ultra/True) + Advanced под переключателем; для 9600 GT 60+ — Performance 25% (74–95 FPS), Competitive 30% (66–83 FPS), Quality 40% с оговоркой (60+ только race_ring); Ultra/True — для сильных GPU (100% native/все эффекты/возможный SSAA; на 9600 GT не 60+); в main GFX UI пока не применяются — реализация отдельными задачами; поздняя контрольная сессия ниже T-089 из-за фоновых спайков, нужен чистый повтор; новые задачи не начинать
+- next: Ждать указаний PO; новые задачи не начинать
+- refs: T-089; PR #102; 686b717; L-147
