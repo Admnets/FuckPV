@@ -248,7 +248,7 @@ uint16_t ui_focus_count_for(ui_screen s, uint8_t tab) {
     case UI_SCREEN_RECORDS:
         return 2u;
     case UI_SCREEN_SETTINGS: {
-        static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 9u, 6u, 7u};
+        static const uint8_t rows[UI_MAX_TABS] = {5u, 24u, 19u, 9u, 2u, 7u};
         return (tab < UI_MAX_TABS) ? rows[tab] : rows[0];
     }
     case UI_SCREEN_CALIBRATION:
@@ -261,7 +261,7 @@ uint16_t ui_focus_count_for(ui_screen s, uint8_t tab) {
 }
 
 int ui_settings_row_count(int tab) {
-    static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 9u, 6u, 7u};
+    static const uint8_t rows[UI_MAX_TABS] = {5u, 24u, 19u, 9u, 2u, 7u};
     if (tab < 0 || tab >= (int)UI_MAX_TABS)
         return rows[0];
     return rows[tab];
@@ -771,6 +771,10 @@ ui_ctx *ui_create(const ui_config *cfg, const mt_alloc *alloc) {
     ctx->a11y_scanlines = 0u;
     ctx->a11y_crt = 0u;
     ctx->a11y_flashes = 1u;
+    ui_gfx_defaults(&ctx->gfx);
+    ctx->gfx_gpu_tier = UI_GPU_TIER_UNKNOWN;
+    ctx->gfx_first_run = 0u;
+    ctx->gfx_gpu_renderer[0] = '\0';
     ctx->bindings[0].aux = 0u;
     ctx->bindings[0].positions = 2u;
     ctx->bindings[0].lo = 1700u;
@@ -817,13 +821,6 @@ ui_ctx *ui_create(const ui_config *cfg, const mt_alloc *alloc) {
     }
     ctx->bind_rise_permille = (uint16_t)UI_BIND_RISE_PERMILLE_DEFAULT;
     ctx->bind_edit_field = 0u;
-    ctx->gfx_res_idx = 0u;
-    ctx->gfx_window_mode = 0u;
-    ctx->gfx_quality = 1u;
-    ctx->gfx_vsync = 1u;
-    ctx->gfx_hud = 1u;
-    ctx->gfx_osd = 1u;
-    ctx->gfx_cam_profile = 0u;
     ctx->trim_us = 1500;
     ctx->vtx_power_dbm = 27u;
     ctx->vtx_power_override = 0u;

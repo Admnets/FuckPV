@@ -46,13 +46,15 @@ static const char *ui_s2_device_label(const struct ui_ctx *ctx, const ui_state *
 }
 
 const char *ui_settings_row_title_key(int tab, uint16_t row) {
-    static const char *t_ui[7] = {
-        "set.lang",  "set.units",    "set.hud_scale",       "set.osd_alpha",
-        "set.hints", "set.show_fps", "set.stick_indicators"};
-    static const char *t_gfx[10] = {"set.resolution", "set.window_mode",    "set.quality",
-                                    "set.vsync",      "set.flight_hud",     "set.osd",
-                                    "set.osd_mode",   "set.camera_profile", "set.scanlines",
-                                    "set.crt"};
+    static const char *t_ui[5] = {"set.lang", "set.units", "set.hints", "set.show_fps",
+                                  "set.stick_indicators"};
+    static const char *t_gfx[24] = {
+        "gfx.preset",      "gfx.reset",       "gfx.internal_scale", "gfx.post",
+        "gfx.post_optics", "gfx.post_vtx",    "gfx.post_grade",     "gfx.fx_agc",
+        "gfx.fx_crt",      "gfx.fx_vignette", "gfx.fx_dither",      "gfx.fx_saturation",
+        "gfx.fx_ca",       "gfx.vis_mode",    "gfx.vis_contrast",   "gfx.vis_presharp",
+        "set.window_mode", "set.resolution",  "set.vsync",          "set.flight_hud",
+        "set.osd",         "set.osd_mode",    "set.hud_scale",      "set.osd_alpha"};
     static const char *t_in[19] = {
         "set.device",   "set.stick_mode", "set.calibration",  "set.bindings",   "set.dz_roll",
         "set.dz_pitch", "set.dz_yaw",     "set.dz_thr",       "set.trim_roll",  "set.trim_pitch",
@@ -61,26 +63,37 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
     static const char *t_dr[9] = {"set.preset",    "set.camera_profile", "set.vtx_power",
                                   "set.antenna",   "set.frequency",      "set.mass_tw",
                                   "set.pid_rates", "set.garage_parts",   "set.bf_bridge"};
-    static const char *t_a11y[6] = {"set.osd_mode", "set.flicker", "set.scanlines",
-                                    "set.crt",      "set.flashes", "set.osd_alpha"};
+    static const char *t_a11y[2] = {"set.flicker", "set.flashes"};
     static const char *t_sys[7] = {"set.version",  "set.engine", "set.fc",  "set.audio",
                                    "set.licenses", "set.reset",  "set.quit"};
     switch (tab) {
     case 0:
-        return row < 7u ? t_ui[row] : "";
+        return row < 5u ? t_ui[row] : "";
     case 1:
-        return row < 10u ? t_gfx[row] : "";
+        return row < 24u ? t_gfx[row] : "";
     case 2:
         return row < 19u ? t_in[row] : "";
     case 3:
         return row < 9u ? t_dr[row] : "";
     case 4:
-        return row < 6u ? t_a11y[row] : "";
+        return row < 2u ? t_a11y[row] : "";
     case 5:
         return row < 7u ? t_sys[row] : "";
     default:
         return "";
     }
+}
+
+static void ui_s2_cat_tenths(char *buf, size_t cap, float v) {
+    int t;
+    if (v < 0.0f)
+        v = 0.0f;
+    if (v > 2.0f)
+        v = 2.0f;
+    t = (int)(v * 10.0f + 0.5f);
+    ui_s2_cat_int(buf, cap, (int32_t)(t / 10));
+    ui_s2_cat(buf, cap, ".");
+    ui_s2_cat_int(buf, cap, (int32_t)(t % 10));
 }
 
 static const char *ui_gfx_res_str(uint8_t idx) {
@@ -135,20 +148,12 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             ui_s2_cat(buf, cap, ui_tr(ctx, s->units ? "set.units_aviation" : "set.units_metric"));
             break;
         case 2:
-            ui_s2_cat_int(buf, cap, (int32_t)s->hud_scale_pct);
-            ui_s2_cat(buf, cap, " %");
-            break;
-        case 3:
-            ui_s2_cat_int(buf, cap, (int32_t)s->osd_alpha_pct);
-            ui_s2_cat(buf, cap, " %");
-            break;
-        case 4:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_hints ? "set.on" : "set.off"));
             break;
-        case 5:
+        case 3:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_fps ? "set.on" : "set.off"));
             break;
-        case 6:
+        case 4:
             ui_s2_cat(buf, cap, ui_tr(ctx, s->show_stick_indicators ? "set.on" : "set.off"));
             break;
         default:
@@ -156,53 +161,116 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             break;
         }
         break;
-    case 1:
+    case 1: /* GFX/Video (T-114): 24 строки (UI_MAX_ROWS=24) */
         meta->arrows = 1;
         switch (row) {
         case 0:
-            ui_s2_cat(buf, cap, ui_gfx_res_str(ctx->gfx_res_idx));
+            ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_preset_title_key(ctx->gfx.preset)));
+            meta->tip_key = ui_gfx_preset_tip_key(ctx->gfx.preset);
             break;
-        case 1: {
-            static const char *wk[3] = {"set.viewport", "set.borderless", "set.fullscreen"};
-            ui_s2_cat(buf, cap, ui_tr(ctx, wk[ctx->gfx_window_mode % 3u]));
+        case 1:
+            ui_s2_cat(buf, cap, ui_tr(ctx, "gfx.reset_action"));
+            meta->arrows = 0;
+            meta->action = 1;
             break;
-        }
-        case 2: {
-            static const char *qk[3] = {"set.qual_low", "set.qual_medium", "set.qual_high"};
-            ui_s2_cat(buf, cap, ui_tr(ctx, qk[ctx->gfx_quality % 3u]));
+        case 2:
+            ui_s2_cat_int(buf, cap, (int32_t)ctx->gfx.internal_scale_pct);
+            ui_s2_cat(buf, cap, " %");
+            meta->tip_key = "gfx.scale_tip";
             break;
-        }
         case 3:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx_vsync ? "set.on" : "set.off"));
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx.post_enabled ? "set.on" : "set.off"));
+            meta->tip_key = "gfx.post_tip";
             break;
         case 4:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx_hud ? "set.on" : "set.off"));
+            ui_s2_cat(buf, cap,
+                      ui_tr(ctx, (ctx->gfx.post_passes & UI_GFX_POST_PASS_OPTICS) ? "set.on"
+                                                                                  : "set.off"));
             break;
         case 5:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx_osd ? "set.on" : "set.off"));
+            ui_s2_cat(
+                buf, cap,
+                ui_tr(ctx, (ctx->gfx.post_passes & UI_GFX_POST_PASS_VTX) ? "set.on" : "set.off"));
             break;
         case 6:
             ui_s2_cat(
                 buf, cap,
-                ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
+                ui_tr(ctx, (ctx->gfx.post_passes & UI_GFX_POST_PASS_GRADE) ? "set.on" : "set.off"));
             break;
         case 7:
-            /* Q7: профиль камеры отображается, но не подключается. */
-            ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_cam_key(ctx->gfx_cam_profile)));
-            meta->disabled = 1;
+            ui_s2_cat(
+                buf, cap,
+                ui_tr(ctx, (ctx->gfx.post_effects & UI_GFX_POST_FX_AGC) ? "set.on" : "set.off"));
             break;
         case 8:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_scanlines ? "set.on" : "set.off"));
+            ui_s2_cat(
+                buf, cap,
+                ui_tr(ctx, (ctx->gfx.post_effects & UI_GFX_POST_FX_CRT) ? "set.on" : "set.off"));
             break;
-        case 9: {
-            const char *ck = "set.off";
-            if (ctx->a11y_crt == 1u)
-                ck = "set.crt_reduced";
-            else if (ctx->a11y_crt >= 2u)
-                ck = "set.crt_low";
-            ui_s2_cat(buf, cap, ui_tr(ctx, ck));
+        case 9:
+            ui_s2_cat(buf, cap,
+                      ui_tr(ctx, (ctx->gfx.post_effects & UI_GFX_POST_FX_VIGNETTE) ? "set.on"
+                                                                                   : "set.off"));
+            break;
+        case 10:
+            ui_s2_cat(
+                buf, cap,
+                ui_tr(ctx, (ctx->gfx.post_effects & UI_GFX_POST_FX_DITHER) ? "set.on" : "set.off"));
+            break;
+        case 11:
+            ui_s2_cat(buf, cap,
+                      ui_tr(ctx, (ctx->gfx.post_effects & UI_GFX_POST_FX_SATURATION) ? "set.on"
+                                                                                     : "set.off"));
+            break;
+        case 12:
+            ui_s2_cat(
+                buf, cap,
+                ui_tr(ctx, (ctx->gfx.post_effects & UI_GFX_POST_FX_CA) ? "set.on" : "set.off"));
+            break;
+        case 13: {
+            static const char *vk[4] = {"gfx.vis_val_off", "gfx.vis_val_contrast",
+                                        "gfx.vis_val_presharp", "gfx.vis_val_contrast_presharp"};
+            ui_s2_cat(buf, cap, ui_tr(ctx, vk[ctx->gfx.vis_mode % 4u]));
+            meta->tip_key = "gfx.vis_tip";
             break;
         }
+        case 14:
+            ui_s2_cat_tenths(buf, cap, ctx->gfx.vis_contrast);
+            break;
+        case 15:
+            ui_s2_cat_tenths(buf, cap, ctx->gfx.vis_presharp);
+            break;
+        case 16: {
+            static const char *wk[3] = {"set.viewport", "set.borderless", "set.fullscreen"};
+            ui_s2_cat(buf, cap, ui_tr(ctx, wk[ctx->gfx.window_mode % 3u]));
+            meta->tip_key = "gfx.window_tip";
+            break;
+        }
+        case 17:
+            ui_s2_cat(buf, cap, ui_gfx_res_str(ctx->gfx.resolution_idx));
+            break;
+        case 18:
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx.vsync ? "set.on" : "set.off"));
+            break;
+        case 19:
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx.hud ? "set.on" : "set.off"));
+            break;
+        case 20:
+            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->gfx.osd ? "set.on" : "set.off"));
+            break;
+        case 21:
+            ui_s2_cat(
+                buf, cap,
+                ui_tr(ctx, ctx->gfx.osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
+            break;
+        case 22:
+            ui_s2_cat_int(buf, cap, (int32_t)ctx->gfx.hud_scale_pct);
+            ui_s2_cat(buf, cap, " %");
+            break;
+        case 23:
+            ui_s2_cat_int(buf, cap, (int32_t)ctx->gfx.osd_alpha_pct);
+            ui_s2_cat(buf, cap, " %");
+            break;
         default:
             meta->arrows = 0;
             break;
@@ -294,8 +362,8 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             meta->arrows = 1;
             break;
         case 1:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_cam_key(ctx->gfx_cam_profile)));
-            meta->disabled = 1;
+            ui_s2_cat(buf, cap, ui_tr(ctx, ui_gfx_cam_key(ctx->gfx.camera_profile)));
+            meta->arrows = 1;
             break;
         case 2: {
             char tx[24];
@@ -364,32 +432,11 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
         meta->arrows = 1;
         switch (row) {
         case 0:
-            ui_s2_cat(
-                buf, cap,
-                ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
-            break;
-        case 1:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_flicker_reduce ? "set.on" : "set.off"));
             meta->tip_key = "set.flicker_tip";
             break;
-        case 2:
-            ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_scanlines ? "set.on" : "set.off"));
-            break;
-        case 3: {
-            const char *ck = "set.off";
-            if (ctx->a11y_crt == 1u)
-                ck = "set.crt_reduced";
-            else if (ctx->a11y_crt >= 2u)
-                ck = "set.crt_low";
-            ui_s2_cat(buf, cap, ui_tr(ctx, ck));
-            break;
-        }
-        case 4:
+        case 1:
             ui_s2_cat(buf, cap, ui_tr(ctx, ctx->a11y_flashes ? "set.on" : "set.off"));
-            break;
-        case 5:
-            ui_s2_cat_int(buf, cap, (int32_t)s->osd_alpha_pct);
-            ui_s2_cat(buf, cap, " %");
             break;
         default:
             meta->arrows = 0;
@@ -517,6 +564,8 @@ static void ui_draw_setting_row(struct ui_ctx *ctx, const ui_state *st, int tab,
         uint32_t value_col = (meta.disabled && !focused) ? UI_COL_DIM : fg;
         if (tab == 2 && row == 0 && !(st->flags & UI_STATE_FLAG_PAD_CONNECTED) && !focused)
             value_col = UI_COL_DIM; /* HR-002-8g: KEYBOARD shown as disabled */
+        if (tab == 1 && row == 0 && ctx->gfx.preset == UI_GFX_PRESET_CUSTOM && !focused)
+            value_col = UI_COL_AMBER; /* T-114: индикация Custom */
         if (meta.arrows) {
             /* T-097 (8f): on the amber focused row arrows stay dark on hover. */
             ui_d_text_clip_align(ctx, la_x, y + 13.0f, 28.0f, 28.0f, "←", 1,
@@ -702,6 +751,66 @@ static void ui_s2_draw_bf_status(struct ui_ctx *ctx, float xv, float yv, float w
     }
 }
 
+/* T-114: блок подсказок/предупреждений на вкладке «Графика/Видео»: первый
+ * запуск, Custom, предупреждения High/Ultra/True на 9600 GT / «зависит от
+ * GPU», visibility off, post off, окно на слабом GPU, определённый GPU. */
+static float ui_s2_draw_gfx_notes(struct ui_ctx *ctx, float xv, float yv, float wv) {
+    const char *keys[8];
+    char gpu_line[160];
+    float inner_w = wv - 24.0f;
+    float h;
+    float y;
+    int n;
+    int i;
+    keys[0] = NULL;
+    n = ui_gfx_note_keys(&ctx->gfx, ctx->gfx_gpu_tier, ctx->gfx_first_run, keys, 8);
+    gpu_line[0] = '\0';
+    if (ctx->gfx_gpu_renderer[0]) {
+        ui_s2_cat(gpu_line, sizeof(gpu_line), "GPU: ");
+        ui_s2_cat(gpu_line, sizeof(gpu_line), ctx->gfx_gpu_renderer);
+    }
+    if (n <= 0 && gpu_line[0] == '\0')
+        return 0.0f;
+    h = 8.0f + 18.0f + 4.0f + 8.0f;
+    for (i = 0; i < n; i++) {
+        int lines = ui_d_wrap_count(ctx, ui_tr(ctx, keys[i]), inner_w, 1);
+        if (lines < 1)
+            lines = 1;
+        h += (float)lines * 18.0f + 2.0f;
+    }
+    if (gpu_line[0] != '\0') {
+        int lines = ui_d_wrap_count(ctx, gpu_line, inner_w, 1);
+        if (lines < 1)
+            lines = 1;
+        h += (float)lines * 18.0f;
+    }
+    if (yv + h > 558.0f)
+        h = 558.0f - yv;
+    if (h < 30.0f)
+        return 0.0f;
+    ui_d_well(ctx, xv, yv, wv, h);
+    ui_d_text(ctx, xv + 12.0f, yv + 8.0f, ui_tr(ctx, "gfx.notes_title"), 1, UI_COL_CYAN,
+              UI_LAYER_CONTENT, 0);
+    y = yv + 30.0f;
+    for (i = 0; i < n; i++) {
+        uint32_t col = UI_COL_DIM;
+        const char *k = keys[i];
+        if (strstr(k, "warn") != NULL)
+            col = UI_COL_WARN;
+        else if (strstr(k, "custom") != NULL)
+            col = UI_COL_AMBER;
+        if (y + 18.0f > yv + h)
+            break;
+        y += ui_d_text_wrap(ctx, xv + 12.0f, y, inner_w, ui_tr(ctx, k), 1, col, UI_LAYER_CONTENT,
+                            0) +
+             2.0f;
+    }
+    if (gpu_line[0] != '\0' && y + 18.0f <= yv + h)
+        (void)ui_d_text_wrap(ctx, xv + 12.0f, y, inner_w, gpu_line, 1, UI_COL_DIM, UI_LAYER_CONTENT,
+                             0);
+    return h;
+}
+
 /* ------------------------------------------------------------------ SETTINGS */
 
 void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
@@ -712,10 +821,10 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
                                        "set.foot_drone", "set.foot_a11y", "set.foot_sys"};
     static const char *tab_titles[6] = {"set.ui",    "set.gfx",  "set.input",
                                         "set.drone", "set.a11y", "set.sys"};
-    static const char *note_titles[6] = {"set.defaults_note_title", "set.cam_note_title",
+    static const char *note_titles[6] = {"set.defaults_note_title", "gfx.note_title",
                                          "set.input_binds_title",   "set.drone_note_title",
                                          "set.a11y_note_title",     "set.sys_note_title"};
-    static const char *note_bodies[6] = {"set.defaults_note", "set.cam_note",  "set.input_note",
+    static const char *note_bodies[6] = {"set.defaults_note", "gfx.note_body", "set.input_note",
                                          "set.drone_note",    "set.a11y_note", "set.sys_note"};
     int tab = st->tab < 6u ? (int)st->tab : 0;
     int total_rows = ui_settings_row_count(tab);
@@ -806,6 +915,11 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             float by = 146.0f + nh + 10.0f;
             if (by < 560.0f)
                 ui_s2_draw_bf_status(ctx, 740.0f, by, 452.0f);
+        } else if (tab == 1) {
+            /* T-114: подсказки/предупреждения пресетов и Custom. */
+            float by = 146.0f + nh + 10.0f;
+            if (by < 558.0f)
+                (void)ui_s2_draw_gfx_notes(ctx, 740.0f, by, 452.0f);
         }
     }
     /* T-097 (8d): footer wraps to multiple lines instead of ellipsis. */

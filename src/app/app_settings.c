@@ -1,6 +1,7 @@
-/* app_settings.c — JSON настроек UI и профиля HID (T-076). */
+/* app_settings.c — JSON настроек UI, профиля HID и settings_graphics.json (T-114). */
 #include "app_settings.h"
 
+#include "app_graphics.h"
 #include "mt_api/platform_hid.h"
 
 #include <stdio.h>
@@ -133,32 +134,6 @@ static int json_get_lang(const char *json, uint8_t *out) {
     if (strncmp(p, "ru", 2) == 0) {
         *out = (uint8_t)UI_LANG_RU;
         return 1;
-    }
-    return 0;
-}
-
-static int json_get_str(const char *json, const char *key, char *out, size_t cap) {
-    const char *p = json_value(json, key);
-    size_t n = 0u;
-    if (!p || !out || cap == 0u || *p != '"')
-        return 0;
-    p++;
-    while (p[n] && p[n] != '"' && p[n] != '\\' && n + 1u < cap) {
-        out[n] = p[n];
-        n++;
-    }
-    out[n] = '\0';
-    return (p[n] == '"') ? 1 : 0;
-}
-
-static int json_get_resolution(const char *json, uint8_t *out) {
-    char s[24];
-    if (out && json_get_str(json, "resolution", s, sizeof(s))) {
-        const char *x = strchr(s, 'x');
-        if (!x)
-            x = strchr(s, 'X');
-        if (x && x != s && x[1] != '\0' && ui_gfx_resolution_find(atoi(s), atoi(x + 1), out))
-            return 1;
     }
     return 0;
 }
@@ -520,13 +495,17 @@ void app_settings_init(app_settings_state *ss, const char *path, const char *hid
     (void)ui_settings_defaults(&ss->s);
     ui_gfx_defaults(&ss->gfx);
     ui_vtx_defaults(&ss->vtx);
-    ss->internal_scale_pct = 0u;
+    ss->a11y_flicker_reduce = 1u;
+    ss->a11y_flashes = 1u;
     if (path)
         snprintf(ss->path, sizeof(ss->path), "%s", path);
     if (hid_out)
         snprintf(ss->hid_out, sizeof(ss->hid_out), "%s", hid_out);
     snprintf(ss->calibration_path, sizeof(ss->calibration_path), "%s",
              APP_DEFAULT_CALIBRATION_FILE);
+    if (!sibling_calibration_path(ss->path, APP_GRAPHICS_FILE, ss->graphics_path,
+                                  sizeof(ss->graphics_path)))
+        snprintf(ss->graphics_path, sizeof(ss->graphics_path), "%s", APP_GRAPHICS_FILE);
     ss->disabled = disabled ? 1 : 0;
     ss->source = ss->disabled ? 2 : 0;
 }
@@ -543,107 +522,142 @@ int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *er
     ui_settings s;
     ui_gfx_settings g;
     ui_vtx_settings vx;
-    char mode_s[24];
     int v;
-    if (!ss || !ui || !st || !ss->path[0])
+    int any = 0;
+    int migrated = 0;
+    int first_run = 0;
+    char gwarn[256];
+    if (!ss || !ui || !st)
         return 0;
-    if (ss->disabled)
+    if (ss->disabled) {
+        ui_gfx_defaults(&ss->gfx);
+        ui_gfx_set(ui, &ss->gfx);
+        ui_a11y_set(ui, 1u, 1u);
+        ss->graphics_loaded = 0;
+        ss->graphics_migrated = 0;
+        ss->graphics_corrupt = 0;
+        ss->graphics_first_run = 1;
+        ss->graphics_warn[0] = '\0';
         return 0;
-    buf = read_file(ss->path, &len);
-    if (!buf)
-        return 0;
+    }
     (void)ui_settings_defaults(&s);
-    ui_gfx_defaults(&g);
     ui_vtx_defaults(&vx);
-    if (json_get_int((const char *)buf, "units", &v) && (v == 0 || v == 1))
-        s.units = (uint8_t)v;
-    if (json_get_int((const char *)buf, "hud_scale_pct", &v))
-        s.hud_scale_pct = (uint8_t)v;
-    if (json_get_int((const char *)buf, "osd_alpha_pct", &v))
-        s.osd_alpha_pct = (uint8_t)v;
-    if (json_get_int((const char *)buf, "show_hints", &v))
-        s.show_hints = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "show_fps", &v))
-        s.show_fps = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "invert_stick_y", &v))
-        s.invert_stick_y = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "deadzone_permille", &v) && v >= 0 && v <= 255)
-        s.deadzone_permille = (uint8_t)v;
-    if (json_get_int((const char *)buf, "repeat_delay_ms", &v))
-        s.repeat_delay_ms = (uint16_t)v;
-    if (json_get_int((const char *)buf, "repeat_rate_ms", &v))
-        s.repeat_rate_ms = (uint16_t)v;
-    if (json_get_u32_hex_or_dec((const char *)buf, "flags", &s.flags) == 0)
-        s.flags = 0u;
-    if (json_get_int((const char *)buf, "stick_mode", &v) && v >= 0 && v <= 3)
-        s.stick_mode = (uint8_t)v;
-    if (json_get_int((const char *)buf, "show_stick_indicators", &v))
-        s.show_stick_indicators = (uint8_t)(v ? 1 : 0);
-    (void)json_get_lang((const char *)buf, &s.lang);
-    /* T-098: расширенные графические/оконные/OSD/HUD/VTX поля (additive). */
-    if (json_get_resolution((const char *)buf, &g.resolution_idx) == 0 &&
-        json_get_int((const char *)buf, "resolution_idx", &v) && v >= 0 && v <= 3)
-        g.resolution_idx = (uint8_t)v;
-    if (json_get_str((const char *)buf, "window_mode", mode_s, sizeof(mode_s))) {
-        (void)ui_gfx_window_mode_parse(mode_s, &g.window_mode);
-    } else if (json_get_int((const char *)buf, "window_mode", &v) && v >= 0 && v <= 2) {
-        g.window_mode = (uint8_t)v;
+    ss->a11y_flicker_reduce = 1u;
+    ss->a11y_flashes = 1u;
+    buf = ss->path[0] ? read_file(ss->path, &len) : NULL;
+    if (buf) {
+        if (json_get_int((const char *)buf, "units", &v) && (v == 0 || v == 1))
+            s.units = (uint8_t)v;
+        if (json_get_int((const char *)buf, "show_hints", &v))
+            s.show_hints = (uint8_t)(v ? 1 : 0);
+        if (json_get_int((const char *)buf, "show_fps", &v))
+            s.show_fps = (uint8_t)(v ? 1 : 0);
+        if (json_get_int((const char *)buf, "invert_stick_y", &v))
+            s.invert_stick_y = (uint8_t)(v ? 1 : 0);
+        if (json_get_int((const char *)buf, "deadzone_permille", &v) && v >= 0 && v <= 255)
+            s.deadzone_permille = (uint8_t)v;
+        if (json_get_int((const char *)buf, "repeat_delay_ms", &v))
+            s.repeat_delay_ms = (uint16_t)v;
+        if (json_get_int((const char *)buf, "repeat_rate_ms", &v))
+            s.repeat_rate_ms = (uint16_t)v;
+        if (json_get_u32_hex_or_dec((const char *)buf, "flags", &s.flags) == 0)
+            s.flags = 0u;
+        if (json_get_int((const char *)buf, "stick_mode", &v) && v >= 0 && v <= 3)
+            s.stick_mode = (uint8_t)v;
+        if (json_get_int((const char *)buf, "show_stick_indicators", &v))
+            s.show_stick_indicators = (uint8_t)(v ? 1 : 0);
+        if (json_get_int((const char *)buf, "a11y_flicker_reduce", &v))
+            ss->a11y_flicker_reduce = (uint8_t)(v ? 1 : 0);
+        if (json_get_int((const char *)buf, "a11y_flashes", &v))
+            ss->a11y_flashes = (uint8_t)(v ? 1 : 0);
+        (void)json_get_lang((const char *)buf, &s.lang);
+        /* T-098: мощность VTX остаётся в settings_ui.json (объект "drone"). */
+        if (json_get_int((const char *)buf, "vtx_power_override", &v))
+            vx.vtx_power_override = (uint8_t)(v ? 1 : 0);
+        if (json_get_int((const char *)buf, "vtx_power_dbm", &v) && v >= 20 && v <= 40)
+            vx.vtx_power_dbm = (uint8_t)v;
+        if (vx.vtx_power_override != 1u)
+            vx.vtx_power_override = 0u;
+        free(buf);
+        any = 1;
     }
-    if (json_get_str((const char *)buf, "quality", mode_s, sizeof(mode_s))) {
-        (void)ui_gfx_quality_parse(mode_s, &g.quality);
-    } else if (json_get_int((const char *)buf, "quality", &v) && v >= 0 && v <= 2) {
-        g.quality = (uint8_t)v;
+    /* T-114: graphics live in the separate versioned settings_graphics.json
+     * (sibling of settings_ui.json); legacy fields migrate once. */
+    {
+        int rc = app_graphics_load_file(&g, ss->graphics_path, ss->path, &migrated, &first_run,
+                                        gwarn, sizeof(gwarn));
+        ss->graphics_migrated = migrated;
+        ss->graphics_first_run = first_run;
+        snprintf(ss->graphics_warn, sizeof(ss->graphics_warn), "%s", gwarn);
+        if (rc == 1) {
+            ss->graphics_loaded = 1;
+            ss->graphics_corrupt = 0;
+            any = 1;
+        } else if (rc < 0) {
+            ss->graphics_loaded = 0;
+            ss->graphics_corrupt = 1;
+        } else {
+            ss->graphics_loaded = 0;
+            ss->graphics_corrupt = 0;
+        }
     }
-    if (json_get_int((const char *)buf, "vsync", &v))
-        g.vsync = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "hud", &v))
-        g.hud = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "osd", &v))
-        g.osd = (uint8_t)(v ? 1 : 0);
-    if (json_get_str((const char *)buf, "osd_mode", mode_s, sizeof(mode_s)))
-        g.osd_readable = (strcmp(mode_s, "realistic") == 0) ? 0u : 1u;
-    else if (json_get_int((const char *)buf, "osd_readable", &v))
-        g.osd_readable = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "scanlines", &v))
-        g.scanlines = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "crt", &v) && v >= 0 && v <= 2)
-        g.crt = (uint8_t)v;
-    if (json_get_int((const char *)buf, "camera_profile", &v) && v >= 0 && v <= 4)
-        g.camera_profile = (uint8_t)v;
-    if (json_get_int((const char *)buf, "internal_scale_pct", &v) && v >= 25 && v <= 200)
-        ss->internal_scale_pct = (uint8_t)v;
-    else
-        ss->internal_scale_pct = 0u;
-    if (json_get_int((const char *)buf, "vtx_power_override", &v))
-        vx.vtx_power_override = (uint8_t)(v ? 1 : 0);
-    if (json_get_int((const char *)buf, "vtx_power_dbm", &v) && v >= 20 && v <= 40)
-        vx.vtx_power_dbm = (uint8_t)v;
-    if (vx.vtx_power_override != 1u)
-        vx.vtx_power_override = 0u;
-    free(buf);
+    /* Публичные ui_settings.hud_scale_pct/osd_alpha_pct остаются зеркалом
+     * графических настроек для ui_state.osd_alpha, но в settings_ui.json не
+     * пишутся (T-114). */
+    s.hud_scale_pct = g.hud_scale_pct;
+    s.osd_alpha_pct = g.osd_alpha_pct;
     (void)ui_settings_clamp(&s);
     if (ui_settings_apply(ui, st, &s) != UI_OK) {
         set_err(err, cap, "settings: ui_settings_apply failed");
         return -1;
     }
     ui_gfx_set(ui, &g);
+    ui_a11y_set(ui, ss->a11y_flicker_reduce, ss->a11y_flashes);
     ui_vtx_set(ui, &vx);
     ss->s = s;
     ss->gfx = g;
     ss->vtx = vx;
-    ss->loaded = 1;
-    ss->source = 1;
-    return 1;
+    if (any) {
+        ss->loaded = 1;
+        ss->source = 1;
+        return 1;
+    }
+    ss->loaded = 0;
+    ss->source = 0;
+    return 0;
+}
+
+static int line_has_key(const char *line, size_t len, const char *key) {
+    char pat[64];
+    size_t klen;
+    if (!line || !key)
+        return 0;
+    klen = strlen(key);
+    if (klen + 3u > sizeof(pat))
+        return 0;
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    klen += 2u;
+    if (len < klen)
+        return 0;
+    {
+        size_t i;
+        for (i = 0u; i + klen <= len; i++) {
+            if (memcmp(line + i, pat, klen) == 0)
+                return 1;
+        }
+    }
+    return 0;
 }
 
 int app_settings_save(app_settings_state *ss, ui_state *st, char *err, size_t cap) {
     char core[2048];
+    char filtered[2048];
     char buf[4096];
-    char res[24];
     size_t len = 0u;
     size_t cut;
-    int rw = 1280, rh = 720;
-    int scale;
+    size_t fpos = 0u;
+    size_t i;
+    size_t line_start = 0u;
     int n;
     ui_result r;
     if (!ss)
@@ -659,49 +673,45 @@ int app_settings_save(app_settings_state *ss, ui_state *st, char *err, size_t ca
         set_err(err, cap, "settings: ui_settings_export failed");
         return -1;
     }
+    /* T-114: графические/OSD/HUD-поля (hud_scale_pct, osd_alpha_pct) в
+     * settings_ui.json больше не пишутся — единственный источник
+     * settings_graphics.json. Удаляем эти строки из экспорта ui_settings. */
+    filtered[0] = '\0';
+    for (i = 0u; i <= len; i++) {
+        if (i == len || core[i] == '\n') {
+            size_t ll = i - line_start;
+            if (ll > 0u && !line_has_key(core + line_start, ll, "hud_scale_pct") &&
+                !line_has_key(core + line_start, ll, "osd_alpha_pct")) {
+                memcpy(filtered + fpos, core + line_start, ll);
+                fpos += ll;
+                if (i < len)
+                    filtered[fpos++] = '\n';
+            }
+            line_start = i + 1u;
+        }
+    }
+    filtered[fpos] = '\0';
+    len = fpos;
     cut = len;
-    while (cut > 0u && (core[cut - 1u] == '\n' || core[cut - 1u] == '\r' || core[cut - 1u] == ' ' ||
-                        core[cut - 1u] == '\t'))
+    while (cut > 0u && (filtered[cut - 1u] == '\n' || filtered[cut - 1u] == '\r' ||
+                        filtered[cut - 1u] == ' ' || filtered[cut - 1u] == '\t'))
         cut--;
-    if (cut > 0u && core[cut - 1u] == '}')
+    if (cut > 0u && filtered[cut - 1u] == '}')
         cut--;
-    while (cut > 0u && (core[cut - 1u] == '\n' || core[cut - 1u] == '\r' || core[cut - 1u] == ' ' ||
-                        core[cut - 1u] == '\t'))
+    while (cut > 0u && (filtered[cut - 1u] == '\n' || filtered[cut - 1u] == '\r' ||
+                        filtered[cut - 1u] == ' ' || filtered[cut - 1u] == '\t'))
         cut--;
-    (void)ui_gfx_resolution_get(ss->gfx.resolution_idx, &rw, &rh);
-    snprintf(res, sizeof(res), "%dx%d", rw, rh);
-    scale = ss->internal_scale_pct ? (int)ss->internal_scale_pct
-                                   : ui_gfx_quality_scale_pct(ss->gfx.quality);
-    if (scale < 25 || scale > 200)
-        scale = ui_gfx_quality_scale_pct(ss->gfx.quality);
     n = snprintf(buf, sizeof(buf),
                  "%.*s,\n"
-                 "  \"graphics\": {\n"
-                 "    \"resolution\": \"%s\",\n"
-                 "    \"resolution_idx\": %u,\n"
-                 "    \"window_mode\": \"%s\",\n"
-                 "    \"quality\": \"%s\",\n"
-                 "    \"internal_scale_pct\": %d,\n"
-                 "    \"vsync\": %u,\n"
-                 "    \"hud\": %u,\n"
-                 "    \"osd\": %u,\n"
-                 "    \"osd_mode\": \"%s\",\n"
-                 "    \"scanlines\": %u,\n"
-                 "    \"crt\": %u,\n"
-                 "    \"camera_profile\": %u\n"
-                 "  },\n"
+                 "  \"a11y_flicker_reduce\": %u,\n"
+                 "  \"a11y_flashes\": %u,\n"
                  "  \"drone\": {\n"
                  "    \"vtx_power_dbm\": %u,\n"
                  "    \"vtx_power_override\": %u\n"
                  "  }\n"
                  "}\n",
-                 (int)cut, core, res, (unsigned)(ss->gfx.resolution_idx % UI_GFX_RES_COUNT),
-                 ui_gfx_window_mode_name(ss->gfx.window_mode), ui_gfx_quality_name(ss->gfx.quality),
-                 scale, (unsigned)(ss->gfx.vsync ? 1u : 0u), (unsigned)(ss->gfx.hud ? 1u : 0u),
-                 (unsigned)(ss->gfx.osd ? 1u : 0u), ss->gfx.osd_readable ? "readable" : "realistic",
-                 (unsigned)(ss->gfx.scanlines ? 1u : 0u),
-                 (unsigned)(ss->gfx.crt > 2u ? 2u : ss->gfx.crt),
-                 (unsigned)(ss->gfx.camera_profile % 5u),
+                 (int)cut, filtered, (unsigned)(ss->a11y_flicker_reduce ? 1u : 0u),
+                 (unsigned)(ss->a11y_flashes ? 1u : 0u),
                  (unsigned)(ss->vtx.vtx_power_override ? ss->vtx.vtx_power_dbm : 27u),
                  (unsigned)(ss->vtx.vtx_power_override ? 1u : 0u));
     if (n < 0 || (size_t)n >= sizeof(buf)) {
@@ -713,34 +723,19 @@ int app_settings_save(app_settings_state *ss, ui_state *st, char *err, size_t ca
         return -1;
     }
     ss->saves++;
+    if (ss->graphics_path[0]) {
+        char gerr[160];
+        if (app_graphics_save_file(&ss->gfx, ss->graphics_path, gerr, sizeof(gerr)) != 0) {
+            set_err(err, cap, gerr);
+            return -1;
+        }
+        ss->graphics_saves++;
+    }
     if (st) {
         st->dirty = 0u;
         st->flags &= ~UI_STATE_FLAG_DIRTY;
     }
     return 0;
-}
-
-static uint8_t cycle_scale(uint8_t cur, int dir) {
-    static const uint8_t vals[3] = {75u, 100u, 125u};
-    int i = 0;
-    if (cur >= 113u)
-        i = 2;
-    else if (cur >= 88u)
-        i = 1;
-    i += dir;
-    if (i < 0)
-        i = 2;
-    if (i > 2)
-        i = 0;
-    return vals[i];
-}
-
-static int clamp_int(int v, int lo, int hi) {
-    if (v < lo)
-        return lo;
-    if (v > hi)
-        return hi;
-    return v;
 }
 
 int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
@@ -776,7 +771,8 @@ int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
         (void)ui_settings_defaults(s);
         ui_gfx_defaults(&ss->gfx);
         ui_vtx_defaults(&ss->vtx);
-        ss->internal_scale_pct = 0u;
+        ss->a11y_flicker_reduce = 1u;
+        ss->a11y_flashes = 1u;
         return 1;
     }
     if ((ev->a & 0xF000u) != 0x1000u)
@@ -791,15 +787,9 @@ int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
                 s->units = (uint8_t)(s->units ? 0u : 1u);
                 goto changed;
             case 2u:
-                s->hud_scale_pct = cycle_scale(s->hud_scale_pct, dir);
-                goto changed;
-            case 3u:
-                s->osd_alpha_pct = (uint8_t)clamp_int((int)s->osd_alpha_pct + dir * 5, 0, 100);
-                goto changed;
-            case 4u:
                 s->show_hints = (uint8_t)(s->show_hints ? 0u : 1u);
                 goto changed;
-            case 5u:
+            case 3u:
                 s->show_fps = (uint8_t)(s->show_fps ? 0u : 1u);
                 goto changed;
             default:
@@ -818,8 +808,11 @@ int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
             }
         } else if (tab == 4u) {
             switch (row) {
-            case 5u:
-                s->osd_alpha_pct = (uint8_t)clamp_int((int)s->osd_alpha_pct + dir * 5, 0, 100);
+            case 0u:
+                ss->a11y_flicker_reduce = (uint8_t)(ss->a11y_flicker_reduce ? 0u : 1u);
+                goto changed;
+            case 1u:
+                ss->a11y_flashes = (uint8_t)(ss->a11y_flashes ? 0u : 1u);
                 goto changed;
             default:
                 break;

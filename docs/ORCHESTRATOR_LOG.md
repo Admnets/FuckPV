@@ -1498,7 +1498,7 @@
 - next: Дождаться отчётов/PR T-114 и T-125, провести ревью и приёмку, слить волну и выполнить один CI на main
 - refs: T-114; T-125; T-115; T-116; T-117; T-113; T-094; L-160
 
-## L-162 — 2026-12-20 — Создана ветка hy4-p0-parity; запущена P0-волна паритета T-126/T-127/T-128
+## L-162-hy4 — 2026-12-20 — Создана ветка hy4-p0-parity; запущена P0-волна паритета T-126/T-127/T-128
 - actor: orchestrator (hy4-flash-free/high)
 - task: По указанию PO создать отдельную ветку hy4-p0-parity от main (main не изменять) и запустить в ней P0-очередь паритета BF/cleanroom T-126, T-127, T-128 тремя параллельными субагентами в изолированных worktree; PR адресовать в hy4-p0-parity, не в main
 - files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветки task/T-126-imu-semantics, fix/T-127-rc-smoothing-init, fix/T-128-rc-center-throttle (от hy4-p0-parity @ 5b6936b)
@@ -1524,3 +1524,21 @@
 - decisions: все четыре PR приняты, URL PR закрыты с пометкой, что слияние сделано только в hy4-p0-parity; main не трогался этой волной (параллельная сессия giga изменила main до `741d627` — это внешнее изменение, мы в нём не участвовали); правило §15.5: новые задачи модельных веток именуются `T-NNN-<model>`, глобальные номера присваиваются при слиянии в main с записью соответствия; задачи T-126/T-127/T-128/T-138 сохраняют глобальные номера как заведённые до правила; открытые вопросы — уборка артефактов из KNOWN_ALLOWED (отдельная задача), полный газ 2000 мкс, clang-cl 20.1.8 локально
 - next: Дождаться зелёного CI run 50640629674/50640632899; затем по указанию PO — либо дальше P1/P2 паритета в hy4-p0-parity, либо слияние ветки в main с глобальной перенумерацией
 - refs: T-138; T-127; T-128; T-126; PR #118-#121; §15.5; L-163
+
+## L-162 — 2026-12-20 — Принята волна T-114 + T-125; CI на main зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью и приёмку PR #116 (T-125) и PR #117 (T-114), слить их в main после локальных гейтов и выполнить один CI-прогон на main после слияния волны (§15.4)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: T-125 PR #116 squash f8aefea: ctest build-T-125 57/57 PASS (mt_app_gl_smoke SKIP, headless); betaflight-цели 9/9 PASS; golden crash обновлён; check_deps OK; check_mojibake OK; PR CI PASS. T-114 PR #117 squash 7b971f0: локальный ctest build-T-114 57/57 PASS (GL smoke SKIP, headless); после merge main ctest 60/60 PASS; MSVC-сборка/тесты PASS; первый CI PR #117 выявил windows-msvc FAIL (C4310 в ui_calib.c:390), исправлен 98bbeff, повторный CI PASS; check_deps/check_mojibake OK. CI на main после волны: ci 50638470344 PASS; betaflight-desktop 50638470435 PASS
+- decisions: T-125: 4 сферы опоры в точках лучей arm_pos_m вместо 3 коллинеарных, дедупликация ground_y_m с OBB/мешем по нормали/глубине; golden crash перегенерирован (финал 0x5e795a66d27d90e8), остальные det_* без изменений; контактный cb_step 9.49–9.63 мкс/тик, cp_step 10.68–11.14 мкс/тик. T-114: settings_graphics.json v1 с валидацией/клампами/атомарной записью/миграцией, 7 пресетов + Custom, окно/разрешение/VSync отдельно, экран «Графика/Видео» 24 строки, применение к рендеру/OSD/HUD/камере/VSync, приватный rr__core_graphics_apply. Запрещённые файлы/зоны не менялись; include/mt_api не изменён. T-114/T-125 done; волна принята
+- next: Продолжать по указанию PO; T-114 разблокирует T-137/T-122 (в части настроек); T-125 — P0-очередь паритета; следующий CI-прогон — после следующей волны
+- refs: T-114; T-125; PR #116; PR #117; f8aefea; 7b971f0; 98bbeff; L-161; AUDIT-010
+
+## L-165 — 2026-12-20 — main влит в hy4-p0-parity; разрешены конфликты и дубли ID журнала
+- actor: orchestrator (hy4-flash-free/high)
+- task: По указанию PO влить main (741d627: T-125/T-114) в hy4-p0-parity, сохранить обе линии истории, перегенерировать затронутые golden и починить CI
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; docs/handoff/mt_app.md; golden hover_fc/hover_bf (после проверки)
+- checks: `git merge main` — конфликты только в STATUS, журнале и handoff/mt_app; код слился чисто; further gates — по результату после разрешения
+- decisions: запись hy4 `L-162` переименована в `L-162-hy4` во избежание конфликта ID с записью main `L-162`; обе записи сохранены неизменными по содержанию; T-125 помечен done (из main), T-126/T-127/T-128 — done (из hy4), T-138 — done; в handoff/mt_app сохранены разделы T-114, T-125, T-128
+- next: после разрешения конфликтов — перегенерация goldens, полные гейты и один CI-прогон на hy4-p0-parity
+- refs: T-114; T-125; T-126; T-127; T-128; T-138; L-162; L-162-hy4; L-164

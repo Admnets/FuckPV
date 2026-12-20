@@ -357,27 +357,32 @@ void ui_d_screen_garage(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
 /* T-097 (8k): stick box has no captions/status, no left-side ticks and no
  * arm/disarm colour change; the look is fixed. */
 void ui_d_stickbox(ui_ctx *ctx, float xv, float yv, float dx, float dy, int is_throttle) {
-    float cx = xv + 42.0f;
-    float cy = yv + 42.0f;
+    float hs = (ctx && ctx->gfx.hud_scale_pct) ? ((float)ctx->gfx.hud_scale_pct / 100.0f) : 1.0f;
+    float sz = 84.0f * hs;
+    float u = sz / 84.0f;
+    float cx = xv + 42.0f * u;
+    float cy = yv + 42.0f * u;
     float dot_x, dot_y;
-    ui_d_outline(ctx, xv, yv, 84.0f, 84.0f, 2.0f, UI_COL_CYAN, UI_LAYER_CONTENT);
-    ui_d_hline(ctx, xv + 4.0f, cy - 1.0f, 76.0f, 2.0f, UI_COL_LINE, UI_LAYER_CONTENT);
-    ui_d_vline(ctx, cx - 1.0f, yv + 4.0f, 76.0f, 2.0f, UI_COL_LINE, UI_LAYER_CONTENT);
-    ui_d_outline(ctx, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
-    dot_x = cx + dx * 30.0f;
+    ui_d_outline(ctx, xv, yv, sz, sz, 2.0f, UI_COL_CYAN, UI_LAYER_CONTENT);
+    ui_d_hline(ctx, xv + 4.0f * u, cy - 1.0f, 76.0f * u, 2.0f, UI_COL_LINE, UI_LAYER_CONTENT);
+    ui_d_vline(ctx, cx - 1.0f, yv + 4.0f * u, 76.0f * u, 2.0f, UI_COL_LINE, UI_LAYER_CONTENT);
+    ui_d_outline(ctx, cx - 6.0f * u, cy - 6.0f * u, 12.0f * u, 12.0f * u, 1.0f, UI_COL_LINE2,
+                 UI_LAYER_CONTENT);
+    dot_x = cx + dx * 30.0f * u;
     if (is_throttle)
-        dot_y = yv + 72.0f - dy * 60.0f;
+        dot_y = yv + 72.0f * u - dy * 60.0f * u;
     else
-        dot_y = cy - dy * 30.0f;
-    if (dot_x < xv + 6.0f)
-        dot_x = xv + 6.0f;
-    if (dot_x > xv + 74.0f)
-        dot_x = xv + 74.0f;
-    if (dot_y < yv + 6.0f)
-        dot_y = yv + 6.0f;
-    if (dot_y > yv + 78.0f)
-        dot_y = yv + 78.0f;
-    ui_d_quad(ctx, dot_x - 4.0f, dot_y - 4.0f, 8.0f, 8.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
+        dot_y = cy - dy * 30.0f * u;
+    if (dot_x < xv + 6.0f * u)
+        dot_x = xv + 6.0f * u;
+    if (dot_x > xv + 74.0f * u)
+        dot_x = xv + 74.0f * u;
+    if (dot_y < yv + 6.0f * u)
+        dot_y = yv + 6.0f * u;
+    if (dot_y > yv + 78.0f * u)
+        dot_y = yv + 78.0f * u;
+    ui_d_quad(ctx, dot_x - 4.0f * u, dot_y - 4.0f * u, 8.0f * u, 8.0f * u, UI_COL_AMBER,
+              UI_LAYER_CONTENT + 1u);
 }
 
 /* ------------------------------------------------------------------ FLIGHT */
@@ -394,42 +399,54 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
     uint32_t bar_hi = ui_d_col_alpha(UI_COL_HI, 0xd8);
     uint32_t bar_cyan = ui_d_col_alpha(UI_COL_CYAN, 0xd0);
     ui_top_scan(ctx);
-    if (!ctx->gfx_hud) {
+    if (!ctx->gfx.hud) {
         /* T-098: HUD в полёте выключен — остаётся только подсказка (если включена). */
         ui_d_hintbar_flight(ctx, st, in, keys, labels, 4);
         return;
     }
     ui_draw_corners(ctx);
-    /* Compact translucent top strip, close to the top edge (T-085 / HR-001-05). */
-    ui_d_quad(ctx, 32.0f, 14.0f, 1216.0f, 26.0f, bar_bg, UI_LAYER_HEADER);
-    ui_d_outline(ctx, 32.0f, 14.0f, 1216.0f, 26.0f, 1.0f, bar_line, UI_LAYER_HEADER + 1u);
-    ui_d_quad(ctx, 44.0f, 23.0f, 8.0f, 8.0f, UI_COL_OK, UI_LAYER_HEADER + 1u);
-    b1[0] = '\0';
-    ui_cat(b1, sizeof(b1), ui_tr(ctx, level_name_key(st->level_id)));
-    ui_cat(b1, sizeof(b1), " / ");
-    ui_cat(b1, sizeof(b1), ui_tr(ctx, ui_preset_name_key(st->drone_preset_id)));
-    ui_d_text_clip(ctx, 58.0f, 17.0f, 560.0f, b1, 1, bar_hi, UI_LAYER_HEADER + 1u, 0, 0u, NULL);
-    b2[0] = '\0';
-    ui_cat(b2, sizeof(b2), ui_tr(ctx, "flight.osd_prefix"));
-    if (st->flags & UI_STATE_FLAG_OSD_HIDDEN)
-        ui_cat(b2, sizeof(b2), ui_tr(ctx, "flight.osd_hidden"));
-    else
-        ui_cat(b2, sizeof(b2),
-               ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
-    b3[0] = '\0';
-    if (ctx->settings.show_fps) {
-        ui_cat_int(b3, sizeof(b3), (int32_t)(in && in->perf_fps ? in->perf_fps : 60u));
-        ui_cat(b3, sizeof(b3), " FPS");
-    }
+    /* T-114: HUD scale (75/100/125 %) реально масштабирует верхнюю полосу и
+     * индикаторы стиков вокруг их центров. */
     {
-        float fw = b3[0] ? ui_d_text_width_virtual(ctx, b3, 1) : 0.0f;
-        if (b3[0]) {
-            ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f, fw + 4.0f, b3, 1,
-                                 ui_d_col_alpha(UI_COL_DIM, 0x90), UI_LAYER_HEADER + 1u, 0, 2, 0u,
-                                 NULL);
+        float hs = (float)(ctx->gfx.hud_scale_pct ? ctx->gfx.hud_scale_pct : 100u) / 100.0f;
+        float bar_w = 1216.0f * hs;
+        float bar_h = 26.0f * hs;
+        float bar_x = 32.0f + (1216.0f - bar_w) * 0.5f;
+        float bar_y = 14.0f + (26.0f - bar_h) * 0.5f;
+        float ty = 17.0f + (bar_y - 14.0f);
+        /* Compact translucent top strip, close to the top edge (T-085 / HR-001-05). */
+        ui_d_quad(ctx, bar_x, bar_y, bar_w, bar_h, bar_bg, UI_LAYER_HEADER);
+        ui_d_outline(ctx, bar_x, bar_y, bar_w, bar_h, 1.0f, bar_line, UI_LAYER_HEADER + 1u);
+        ui_d_quad(ctx, bar_x + 12.0f, bar_y + (bar_h - 8.0f) * 0.5f, 8.0f, 8.0f, UI_COL_OK,
+                  UI_LAYER_HEADER + 1u);
+        b1[0] = '\0';
+        ui_cat(b1, sizeof(b1), ui_tr(ctx, level_name_key(st->level_id)));
+        ui_cat(b1, sizeof(b1), " / ");
+        ui_cat(b1, sizeof(b1), ui_tr(ctx, ui_preset_name_key(st->drone_preset_id)));
+        ui_d_text_clip(ctx, bar_x + 26.0f, ty, 560.0f * hs, b1, 1, bar_hi, UI_LAYER_HEADER + 1u, 0,
+                       0u, NULL);
+        b2[0] = '\0';
+        ui_cat(b2, sizeof(b2), ui_tr(ctx, "flight.osd_prefix"));
+        if (st->flags & UI_STATE_FLAG_OSD_HIDDEN)
+            ui_cat(b2, sizeof(b2), ui_tr(ctx, "flight.osd_hidden"));
+        else
+            ui_cat(b2, sizeof(b2),
+                   ui_tr(ctx, ctx->gfx.osd_readable ? "preset.osd_readable" : "set.osd_realistic"));
+        b3[0] = '\0';
+        if (ctx->settings.show_fps) {
+            ui_cat_int(b3, sizeof(b3), (int32_t)(in && in->perf_fps ? in->perf_fps : 60u));
+            ui_cat(b3, sizeof(b3), " FPS");
         }
-        ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f - fw - (fw > 0.0f ? 14.0f : 0.0f),
-                             180.0f, b2, 1, bar_cyan, UI_LAYER_HEADER + 1u, 0, 2, 0u, NULL);
+        {
+            float fw = b3[0] ? ui_d_text_width_virtual(ctx, b3, 1) : 0.0f;
+            if (b3[0]) {
+                ui_d_text_clip_align(ctx, bar_x, ty, bar_w - 12.0f, fw + 4.0f, b3, 1,
+                                     ui_d_col_alpha(UI_COL_DIM, 0x90), UI_LAYER_HEADER + 1u, 0, 2,
+                                     0u, NULL);
+            }
+            ui_d_text_clip_align(ctx, bar_x, ty, bar_w - 12.0f - fw - (fw > 0.0f ? 14.0f : 0.0f),
+                                 180.0f, b2, 1, bar_cyan, UI_LAYER_HEADER + 1u, 0, 2, 0u, NULL);
+        }
     }
     /* T-097 (8b): the OSD placeholder rectangle was removed — real OSD is
      * rendered by the FC pass; the UI no longer covers it. */
@@ -461,8 +478,10 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
         {
             float ldy = throttle_left ? (ly * 0.5f + 0.5f) : ly;
             float rdy = throttle_left ? ry : (ry * 0.5f + 0.5f);
-            ui_d_stickbox(ctx, 160.0f, 520.0f, lx, ldy, throttle_left);
-            ui_d_stickbox(ctx, 1036.0f, 520.0f, rx, rdy, !throttle_left);
+            float hs = (float)(ctx->gfx.hud_scale_pct ? ctx->gfx.hud_scale_pct : 100u) / 100.0f;
+            float half = 42.0f * hs;
+            ui_d_stickbox(ctx, 202.0f - half, 562.0f - half, lx, ldy, throttle_left);
+            ui_d_stickbox(ctx, 1078.0f - half, 562.0f - half, rx, rdy, !throttle_left);
         }
     }
     ui_d_hintbar_flight(ctx, st, in, keys, labels, 4);

@@ -19,9 +19,11 @@
 #include "mt_api/ui_layer.h"
 #include "mt_api/camera.h"
 #include "mt_api/render_retro.h"
+#include "camera/camera_profiles.h"
 
 #include "app_bf_bridge.h"
 #include "app_hid_device.h"
+#include "app_graphics.h"
 #include "app_level_colliders.h"
 #include "app_settings.h"
 #include "app_ui_assets.h"
@@ -102,7 +104,8 @@ typedef enum {
     SCEN_CALRESET,
     SCEN_BINDINGS,
     SCEN_HOTPLUG,
-    SCEN_BF_BRIDGE /* T-102: кнопка Betaflight Configurator в «Дрон/VTX» */
+    SCEN_BF_BRIDGE,  /* T-102: кнопка Betaflight Configurator в «Дрон/VTX» */
+    SCEN_GFX_PRESETS /* T-114: 7 пресетов, Custom, сброс к пресету, Ultra вручную */
 } app_scenario;
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
@@ -150,7 +153,8 @@ typedef struct {
     float snr_override_db;
     mt_app_window_mode window_mode;      /* T-117: независимо от пресетов рендера */
     int internal_scale_pct;              /* T-117: внутренний масштаб RT, 25..200 */
-    app_visibility_mode visibility_mode; /* T-116: visibility prep (default off) */
+    app_visibility_mode visibility_mode; /* T-116: visibility prep (effective) */
+    int visibility_mode_set;
     int visibility_strength_set;
     double visibility_strength;
     int visibility_contrast_set;
@@ -253,7 +257,7 @@ typedef struct {
     char level_path_storage[4096];
     char preset_path_storage[4096];
 
-    /* T-098: графика/окно/OSD/HUD/VTX и live-применение настроек. */
+    /* T-098/T-114: графика/окно/OSD/HUD/VTX и live-применение настроек. */
     mt_app_window *win;
     mt_app_gl *gl;
     int rr_ready;
@@ -263,6 +267,22 @@ typedef struct {
     ui_vtx_settings applied_vtx;
     int last_osd_visible;
     uint32_t osd_palette_state;
+    uint32_t gfx_applied_rev;
+    int gfx_preset_logged;
+    int gfx_first_run;
+    int gfx_gpu_tier;
+    char gfx_gpu_vendor[128];
+    char gfx_gpu_renderer[128];
+    uint8_t applied_camera_profile;
+    int applied_post_valid;
+    uint8_t applied_post_enabled;
+    uint8_t applied_post_passes;
+    uint8_t applied_post_effects;
+    uint8_t applied_vis_mode;
+    float applied_vis_contrast;
+    float applied_vis_presharp;
+    uint8_t applied_quality;
+    int applied_scale_pct;
     /* T-098 Q13: PID/рейты Betaflight (bf-версия), асинхронный MSP-запрос. */
     int bf_msp_requested;
     uint8_t bf_have_pid;
@@ -436,7 +456,7 @@ static uint32_t app_scale_rgba_alpha(uint32_t rgba, uint32_t pct) {
 }
 
 static void app_apply_osd_palette(app_ctx *ctx) {
-    uint32_t pct = (uint32_t)ctx->settings.s.osd_alpha_pct;
+    uint32_t pct = (uint32_t)ctx->applied_gfx.osd_alpha_pct;
     if (pct > 100u)
         pct = 100u;
     rr_osd_set_palette(app_scale_rgba_alpha(0xFFFAF5F2u, pct),
@@ -555,6 +575,152 @@ static void app_bf_poll_info(app_ctx *ctx) {
 #endif
 }
 
+static int app_vis_has_contrast(int mode) {
+    return mode == (int)APP_VIS_CONTRAST || mode == (int)APP_VIS_CONTRAST_PRESHARP;
+}
+
+static int app_vis_has_presharp(int mode) {
+    return mode == (int)APP_VIS_PRESHARP || mode == (int)APP_VIS_CONTRAST_PRESHARP;
+}
+
+static void app_gfx_compute_visibility(app_ctx *ctx, const ui_gfx_settings *g, int with_cli) {
+    app_options *o = &ctx->opt;
+    int mode = (int)(g->vis_mode % UI_GFX_VIS_COUNT);
+    double contrast = (double)g->vis_contrast;
+    double presharp = (double)g->vis_presharp;
+    if (with_cli) {
+        if (o->visibility_mode_set)
+            mode = (int)o->visibility_mode;
+        if (o->visibility_strength_set) {
+            if (app_vis_has_contrast(mode) && !o->visibility_contrast_set)
+                contrast = o->visibility_strength;
+            if (app_vis_has_presharp(mode) && !o->visibility_presharp_set)
+                presharp = o->visibility_strength;
+        }
+        if (o->visibility_contrast_set)
+            contrast = o->visibility_contrast_strength;
+        if (o->visibility_presharp_set)
+            presharp = o->visibility_presharp_strength;
+    }
+    o->visibility_mode = (app_visibility_mode)mode;
+    o->visibility_contrast_strength = contrast;
+    o->visibility_presharp_strength = presharp;
+}
+
+static void app_apply_camera_profile(app_ctx *ctx, uint8_t profile) {
+    static const mt_cam_profile_id ids[5] = {
+        MT_CAM_PROFILE_P1_RATEL2, MT_CAM_PROFILE_P2_PREDATOR5_M8,
+        MT_CAM_PROFILE_P3_PHOENIX2_SP_V3_43, MT_CAM_PROFILE_P4_TOOTHLESS2_43,
+        MT_CAM_PROFILE_P5_ANT};
+    const mt_cam_profile_info *info;
+    uint8_t idx = (uint8_t)(profile % 5u);
+    if (ctx->applied_camera_profile == idx) {
+        (void)mt_cam_profile_fill(ids[idx], &ctx->scene.lens);
+        return;
+    }
+    if (mt_cam_profile_fill(ids[idx], &ctx->scene.lens) == MT_OK) {
+        ctx->applied_camera_profile = idx;
+        info = mt_cam_profile_get_info(ids[idx]);
+        printf("mt_app: CAMERA_PROFILE index=%u id=%s hfov=%.2f vfov=%.2f k1=%.4f k2=%.4f\n",
+               (unsigned)idx, info ? info->id_str : "?", (double)ctx->scene.lens.hfov_eff_deg,
+               (double)ctx->scene.lens.vfov_eff_deg, (double)ctx->scene.lens.k1,
+               (double)ctx->scene.lens.k2);
+    }
+}
+
+static void app_gfx_apply_render(app_ctx *ctx) {
+    const ui_gfx_settings *g = &ctx->applied_gfx;
+    ctx->scene.vl_cfg.feature_mask =
+        mt_post_feature_mask((mt_post_profile)(g->quality % UI_GFX_QUALITY_COUNT));
+    ctx->opt.quality_current = (uint8_t)(g->quality % UI_GFX_QUALITY_COUNT);
+    if (!ctx->rr_ready || !ctx->gl_ready_now)
+        return;
+    {
+        rr__post_controls pc;
+        rr_status st;
+        memset(&pc, 0, sizeof(pc));
+        pc.struct_size = (uint32_t)sizeof(pc);
+        pc.enabled = g->post_enabled ? 1u : 0u;
+        pc.passes = (uint32_t)(g->post_passes & UI_GFX_POST_PASS_ALL);
+        pc.effects = (uint32_t)(g->post_effects & UI_GFX_POST_FX_ALL);
+        st = rr__core_post_controls_set(&pc);
+        if (st != RR_OK)
+            err_msg("MT-E-RENDER", "post controls rejected: %s", rr_last_error());
+        ctx->applied_post_enabled = pc.enabled;
+        ctx->applied_post_passes = (uint8_t)pc.passes;
+        ctx->applied_post_effects = (uint8_t)pc.effects;
+        ctx->applied_post_valid = 1;
+    }
+    {
+        rr__visibility_controls vc;
+        rr_status st;
+        uint8_t mode = (uint8_t)ctx->opt.visibility_mode;
+        memset(&vc, 0, sizeof(vc));
+        vc.struct_size = (uint32_t)sizeof(vc);
+        vc.enabled = (mode != (uint8_t)APP_VIS_OFF) ? 1u : 0u;
+        vc.contrast_strength =
+            app_vis_has_contrast(mode) ? (float)ctx->opt.visibility_contrast_strength : 0.0f;
+        vc.presharp_strength =
+            app_vis_has_presharp(mode) ? (float)ctx->opt.visibility_presharp_strength : 0.0f;
+        st = rr__core_visibility_controls_set(&vc);
+        if (st != RR_OK)
+            err_msg("MT-E-RENDER", "visibility controls rejected: %s", rr_last_error());
+        ctx->applied_vis_mode = mode;
+        ctx->applied_vis_contrast = vc.contrast_strength;
+        ctx->applied_vis_presharp = vc.presharp_strength;
+    }
+    {
+        rr_status st = rr__core_graphics_apply((rr_quality)(g->quality % UI_GFX_QUALITY_COUNT),
+                                               (int32_t)ctx->opt.internal_scale_pct);
+        if (st != RR_OK)
+            err_msg("MT-E-RENDER", "graphics apply rejected: %s", rr_last_error());
+        ctx->applied_quality = (uint8_t)(g->quality % UI_GFX_QUALITY_COUNT);
+        ctx->applied_scale_pct = ctx->opt.internal_scale_pct;
+    }
+}
+
+static void app_gfx_log_applied(app_ctx *ctx, const char *reason) {
+    const ui_gfx_settings *g = &ctx->applied_gfx;
+    int rw = 1280, rh = 720;
+    (void)ui_gfx_resolution_get(g->resolution_idx, &rw, &rh);
+    printf("mt_app: GFX_APPLIED reason=%s preset=%s base=%s custom=%d scale=%d quality=%s "
+           "post=%u passes=%u effects=%u visibility=%s vis_contrast=%.3f vis_presharp=%.3f "
+           "window_mode=%s res=%dx%d vsync=%d hud=%u osd=%u osd_mode=%s hud_scale=%u "
+           "osd_alpha=%u camera=%u\n",
+           reason ? reason : "-", ui_gfx_preset_name(g->preset),
+           ui_gfx_preset_name(g->base_preset < 7u ? g->base_preset : 0u),
+           g->preset == UI_GFX_PRESET_CUSTOM ? 1 : 0, ctx->opt.internal_scale_pct,
+           ui_gfx_quality_name(g->quality), (unsigned)g->post_enabled,
+           (unsigned)(g->post_passes & UI_GFX_POST_PASS_ALL),
+           (unsigned)(g->post_effects & UI_GFX_POST_FX_ALL),
+           ui_gfx_vis_mode_name((uint8_t)ctx->opt.visibility_mode),
+           (double)ctx->opt.visibility_contrast_strength,
+           (double)ctx->opt.visibility_presharp_strength, ui_gfx_window_mode_name(g->window_mode),
+           rw, rh, g->vsync ? 1 : 0, (unsigned)g->hud, (unsigned)g->osd,
+           g->osd_readable ? "readable" : "realistic", (unsigned)g->hud_scale_pct,
+           (unsigned)g->osd_alpha_pct, (unsigned)g->camera_profile);
+}
+
+static void app_gfx_log_notes(app_ctx *ctx) {
+    const char *keys[8];
+    const ui_gfx_settings *g = &ctx->applied_gfx;
+    int n;
+    int i;
+    n = ui_gfx_note_keys(g, (uint8_t)ctx->gfx_gpu_tier, ctx->gfx_first_run, keys, 8);
+    for (i = 0; i < n; i++)
+        printf("mt_app: GFX_NOTE key=%s\n", keys[i]);
+    if (ctx->gfx_first_run) {
+        printf("mt_app: GFX_FIRST_RUN preset=%s hint=1\n", ui_gfx_preset_name(g->preset));
+        printf("mt_app: GFX_TIP key=%s\n", ui_gfx_preset_tip_key(g->preset));
+    }
+    if (g->preset == UI_GFX_PRESET_CUSTOM)
+        printf("mt_app: GFX_CUSTOM base=%s\n",
+               ui_gfx_preset_name(g->base_preset < 7u ? g->base_preset : 0u));
+    if (g->preset >= 4u && g->preset < 7u)
+        printf("mt_app: GFX_WARNING preset=%s gpu=%s manual=1\n", ui_gfx_preset_name(g->preset),
+               app_graphics_gpu_tier_name(ctx->gfx_gpu_tier));
+}
+
 static void app_sync_gfx_from_ui(app_ctx *ctx) {
     ui_gfx_settings g;
     ui_vtx_settings vx;
@@ -563,32 +729,33 @@ static void app_sync_gfx_from_ui(app_ctx *ctx) {
     ui_gfx_get(ctx->ui, &g);
     ui_vtx_get(ctx->ui, &vx);
     if (memcmp(&g, &ctx->applied_gfx, sizeof(g)) != 0) {
-        int rw = 1280, rh = 720;
-        uint8_t old_quality = ctx->applied_gfx.quality;
+        uint8_t old_preset = ctx->applied_gfx.preset;
         ctx->applied_gfx = g;
         ctx->settings.gfx = g;
-        /* Разрешение/режим окна применяются при следующем запуске. */
-        if (g.quality != old_quality) {
-            ctx->opt.internal_scale_pct = ui_gfx_quality_scale_pct(g.quality);
-            ctx->settings.internal_scale_pct = (uint8_t)ctx->opt.internal_scale_pct;
-            ctx->scene.vl_cfg.feature_mask =
-                mt_post_feature_mask((mt_post_profile)(g.quality % 3u));
-            if (ctx->rr_ready && ctx->gl_ready_now && g.quality != ctx->opt.quality_current) {
-                rr_set_quality((rr_quality)g.quality);
-                ctx->opt.quality_current = g.quality;
-            }
-        }
+        ctx->settings.s.hud_scale_pct = g.hud_scale_pct;
+        ctx->settings.s.osd_alpha_pct = g.osd_alpha_pct;
+        ctx->opt.internal_scale_pct = (int)g.internal_scale_pct;
         ctx->opt.vsync = g.vsync ? 1 : 0;
+        app_gfx_compute_visibility(ctx, &g, 0);
+        app_apply_camera_profile(ctx, g.camera_profile);
+        app_gfx_apply_render(ctx);
         if (ctx->gl && ctx->gl_ready_now) {
             mt_app_gl_set_vsync(ctx->gl, g.vsync ? 1 : 0);
             ctx->vsync_eff = mt_app_gl_vsync(ctx->gl);
         }
-        (void)ui_gfx_resolution_get(g.resolution_idx, &rw, &rh);
-        printf("mt_app: GFX_APPLIED res=%dx%d window_mode=%s quality=%s scale=%d vsync=%u "
-               "hud=%u osd=%u osd_mode=%s\n",
-               rw, rh, ui_gfx_window_mode_name(g.window_mode), ui_gfx_quality_name(g.quality),
-               ctx->opt.internal_scale_pct, (unsigned)g.vsync, (unsigned)g.hud, (unsigned)g.osd,
-               g.osd_readable ? "readable" : "realistic");
+        if (ctx->rr_ready && ctx->gl_ready_now &&
+            ctx->applied_gfx.osd_alpha_pct != (uint8_t)ctx->osd_palette_state) {
+            ctx->osd_palette_state = (uint32_t)ctx->applied_gfx.osd_alpha_pct;
+            app_apply_osd_palette(ctx);
+        }
+        if (ctx->gfx_first_run) {
+            ctx->gfx_first_run = 0;
+            ui_gfx_set_first_run(ctx->ui, 0);
+        }
+        ctx->gfx_applied_rev++;
+        app_gfx_log_applied(ctx, "ui");
+        if (g.preset != old_preset || g.preset == UI_GFX_PRESET_CUSTOM)
+            app_gfx_log_notes(ctx);
     }
     if (memcmp(&vx, &ctx->applied_vtx, sizeof(vx)) != 0) {
         ctx->applied_vtx = vx;
@@ -596,11 +763,6 @@ static void app_sync_gfx_from_ui(app_ctx *ctx) {
         app_apply_vtx_power(ctx);
         printf("mt_app: VTX_POWER dbm=%u override=%u\n", (unsigned)vx.vtx_power_dbm,
                (unsigned)vx.vtx_power_override);
-    }
-    if (ctx->settings.s.osd_alpha_pct != (uint8_t)ctx->osd_palette_state) {
-        ctx->osd_palette_state = (uint32_t)ctx->settings.s.osd_alpha_pct;
-        if (ctx->rr_ready)
-            app_apply_osd_palette(ctx);
     }
 }
 
@@ -638,38 +800,60 @@ static const scen_key g_keys_settings[] = {
     {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_RIGHT, 1},    {13, MT_APP_KEY_RIGHT, 0},
     {16, MT_APP_KEY_DOWN, 1},     {17, MT_APP_KEY_DOWN, 0},     {18, MT_APP_KEY_RIGHT, 1},
     {19, MT_APP_KEY_RIGHT, 0},    {22, MT_APP_KEY_DOWN, 1},     {23, MT_APP_KEY_DOWN, 0},
-    {24, MT_APP_KEY_RIGHT, 1},    {25, MT_APP_KEY_RIGHT, 0},    {28, MT_APP_KEY_TAB_NEXT, 1},
-    {29, MT_APP_KEY_TAB_NEXT, 0}, {30, MT_APP_KEY_TAB_NEXT, 1}, {31, MT_APP_KEY_TAB_NEXT, 0},
+    {24, MT_APP_KEY_RIGHT, 1},    {25, MT_APP_KEY_RIGHT, 0},    {28, MT_APP_KEY_DOWN, 1},
+    {29, MT_APP_KEY_DOWN, 0},     {30, MT_APP_KEY_RIGHT, 1},    {31, MT_APP_KEY_RIGHT, 0},
     {34, MT_APP_KEY_DOWN, 1},     {35, MT_APP_KEY_DOWN, 0},     {36, MT_APP_KEY_RIGHT, 1},
-    {37, MT_APP_KEY_RIGHT, 0},    {40, MT_APP_KEY_BACK, 1},     {41, MT_APP_KEY_BACK, 0}};
+    {37, MT_APP_KEY_RIGHT, 0},    {40, MT_APP_KEY_TAB_NEXT, 1}, {41, MT_APP_KEY_TAB_NEXT, 0},
+    {44, MT_APP_KEY_TAB_NEXT, 1}, {45, MT_APP_KEY_TAB_NEXT, 0}, {48, MT_APP_KEY_DOWN, 1},
+    {49, MT_APP_KEY_DOWN, 0},     {52, MT_APP_KEY_RIGHT, 1},    {53, MT_APP_KEY_RIGHT, 0},
+    {58, MT_APP_KEY_BACK, 1},     {59, MT_APP_KEY_BACK, 0},     {62, MT_APP_KEY_BACK, 1},
+    {63, MT_APP_KEY_BACK, 0}};
 
-/* T-098: интерфейс (FPS/индикаторы) -> графика (разрешение/режим/качество/
- * VSync/HUD/OSD/режим OSD/скан-линии/CRT) -> мощность VTX -> сохранение. */
+#define SCEN_KEY_PAIR(f, c) {(f), (c), 1}, {(f) + 1, (c), 0}
+
+/* T-114: сценарий «settings-gfx» — общие UI-настройки (FPS/индикаторы), затем
+ * вкладка «Графика/Видео»: пресет Competitive, тонкая настройка масштаба ->
+ * Custom, окно/разрешение/VSync (независимые), HUD/OSD/режим OSD/масштаб HUD/
+ * прозрачность OSD, сохранение в settings_graphics.json. */
 static const scen_key g_keys_settings_gfx[] = {
-    {5, MT_APP_KEY_DOWN, 1},       {6, MT_APP_KEY_DOWN, 0},       {7, MT_APP_KEY_CONFIRM, 1},
-    {8, MT_APP_KEY_CONFIRM, 0},    {12, MT_APP_KEY_DOWN, 1},      {13, MT_APP_KEY_DOWN, 0},
-    {16, MT_APP_KEY_DOWN, 1},      {17, MT_APP_KEY_DOWN, 0},      {20, MT_APP_KEY_DOWN, 1},
-    {21, MT_APP_KEY_DOWN, 0},      {24, MT_APP_KEY_DOWN, 1},      {25, MT_APP_KEY_DOWN, 0},
-    {28, MT_APP_KEY_DOWN, 1},      {29, MT_APP_KEY_DOWN, 0},      {32, MT_APP_KEY_RIGHT, 1},
-    {33, MT_APP_KEY_RIGHT, 0},     {36, MT_APP_KEY_DOWN, 1},      {37, MT_APP_KEY_DOWN, 0},
-    {40, MT_APP_KEY_RIGHT, 1},     {41, MT_APP_KEY_RIGHT, 0},     {44, MT_APP_KEY_TAB_NEXT, 1},
-    {45, MT_APP_KEY_TAB_NEXT, 0},  {48, MT_APP_KEY_RIGHT, 1},     {49, MT_APP_KEY_RIGHT, 0},
-    {52, MT_APP_KEY_DOWN, 1},      {53, MT_APP_KEY_DOWN, 0},      {56, MT_APP_KEY_RIGHT, 1},
-    {57, MT_APP_KEY_RIGHT, 0},     {60, MT_APP_KEY_DOWN, 1},      {61, MT_APP_KEY_DOWN, 0},
-    {64, MT_APP_KEY_RIGHT, 1},     {65, MT_APP_KEY_RIGHT, 0},     {68, MT_APP_KEY_DOWN, 1},
-    {69, MT_APP_KEY_DOWN, 0},      {72, MT_APP_KEY_LEFT, 1},      {73, MT_APP_KEY_LEFT, 0},
-    {76, MT_APP_KEY_DOWN, 1},      {77, MT_APP_KEY_DOWN, 0},      {80, MT_APP_KEY_RIGHT, 1},
-    {81, MT_APP_KEY_RIGHT, 0},     {84, MT_APP_KEY_DOWN, 1},      {85, MT_APP_KEY_DOWN, 0},
-    {88, MT_APP_KEY_RIGHT, 1},     {89, MT_APP_KEY_RIGHT, 0},     {92, MT_APP_KEY_DOWN, 1},
-    {93, MT_APP_KEY_DOWN, 0},      {96, MT_APP_KEY_RIGHT, 1},     {97, MT_APP_KEY_RIGHT, 0},
-    {100, MT_APP_KEY_DOWN, 1},     {101, MT_APP_KEY_DOWN, 0},     {104, MT_APP_KEY_DOWN, 1},
-    {105, MT_APP_KEY_DOWN, 0},     {108, MT_APP_KEY_RIGHT, 1},    {109, MT_APP_KEY_RIGHT, 0},
-    {112, MT_APP_KEY_DOWN, 1},     {113, MT_APP_KEY_DOWN, 0},     {116, MT_APP_KEY_RIGHT, 1},
-    {117, MT_APP_KEY_RIGHT, 0},    {120, MT_APP_KEY_TAB_NEXT, 1}, {121, MT_APP_KEY_TAB_NEXT, 0},
-    {124, MT_APP_KEY_TAB_NEXT, 1}, {125, MT_APP_KEY_TAB_NEXT, 0}, {128, MT_APP_KEY_DOWN, 1},
-    {129, MT_APP_KEY_DOWN, 0},     {132, MT_APP_KEY_DOWN, 1},     {133, MT_APP_KEY_DOWN, 0},
-    {136, MT_APP_KEY_RIGHT, 1},    {137, MT_APP_KEY_RIGHT, 0},    {140, MT_APP_KEY_BACK, 1},
-    {141, MT_APP_KEY_BACK, 0}};
+    SCEN_KEY_PAIR(5, MT_APP_KEY_DOWN),      SCEN_KEY_PAIR(7, MT_APP_KEY_CONFIRM),
+    SCEN_KEY_PAIR(12, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(15, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(18, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(21, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(24, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(27, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(31, MT_APP_KEY_TAB_NEXT), SCEN_KEY_PAIR(34, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(40, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(43, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(46, MT_APP_KEY_RIGHT),    SCEN_KEY_PAIR(49, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(52, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(55, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(58, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(61, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(64, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(67, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(70, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(73, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(76, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(79, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(82, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(85, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(88, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(91, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(94, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(97, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(100, MT_APP_KEY_DOWN),    SCEN_KEY_PAIR(103, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(106, MT_APP_KEY_DOWN),    SCEN_KEY_PAIR(109, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(112, MT_APP_KEY_DOWN),    SCEN_KEY_PAIR(115, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(118, MT_APP_KEY_DOWN),    SCEN_KEY_PAIR(121, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(124, MT_APP_KEY_DOWN),    SCEN_KEY_PAIR(127, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(130, MT_APP_KEY_DOWN),    SCEN_KEY_PAIR(133, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(138, MT_APP_KEY_BACK)};
+
+/* T-114: сценарий «gfx-presets» — выбор Competitive, правка масштаба -> Custom,
+ * сброс к пресету -> Competitive, ручной выбор Ultra (с предупреждением),
+ * правка масштаба -> Custom (base Ultra), сохранение. */
+static const scen_key g_keys_gfx_presets[] = {
+    SCEN_KEY_PAIR(5, MT_APP_KEY_DOWN),      SCEN_KEY_PAIR(7, MT_APP_KEY_CONFIRM),
+    SCEN_KEY_PAIR(12, MT_APP_KEY_TAB_NEXT), SCEN_KEY_PAIR(16, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(20, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(24, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(28, MT_APP_KEY_RIGHT),    SCEN_KEY_PAIR(32, MT_APP_KEY_UP),
+    SCEN_KEY_PAIR(36, MT_APP_KEY_CONFIRM),  SCEN_KEY_PAIR(40, MT_APP_KEY_UP),
+    SCEN_KEY_PAIR(44, MT_APP_KEY_RIGHT),    SCEN_KEY_PAIR(48, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(52, MT_APP_KEY_RIGHT),    SCEN_KEY_PAIR(56, MT_APP_KEY_RIGHT),
+    SCEN_KEY_PAIR(60, MT_APP_KEY_DOWN),     SCEN_KEY_PAIR(64, MT_APP_KEY_DOWN),
+    SCEN_KEY_PAIR(68, MT_APP_KEY_RIGHT),    SCEN_KEY_PAIR(72, MT_APP_KEY_BACK),
+    SCEN_KEY_PAIR(76, MT_APP_KEY_BACK)};
+#undef SCEN_KEY_PAIR
 
 static const scen_key g_keys_calib[] = {
     {5, MT_APP_KEY_DOWN, 1},
@@ -953,6 +1137,8 @@ static const char *scenario_name(app_scenario s) {
         return "hotplug";
     case SCEN_BF_BRIDGE:
         return "bf-bridge";
+    case SCEN_GFX_PRESETS:
+        return "gfx-presets";
     default:
         return "none";
     }
@@ -965,9 +1151,9 @@ static int scenario_default_frames(app_scenario s) {
     case SCEN_STAGE4_BANDO:
         return 140;
     case SCEN_SETTINGS:
-        return 50;
+        return 70;
     case SCEN_SETTINGS_GFX:
-        return 150;
+        return 160;
     case SCEN_CALIB:
         return 200;
     case SCEN_INPUT:
@@ -990,6 +1176,8 @@ static int scenario_default_frames(app_scenario s) {
         return 190;
     case SCEN_BF_BRIDGE:
         return 180;
+    case SCEN_GFX_PRESETS:
+        return 100;
     default:
         return 60;
     }
@@ -2679,14 +2867,24 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
     if (req & UI_REQ_SAVE_SETTINGS) {
         int ok = 0;
         app_sync_gfx_from_ui(ctx);
+        if (ctx->ui) {
+            uint8_t fl = 1u, fls = 1u;
+            ui_a11y_get(ctx->ui, &fl, &fls);
+            ctx->settings.a11y_flicker_reduce = fl;
+            ctx->settings.a11y_flashes = fls;
+        }
         if (!ctx->settings.disabled) {
             char serr[256];
             ok = (app_settings_save(&ctx->settings, &ctx->uist, serr, sizeof(serr)) == 0) ? 1 : 0;
             if (!ok)
                 err_msg("MT-E-IO-WRITE", "settings save failed: %s", serr);
         }
-        printf("mt_app: SETTINGS_SAVED path=%s ok=%d skipped=%d\n", ctx->settings.path, ok,
-               ctx->settings.disabled ? 1 : 0);
+        printf("mt_app: SETTINGS_SAVED path=%s ok=%d skipped=%d graphics_path=%s\n",
+               ctx->settings.path, ok, ctx->settings.disabled ? 1 : 0,
+               ctx->settings.graphics_path[0] ? ctx->settings.graphics_path : "-");
+        if (ok && !ctx->settings.disabled)
+            printf("mt_app: GFX_SAVED path=%s ok=1 preset=%s\n", ctx->settings.graphics_path,
+                   ui_gfx_preset_name(ctx->settings.gfx.preset));
     }
     if (req & UI_REQ_SAVE_RECORDS) {
         printf("mt_app: RECORDS_SAVED ok=0 skipped=1\n");
@@ -2788,6 +2986,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
     case SCEN_BF_BRIDGE:
         keys = g_keys_bf_bridge;
         n = sizeof(g_keys_bf_bridge) / sizeof(g_keys_bf_bridge[0]);
+        break;
+    case SCEN_GFX_PRESETS:
+        keys = g_keys_gfx_presets;
+        n = sizeof(g_keys_gfx_presets) / sizeof(g_keys_gfx_presets[0]);
         break;
     default:
         break;
@@ -2936,46 +3138,46 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
 /* -------------------------------------------------------------- CLI/help */
 
 static void usage(FILE *out) {
-    fprintf(
-        out,
-        "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
-        "              [--width W] [--height H] [--frames N]\n"
-        "              [--headless | --smoke]\n"
-        "              [--scenario none|stage4|stage4-bando|settings|settings-gfx|calib|input|quit|"
-        "select|snr|restart|dblclick|calreset|bindings|hotplug|bf-bridge]\n"
-        "              [--settings <file>] [--calibration <file>] [--no-save] [--snr <dB>]\n"
-        "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
-        "              [--input auto|synthetic|keyboard]\n"
-        "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
-        "              [--window-mode window|borderless|fullscreen]\n"
-        "              [--internal-scale <25..200>]\n"
-        "              [--visibility off|contrast|presharp|contrast_presharp]\n"
-        "              [--visibility-strength <0..2>]\n"
-        "              [--visibility-contrast-strength <0..2>]\n"
-        "              [--visibility-presharp-strength <0..2>]\n"
-        "              [--osd-readable] [--throttle-us N] [--profile]\n"
-        "              [--bf-bridge-port <0..65535>] [--help]\n"
-        "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
-        "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
-        "  --bf-bridge-port: TCP-порт горячего моста Betaflight Configurator\n"
-        "         (по умолчанию 5761; 0 — эфемерный; только betaflight-сборка)\n"
-        "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
-        "  --calibration: settings_calibration.json (по умолчанию "
-        "settings_calibration.json)\n"
-        "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
-        "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
-        "  --window-mode: режим окна независимо от пресетов (по умолчанию window;\n"
-        "         синонимы: windowed, full; borderless/fullscreen снижают present-налог)\n"
-        "  --internal-scale: внутренний масштаб RT в %% (25..200, по умолчанию 100);\n"
-        "         не зависит от размера окна и качества; 125 = SSAA 1.25x (для True)\n"
-        "  --visibility: source-res visibility prep в post_optics (по умолчанию off;\n"
-        "         contrast+presharp — комбинация PO; применяется при internal-scale\n"
-        "         25..99, на 100%%/SSAA — no-op; OSD/UI не затрагиваются)\n"
-        "  --visibility-strength: сила 0..2 для выбранного режима (по умолчанию\n"
-        "         contrast 1.5 / presharp 1.0; задаёт обе силы, если не переопределены)\n"
-        "  --visibility-contrast-strength/--visibility-presharp-strength: раздельные\n"
-        "         силы contrast/presharp 0..2 (переопределяют --visibility-strength)\n"
-        "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
+    fprintf(out,
+            "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
+            "              [--width W] [--height H] [--frames N]\n"
+            "              [--headless | --smoke]\n"
+            "              [--scenario "
+            "none|stage4|stage4-bando|settings|settings-gfx|gfx-presets|calib|input|quit|"
+            "select|snr|restart|dblclick|calreset|bindings|hotplug|bf-bridge]\n"
+            "              [--settings <file>] [--calibration <file>] [--no-save] [--snr <dB>]\n"
+            "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
+            "              [--input auto|synthetic|keyboard]\n"
+            "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
+            "              [--window-mode window|borderless|fullscreen]\n"
+            "              [--internal-scale <25..200>]\n"
+            "              [--visibility off|contrast|presharp|contrast_presharp]\n"
+            "              [--visibility-strength <0..2>]\n"
+            "              [--visibility-contrast-strength <0..2>]\n"
+            "              [--visibility-presharp-strength <0..2>]\n"
+            "              [--osd-readable] [--throttle-us N] [--profile]\n"
+            "              [--bf-bridge-port <0..65535>] [--help]\n"
+            "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
+            "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
+            "  --bf-bridge-port: TCP-порт горячего моста Betaflight Configurator\n"
+            "         (по умолчанию 5761; 0 — эфемерный; только betaflight-сборка)\n"
+            "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
+            "  --calibration: settings_calibration.json (по умолчанию "
+            "settings_calibration.json)\n"
+            "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
+            "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
+            "  --window-mode: режим окна независимо от пресетов (по умолчанию window;\n"
+            "         синонимы: windowed, full; borderless/fullscreen снижают present-налог)\n"
+            "  --internal-scale: внутренний масштаб RT в %% (25..200, по умолчанию 100);\n"
+            "         не зависит от размера окна и качества; 125 = SSAA 1.25x (для True)\n"
+            "  --visibility: source-res visibility prep в post_optics (по умолчанию off;\n"
+            "         contrast+presharp — комбинация PO; применяется при internal-scale\n"
+            "         25..99, на 100%%/SSAA — no-op; OSD/UI не затрагиваются)\n"
+            "  --visibility-strength: сила 0..2 для выбранного режима (по умолчанию\n"
+            "         contrast 1.5 / presharp 1.0; задаёт обе силы, если не переопределены)\n"
+            "  --visibility-contrast-strength/--visibility-presharp-strength: раздельные\n"
+            "         силы contrast/presharp 0..2 (переопределяют --visibility-strength)\n"
+            "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
 }
 
 static int resolve_preset_path(app_options *o) {
@@ -3082,6 +3284,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_HOTPLUG;
     else if (strcmp(s, "bf-bridge") == 0)
         *out = SCEN_BF_BRIDGE;
+    else if (strcmp(s, "gfx-presets") == 0)
+        *out = SCEN_GFX_PRESETS;
     else
         return 0;
     return 1;
@@ -3129,21 +3333,27 @@ static void app_apply_settings_to_options(app_ctx *ctx) {
         o->height = rh;
     }
     if (!o->window_mode_set)
-        o->window_mode = (mt_app_window_mode)(g->window_mode % 3u);
+        o->window_mode = (mt_app_window_mode)(g->window_mode % UI_GFX_WINDOW_COUNT);
     if (!o->vsync_set)
         o->vsync = g->vsync ? 1 : 0;
     if (!o->internal_scale_set) {
-        int sc = ctx->settings.internal_scale_pct ? (int)ctx->settings.internal_scale_pct
-                                                  : ui_gfx_quality_scale_pct(g->quality);
-        if (sc < 25 || sc > 200)
-            sc = ui_gfx_quality_scale_pct(g->quality);
+        int sc = (int)g->internal_scale_pct;
+        if (sc < (int)UI_GFX_SCALE_MIN || sc > (int)UI_GFX_SCALE_MAX)
+            sc = (int)UI_GFX_SCALE_MIN;
         o->internal_scale_pct = sc;
     }
-    o->quality_current = (uint8_t)(g->quality % 3u);
+    app_gfx_compute_visibility(ctx, g, 1);
+    o->quality_current = (uint8_t)(g->quality % UI_GFX_QUALITY_COUNT);
     ctx->applied_gfx = *g;
     ctx->applied_vtx = ctx->settings.vtx;
-    ctx->osd_palette_state = (uint32_t)ctx->settings.s.osd_alpha_pct;
-    ctx->scene.vl_cfg.feature_mask = mt_post_feature_mask((mt_post_profile)(g->quality % 3u));
+    ctx->settings.s.hud_scale_pct = g->hud_scale_pct;
+    ctx->settings.s.osd_alpha_pct = g->osd_alpha_pct;
+    ctx->osd_palette_state = (uint32_t)g->osd_alpha_pct;
+    ctx->scene.vl_cfg.feature_mask =
+        mt_post_feature_mask((mt_post_profile)(g->quality % UI_GFX_QUALITY_COUNT));
+    app_apply_camera_profile(ctx, g->camera_profile);
+    app_gfx_log_applied(ctx, "init");
+    app_gfx_log_notes(ctx);
 }
 
 static int setup_ui(app_ctx *ctx, int width, int height) {
@@ -3177,6 +3387,22 @@ static int setup_ui(app_ctx *ctx, int width, int height) {
         err_msg("MT-E-CONFIG", "settings load failed: %s", err);
         return 0;
     }
+    ctx->gfx_first_run = ctx->settings.graphics_first_run;
+    ctx->gfx_gpu_tier = UI_GPU_TIER_UNKNOWN;
+    ctx->gfx_gpu_vendor[0] = '\0';
+    ctx->gfx_gpu_renderer[0] = '\0';
+    if (ctx->ui) {
+        ui_gfx_set_first_run(ctx->ui, ctx->gfx_first_run);
+        ui_gfx_set_gpu_info(ctx->ui, UI_GPU_TIER_UNKNOWN, "");
+    }
+    printf("mt_app: GFX_LOAD gfx_path=%s graphics_loaded=%d migrated=%d corrupt=%d first_run=%d "
+           "warn=%s\n",
+           ctx->settings.graphics_path[0] ? ctx->settings.graphics_path : "-",
+           ctx->settings.graphics_loaded, ctx->settings.graphics_migrated,
+           ctx->settings.graphics_corrupt, ctx->settings.graphics_first_run,
+           ctx->settings.graphics_warn[0] ? ctx->settings.graphics_warn : "-");
+    if (ctx->settings.graphics_warn[0] != '\0')
+        printf("mt_app: GFX_WARN_LOAD text=%s\n", ctx->settings.graphics_warn);
     pid = preset_id_from_path(ctx->opt.preset_path);
     lid = level_id_from_path(ctx->opt.level_path);
     ctx->uist.drone_preset_id = (uint32_t)pid;
@@ -3305,6 +3531,11 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
         "hid_device_loaded=%d hid_device_saved=%u hid_device_pref_kb=%d hid_device_path=%s "
         "gfx_quality=%u gfx_vsync=%u gfx_hud=%u gfx_osd=%u gfx_osd_mode=%u gfx_scanlines=%u "
         "gfx_crt=%u gfx_fps=%u gfx_window_mode=%s gfx_res=%dx%d osd_visible=%u "
+        "gfx_preset=%s gfx_base=%s gfx_custom=%u gfx_scale=%d gfx_post=%u gfx_passes=%u "
+        "gfx_effects=%u gfx_visibility=%s gfx_vis_contrast=%.3f gfx_vis_presharp=%.3f "
+        "gfx_hud_scale=%u gfx_osd_alpha=%u gfx_camera=%u gfx_camera_hfov=%.2f "
+        "gfx_gpu_tier=%s gfx_first_run=%u gfx_loaded=%d gfx_migrated=%d gfx_corrupt=%d "
+        "gfx_saves=%u gfx_scene_hfov=%.2f "
         "vtx_power_dbm=%.1f vtx_preset_dbm=%.1f bf_pid_valid=%u bf_pid=%s bf_rates=%s "
         "bf_bridge=%s bf_bridge_port=%u bf_bridge_starts=%u bf_bridge_stops=%u "
         "bf_bridge_errors=%u bf_bridge_clients=%u\n",
@@ -3330,13 +3561,26 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
         (unsigned)(ctx->settings.gfx.quality % 3u), (unsigned)(ctx->settings.gfx.vsync ? 1u : 0u),
         (unsigned)(ctx->settings.gfx.hud ? 1u : 0u), (unsigned)(ctx->settings.gfx.osd ? 1u : 0u),
         (unsigned)(ctx->settings.gfx.osd_readable ? 1u : 0u),
-        (unsigned)(ctx->settings.gfx.scanlines ? 1u : 0u),
-        (unsigned)(ctx->settings.gfx.crt > 2u ? 2u : ctx->settings.gfx.crt),
+        (unsigned)((ctx->settings.gfx.post_effects & UI_GFX_POST_FX_CRT) ? 1u : 0u),
+        (unsigned)((ctx->settings.gfx.post_effects & UI_GFX_POST_FX_CRT) ? 1u : 0u),
         (unsigned)(ctx->settings.s.show_fps ? 1u : 0u),
         ui_gfx_window_mode_name(ctx->settings.gfx.window_mode), gfx_rw, gfx_rh,
-        (unsigned)ctx->last_osd_visible, (double)ctx->scene.vl_cfg.link.tx_power_dbm,
-        (double)ctx->scene.pvl.tx_power_dbm, (unsigned)(ctx->bf_have_pid ? 1u : 0u),
-        ctx->bf_have_pid ? ctx->bf_pid_str : "-", ctx->bf_have_rates ? ctx->bf_rates_str : "-",
+        (unsigned)ctx->last_osd_visible, ui_gfx_preset_name(ctx->settings.gfx.preset),
+        ui_gfx_preset_name(ctx->settings.gfx.base_preset < 7u ? ctx->settings.gfx.base_preset : 0u),
+        ctx->settings.gfx.preset == UI_GFX_PRESET_CUSTOM ? 1u : 0u,
+        (int)ctx->settings.gfx.internal_scale_pct, (unsigned)ctx->settings.gfx.post_enabled,
+        (unsigned)(ctx->settings.gfx.post_passes & UI_GFX_POST_PASS_ALL),
+        (unsigned)(ctx->settings.gfx.post_effects & UI_GFX_POST_FX_ALL),
+        ui_gfx_vis_mode_name(ctx->settings.gfx.vis_mode), (double)ctx->settings.gfx.vis_contrast,
+        (double)ctx->settings.gfx.vis_presharp, (unsigned)ctx->settings.gfx.hud_scale_pct,
+        (unsigned)ctx->settings.gfx.osd_alpha_pct, (unsigned)ctx->settings.gfx.camera_profile,
+        (double)ctx->scene.lens.hfov_eff_deg, app_graphics_gpu_tier_name(ctx->gfx_gpu_tier),
+        (unsigned)ctx->gfx_first_run, ctx->settings.graphics_loaded,
+        ctx->settings.graphics_migrated, ctx->settings.graphics_corrupt,
+        (unsigned)ctx->settings.graphics_saves, (double)ctx->scene.lens.hfov_eff_deg,
+        (double)ctx->scene.vl_cfg.link.tx_power_dbm, (double)ctx->scene.pvl.tx_power_dbm,
+        (unsigned)(ctx->bf_have_pid ? 1u : 0u), ctx->bf_have_pid ? ctx->bf_pid_str : "-",
+        ctx->bf_have_rates ? ctx->bf_rates_str : "-",
         app_bf_bridge_state_name((app_bf_bridge_state)bfi.state),
         (unsigned)(bfi.running ? bfi.bound_port
                                : (ctx->bf_bridge_port ? ctx->bf_bridge_port : bfi.configured_port)),
@@ -3449,6 +3693,7 @@ int main(int argc, char **argv) {
                 err_msg("MT-E-ARG", "--visibility expects off|contrast|presharp|contrast_presharp");
                 return 1;
             }
+            o->visibility_mode_set = 1;
         } else if (strcmp(a, "--visibility-strength") == 0 && i + 1 < argc) {
             if (!parse_double_arg(argv[++i], 0.0, 2.0, &o->visibility_strength)) {
                 err_msg("MT-E-ARG", "--visibility-strength expects 0..2");
@@ -3715,6 +3960,22 @@ int main(int argc, char **argv) {
     printf("GLSL=%s\n", api.get_string(RR_GL_SHADING_LANGUAGE_VERSION)
                             ? api.get_string(RR_GL_SHADING_LANGUAGE_VERSION)
                             : "(null)");
+    {
+        const char *gv = api.get_string(RR_GL_VENDOR);
+        const char *gr = api.get_string(RR_GL_RENDERER);
+        snprintf(ctx.gfx_gpu_vendor, sizeof(ctx.gfx_gpu_vendor), "%s", gv ? gv : "");
+        snprintf(ctx.gfx_gpu_renderer, sizeof(ctx.gfx_gpu_renderer), "%s", gr ? gr : "");
+        ctx.gfx_gpu_tier = app_graphics_detect_gpu_tier(ctx.gfx_gpu_vendor, ctx.gfx_gpu_renderer);
+        if (ctx.ui) {
+            ui_gfx_set_gpu_info(ctx.ui, (uint8_t)ctx.gfx_gpu_tier, ctx.gfx_gpu_renderer);
+            ui_gfx_set_first_run(ctx.ui, ctx.gfx_first_run);
+        }
+        printf("mt_app: GFX_GPU vendor=%s renderer=%s tier=%s\n",
+               ctx.gfx_gpu_vendor[0] ? ctx.gfx_gpu_vendor : "-",
+               ctx.gfx_gpu_renderer[0] ? ctx.gfx_gpu_renderer : "-",
+               app_graphics_gpu_tier_name(ctx.gfx_gpu_tier));
+        app_gfx_log_notes(&ctx);
+    }
     rst = rr__core_bind_gl(&api);
     if (rst != RR_OK) {
         err_msg("MT-E-INTERNAL", "rr__core_bind_gl failed: %s (%s)", rr_status_string(rst),
@@ -3744,26 +4005,8 @@ int main(int argc, char **argv) {
     rr_up = 1;
     ctx.rr_ready = 1;
     ctx.gl_ready_now = 1;
-    {
-        rr__visibility_controls vc;
-        memset(&vc, 0, sizeof(vc));
-        vc.struct_size = (uint32_t)sizeof(vc);
-        vc.enabled = (o->visibility_mode != APP_VIS_OFF) ? 1u : 0u;
-        vc.contrast_strength = (o->visibility_mode == APP_VIS_CONTRAST ||
-                                o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
-                                   ? (float)o->visibility_contrast_strength
-                                   : 0.0f;
-        vc.presharp_strength = (o->visibility_mode == APP_VIS_PRESHARP ||
-                                o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
-                                   ? (float)o->visibility_presharp_strength
-                                   : 0.0f;
-        rst = rr__core_visibility_controls_set(&vc);
-        if (rst != RR_OK) {
-            err_msg("MT-E-ARG", "visibility controls rejected: %s", rr_last_error());
-            rc = 1;
-            goto done;
-        }
-    }
+    app_gfx_apply_render(&ctx);
+    app_gfx_log_applied(&ctx, "gl");
     st = rr_upload_level(ctx.level);
     if (st != MT_OK) {
         err_msg("MT-E-RENDER", "rr_upload_level failed: %s (%s)", rr_status_string((rr_status)st),
@@ -3787,8 +4030,8 @@ int main(int argc, char **argv) {
     rr_osd_set_layout(0.0f, 0.0f, (float)MT_FPV_RASTER_W / (float)FC_OSD_COLS,
                       (float)MT_FPV_RASTER_H / (float)FC_OSD_ROWS);
     app_apply_osd_palette(&ctx);
-    ctx.osd_palette_state = (uint32_t)ctx.settings.s.osd_alpha_pct;
-    rr_osd_set_enabled(1u);
+    ctx.osd_palette_state = (uint32_t)ctx.applied_gfx.osd_alpha_pct;
+    rr_osd_set_enabled(ctx.applied_gfx.osd ? 1u : 0u);
     if (app_ui_assets_load(&ctx.assets, MT_ASSETS_UI_DIR, 1, merr, sizeof(merr)) != 0) {
         err_msg("MT-E-IO", "UI assets: %s", merr);
         rc = 1;

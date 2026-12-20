@@ -3379,6 +3379,37 @@ rr_quality rr_get_quality(void) {
     return g_quality;
 }
 
+rr_status rr__core_graphics_apply(rr_quality q, int32_t internal_scale_pct) {
+    rr_status st;
+    if ((int)q < (int)RR_QUALITY_LOW || (int)q > (int)RR_QUALITY_HIGH) {
+        rr__set_error("rr__core_graphics_apply: invalid quality %d", (int)q);
+        return RR_ERR_INVALID;
+    }
+    if (internal_scale_pct < (int32_t)RR_CORE_MIN_SCALE ||
+        internal_scale_pct > (int32_t)RR_CORE_MAX_SCALE) {
+        rr__set_error(
+            "rr__core_graphics_apply: invalid internal_scale_pct %d (want %d..%d)",
+            (int)internal_scale_pct, RR_CORE_MIN_SCALE, RR_CORE_MAX_SCALE);
+        return RR_ERR_INVALID;
+    }
+    if (!g_initialized) {
+        g_quality = q;
+        g_internal_scale_pct = (uint32_t)internal_scale_pct;
+        rr__clear_error();
+        return RR_OK;
+    }
+    if (q == g_quality &&
+        (uint32_t)internal_scale_pct == g_internal_scale_pct) {
+        rr__clear_error();
+        return RR_OK;
+    }
+    st = replace_rt(g_bb_w, g_bb_h, (uint32_t)internal_scale_pct, 0);
+    if (st != RR_OK) return st;
+    g_quality = q;
+    rr__clear_error();
+    return RR_OK;
+}
+
 void rr_set_debug_flags(uint32_t flags) {
     g_debug_flags = flags;
 }

@@ -2358,6 +2358,33 @@ static void test_config_defaults_and_quality(void) {
                   "invalid set_quality does not touch RT");
         }
     }
+    /* T-114: atomic rr__core_graphics_apply(q, scale) — независимые quality и
+     * internal_scale_pct (пресеты Performance 25%/MEDIUM .. True 125%/HIGH). */
+    {
+        int gt = mock_calls[EV_GEN_TEXTURES];
+        rr__core_graphics_apply(RR_QUALITY_MEDIUM, 125);
+        CHECK(rr_get_quality() == RR_QUALITY_MEDIUM, "graphics apply sets quality");
+        CHECK(rr__core_rt_size(&rw, &rh) == RR_OK && rw == 400 && rh == 300,
+              "graphics apply MEDIUM@125 -> 400x300 rt");
+        CHECK(mock_calls[EV_GEN_TEXTURES] == gt + 1, "graphics apply reallocs once");
+        gt = mock_calls[EV_GEN_TEXTURES];
+        CHECK(rr__core_graphics_apply(RR_QUALITY_MEDIUM, 125) == RR_OK,
+              "graphics apply same values ok");
+        CHECK(mock_calls[EV_GEN_TEXTURES] == gt, "graphics apply same values no realloc");
+        CHECK(rr__core_graphics_apply(RR_QUALITY_LOW, 25) == RR_OK, "graphics apply LOW@25 ok");
+        CHECK(rr_get_quality() == RR_QUALITY_LOW && rr__core_rt_size(&rw, &rh) == RR_OK &&
+                  rw == 80 && rh == 60,
+              "graphics apply LOW@25 -> 80x60 rt");
+        gt = mock_calls[EV_GEN_TEXTURES];
+        CHECK(rr__core_graphics_apply(RR_QUALITY_HIGH, 24) == RR_ERR_INVALID,
+              "graphics apply scale<25 rejected");
+        CHECK(rr__core_graphics_apply(RR_QUALITY_HIGH, 201) == RR_ERR_INVALID,
+              "graphics apply scale>200 rejected");
+        CHECK(rr__core_graphics_apply((rr_quality)99, 100) == RR_ERR_INVALID,
+              "graphics apply bad quality rejected");
+        CHECK(rr_get_quality() == RR_QUALITY_LOW && mock_calls[EV_GEN_TEXTURES] == gt,
+              "rejected graphics apply keeps state");
+    }
     rr_shutdown();
     CHECK(mock_protocol_errors == 0, "quality tests protocol errors");
 }

@@ -57,3 +57,19 @@ NaN/стресс 50k, детерминизм) PASS; `ctest -LE slow -j4` 35/35 P
 статический `COLL` уровня в `cb_world`. Тик, `cp_state_hash`, валидация и детерминизм не менялись
 (`det_*` PASS против прежних golden); `level_colliders_test` проверяет посадку на OBB/convex
 уровня и детерминизм.
+
+**T-125 (2026-12-20): контактная опора 4 сферы и дедупликация ground/OBB.** Изменения в
+`src/core/body/cb_collide.c` (см. `docs/handoff/core_body.md`): 4 сферы тела радиуса
+`body_radius_m` в точках лучей `arm_pos_m` + 4 винтовые сферы; контакт плоскости `ground_y_m`
+дедуплицируется с контактом OBB/меша той же высоты (пол уровня T-094 больше не даёт двойных
+контактов). Публичный ABI, формат `cp_state`/`cp_state_hash` (32 Б канон, `cb_hash` 452 Б),
+валидация и тик-порядок не менялись (`include/mt_api/*` не тронут). `app_level_colliders.c` и
+`mt_app.c` не менялись: `cp_world_add_obb`/`finalize` работают как раньше, дедупликация
+внутри `core_body`. Изменился только `det_crash` (контакт на тике 4322): `crash.mtreplay` и
+`golden/crash.hashes` перегенерированы (финал `0x5e795a66d27d90e8`), остальные `det_*`
+(`free_fall/hover/step/terminal/hover_fc/hover_bf`) без изменений. Проверки: `core_physics_unit`
+89 PASS, `core_physics_refs` 52 PASS (crash impact 8.042 Дж, y −1.415, диапазоны прежние),
+`ground_support_test` 187 PASS, `level_colliders_test` 29 PASS, `mt_app_e2e` PASS;
+`check_deps/check_flags/check_symbols/check_mojibake` — см. отчёт T-125. Замеры контактного шага
+(clang-cl 20.1.8, headless): `cp_step` 10.68–11.14 мкс/тик (покой 5", 4+4 сферы); `cp_step` hover/empty
+1.79–1.88 мкс/тик (100k) — бюджеты ≤25 мкс/тик соблюдены (`docs/perf/core_physics.md`).

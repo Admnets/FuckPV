@@ -427,3 +427,49 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   T-100), A11Y (6 строк T-098), `t_ui[7]`; строка 8 DRONE (T-102) остаётся последней
   (`rows = {7,10,19,9,6,7}`). В `ui_draw_screens2.c` удалена неиспользуемая переменная `line`
   (падение Linux CI `-Werror=unused-but-set-variable`); `clang-format` по изменённым файлам OK.
+
+## 11. T-114 — 7 пресетов графики, Custom и экран «Графика/Видео» (2026-12-20)
+
+- **Приватная модель (`src/ui/ui_gfx.h/.c`, публичный `include/mt_api/ui_layer.h` не менялся).**
+  `ui_gfx_settings` расширен полями `preset/base_preset` (0..6 + `UI_GFX_PRESET_CUSTOM=7`),
+  `internal_scale_pct` (25..200), `quality`, `post_enabled/post_passes/post_effects`
+  (маски `UI_GFX_POST_PASS_*`, `UI_GFX_POST_FX_*`), `vis_mode` (`UI_GFX_VIS_*`) и силы
+  contrast/presharp (0..2), `osd`, `hud`, `osd_readable`, `hud_scale_pct` (75/100/125),
+  `osd_alpha_pct`, `camera_profile`, `resolution_idx`, `window_mode`, `vsync`. API:
+  `ui_gfx_defaults` (Performance 25 %, visibility contrast_presharp 1.5/1.0, passes
+  optics+grade, effects 0), `ui_gfx_select_preset` (7 пресетов; окно/разрешение/VSync
+  сохраняются), `ui_gfx_reset_to_base`, `ui_gfx_match_preset`/`ui_gfx_normalize`
+  (сравнение по значениям, без окна/разрешения/VSync → Custom при любом отличии),
+  `ui_gfx_set/get`, `ui_gfx_clamp`, парсинг/имена значений, `ui_vtx_settings`,
+  `ui_drone_info`, `ui_gfx_a11y` (синхронизация `a11y_osd_readable/scanlines/crt`),
+  `ui_gfx_note_keys`/tip-ключи, `ui_gfx_set_gpu_info`/`first_run`.
+- **Вкладка «Графика/Видео» (24 строки, лимит `UI_MAX_ROWS=24`):** row 0 — пресет
+  (Performance/Competitive/Balanced/Quality/High/Ultra/True/Custom, Custom — amber),
+  row 1 — сброс к пресету (action, CONFIRM → событие `0x1101`), row 2 — масштаб ±5 %,
+  row 3 — общий выключатель постобработки, rows 4–6 — проходы optics/vtx/grade,
+  rows 7–12 — эффекты AGC/CRT/vignette/dither/saturation/CA, rows 13–15 — visibility
+  mode/contrast ±0.1/presharp ±0.1, rows 16–18 — окно/разрешение/VSync, row 19 — HUD,
+  row 20 — OSD, row 21 — OSD mode readable/realistic, row 22 — масштаб HUD 75/100/125,
+  row 23 — прозрачность OSD ±5 %. Нота-панель под note box показывает подсказки/
+  предупреждения (`gfx.note_*`, `gfx.warn_gpu_depends`, `gfx.warn_ssaa` и `GPU: ...`).
+  Значения меняются с событием `0x1100|row`, dirty/сравнение пресета — `ui_gfx_normalize`.
+- **Прочие вкладки:** «Интерфейс» — 5 строк (индикаторы стиков row 4), «Доступность» —
+  2 строки (flicker reduce/flashes; OSD mode/scanlines/CRT/opacity перенесены в
+  «Графику»), «Дрон/VTX» — 9 строк (профиль камеры row 1, событие `0x1301`; VTX
+  мощность row 2, `0x1302`; остальные read-only; сброс системы `0x1505` возвращает
+  Performance + дефолты UI/A11Y/VTX). «Ввод» — 19 строк без изменений T-099/T-100.
+- **HUD/FLIGHT:** масштаб HUD (`hud_scale_pct`) масштабирует верхнюю полосу и
+  индикаторы стиков вокруг центров (`ui_d_stickbox`, `ui_d_screen_flight`); FPS
+  управляется `show_fps`, индикаторы стиков — `show_stick_indicators`; OSD-флаг
+  кадра — `applied_gfx.osd`.
+- **Тесты:** `tests/unit/test_ui_layer.c` расширен (`test_t098_gfx_drone_settings`
+  переписан под T-114: дефолты Performance, 24 строки, 7 пресетов, Custom при правке
+  масштаба/HUD/OSD, сброс к пресету и системе, независимость окна/разрешения/VSync,
+  CRT → HIGH, visibility, post passes/effects, GPU note, DRONE camera/VTX, A11Y
+  2 строки, FLIGHT HUD scale/FPS/indicators) — `ui_layer_unit` **938** проверок PASS
+  (после merge T-098…T-102; golden SETTINGS_INPUT/FLIGHT обновлены под новые строки,
+  T-097 scroll-тесты приведены к новой геометрии списка 24 строки).
+- **Ограничения:** `include/mt_api/ui_layer.h` и `ui_settings` не менялись; UI-local
+  поля хранятся приватно и зеркалируются в `settings_graphics.json` через
+  `app_settings`/`mt_app`; реальный рендер/окно проверяются e2e/GL-smoke (в headless
+  GL smoke SKIP).

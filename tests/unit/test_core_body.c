@@ -5,6 +5,7 @@
 #include "mt_api/core_body.h"
 #include "mt_api/core_math.h"
 #include "mt_api/mt_constants.h"
+#include "cb_internal.h"
 #include "mt_xxh64.h"
 
 #include <stdio.h>
@@ -715,6 +716,81 @@ static void test_geometry_queries(void) {
     cb_destroy(ww);
 }
 
+static void test_ground_support_geometry(void) {
+    /* T-125: тело опирается на 4 сферы радиуса body_radius в точках лучей
+     * (arm_pos_m), а не на 3 коллинеарные сферы; плоскость ground_y_m не
+     * дублирует OBB-пол на той же высоте. */
+    cb_desc d = base_desc();
+    float pen0 = 0.0005f; /* внутри slop: контакт уже активен */
+    d.ground_y_m = 0.0f;
+    mt_pose spawn = pose_make(0.0f, d.body_radius_m - pen0, 0.0f, q_level());
+    cb_world *w = cb_create(&d, NULL);
+    CHECK(w != NULL, "support create");
+    if (!w)
+        return;
+    cb_reset(w, &d, &spawn, 21u);
+
+    cb_contact cs[CB_MAX_CONTACTS];
+    uint32_t n = 0u;
+    cb_collect_contacts(w, spawn.pos, spawn.rot, cs, &n);
+    CHECK(n == 4u, "support: 4 body contacts on ground plane");
+    uint32_t sid_mask = 0u;
+    for (uint32_t i = 0; i < n; i++) {
+        CHECK((cs[i].flags & CB_CONTACT_BODY) != 0u, "support: BODY flag");
+        CHECK((cs[i].flags & CB_CONTACT_PROP) == 0u, "support: not PROP");
+        CHECK(cs[i].normal.y > 0.999f, "support: plane normal +Y");
+        CHECK_NEAR(cs[i].penetration, pen0, 1.0e-5f, "support: penetration = slop depth");
+        CHECK_NEAR(cs[i].point.y, 0.0f, 1.0e-6f, "support: contact point on ground");
+        CHECK_NEAR(dabs((double)cs[i].point.x), (double)d.arm_pos_m[0][0], 1.0e-5,
+                   "support: contact x at arm offset");
+        CHECK_NEAR(dabs((double)cs[i].point.z), (double)d.arm_pos_m[0][0], 1.0e-5,
+                   "support: contact z at arm offset");
+        uint32_t sid = (uint32_t)(cs[i].key & 0xFFu);
+        if (sid < 4u)
+            sid_mask |= (1u << sid);
+    }
+    CHECK(sid_mask == 0x0Fu, "support: contacts at all 4 body spheres");
+
+    /* OBB-пол на y=0 совпадает с плоскостью: контакт остаётся один (OBB). */
+    cb_obb_desc od;
+    memset(&od, 0, sizeof(od));
+    od.center = (mt_vec3){0.0f, -0.5f, 0.0f};
+    mt_quat_identity(&od.rot);
+    od.half_extents = (mt_vec3){20.0f, 0.5f, 20.0f};
+    od.material_id = 0u;
+    od.flags = CB_OBB_STATIC;
+    od.mass_kg = 0.0f;
+    CHECK(cb_world_add_obb(w, &od, NULL) == MT_OK, "support: add OBB floor");
+    CHECK(cb_world_finalize(w) == MT_OK, "support: finalize OBB floor");
+    n = 0u;
+    cb_collect_contacts(w, spawn.pos, spawn.rot, cs, &n);
+    CHECK(n == 4u, "support: plane vs OBB floor deduplicated");
+    for (uint32_t i = 0; i < n; i++) {
+        CHECK((cs[i].flags & CB_CONTACT_BODY) != 0u, "support dedup: BODY flag");
+        CHECK((cs[i].flags & CB_CONTACT_OBB) != 0u, "support dedup: OBB flag");
+        CHECK((cs[i].key >> 56) == CB_KIND_OBB, "support dedup: OBB contact kept");
+    }
+    cb_destroy(w);
+
+    /* OBB-пол ниже плоскости на 2 см: плоскость остаётся самостоятельной. */
+    cb_world *w2 = cb_create(&d, NULL);
+    CHECK(w2 != NULL, "support plane-only create");
+    if (!w2)
+        return;
+    od.center.y = -0.52f; /* top y = -0.02 */
+    CHECK(cb_world_add_obb(w2, &od, NULL) == MT_OK, "support: add low OBB");
+    CHECK(cb_world_finalize(w2) == MT_OK, "support: finalize low OBB");
+    n = 0u;
+    cb_collect_contacts(w2, spawn.pos, spawn.rot, cs, &n);
+    CHECK(n == 4u, "support: plane contacts kept when OBB is lower");
+    for (uint32_t i = 0; i < n; i++) {
+        CHECK((cs[i].key >> 56) == CB_KIND_GROUND, "support: ground contact kind");
+        CHECK((cs[i].flags & CB_CONTACT_GROUND) != 0u, "support: GROUND flag");
+        CHECK((cs[i].flags & CB_CONTACT_OBB) == 0u, "support: no OBB contact");
+    }
+    cb_destroy(w2);
+}
+
 static void test_hash_serialize_nan(void) {
     cb_desc d = base_desc();
     d.ground_y_m = -1000.0f;
@@ -875,6 +951,7 @@ int main(void) {
     test_impact();
     test_stress_100k();
     test_geometry_queries();
+    test_ground_support_geometry();
     test_hash_serialize_nan();
     test_reset_respawn_flags();
     test_perf_empty_world();

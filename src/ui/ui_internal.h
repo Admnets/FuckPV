@@ -289,14 +289,12 @@ struct ui_ctx {
     mt_tick_t bf_bridge_notice_until;
     uint32_t bf_bridge_state_rev;
 
-    /* T-085: interactive GFX tab state (UI-local; no public contract change). */
-    uint8_t gfx_res_idx;
-    uint8_t gfx_window_mode;
-    uint8_t gfx_quality;
-    uint8_t gfx_vsync;
-    uint8_t gfx_hud;
-    uint8_t gfx_osd;
-    uint8_t gfx_cam_profile;
+    /* T-114: полные графические настройки/пресет/Custom (UI-local; зеркало
+     * settings_graphics.json через ui_gfx_get/set). */
+    ui_gfx_settings gfx;
+    uint8_t gfx_gpu_tier;
+    uint8_t gfx_first_run;
+    char gfx_gpu_renderer[96];
     int16_t trim_us;
 
     /* T-098: VTX power override + read-only drone/preset/Betaflight info. */
