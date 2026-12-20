@@ -1497,3 +1497,12 @@
 - decisions: Волна 2026-12-20: T-114 (Dev-I/Dev-E, worktree wt_T-114, ветка task/T-114-graphics-presets-settings) и T-125 (Dev-C/Dev-A/Dev-I, worktree wt_T-125, ветка task/T-125-contact-ground-support) запускаются параллельно; T-115/T-116/T-117 уже done, T-125 зависит от T-113/T-094 (done); после приёмки обоих PR — один CI-прогон на main (§15.4); T-137 и T-124 не запускаются
 - next: Дождаться отчётов/PR T-114 и T-125, провести ревью и приёмку, слить волну и выполнить один CI на main
 - refs: T-114; T-125; T-115; T-116; T-117; T-113; T-094; L-160
+
+## L-162 — 2026-12-20 — Создана ветка hy4-p0-parity; запущена P0-волна паритета T-126/T-127/T-128
+- actor: orchestrator (hy4-flash-free/high)
+- task: По указанию PO создать отдельную ветку hy4-p0-parity от main (main не изменять) и запустить в ней P0-очередь паритета BF/cleanroom T-126, T-127, T-128 тремя параллельными субагентами в изолированных worktree; PR адресовать в hy4-p0-parity, не в main
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветки task/T-126-imu-semantics, fix/T-127-rc-smoothing-init, fix/T-128-rc-center-throttle (от hy4-p0-parity @ 5b6936b)
+- checks: docs-only регистрация старта; git switch -c hy4-p0-parity от main — PASS; main остался на 5b6936b; три worktree созданы от hy4-p0-parity; локальные сборки/тесты выполняют субагенты в своих worktree; check_mojibake проверяется при коммите
+- decisions: T-126/T-127/T-128 in_progress (worktree wt_T-126/wt_T-127/wt_T-128); T-125/T-114 остаются в работе других агентов; main не трогается; после приёмки PR — слияние в hy4-p0-parity и один прогон CI (workflow_dispatch, т.к. push-триггер ci.yml только на main); golden/hashes при изменении — только по согласованию с оркестратором; ADR-запросы при необходимости менять include/mt_api — оркестратору
+- next: Дождаться PR/отчётов T-126/T-127/T-128; код-ревью, локальные гейты, слияние волны в hy4-p0-parity, один CI; затем P1/P2 паритета по указанию PO
+- refs: T-126; T-127; T-128; T-113; RESEARCH-08; L-161
