@@ -1605,3 +1605,12 @@
 - decisions: PR #129 закрыт с пометкой, что squash-слитие сделано только в hy4-p0-parity; Best-of-3 печатает все прогоны и отсекает только транзиентные выбросы runner, устойчивая регрессия поднимет все три и будет поймана; локальный Linux/WSL отсутствует — финальная проверка остаётся за CI; main не трогался
 - next: дождаться зелёного CI 50660817194/50660820842; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по указанию PO
 - refs: T-001-hy4-p0-parity; PR #129; 4e2df1f; 1ca7a99; L-004-hy4-p0-parity
+
+## L-006-hy4-p0-parity — 2026-12-21 — Волна T-001-hy4-p0-parity принята по зелёному CI
+- actor: orchestrator (hy4-flash-free/high)
+- task: Подтвердить итоговую приёмку волны после повторных прогонов ci и betaflight-desktop на hy4-p0-parity
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50660817194 — success, 7/7 job (linux-x64, slow, linux-arm64 QEMU, wasm-node, llvmpipe-smoke, windows-msvc, windows-clangcl-cleanroom); betaflight-desktop run 50660820842 — success, 2/2 job (Linux и Windows clang-cl); красные запуски 50658138279/50645292208/50659563316 остались в истории как пройденные этапы исправлений
+- decisions: волна T-129/T-130(+CI-fix)/T-001-hy4-p0-parity полностью принята; все PR закрыты со squash-слитием только в hy4-p0-parity; main не трогался; next — T-131-hy4-p0-parity (BF host-HAL) и T-132-hy4-p0-parity (yaw limit) по указанию PO
+- next: ждать указаний PO по запуску P1-паритета; до этого новые задачи не начинать
+- refs: T-129-hy4-p0-parity; T-130-hy4-p0-parity; T-001-hy4-p0-parity; CI 50660817194; CI 50660820842; L-005-hy4-p0-parity
