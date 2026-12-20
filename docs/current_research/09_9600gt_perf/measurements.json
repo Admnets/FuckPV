@@ -162,6 +162,45 @@
     "run-to-run variance up to ~20-30% observed (one repeat 125.5 ms vs 97.4-97.5 ms); sequential A/B used",
     "borderless/fullscreen render time occasionally higher than windowed at heavy native load; present saving dominates only at low render load",
     "temp test patches not production-ready; dither removal/AGC clamp must be validated visually and with golden/SSIM",
-    "PO 15 vs 19-20 FPS discrepancy not reproduced under controlled equal scenarios"
-  ]
+    "PO 15 vs 19-20 FPS discrepancy not reproduced under controlled equal scenarios",
+    "addendum: later-session recheck degraded vs T-089 (background desktop load suspected; clean repeat required); capture runs include T089_PERF=1 instrumentation"
+  ],
+  "addendum": {
+    "date": "2026-12-20",
+    "report_section": 12,
+    "frames_manifest": "frames/FRAMES.md",
+    "build": "t089_clean_combo2b.exe (temp prototype: compile-time post_vtx/post_grade + post_optics no_ca)",
+    "capture_conditions": {
+      "scenario_race": "stage4 --frames 100 --screenshot at frame=100 screen=flight",
+      "scenario_bando": "stage4-bando --frames 70 --screenshot at frame=70 screen=flight",
+      "env": {"T089_PERF": "1", "T089_WIN_MODE": "borderless", "T089_QUALITY": "1", "T089_NO_POST": "0"},
+      "video": "1920x1080 --vsync 0 --no-save --force",
+      "png": "lossless recompress (zlib 9, filter 0); raw pixels verified identical to --screenshot output; 1920x1080 RGB8"
+    },
+    "screenshots": [
+      {"file": "frames/race_ring_s25_borderless.png", "scene": "race_ring", "scale_pct": 25, "rt": "480x270", "size_bytes": 745132, "sha256": "c00aea6ae0c2081d63b793f5d9183d804008b19862e5ef250db6d3715176b283", "capture_flight": {"n": 85, "mean_ms": 15.94, "median_ms": 8.09, "p95_ms": 29.70, "p99_ms": 34.75, "fps_mean": 62.7}, "full_run_summary_fps": 31.48, "t089_baseline": {"n": 185, "mean_ms": 10.56, "median_ms": 8.02, "p95_ms": 14.72, "p99_ms": 19.42, "fps_mean": 94.7}},
+      {"file": "frames/race_ring_s30_borderless.png", "scene": "race_ring", "scale_pct": 30, "rt": "576x324", "size_bytes": 755163, "sha256": "089923737bd7d4ba016127f31953d38495f35d6545d84b9fea59f5ef5285a063", "capture_flight": {"n": 85, "mean_ms": 17.31, "median_ms": 9.31, "p95_ms": 34.23, "p99_ms": 35.78, "fps_mean": 57.8}, "full_run_summary_fps": 29.40, "t089_baseline": {"n": 185, "mean_ms": 12.01, "median_ms": 9.28, "p95_ms": 15.87, "p99_ms": 19.68, "fps_mean": 83.2}},
+      {"file": "frames/race_ring_s40_borderless.png", "scene": "race_ring", "scale_pct": 40, "rt": "768x432", "size_bytes": 749106, "sha256": "2196f410134d0676e5e5048a26a67c57491ddc6f25a65971382040990f3748e1", "capture_flight": {"n": 85, "mean_ms": 25.44, "median_ms": 19.47, "p95_ms": 33.97, "p99_ms": 37.59, "fps_mean": 39.3}, "full_run_summary_fps": 24.13, "t089_baseline": {"n": 185, "mean_ms": 16.06, "median_ms": 15.59, "p95_ms": 19.48, "p99_ms": 25.31, "fps_mean": 62.3}},
+      {"file": "frames/bando_s25_borderless.png", "scene": "bando", "scale_pct": 25, "rt": "480x270", "size_bytes": 946078, "sha256": "6d439c86feddaadb42921f0a9f228ebb1eb9ecd3a5160ebfa81b26cea729a00a", "capture_flight": {"n": 47, "mean_ms": 22.61, "median_ms": 12.92, "p95_ms": 37.24, "p99_ms": 197.25, "fps_mean": 44.2}, "full_run_summary_fps": 21.97, "t089_baseline": {"n": 74, "mean_ms": 13.48, "median_ms": 12.81, "p95_ms": 19.30, "p99_ms": 22.12, "fps_mean": 74.2}},
+      {"file": "frames/bando_s30_borderless.png", "scene": "bando", "scale_pct": 30, "rt": "576x324", "size_bytes": 982200, "sha256": "6e6e461537fe34ab58bbc70027713a6976f7196f4aac404a3ec19cc883e526ad", "capture_flight": {"n": 47, "mean_ms": 25.62, "median_ms": 14.20, "p95_ms": 38.70, "p99_ms": 212.69, "fps_mean": 39.0}, "full_run_summary_fps": 20.88, "t089_baseline": {"n": 74, "mean_ms": 15.06, "median_ms": 13.61, "p95_ms": 20.34, "p99_ms": 25.04, "fps_mean": 66.4}},
+      {"file": "frames/race_ring_native_100pct_reference_NOT_60fps.png", "scene": "race_ring", "scale_pct": 100, "rt": "1920x1080", "size_bytes": 712316, "sha256": "8c1db71fed25b0d047ef6f5922c479fb17b2d1e9051fbd0608742b63c6366bc6", "reference_not_60fps": true, "capture_flight": {"n": 85, "mean_ms": 62.71, "median_ms": 65.49, "p95_ms": 74.31, "p99_ms": 74.90, "fps_mean": 15.9}, "full_run_summary_fps": 12.77, "t089_baseline": {"n": 185, "mean_ms": 76.78, "median_ms": 74.49, "p95_ms": 93.03, "fps_mean": 13.0}}
+    ],
+    "control_later_session_flight": {
+      "race_ring": {"25": {"n": 185, "mean_ms": 15.04, "median_ms": 8.08, "p95_ms": 35.73, "p99_ms": 39.83, "fps_mean": 66.5}, "30": {"n": 185, "mean_ms": 18.08, "median_ms": 9.24, "p95_ms": 37.06, "p99_ms": 41.10, "fps_mean": 55.3}, "40": {"n": 185, "mean_ms": 27.12, "median_ms": 26.45, "p95_ms": 40.04, "p99_ms": 45.09, "fps_mean": 36.9}},
+      "bando": {"25": {"n": 74, "mean_ms": 22.63, "median_ms": 10.93, "p95_ms": 40.55, "p99_ms": 47.30, "fps_mean": 44.2}, "30": {"n": 74, "mean_ms": 26.11, "median_ms": 14.21, "p95_ms": 41.72, "p99_ms": 55.47, "fps_mean": 38.3}}
+    },
+    "recommended_presets": [
+      {"id": "performance", "target": "9600 GT / weak GPU; default on 9600 GT", "scale_pct": 25, "quality": "MEDIUM + specialized post", "window": "borderless/fullscreen", "expected_9600gt_fps": "94.7 race_ring / 74.2 bando (T-089 mean); p95 14.72/19.30 ms"},
+      {"id": "competitive", "target": "9600 GT readability option", "scale_pct": 30, "quality": "MEDIUM + specialized post", "window": "borderless/fullscreen", "expected_9600gt_fps": "83.2 race_ring / 66.4 bando (T-089 mean); p95 15.87/20.34 ms"},
+      {"id": "quality", "target": "strong GPU / transitional; warn on 9600 GT", "scale_pct": 40, "quality": "MEDIUM + specialized post", "window": "borderless/fullscreen", "expected_9600gt_fps": "62.3 race_ring mean only, p95 19.48 ms; bando 60+ not confirmed"},
+      {"id": "ultra", "target": "strong GPU only", "scale_pct": 100, "quality": "full nominal FPV effects + scanlines/CRT", "window": "borderless/fullscreen", "expected_9600gt_fps": "~13-16, NOT 60+"},
+      {"id": "true", "target": "top GPU / reference", "scale_pct": 100, "quality": "as Ultra without simplifications + SSAA 1.25x target", "window": "borderless/fullscreen", "expected_9600gt_fps": "definitely <60, NOT 60+"}
+    ],
+    "settings_plan": {
+      "default_ui": "5 curated presets; Advanced hidden behind explicit toggle",
+      "auto_detect": "GL_RENDERER heuristic -> Performance on 9600 GT; Ultra/Quality on modern discrete GPU; warning and expected FPS range shown",
+      "save": "versioned settings_ui.json: preset_id/schema version + Advanced flag + overrides + vsync/fps limit/window mode/OSD-HUD/camera profile + existing UI/a11y fields; auto-detect stored as hint only",
+      "implementation": "separate tasks; main 22982e4 GFX UI fields are not wired to renderer"
+    }
+  }
 }
