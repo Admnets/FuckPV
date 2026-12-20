@@ -254,10 +254,13 @@ static void tune_run(const fc_tune_params* tune, float* sig, fc_outputs* last) {
         *sig = 0.0f;
         return;
     }
+    /* T-130: BF feedforward работает на изменении стика, а не на постоянном
+     * отклонении; переключаем roll каждые 256 тиков, чтобы kff был виден. */
     fc_rc_input rc = make_rc(1500u, 1600u, 1520u, 1530u, 2000u);
-    fc_set_rc(c, &rc);
     float acc = 0.0f;
-    for (uint64_t t = 0; t < 800u; t++) {
+    for (uint64_t t = 0; t < 20000u; t++) { /* >1 c: RC smoothing и FF активны */
+        rc.rc_us[0] = ((t % 256u) < 128u) ? 1600u : 1500u;
+        fc_set_rc(c, &rc);
         float gx = ((t % 64u) < 32u) ? 0.15f : -0.15f;
         fc_sensors s = make_sensors(t, gx, -0.05f, 0.03f);
         fc_outputs out;
