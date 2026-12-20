@@ -18,10 +18,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import re
+import socket
 import struct
 import subprocess
 import sys
+import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -451,13 +455,19 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         ("visibility-presharp nan", [app, "--headless", "--frames", "1",
                                      "--visibility-presharp-strength", "abc",
                                      "--level", level, "--preset", preset5], 1),
+        ("bf-bridge-port high", [app, "--headless", "--frames", "1",
+                                 "--bf-bridge-port", "65536",
+                                 "--level", level, "--preset", preset5], 1),
+        ("bf-bridge-port nan", [app, "--headless", "--frames", "1",
+                                "--bf-bridge-port", "abc",
+                                "--level", level, "--preset", preset5], 1),
     ]
     for name, cmd, want in cases:
         rr = run(cmd, work, timeout=60)
         chk.check(rr.returncode == want,
                   f"error case '{name}': rc={rr.returncode}, want {want}; "
                   f"stderr={rr.stderr.strip()}")
-        if name.startswith(("window-mode", "internal-scale", "visibility")):
+        if name.startswith(("window-mode", "internal-scale", "visibility", "bf-bridge-port")):
             chk.check("MT-E-ARG" in rr.stderr,
                       f"error case '{name}': missing MT-E-ARG tag: {rr.stderr.strip()}")
 
@@ -645,6 +655,190 @@ def log_osd(tag: str, out: str, backend: str) -> None:
           f"osd_seq={extract_field(out, 'osd_seq')} "
           f"osd_frames={extract_field(out, 'osd_frames')} "
           f"osd={extract_field(out, 'osd')} backend={backend}")
+
+
+def msp_v1_request(cmd: int) -> bytes:
+    return bytes([0x24, 0x4D, 0x3C, 0, cmd & 0xFF, cmd & 0xFF])
+
+
+class StreamProc:
+    """Popen с построчным чтением stdout в фоне (без блокировки до выхода)."""
+
+    def __init__(self, cmd: list[str], cwd: Path) -> None:
+        self.p = subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        self.lines: list[str] = []
+        self.q: queue.Queue[str | None] = queue.Queue()
+        self.seen = ""
+        self.t = threading.Thread(target=self._reader, daemon=True)
+        self.t.start()
+
+    def _reader(self) -> None:
+        assert self.p.stdout is not None
+        for line in self.p.stdout:
+            self.lines.append(line)
+            self.q.put(line)
+        self.q.put(None)
+
+    def wait_for(self, needle: str, timeout: float) -> bool:
+        deadline = time.time() + timeout
+        while True:
+            if needle in self.seen:
+                return True
+            left = deadline - time.time()
+            if left <= 0:
+                return False
+            try:
+                item = self.q.get(timeout=min(0.1, left))
+            except queue.Empty:
+                continue
+            if item is None:
+                return needle in self.seen
+            self.seen += item
+
+    def finish(self, timeout: float = 30.0) -> tuple[int, str]:
+        rc = self.p.wait(timeout=timeout)
+        self.t.join(timeout=5.0)
+        return rc, "".join(self.lines)
+
+
+def msp_exchange(chk: Checker, sock: socket.socket, cmd: int, want: bytes,
+                 tag: str) -> None:
+    sock.sendall(msp_v1_request(cmd))
+    deadline = time.time() + 4.0
+    data = b""
+    while time.time() < deadline:
+        try:
+            chunk = sock.recv(1024)
+        except socket.timeout:
+            continue
+        if not chunk:
+            break
+        data += chunk
+        if want in data:
+            break
+    chk.check(b"$M>" in data, f"{tag}: no MSP v1 reply (got {data[:24]!r})")
+    chk.check(want in data, f"{tag}: expected {want!r} in reply (got {data[:48]!r})")
+
+
+def run_bf_bridge_e2e(chk: Checker, app: str, args: argparse.Namespace, work: Path) -> None:
+    """T-102 (PP5, Q9): кнопка «Подключить/Отключить» Betaflight Configurator."""
+    backend = args.fc_backend
+    if backend != "betaflight":
+        r = run([app, "--headless", "--scenario", "bf-bridge", "--frames", "60",
+                 "--no-save"], work, timeout=60)
+        out = r.stdout
+        chk.check(r.returncode == 0, f"bf-bridge {backend} rc={r.returncode}: {r.stderr.strip()}")
+        chk.check("SCENARIO name=bf-bridge frames=180" in out or
+                  "SCENARIO name=bf-bridge" in out,
+                  "bf-bridge cleanroom: scenario log missing")
+        chk.check("SCREEN from=main to=settings" in out,
+                  "bf-bridge cleanroom: settings screen not opened")
+        chk.check(extract_field(out, "bf_bridge") == "unavailable",
+                  f"bf-bridge cleanroom: bf_bridge={extract_field(out, 'bf_bridge')} "
+                  "(want unavailable)")
+        chk.check("BF_BRIDGE_START" not in out, "bf-bridge cleanroom: bridge must not start")
+        chk.check(_num(out, "bf_bridge_starts") == 0 and
+                  _num(out, "bf_bridge_errors") == 0,
+                  "bf-bridge cleanroom: unexpected start/error counters")
+        chk.check(extract_field(out, "ui_focus") == "8",
+                  f"bf-bridge cleanroom: focus={extract_field(out, 'ui_focus')} (want row 8)")
+        return
+
+    # betaflight: реальный loopback TCP к живому SITL через кнопку UI.
+    sp = StreamProc([app, "--headless", "--scenario", "bf-bridge", "--frames", "180",
+                     "--width", "640", "--height", "360", "--no-save",
+                     "--bf-bridge-port", "0"], work)
+    ok_start = sp.wait_for("BF_BRIDGE_START host=127.0.0.1 port=", 20.0)
+    out_now = "".join(sp.lines)
+    m = re.search(r"BF_BRIDGE_START host=127\.0\.0\.1 port=(\d+)", out_now)
+    port = int(m.group(1)) if m else 0
+    chk.check(ok_start and port > 0, f"bf-bridge bf: start not logged (port={port})")
+    connected = False
+    if port > 0:
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+            sock.settimeout(0.2)
+            connected = True
+            msp_exchange(chk, sock, 1, b"$M>\x03\x01", "bf-bridge bf API")
+            api_ok = False
+            sock.sendall(msp_v1_request(2))
+            deadline = time.time() + 4.0
+            data = b""
+            while time.time() < deadline:
+                try:
+                    chunk = sock.recv(1024)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                data += chunk
+                if b"BTFL" in data:
+                    api_ok = True
+                    break
+            chk.check(api_ok, f"bf-bridge bf variant BTFL (got {data[:48]!r})")
+            # мост останавливается по второму CONFIRM (кадр 160) -> соединение закрывается
+            chk.check(sp.wait_for("BF_BRIDGE_STOP", 8.0),
+                      "bf-bridge bf: stop not logged by button")
+            closed = False
+            deadline = time.time() + 4.0
+            while time.time() < deadline:
+                try:
+                    chunk = sock.recv(1024)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    closed = True
+                    break
+            chk.check(closed, "bf-bridge bf: client socket not closed on stop")
+            sock.close()
+        except OSError as exc:
+            chk.check(False, f"bf-bridge bf: TCP connect/exchange failed: {exc}")
+    rc, out = sp.finish(timeout=30.0)
+    chk.check(rc == 0, f"bf-bridge bf rc={rc}")
+    chk.check(connected, "bf-bridge bf: client was not connected")
+    chk.check("BF_BRIDGE_CLIENT connected=1" in out, "bf-bridge bf: client connect log missing")
+    chk.check("BF_BRIDGE_CLIENT connected=0" in out, "bf-bridge bf: client disconnect log missing")
+    chk.check("BF_BRIDGE_ERROR" not in out, "bf-bridge bf: unexpected bridge error")
+    chk.check(extract_field(out, "bf_bridge") == "stopped",
+              f"bf-bridge bf: summary bf_bridge={extract_field(out, 'bf_bridge')} (want stopped)")
+    chk.check(_num(out, "bf_bridge_starts") == 1 and _num(out, "bf_bridge_stops") == 1,
+              f"bf-bridge bf: starts={extract_field(out, 'bf_bridge_starts')} "
+              f"stops={extract_field(out, 'bf_bridge_stops')} (want 1/1)")
+    chk.check((_num(out, "bf_bridge_clients") or 0) >= 1,
+              f"bf-bridge bf: clients={extract_field(out, 'bf_bridge_clients')}")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "bf-bridge bf: nan/dropped")
+
+    # Порт занят: Python-слушатель занимает порт -> ошибка и уведомление.
+    busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    busy_port = busy.getsockname()[1]
+    try:
+        r = run([app, "--headless", "--scenario", "bf-bridge", "--frames", "60",
+                 "--no-save", "--bf-bridge-port", str(busy_port)], work, timeout=60)
+    finally:
+        busy.close()
+    out = r.stdout
+    chk.check(r.returncode == 0, f"bf-bridge busy rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("BF_BRIDGE_ERROR reason=port_busy" in out,
+              f"bf-bridge busy: expected port_busy log, got "
+              f"{[ln for ln in out.splitlines() if 'BF_BRIDGE' in ln]}")
+    chk.check("BF_BRIDGE_START" not in out, "bf-bridge busy: must not log start")
+    chk.check(extract_field(out, "bf_bridge") == "error" and
+              _num(out, "bf_bridge_errors") == 1 and
+              _num(out, "bf_bridge_starts") == 0,
+              f"bf-bridge busy: summary bf_bridge={extract_field(out, 'bf_bridge')} "
+              f"errors={extract_field(out, 'bf_bridge_errors')} "
+              f"starts={extract_field(out, 'bf_bridge_starts')} (want error/1/0)")
 
 
 def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
@@ -1321,6 +1515,10 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("MODAL_OPEN modal=4" in out, "e2e quit: quit modal not opened")
     chk.check("REQUEST bits=0x00000020" in out, "e2e quit: QUIT_APP req missing")
     chk.check("ui_quits=1" in out, "e2e quit: ui_quits != 1")
+
+    # 7) T-102 (PP5, Q9): горячее подключение/отключение Betaflight Configurator
+    #    на вкладке «Дрон/VTX» (cleanroom — недоступно; betaflight — реальный TCP/MSP).
+    run_bf_bridge_e2e(chk, app, args, work)
 
     if chk.failures:
         print(f"mt_app_test: FAIL (e2e, {len(chk.failures)}/{chk.checks})", file=sys.stderr)

@@ -6,7 +6,7 @@
 #include "mt_api/core_math.h"
 #include "mt_api/platform_hid.h"
 #include "mt_api/render_retro.h"
-#include "ui_internal.h"
+#include "ui_ext.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -3752,6 +3752,153 @@ static void test_hr001_levels_selection(void) {
     ui_destroy(ctx);
 }
 
+static void test_t102_bf_bridge_ui(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_frame_in fi;
+    ui_input_frame inp;
+    ui_event ev[64];
+    uint32_t n;
+    uint64_t h0;
+    mt_tick_t t = 100;
+    int i;
+    reset_stubs();
+    ctx = new_ctx_with_defaults(&st);
+    /* MAIN -> SETTINGS (DOWN, CONFIRM) -> вкладка DRONE (3×TAB_NEXT) -> строка 8. */
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t + 5);
+    t += 10;
+    for (i = 0; i < 3; i++) {
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, t);
+        t += 10;
+    }
+    CHECK(st.screen == UI_SCREEN_SETTINGS && st.tab == 3u, "T-102: DRONE/VTX tab");
+    for (i = 0; i < 8; i++) {
+        tap_key(ctx, &st, UI_KEY_DOWN, t);
+        t += 5;
+    }
+    CHECK(st.focus == 8u, "T-102: Betaflight Configurator row 8 focus");
+    CHECK(st.scroll >= 2u, "T-102: DRONE tab scrolled to row 8");
+    (void)poll_events(ctx, ev, 64);
+    st.pending_request = 0u;
+
+    /* cleanroom/недоступно: строка disabled и явно помечена. */
+    h0 = ui_state_hash(&st);
+    ui_bf_bridge_set_state(ctx, 0u, 0u, UI_BF_ERR_NONE, 5761u, UI_BF_NOTICE_NONE);
+    CHECK(ui_state_hash(&st) == h0, "T-102: bridge state is not part of ui_state_hash");
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (unavailable)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (unavailable)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ТОЛЬКО BETAFLIGHT") != NULL,
+          "T-102: unavailable row marked BETAFLIGHT ONLY");
+    CHECK(strstr(g_dl.text_buf, "НЕДОСТУПНО (CLEANROOM)") != NULL,
+          "T-102: unavailable status text");
+    CHECK(strstr(g_dl.text_buf, "ПОДКЛЮЧИТЬ") == NULL, "T-102: unavailable has no connect action");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t + 1);
+    n = poll_events(ctx, ev, 64);
+    CHECK(!events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1308u),
+          "T-102: disabled row emits no toggle event");
+    CHECK(st.pending_request == 0u, "T-102: no pending_request on disabled row");
+    CHECK(st.screen == UI_SCREEN_SETTINGS, "T-102: stays on settings");
+
+    /* betaflight, остановлен: «ПОДКЛЮЧИТЬ», CONFIRM -> событие 0x1308. */
+    h0 = ui_state_hash(&st);
+    ui_bf_bridge_set_state(ctx, 1u, 0u, UI_BF_ERR_NONE, 5761u, UI_BF_NOTICE_NONE);
+    CHECK(ui_state_hash(&st) == h0, "T-102: state hash unchanged on bridge update");
+    t += 5;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (stopped)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (stopped)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ПОДКЛЮЧИТЬ") != NULL, "T-102: connect button label");
+    CHECK(strstr(g_dl.text_buf, "ОТКЛЮЧЕНО") != NULL, "T-102: stopped status");
+    CHECK(strstr(g_dl.text_buf, "127.0.0.1:5761") != NULL, "T-102: port 5761 shown");
+    (void)poll_events(ctx, ev, 64);
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t + 2);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x1308u, 0u),
+          "T-102: CONFIRM emits toggle event (running=0)");
+    CHECK(st.pending_request == 0u, "T-102: ui_layer.h contract untouched");
+
+    /* запущен + уведомление об успехе; состояние и тост видны в UI. */
+    ui_bf_bridge_set_state(ctx, 1u, 1u, UI_BF_ERR_NONE, 5761u, UI_BF_NOTICE_STARTED);
+    t += 10;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (running)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (running)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ОТКЛЮЧИТЬ") != NULL, "T-102: disconnect button label");
+    CHECK(strstr(g_dl.text_buf, "ОЖИДАНИЕ CONFIGURATOR") != NULL, "T-102: running status text");
+    CHECK(strstr(g_dl.text_buf, "МОСТ ЗАПУЩЕН") != NULL, "T-102: started notice visible");
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t + 2);
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x1308u, 1u),
+          "T-102: CONFIRM emits toggle event (running=1)");
+
+    /* уведомление исчезает через UI_TOAST_TICKS. */
+    t += (mt_tick_t)UI_TOAST_TICKS + 10u;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (notice expired)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (notice expired)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "МОСТ ЗАПУЩЕН") == NULL, "T-102: toast expires");
+
+    /* ошибка «порт занят» + уведомление об ошибке. */
+    ui_bf_bridge_set_state(ctx, 1u, 0u, UI_BF_ERR_PORT_BUSY, 5761u, UI_BF_NOTICE_ERR_BUSY);
+    t += 10;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (busy)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (busy)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ПОРТ ЗАНЯТ") != NULL, "T-102: busy error status");
+    CHECK(strstr(g_dl.text_buf, "ОШИБКА") != NULL, "T-102: error label");
+    CHECK(strstr(g_dl.text_buf, "ОШИБКА: ПОРТ ЗАНЯТ") != NULL, "T-102: busy error notice");
+    CHECK(strstr(g_dl.text_buf, "ПОДКЛЮЧИТЬ") != NULL, "T-102: connect button after error");
+
+    /* уведомление при остановке и при недоступности. */
+    ui_bf_bridge_set_state(ctx, 1u, 0u, UI_BF_ERR_NONE, 5761u, UI_BF_NOTICE_STOPPED);
+    t += 10;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (stopped notice)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (stopped notice)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "МОСТ ОСТАНОВЛЕН") != NULL, "T-102: stopped notice");
+    ui_bf_bridge_set_state(ctx, 0u, 0u, UI_BF_ERR_NONE, 5761u, UI_BF_NOTICE_ERR_UNAVAILABLE);
+    t += 10;
+    make_input(&inp, t);
+    (void)ui_update(ctx, &st, &inp);
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-102: build DRONE (unavail notice)");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-102: emit DRONE (unavail notice)");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "НЕДОСТУПНО: НУЖНА BETAFLIGHT-СБОРКА") != NULL,
+          "T-102: unavailable notice");
+    CHECK(strstr(g_dl.text_buf, "ТОЛЬКО BETAFLIGHT") != NULL,
+          "T-102: unavailable row still marked");
+    ui_destroy(ctx);
+}
+
 /* T-100 (HR-002-8j1): привязка по фронту меньшее->большее, порог ~15%. */
 static void test_t100_bindings_rise_algorithm(void) {
     ui_state st;
@@ -4202,6 +4349,7 @@ int main(void) {
     test_state_settings();
     test_navigation_and_modals();
     test_t097_ui_layout_interaction();
+    test_t102_bf_bridge_ui();
     test_hr001_levels_selection();
     test_settings_navigation();
     test_t098_gfx_drone_settings();

@@ -58,9 +58,9 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
         "set.dz_pitch", "set.dz_yaw",     "set.dz_thr",       "set.trim_roll",  "set.trim_pitch",
         "set.trim_yaw", "set.trim_thr",   "set.inv_roll",     "set.inv_pitch",  "set.inv_yaw",
         "set.inv_thr",  "set.reset_cal",  "set.repeat_delay", "set.repeat_rate"};
-    static const char *t_dr[8] = {"set.preset",    "set.camera_profile", "set.vtx_power",
+    static const char *t_dr[9] = {"set.preset",    "set.camera_profile", "set.vtx_power",
                                   "set.antenna",   "set.frequency",      "set.mass_tw",
-                                  "set.pid_rates", "set.garage_parts"};
+                                  "set.pid_rates", "set.garage_parts",   "set.bf_bridge"};
     static const char *t_a11y[6] = {"set.osd_mode", "set.flicker", "set.scanlines",
                                     "set.crt",      "set.flashes", "set.osd_alpha"};
     static const char *t_sys[7] = {"set.version",  "set.engine", "set.fc",  "set.audio",
@@ -73,7 +73,7 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
     case 2:
         return row < 19u ? t_in[row] : "";
     case 3:
-        return row < 8u ? t_dr[row] : "";
+        return row < 9u ? t_dr[row] : "";
     case 4:
         return row < 6u ? t_a11y[row] : "";
     case 5:
@@ -343,6 +343,19 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             ui_s2_cat(buf, cap, ui_tr(ctx, "set.postmvp"));
             meta->disabled = 1;
             break;
+        case 8:
+            /* T-102 (PP5, Q9): кнопка «Подключить/Отключить» Betaflight
+             * Configurator; в cleanroom-сборке строка недоступна и помечена. */
+            if (!ctx->bf_bridge_available) {
+                ui_s2_cat(buf, cap, ui_tr(ctx, "set.bf_unavailable"));
+                meta->disabled = 1;
+            } else {
+                ui_s2_cat(
+                    buf, cap,
+                    ui_tr(ctx, ctx->bf_bridge_running ? "set.bf_disconnect" : "set.bf_connect"));
+                meta->action = 1;
+            }
+            break;
         default:
             break;
         }
@@ -604,6 +617,91 @@ static void ui_draw_tabs_simple(struct ui_ctx *ctx, const ui_state *st, int menu
     }
 }
 
+/* T-102: статус/уведомление моста Betaflight Configurator на вкладке «Дрон/VTX». */
+static void ui_s2_draw_bf_status(struct ui_ctx *ctx, float xv, float yv, float wv) {
+    char body[160];
+    char notice_line[96];
+    uint32_t col = UI_COL_DIM;
+    uint32_t ncol = UI_COL_OK;
+    int lines;
+    float h;
+    body[0] = '\0';
+    notice_line[0] = '\0';
+    if (!ctx->bf_bridge_available) {
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_status_unavail"));
+        col = UI_COL_DIM;
+    } else if (ctx->bf_bridge_error == UI_BF_ERR_PORT_BUSY) {
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_status_err"));
+        ui_s2_cat(body, sizeof(body), ": ");
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_err_busy"));
+        col = UI_COL_ERR;
+    } else if (ctx->bf_bridge_error == UI_BF_ERR_GENERAL) {
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_status_err"));
+        ui_s2_cat(body, sizeof(body), ": ");
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_err_start"));
+        col = UI_COL_ERR;
+    } else if (ctx->bf_bridge_running) {
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_status_on"));
+        ui_s2_cat(body, sizeof(body), " · 127.0.0.1:");
+        ui_s2_cat_int(body, sizeof(body), (int32_t)ctx->bf_bridge_port);
+        col = UI_COL_OK;
+    } else {
+        ui_s2_cat(body, sizeof(body), ui_tr(ctx, "set.bf_status_off"));
+        ui_s2_cat(body, sizeof(body), " · 127.0.0.1:");
+        ui_s2_cat_int(body, sizeof(body), (int32_t)ctx->bf_bridge_port);
+        col = UI_COL_DIM;
+    }
+    lines = ui_d_wrap_count(ctx, body, wv - 24.0f, 1);
+    if (lines < 1)
+        lines = 1;
+    h = 8.0f + 18.0f + 4.0f + (float)lines * 18.0f + 8.0f;
+    if (ctx->bf_bridge_notice != (uint8_t)UI_BF_NOTICE_NONE &&
+        ctx->now_tick < ctx->bf_bridge_notice_until) {
+        const char *nk = "set.bf_notice_stopped";
+        int nlines;
+        switch (ctx->bf_bridge_notice) {
+        case UI_BF_NOTICE_STARTED:
+            nk = "set.bf_notice_started";
+            ncol = UI_COL_OK;
+            break;
+        case UI_BF_NOTICE_STOPPED:
+            nk = "set.bf_notice_stopped";
+            ncol = UI_COL_AMBER;
+            break;
+        case UI_BF_NOTICE_ERR_BUSY:
+            nk = "set.bf_notice_busy";
+            ncol = UI_COL_ERR;
+            break;
+        case UI_BF_NOTICE_ERR_START:
+            nk = "set.bf_notice_start";
+            ncol = UI_COL_ERR;
+            break;
+        case UI_BF_NOTICE_ERR_UNAVAILABLE:
+            nk = "set.bf_notice_unavail";
+            ncol = UI_COL_WARN;
+            break;
+        default:
+            nk = NULL;
+            break;
+        }
+        if (nk) {
+            ui_s2_cat(notice_line, sizeof(notice_line), ui_tr(ctx, nk));
+            nlines = ui_d_wrap_count(ctx, notice_line, wv - 24.0f, 1);
+            if (nlines < 1)
+                nlines = 1;
+            h += 4.0f + (float)nlines * 18.0f;
+        }
+    }
+    ui_d_well(ctx, xv, yv, wv, h);
+    ui_d_text(ctx, xv + 12.0f, yv + 8.0f, ui_tr(ctx, "set.bf_note_title"), 1, UI_COL_CYAN,
+              UI_LAYER_CONTENT, 0);
+    ui_d_text_wrap(ctx, xv + 12.0f, yv + 30.0f, wv - 24.0f, body, 1, col, UI_LAYER_CONTENT, 0);
+    if (notice_line[0] != '\0') {
+        float ny = yv + 30.0f + (float)lines * 18.0f + 4.0f;
+        ui_d_text_wrap(ctx, xv + 12.0f, ny, wv - 24.0f, notice_line, 1, ncol, UI_LAYER_CONTENT, 0);
+    }
+}
+
 /* ------------------------------------------------------------------ SETTINGS */
 
 void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
@@ -701,8 +799,14 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
         ui_d_note_box(ctx, 740.0f, y + hbox + 12.0f, 452.0f, ui_tr(ctx, "set.input_note_title"),
                       ui_tr(ctx, "set.input_note"));
     } else {
-        ui_d_note_box(ctx, 740.0f, 146.0f, 452.0f, ui_tr(ctx, note_titles[tab]),
-                      ui_tr(ctx, note_bodies[tab]));
+        float nh = ui_d_note_box(ctx, 740.0f, 146.0f, 452.0f, ui_tr(ctx, note_titles[tab]),
+                                 ui_tr(ctx, note_bodies[tab]));
+        if (tab == 3) {
+            /* T-102: статус/уведомление Betaflight Configurator под заметкой. */
+            float by = 146.0f + nh + 10.0f;
+            if (by < 560.0f)
+                ui_s2_draw_bf_status(ctx, 740.0f, by, 452.0f);
+        }
     }
     /* T-097 (8d): footer wraps to multiple lines instead of ellipsis. */
     ui_d_text_wrap(ctx, 92.0f, 572.0f, 1096.0f, ui_tr(ctx, foot_keys[tab]), 1, UI_COL_DIM,

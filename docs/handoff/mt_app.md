@@ -645,3 +645,70 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   enum/usage/parse и обе ветки `app_apply_scenario_keys`; синтетическая инъекция T-100 работает
   при `hid_synthetic` (headless-сценарии), hot-plug выбор устройства T-101 не затронут.
 - Ограничение: физический пульт в среде отсутствует; проверка синтетическая/виртуальная.
+
+### T-102 (2026-12-20, HR-002-PP5, Q9): горячее подключение Betaflight Configurator
+
+- **Мост (`src/app/app_bf_bridge.c/.h`).** В betaflight-сборке (`MT_FC_BACKEND=betaflight`)
+  поднимает/останавливает слушающий TCP-сервер `127.0.0.1:5761` (порт по умолчанию,
+  `--bf-bridge-port <0..65535>`, 0 — эфемерный) и пробрасывает MSP/CLI Configurator 10.x
+  (`tcp://127.0.0.1:5761`) в **живой** `fc_ctx` приложения через `fc_msp_rx()`/`fc_msp_poll()`
+  (MSP включается в `scene_rebind`: `fcfg.msp.enabled=1`, `tx_ring=32768`). Транспорт и
+  сессионный слой — существующие `fc_bridge_transport`/`fc_bridge_io` (T-019); в
+  `fc_bridge_io` добавлен конструктор на колбэках `fc_bridge_io_create_cb` (legacy
+  `fc_bridge_io_create` сохранён для `fc_e2e_bridge`/теста). В cleanroom/stub-сборке мост
+  недоступен (`available=0`, `start` → ошибка unavailable), сетевые зависимости не линкуются.
+- **Обработка ошибок/краёв.** Повторный `start` → «уже запущен» (-2, без смены состояния);
+  занятый порт → `APP_BF_BRIDGE_ERR_PORT_BUSY` (`BF_BRIDGE_ERROR reason=port_busy`), UI
+  показывает «ПОРТ ЗАНЯТ»; сбой транспорта закрывает мост и переводит в состояние error;
+  клиент disconnect/reconnect (`BF_BRIDGE_CLIENT connected=1/0`); CLI `save`/MSP reboot
+  (`FC_STATUS_REBOOT_REQUIRED`) → `BF_BRIDGE_REBOOT`, `app_reset_flight`, сброс VCP/очередей
+  (`app_bf_bridge_on_fc_reset`); выход из приложения останавливает мост (`destroy` в `done`).
+  В `fc_bridge_transport.c` на Windows `SO_REUSEADDR` заменён на `SO_EXCLUSIVEADDRUSE`
+  (иначе второй сокет занимал занятый порт без ошибки; перезапуск после close проверен).
+- **UI «Дрон/VTX» (приватный канал, `include/mt_api/ui_layer.h` не менялся).** На вкладке
+  DRONE добавлена строка 8 «Betaflight Configurator» (action «ПОДКЛЮЧИТЬ»/«ОТКЛЮЧИТЬ»;
+  в cleanroom — disabled «ТОЛЬКО BETAFLIGHT»). Состояние/уведомление передаются через
+  `src/ui/ui_ext.h` (`ui_bf_bridge_set_state`): под заметкой вкладки рисуется блок статуса
+  (ожидание/отключено/ошибка + `127.0.0.1:<port>`) и тост на `UI_TOAST_TICKS` (3 с)
+  «МОСТ ЗАПУЩЕН/ОСТАНОВЛЕН/ОШИБКА: ПОРТ ЗАНЯТ/НЕДОСТУПНО…». Нажатие эмитит
+  `UI_EVT_VALUE_CHANGED` с id `0x1308` (без новых `UI_REQ_*` и без участия `ui_state_hash`).
+- **Сценарий/CLI.** `--scenario bf-bridge` (180 кадров, по умолчанию): MAIN → SETTINGS →
+  3×TAB_NEXT (DRONE) → 8×DOWN (строка 8) → CONFIRM (старт, кадр 46) → CONFIRM (стоп, кадр 160);
+  в headless при активном мосте темп кадров реальный 60 Гц (клиент успевает подключиться).
+  Сводка `mt_app: OK`: `bf_bridge=<state> bf_bridge_port= bf_bridge_starts= bf_bridge_stops=
+  bf_bridge_errors= bf_bridge_clients=`.
+- **Тесты.** `tests/unit/test_app_bf_bridge.c` (`app_bf_bridge_test`: betaflight — реальный
+  loopback TCP: MSP_API_VERSION 1.46 / MSP_FC_VARIANT BTFL, частичные кадры,
+  disconnect/reconnect, сброс VCP, stop/start, порт занят и повторный запуск, destroy при
+  активном мосте — **51** проверка; cleanroom — unavailable — **15**).
+  `tests/unit/test_ui_layer.c` — `test_t102_bf_bridge_ui` (строка/статус/тосты/событие 0x1308,
+  `ui_layer_unit` — **689**). `tests/tooling/test_mt_app.py` — e2e-блок `bf-bridge`:
+  cleanroom (`bf_bridge=unavailable`, нет старта) и betaflight (TCP-клиент к живому SITL через
+  кнопку UI, остановка закрывает сокет; занятый порт → `port_busy`), CLI-ошибки
+  `--bf-bridge-port`; e2e — **182** (cleanroom) / **194** (betaflight).
+- **Проверки (Windows x64, clang-cl 20.1.8 + lld-link, headless `MT_ENABLE_SDL=OFF`,
+  `<my build>` = `C:\Users\Kot\AppData\Local\Temp\gigatool\build-T-102`):**
+  cleanroom `ctest -LE "slow|level" -j4` — **54/54 PASS** (`mt_app_gl_smoke` SKIP; новые тесты
+  включены); betaflight `ctest -LE "slow|level" -j4` — **62/62 PASS** (`mt_app_gl_smoke` SKIP);
+  `check_deps` OK (14), `check_flags` OK (140, clang-cl), `check_symbols --platform windows` OK
+  (10 библиотек, 147 708 инструкций), `check_mojibake` OK (660 файлов, 140 бинарных),
+  `git diff --check` чисто; `clang-format --dry-run --Werror` — новые файлы и изменённые
+  `ui_*`/`mt_app.c`/`test_ui_layer.c`/`fc_bridge_io.c/.h` чистые (в `fc_bridge_transport.c`
+  сохранён исторический стиль T-019, правка 8 строк без полного переформатирования).
+- **Отклонения/ограничения.** Реальный GUI Betaflight Configurator 10.x и окно SDL локально не
+  запускались (проверено loopback TCP/MSP-клиентом и headless-сценарием UI; GL-сборка/CI — на
+  PR). `UI_BF_*`/`ui_ext.h` — приватный интерфейс внутри `src/`; публичный контракт
+  `include/mt_api/*` не менялся. Строка DRONE добавлена в конец списка (row 8), чтобы не
+  пересекаться с T-098 (VTX/антенна/частота/масса), меняющим строки 0–7.
+- **Merge main (T-098…T-101, 2026-12-20) и исправление CI PR #115.** Конфликты разрешены с
+  сохранением всех наборов изменений: T-101 hot-plug/HID-устройство (`app_hid_device`,
+  `hid_hotplug*` в сводке), T-100 привязки (`bindings`), T-099 калибровка (`calreset`,
+  per-axis строки вкладки «Ввод»), T-098 графика/«Дрон‑VTX» (`settings-gfx`, VTX power, PID/рейты
+  из BF, `app_bf_poll_info`). В `mt_app.c` в одном кадре вызываются `app_bf_bridge_poll` и
+  `app_bf_poll_info`; `scene_rebind` сохраняет `fcfg.msp.enabled=1` (T-098) и `tx_ring=32768`
+  (T-102); в `ui_core.c` строки вкладок `{7,10,19,9,6,7}` (DRONE: 8 строк T-098 + строка 8
+  BF Configurator). Причина падения Linux/BF-desktop CI (`-Werror=unused-but-set-variable`) —
+  неиспользуемая переменная `line` в `ui_s2_draw_bf_status` удалена. После merge: betaflight
+  `ctest -LE "slow|level" -j4` — **62/62 PASS** (GL smoke SKIP); `ui_layer_unit` — **897**;
+  `mt_app_e2e` — **343**; `app_bf_bridge_test` — **51** (bf) / **15** (cleanroom);
+  `check_deps`/`check_flags`/`check_symbols`/`check_mojibake` OK; `git diff --check` чисто.

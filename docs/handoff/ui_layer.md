@@ -404,3 +404,26 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
 - **Ограничения:** физический Radiomaster Pocket в среде не обнаружен (PnP — только generic
   USB Input/Logitech); проверки синтетические/виртуальные (raw-инъекция, `platform_hid_unit`
   после merge с T-101 — 1900 проверок PASS). Реальный пульт — вручную PO после слияния.
+
+## 10. T-102 — кнопка Betaflight Configurator на вкладке «Дрон/VTX» (2026-12-20)
+
+- **Строка DRONE (row 8):** `set.bf_bridge` «Betaflight Configurator»; значение
+  «ПОДКЛЮЧИТЬ»/«ОТКЛЮЧИТЬ» (action), в cleanroom — disabled «ТОЛЬКО BETAFLIGHT».
+  `ui_settings_row_count(3)`/`focus_count` для DRONE = 9 (строки 0–7 не трогались — зона T-098).
+- **Приватный канал:** `src/ui/ui_ext.h` (`ui_bf_bridge_set_state(ctx, available, running,
+  error_code, port, notice)`) + поля в `ui_ctx` (не входят в `ui_state_hash`). Публичный
+  `include/mt_api/ui_layer.h` не изменялся; новых `UI_REQ_*` нет.
+- **Статус/уведомление:** под note box вкладки DRONE блок «BETAFLIGHT CONFIGURATOR»:
+  «ОТКЛЮЧЕНО/ОЖИДАНИЕ CONFIGURATOR/ОШИБКА: ПОРТ ЗАНЯТ/СБОЙ ЗАПУСКА МОСТА/НЕДОСТУПНО
+  (CLEANROOM)» + `127.0.0.1:<port>`; тост на `UI_TOAST_TICKS` (3 с) при действии/ошибке.
+- **Событие:** CONFIRM/ACTION на строке 8 эмитит `UI_EVT_VALUE_CHANGED` с id `0x1308`
+  (`b` = running на момент нажатия); `mt_app` переключает мост (`app_bf_bridge`).
+- **Тесты:** `test_t102_bf_bridge_ui` в `tests/unit/test_ui_layer.c` (disabled/action,
+  статусы, тосты и истечение, событие 0x1308, отсутствие `pending_request`, неизменность
+  `ui_state_hash`); после merge с T-098…T-101 `ui_layer_unit` — **897** проверок; e2e
+  `mt_app_test` — **343** (betaflight). Golden-хеши T-102 не менял (в merged-ветке действуют
+  golden T-098/T-100).
+- **Merge с T-098…T-101:** сохранены строки 0–7 DRONE (T-098) и строки вкладки «Ввод» (T-099,
+  T-100), A11Y (6 строк T-098), `t_ui[7]`; строка 8 DRONE (T-102) остаётся последней
+  (`rows = {7,10,19,9,6,7}`). В `ui_draw_screens2.c` удалена неиспользуемая переменная `line`
+  (падение Linux CI `-Werror=unused-but-set-variable`); `clang-format` по изменённым файлам OK.

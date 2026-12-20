@@ -138,8 +138,16 @@ fc_transport* fc_transport_tcp_server(const char* host, uint16_t port,
     }
     {
         const int one = 1;
+#ifdef _WIN32
+        /* T-102: на Windows SO_REUSEADDR позволяет второму сокету занять уже
+         * занятый порт (конфликт не детектируется). SO_EXCLUSIVEADDRUSE даёт
+         * bind fail при занятом порте и корректный перезапуск после close. */
+        (void)setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                         (const char*)&one, (bridge_socklen_t)sizeof(one));
+#else
         (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
                          (const char*)&one, (bridge_socklen_t)sizeof(one));
+#endif
     }
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));

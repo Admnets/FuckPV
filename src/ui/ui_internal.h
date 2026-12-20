@@ -5,6 +5,7 @@
 #include "mt_api/ui_layer.h"
 #include "mt_api/render_retro.h"
 #include "ui_font_data.h"
+#include "ui_ext.h"
 #include "ui_gfx.h"
 
 #include <stdint.h>
@@ -277,6 +278,16 @@ struct ui_ctx {
     uint8_t a11y_crt;
     uint8_t a11y_flashes;
     uint8_t licenses_scroll;
+
+    /* T-102: Betaflight Configurator hot-connect state/notice (UI-local; no public
+     * contract change, not part of ui_state_hash). */
+    uint8_t bf_bridge_available;
+    uint8_t bf_bridge_running;
+    uint8_t bf_bridge_error;  /* 0 none, 1 port busy, 2 general */
+    uint8_t bf_bridge_notice; /* ui_bf_notice */
+    uint16_t bf_bridge_port;
+    mt_tick_t bf_bridge_notice_until;
+    uint32_t bf_bridge_state_rev;
 
     /* T-085: interactive GFX tab state (UI-local; no public contract change). */
     uint8_t gfx_res_idx;

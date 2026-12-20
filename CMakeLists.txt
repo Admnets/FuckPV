@@ -190,6 +190,7 @@ mt_add_deterministic_module(ui_layer DEPS core_math render_retro core_physics fc
   src/ui/ui_calib.c
   src/ui/ui_input.c
   src/ui/ui_keys.c
+  src/ui/ui_bf_bridge.c
   src/ui/ui_draw_core.c
   src/ui/ui_draw_screens.c
   src/ui/ui_draw_screens2.c
@@ -564,7 +565,8 @@ if(NOT EMSCRIPTEN)
     src/app/app_settings.c
     src/app/app_hid_device.c
     src/app/app_ui_assets.c
-    src/app/app_level_colliders.c)
+    src/app/app_level_colliders.c
+    src/app/app_bf_bridge.c)
   target_include_directories(mt_app PRIVATE src/app src/render src/platform src/ui
     src/platform/hid src/core/physics)
   target_link_libraries(mt_app PRIVATE render_retro video_link camera
@@ -580,6 +582,17 @@ if(NOT EMSCRIPTEN)
     target_compile_definitions(mt_app PRIVATE MT_FC_BACKEND_CLEANROOM=1)
   elseif(MT_FC_BACKEND STREQUAL "betaflight")
     target_compile_definitions(mt_app PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+  endif()
+  if(MT_FC_BACKEND STREQUAL "betaflight")
+    # T-102 (PP5, Q9): горячий TCP/MSP-мост Configurator к живому fc_ctx mt_app.
+    target_sources(mt_app PRIVATE src/app/fc_bridge_io.c src/app/fc_bridge_transport.c)
+    target_compile_definitions(mt_app PRIVATE FC_BRIDGE_IO_NO_LEGACY=1)
+    if(WIN32)
+      target_link_libraries(mt_app PRIVATE ws2_32)
+    else()
+      set_source_files_properties(src/app/fc_bridge_transport.c PROPERTIES
+        COMPILE_DEFINITIONS "_POSIX_C_SOURCE=200809L")
+    endif()
   endif()
   if(NOT WIN32)
     target_link_libraries(mt_app PRIVATE m)
@@ -897,6 +910,35 @@ if(MT_BUILD_TESTS)
       ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME ui_layer_unit COMMAND test_ui_layer)
+  # T-102: горячий TCP/MSP-мост Betaflight Configurator (app_bf_bridge):
+  # cleanroom/stub — недоступен; betaflight — реальный loopback TCP + MSP.
+  add_executable(test_app_bf_bridge
+    tests/unit/test_app_bf_bridge.c
+    src/app/app_bf_bridge.c)
+  target_include_directories(test_app_bf_bridge PRIVATE src/app src/core/math
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(test_app_bf_bridge PRIVATE core_math core_physics fc_sitl mt_api)
+  if(MT_FC_BACKEND STREQUAL "betaflight")
+    target_sources(test_app_bf_bridge PRIVATE
+      src/app/fc_bridge_io.c
+      src/app/fc_bridge_transport.c
+      src/app/mt_sim_fc.c
+      src/app/mt_default_desc.c)
+    target_compile_definitions(test_app_bf_bridge PRIVATE
+      MT_FC_BACKEND_BETAFLIGHT=1 FC_BRIDGE_IO_NO_LEGACY=1)
+    if(WIN32)
+      target_link_libraries(test_app_bf_bridge PRIVATE ws2_32)
+    else()
+      set_source_files_properties(src/app/fc_bridge_transport.c PROPERTIES
+        COMPILE_DEFINITIONS "_POSIX_C_SOURCE=200809L")
+    endif()
+  endif()
+  set_target_properties(test_app_bf_bridge PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_app_bf_bridge PRIVATE ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME app_bf_bridge_test COMMAND test_app_bf_bridge)
   # T-073: platform_hid unit test (виртуальный/инъекционный бэкенд; публичный контракт).
   add_executable(test_platform_hid tests/unit/test_platform_hid.c)
   target_include_directories(test_platform_hid PRIVATE src/platform/hid)

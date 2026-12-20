@@ -821,6 +821,17 @@ void ui_settings_activate(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tic
             (void)ui_open_modal(ctx, st, UI_MODAL_CONFIRM_QUIT_APP, tick);
             return;
         }
+        if (st->tab == 3 && row == 8) {
+            /* T-102 (PP5, Q9): переключение моста Betaflight Configurator.
+             * Приватный id события 0x1308 ловит mt_app (контракт ui_layer.h
+             * не меняется; pending_request не используется). */
+            if (!ctx->bf_bridge_available)
+                return;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1308u, ctx->bf_bridge_running ? 1u : 0u,
+                          tick);
+            st->state_rev++;
+            return;
+        }
         return;
     }
     if (meta.arrows)
