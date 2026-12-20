@@ -18,14 +18,14 @@
 | Emscripten | 7.0.5 + Node 24.19.0 (`--preset` WASM-цели) | сборка WASM и `ctest` под Node |
 | wabt | 1.0.42 (`wasm-objdump.exe`) | `check_symbols.py --platform wasm` (дизассемблер) |
 | clang-format | LLVM (из комплекта 20.1.8), стиль `.clang-format` (100 колонок) | форматирование; необязательно для сборки |
-| Опционально: Linux x86_64/WSL2 или Windows x86_64 + **LLVM/clang-cl 20.1.8** (`clang-cl`, `lld-link`, `llvm-nm`, `llvm-objdump`) | **20.1.8** — единая закреплённая версия (решение PO 2026-12-20); **19.1.7 — только локальный fallback** | сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`); CI `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`) и LLVM-инструменты `windows-msvc` в `ci.yml` |
+| Опционально: Linux x86_64/WSL2 или Windows x86_64 + **LLVM/clang-cl 20.1.8** (`clang-cl`, `lld-link`, `llvm-nm`, `llvm-objdump`) | **20.1.8** — единая закреплённая версия (решение PO 2026-12-20); **19.1.7 — только локальный fallback** | Windows cleanroom-сборка (preset `windows-clangcl-cleanroom`, T-108) и сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`); CI `ci.yml` (`windows-clangcl-cleanroom`, `windows-msvc`) и `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`) |
 | Опционально: исходники Betaflight 4.5.1 | тег `4.5.1` | SPIKE-W1 / будущий desktop host-HAL (в репозиторий не входит) |
 
 **Версия LLVM/clang-cl (Windows, T-104):** целевая и CI-версия — **20.1.8** (`clang-cl`,
 `lld-link`, `llvm-nm`, `llvm-objdump` из одного релиза `llvmorg-20.1.8`; официальный источник —
 <https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8>, ассет
 `LLVM-20.1.8-win64.exe`). CI (`betaflight-windows` в `.github/workflows/betaflight.yml`,
-`windows-msvc` в `.github/workflows/ci.yml`) проверяет версии инструментов (`clang-cl --version`,
+`windows-msvc` и `windows-clangcl-cleanroom` в `.github/workflows/ci.yml`) проверяет версии инструментов (`clang-cl --version`,
 `lld-link --version`, `llvm-nm --version`, `llvm-objdump --version`): предустановленный LLVM
 используется только при точном совпадении версии 20.1.8, при несовпадении workflow скачивает и
 ставит официальный релиз 20.1.8 в `C:\LLVM-20.1.8`; любая ошибка установки/проверки версии
@@ -169,6 +169,40 @@ clang-cl 23.1.3 на `rr_core.c` решается закреплением 20.1.
    минимальные цели, а полную сборку SDL/Betaflight и полный `ctest` оставляй CI или
    последовательному прогону.
 
+### 3.3. Windows cleanroom на clang-cl 20.1.8 (T-108, рекомендуется)
+
+После валидации T-108 локальная Windows cleanroom-сборка (`MT_FC_BACKEND=cleanroom`, без
+Betaflight) рекомендуется на **clang-cl 20.1.8 + lld-link** — preset
+`windows-clangcl-cleanroom` (SDL3/desktop как у `windows-clangcl`, `/D_CRT_SECURE_NO_WARNINGS`).
+По T-103 clang-cl расходует ~2× меньше CPU, чем MinGW GCC на полной сборке с SDL3
+(98,8 с против 227,5 с CPU); `linux-gcc`/`linux-arm64` (GCC) и MSVC-покрытие (`windows-msvc`)
+сохраняются в CI. Запускать в окружении `vcvars64.bat` с LLVM 20.1.8 в PATH (`clang-cl`,
+`lld-link`; 19.1.7 — только локальный fallback).
+
+```powershell
+clang-cl --version | Select-Object -First 1   # ожидается clang version 20.1.8
+lld-link --version | Select-Object -First 1   # ожидается LLD 20.1.8
+cmake --preset windows-clangcl-cleanroom
+cmake --build --preset windows-clangcl-cleanroom
+ctest --test-dir build/windows-clangcl-cleanroom --output-on-failure -LE slow -j 4
+python scripts/check_deps.py --root . --modules modules.json
+python scripts/check_flags.py --compile-commands build/windows-clangcl-cleanroom/compile_commands.json
+python scripts/check_symbols.py --build-dir build/windows-clangcl-cleanroom --platform windows
+```
+
+Валидируется CI job `windows-clangcl-cleanroom` (`.github/workflows/ci.yml`, T-108) на
+закреплённом clang-cl 20.1.8: configure cleanroom через preset → build → `ctest -LE slow -j 4`
+— 54/54 без падений (48 passed, 6 GL-зависимых тестов skipped, как в `windows-msvc`: в CI нет
+GL-контекста; среди пройденных — CPU-golden `mt_ref_render_test`, `level_race_ring_test`,
+`level_bando_fast` и все `det_*`, включая `det_hover_fc`; GL golden/SSIM `render_golden_test`
+проверяется в Linux job `llvmpipe-smoke`) → `check_deps: OK (14)`,
+`check_flags: OK (30, clang-cl)`, `check_symbols: OK (9 библиотек, платформа windows)`.
+Замер CI (два прогона PR): build CPU sum 75,46–89,84 с / 150 задач (шаг Build ~14–17 с,
+весь job 2m09s–2m18s).
+Для быстрой headless-итерации без SDL/окна используй `windows-headless-nosdl` (§3.2), для
+релизной desktop-сборки с Betaflight — `windows-clangcl` (§3.1), для контрольной MSVC-сборки —
+`windows-msvc`/CI job `windows-msvc`.
+
 ## 4. Гейты (обязательны перед PR)
 
 ```powershell
@@ -274,7 +308,8 @@ Golden: `tests/determinism/golden/*.hashes`.
   `betaflight-windows`). MSVC cl для betaflight не поддерживается; cleanroom Windows MSVC не
   менялся. См. `docs/handoff/fc_sitl.md`.
 - CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
-  (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`; desktop-путь —
+  (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`,
+  `windows-clangcl-cleanroom` (T-108, clang-cl 20.1.8); desktop-путь —
   `.github/workflows/betaflight.yml` (`push` в `main` + `pull_request`, SHA submodule
   проверяется жёстко); см. §10.
 
@@ -290,6 +325,7 @@ Golden: `tests/determinism/golden/*.hashes`.
 | `linux-arm64` | ubuntu-latest, `gcc-aarch64-linux-gnu` + `qemu-user` | cross через `cmake/toolchains/aarch64-linux.cmake` → build → `ctest -LE "slow|level"` под QEMU (`QEMU_LD_PREFIX` и `MT_RUN_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu"`; level-тесты исключены по метке `level` — `mtbake` под QEMU ~6–7×) → `check_deps`, `check_flags`, `check_symbols --platform linux --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump` |
 | `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk` v14, pin SHA), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest -LE slow` под Node (в WASM-сборке нет `mtbake`/level-тестов: `det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest` и др.) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
 | `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools **20.1.8** (`llvm-nm`/`llvm-objdump`; проверка версии, при несовпадении — официальный релиз `llvmorg-20.1.8`, T-104) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest -LE slow -j 4` (default/fast) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
+| `windows-clangcl-cleanroom` (T-108) | windows-latest, `ilammy/msvc-dev-cmd` (pin SHA), LLVM/clang-cl **20.1.8** + `lld-link` 20.1.8 (`llvm-nm`/`llvm-objdump`; проверка версий, при несовпадении — официальный релиз `llvmorg-20.1.8`, T-104) | configure через preset `windows-clangcl-cleanroom` (cleanroom, без betaflight) → build → `ctest -LE slow -j 4` (54 теста: 48 passed, 6 GL-зависимых skipped как в `windows-msvc`; CPU-golden и `det_*` проходят) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform windows`; build CPU sum 75,46–89,84 с / 150 задач; ~2× меньше CPU на полной сборке с SDL, чем MinGW GCC (T-103) |
 | `linux-x64-slow` (T-046) | ubuntu-latest, GCC, Python 3.12; `if:` push `main` / `schedule` / `workflow_dispatch` (НЕ на PR) | configure default cleanroom → build → `ctest -L slow -j 2` (полный double-run детерминизма: `level_race_ring_test_slow`, `level_bando_test` после T-041; timeout 30 мин) → артефакт hash-логов |
 | `llvmpipe-smoke` (T-047) | ubuntu-latest, GCC, Python 3.12, Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`) | configure default cleanroom → build `mt_gl_smoke`/`mt_ref_render` → probe EGL surfaceless без X (`GL_RENDERER=.*llvmpipe`) → `xvfb-run -a ctest -R '^(mt_gl_smoke_test\|render_golden_test)$' -V` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe` (SKIP 77/не-llvmpipe = fail) → bench synthetic + `race_ring`/`bando` → артефакт `llvmpipe-smoke-logs` |
 
@@ -323,5 +359,5 @@ Desktop-путь (`.github/workflows/betaflight.yml`): `betaflight-desktop` (ubu
 `llvm-nm`/`llvm-objdump`, при несовпадении — официальный релиз `llvmorg-20.1.8` в `C:\LLVM-20.1.8`,
 без `choco` latest; 19.1.7 — только fallback; `ilammy/msvc-dev-cmd`, ctest 25/25,
 check_deps/flags/symbols `--platform windows`); SHA submodule `77d01ba…` проверяется в обоих
-job'ах. Версия LLVM 20.1.8 закреплена в обоих Windows-job'ах (`betaflight-windows` и
-`windows-msvc` в `ci.yml`) — T-104.
+job'ах. Версия LLVM 20.1.8 закреплена во всех Windows-job'ах (`betaflight-windows` и
+`windows-msvc`, `windows-clangcl-cleanroom` в `ci.yml`) — T-104, T-108.

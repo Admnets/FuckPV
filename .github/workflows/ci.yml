@@ -248,6 +248,137 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # T-108: cleanroom-сборка Windows на закреплённом clang-cl 20.1.8 + lld-link.
+  # Валидирует golden/SSIM/det и гейты на clang-cl и локальный рекомендованный
+  # preset windows-clangcl-cleanroom; windows-msvc и Linux GCC сохраняются.
+  windows-clangcl-cleanroom:
+    name: windows-clangcl-cleanroom (Windows x64 cleanroom, clang-cl)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+      # T-104/T-108: LLVM/clang-cl закреплён на 20.1.8 (решение PO 2026-12-20).
+      LLVM_VERSION: "20.1.8"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1 (v1.13.0)
+        with:
+          arch: x64
+      # T-104 (P0-1): строгая проверка версии LLVM/clang-cl (clang-cl, lld-link,
+      # llvm-nm, llvm-objdump); при несовпадении — официальный llvmorg-20.1.8 в
+      # C:\LLVM-20.1.8, без choco install llvm без версии; ошибка/несовпадение — fail.
+      - name: Ensure LLVM/clang-cl ${{ env.LLVM_VERSION }} (clang-cl, lld-link, llvm-nm, llvm-objdump) in PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:LLVM_VERSION
+          $escaped = [regex]::Escape($version)
+
+          function Test-LlvmDir([string]$dir) {
+            $tools = @("clang-cl.exe", "lld-link.exe", "llvm-nm.exe", "llvm-objdump.exe")
+            foreach ($name in $tools) {
+              if (-not (Test-Path (Join-Path $dir $name))) { return $false }
+            }
+            $clangLine = (& (Join-Path $dir "clang-cl.exe") --version 2>&1 | Select-Object -First 1) -join ""
+            $lldLine = (& (Join-Path $dir "lld-link.exe") --version 2>&1 | Select-Object -First 1) -join ""
+            $nmOut = (& (Join-Path $dir "llvm-nm.exe") --version 2>&1 | Out-String)
+            $objdumpOut = (& (Join-Path $dir "llvm-objdump.exe") --version 2>&1 | Out-String)
+            return ($clangLine -match "^clang version $escaped(\s|$)") -and
+                   ($lldLine -match "^LLD $escaped(\s|$)") -and
+                   ($nmOut -match "LLVM version $escaped(\s|$)") -and
+                   ($objdumpOut -match "LLVM version $escaped(\s|$)")
+          }
+
+          $candidates = @((Join-Path ${env:ProgramFiles} "LLVM\bin"), "C:\LLVM-$version\bin")
+          $llvmDir = $null
+          foreach ($candidate in $candidates) {
+            if ((Test-Path $candidate) -and (Test-LlvmDir $candidate)) {
+              $llvmDir = $candidate
+              break
+            }
+          }
+          if (-not $llvmDir) {
+            $installer = Join-Path $env:RUNNER_TEMP "LLVM-$version-win64.exe"
+            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/LLVM-$version-win64.exe"
+            Write-Host "Pinned LLVM $version not found in $($candidates -join ', '); downloading official release: $url"
+            & curl.exe -L --fail --retry 3 --retry-delay 5 -o $installer $url
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to download LLVM $version from $url (curl exit code $LASTEXITCODE)"
+            }
+            $target = "C:\LLVM-$version"
+            $proc = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$target" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              throw "LLVM $version installer exited with code $($proc.ExitCode)"
+            }
+            $llvmDir = Join-Path $target "bin"
+          }
+          if (-not (Test-LlvmDir $llvmDir)) {
+            throw "LLVM $version verification failed for $llvmDir (expected clang version $version, LLD $version, LLVM version $version)"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $llvmDir
+          Write-Host "Pinned LLVM ${version}: $llvmDir"
+          & (Join-Path $llvmDir "clang-cl.exe") --version | Select-Object -First 1
+          & (Join-Path $llvmDir "lld-link.exe") --version | Select-Object -First 1
+          & (Join-Path $llvmDir "llvm-nm.exe") --version | Select-Object -Skip 1 -First 2
+          & (Join-Path $llvmDir "llvm-objdump.exe") --version | Select-Object -First 2
+      - name: Toolchain info (informative)
+        shell: pwsh
+        run: |
+          cmake --version | Select-Object -First 1
+          ninja --version
+          clang-cl --version | Select-Object -First 1
+          lld-link --version | Select-Object -First 1
+          llvm-nm --version | Select-Object -Skip 1 -First 2
+          llvm-objdump --version | Select-Object -First 2
+          (Get-Command clang-cl.exe).Source
+          (Get-Command lld-link.exe).Source
+      - name: Configure (cleanroom preset windows-clangcl-cleanroom, clang-cl + lld-link)
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          cmake --preset windows-clangcl-cleanroom "-DPython3_EXECUTABLE=$py"
+      - name: Build
+        shell: bash
+        run: cmake --build --preset windows-clangcl-cleanroom
+      - name: Build timing from .ninja_log (informative)
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          log = Path("build/windows-clangcl-cleanroom/.ninja_log")
+          seen = {}
+          for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+              if not line or line.startswith("#"):
+                  continue
+              parts = line.split("\t")
+              if len(parts) >= 4:
+                  seen[parts[3]] = (int(parts[0]), int(parts[1]))
+          cpu_ms = sum(end - start for start, end in seen.values())
+          print(f"BENCH build CPU sum: {cpu_ms / 1000:.2f} s across {len(seen)} tasks")
+          PY
+      - name: Test (default set, no `slow` label, parallel)
+        shell: bash
+        run: ctest --test-dir build/windows-clangcl-cleanroom --output-on-failure -LE slow -j 4
+      - name: Gates (deps / flags / symbols)
+        shell: bash
+        run: |
+          python scripts/check_deps.py --root . --modules modules.json
+          python scripts/check_flags.py --compile-commands build/windows-clangcl-cleanroom/compile_commands.json
+          python scripts/check_symbols.py --build-dir build/windows-clangcl-cleanroom --platform windows
+      - name: Upload determinism hash logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hashes-windows-clangcl-cleanroom
+          path: |
+            build/windows-clangcl-cleanroom/*.hashes
+            build/windows-clangcl-cleanroom/det_*/*.hashes
+          if-no-files-found: warn
+          retention-days: 14
+
   # T-046: полный (двойной) детерминированный пересбор level-тестов с меткой
   # `slow`. Не исполняется на PR: запускается на push в main, по расписанию
   # (ночью) и вручную; нативно на linux-x64 (в QEMU ARM64 level-тесты
