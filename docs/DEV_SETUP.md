@@ -17,9 +17,22 @@
 | Python | ≥3.11 (проверено 3.15.2 / 3.13.3) | скрипты гейтов и генерация векторов |
 | Emscripten | 7.0.5 + Node 24.19.0 (`--preset` WASM-цели) | сборка WASM и `ctest` под Node |
 | wabt | 1.0.42 (`wasm-objdump.exe`) | `check_symbols.py --platform wasm` (дизассемблер) |
-| clang-format | LLVM, стиль `.clang-format` (100 колонок) | форматирование; необязательно для сборки |
-| Опционально: Linux x86_64/WSL2 или Windows x86_64 + clang-cl 19+ (`clang-cl`, `lld-link`, `llvm-nm`, `llvm-objdump`) | — | сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`); CI `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`) |
+| clang-format | LLVM (из комплекта 20.1.8), стиль `.clang-format` (100 колонок) | форматирование; необязательно для сборки |
+| Опционально: Linux x86_64/WSL2 или Windows x86_64 + **LLVM/clang-cl 20.1.8** (`clang-cl`, `lld-link`, `llvm-nm`, `llvm-objdump`) | **20.1.8** — единая закреплённая версия (решение PO 2026-12-20); **19.1.7 — только локальный fallback** | сборка desktop-бэкенда Betaflight (`-DMT_FC_BACKEND=betaflight`); CI `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`) и LLVM-инструменты `windows-msvc` в `ci.yml` |
 | Опционально: исходники Betaflight 4.5.1 | тег `4.5.1` | SPIKE-W1 / будущий desktop host-HAL (в репозиторий не входит) |
+
+**Версия LLVM/clang-cl (Windows, T-104):** целевая и CI-версия — **20.1.8** (`clang-cl`,
+`lld-link`, `llvm-nm`, `llvm-objdump` из одного релиза `llvmorg-20.1.8`; официальный источник —
+<https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8>, ассет
+`LLVM-20.1.8-win64.exe`). CI (`betaflight-windows` в `.github/workflows/betaflight.yml`,
+`windows-msvc` в `.github/workflows/ci.yml`) проверяет версии инструментов (`clang-cl --version`,
+`lld-link --version`, `llvm-nm --version`, `llvm-objdump --version`): предустановленный LLVM
+используется только при точном совпадении версии 20.1.8, при несовпадении workflow скачивает и
+ставит официальный релиз 20.1.8 в `C:\LLVM-20.1.8`; любая ошибка установки/проверки версии
+валит job (без `choco install llvm` без версии и без непроверенного `C:\Program Files\LLVM`).
+Версия **19.1.7** допустима только как локальный fallback (например, если 20.1.8 недоступна);
+в CI она не используется. Версия компилятора (20.1.8) должна входить в ключ любого кэша
+компиляции (`ccache`/`sccache`/`actions/cache`).
 
 **Важно (Windows):** пути с кириллицей ломают `objdump`/binutils MinGW/GCC. Клонируй репозиторий
 в **ASCII-путь**, например `C:\dev\FuckPV`, и собирай в ASCII-каталоге (например `C:\dev\build`).
@@ -75,12 +88,18 @@ Linux x86_64 GCC или Windows x86_64 clang-cl + lld-link, см. §3.1 и `beta
 
 ### 3.1. Desktop Betaflight на Windows (clang-cl + lld-link)
 
-Нужны VS Build Tools/Windows SDK (`vcvars64`), LLVM (`clang-cl`, `lld-link`, `llvm-nm`,
-`llvm-objdump`) в PATH и Python 3.12. MSVC `link.exe` не подходит: он сливает секции
-`bf_data`/`bf_bss` в `.data`/`.bss`, и PE-fallback soft-reset BF не находит регионы.
+Нужны VS Build Tools/Windows SDK (`vcvars64`), **LLVM/clang-cl 20.1.8** (`clang-cl`, `lld-link`,
+`llvm-nm`, `llvm-objdump`; 19.1.7 — только локальный fallback) в PATH и Python 3.12. MSVC
+`link.exe` не подходит: он сливает секции `bf_data`/`bf_bss` в `.data`/`.bss`, и PE-fallback
+soft-reset BF не находит регионы.
 
 ```powershell
 # в окружении vcvars64.bat (ilammy/msvc-dev-cmd в CI)
+# Проверить, что используется закреплённая версия (ожидается 20.1.8):
+clang-cl --version | Select-Object -First 1
+lld-link --version | Select-Object -First 1
+# LLVM 20.1.8: C:\Program Files\LLVM\bin или C:\LLVM-20.1.8\bin (куда CI ставит
+# официальный релиз, если предустановленная версия не совпала)
 $env:Path = "C:\Program Files\LLVM\bin;" + $env:Path
 cmake -S . -B C:\dev\build-win-bf -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl -DCMAKE_LINKER=lld-link `
@@ -92,13 +111,26 @@ python scripts/check_flags.py --compile-commands C:\dev\build-win-bf\compile_com
 python scripts/check_symbols.py --build-dir C:\dev\build-win-bf --platform windows
 ```
 
-Ожидается (T-017, clang-cl 19.1.7 + lld-link 19.1.7): `ctest -LE "slow|level"` — unit/smoke/bench
+Ожидается (T-017 — исторический замер на clang-cl 19.1.7 + lld-link 19.1.7; с T-104 закреплена
+единая версия **clang-cl 20.1.8 + lld-link 20.1.8**, подтверждается CI `betaflight-windows`):
+`ctest -LE "slow|level"` — unit/smoke/bench
 (`det_hover_bf`, smoke/vspi/osd_bb/msp/imu_noise/bench; level-тесты в betaflight-сборке
 исключаются по метке `level`, они покрыты в `ci.yml`), `check_flags: OK (131, clang-cl)`,
 `check_symbols: OK (7 библиотек, платформа windows)`, `check_deps: OK (14)`. Патч-сет применяется через
 `scripts/betaflight_patchset.py` (GNU `patch` — основной, `git apply` — фолбэк; нормализация CRLF,
 `stdin=DEVNULL` и таймаут на вызов; для патчей в `build/` `git apply` не поднимается к `.git`
 родителя), COFF-секции `.data/.bss` переименовывает `scripts/coff_rename_sections.py`.
+
+**Флаги оптимизации — только через CMake (T-104 / P0-3):** ручные правки сгенерированного
+`build.ninja` (в частности подмена `/O2` на `/O1` для `src/render/rr_core.c` или других файлов)
+**не допускаются**. `scripts/check_flags.py` проверяет `compile_commands.json`, где при ручной
+правке `build.ninja` остаётся `/O2`, поэтому такая правка маскирует расхождение и нарушает
+политику «эффективный `/O2`». Флаги детерминизма и `/O2` задаёт `cmake/DeterminismFlags.cmake`;
+повторный configure (`cmake -S . -B C:\dev\build-win-bf ...`) перегенерирует `build.ninja` и
+сохраняет `/O2` (как и `compile_commands.json`). Если в `build.ninja` обнаружен `/O1` — повторно
+сконфигурируйте каталог и пересоберите, а не правьте сгенерированный файл. Проблема зависания
+clang-cl 23.1.3 на `rr_core.c` решается закреплением 20.1.8 (T-104) и guarded pragma в коде
+(T-105), а не сменой флагов оптимизации.
 
 ## 4. Гейты (обязательны перед PR)
 
@@ -200,9 +232,10 @@ Golden: `tests/determinism/golden/*.hashes`.
 - Секреты/токены в репозиторий не пишутся: авторизация `gh`/git — через `gh auth login` и
   credential storage машины.
 - Desktop-путь Betaflight SITL (`-DMT_FC_BACKEND=betaflight`, T-005/T-008/T-017) собирается на
-  Linux x86_64 (Ubuntu/WSL2) и Windows x86_64 (clang-cl + lld-link) и проверяется CI
-  `betaflight.yml` (`betaflight-desktop`, `betaflight-windows`). MSVC cl для betaflight не
-  поддерживается; cleanroom Windows MSVC не менялся. См. `docs/handoff/fc_sitl.md`.
+  Linux x86_64 (Ubuntu/WSL2) и Windows x86_64 (clang-cl + lld-link **20.1.8**, T-104; 19.1.7 —
+  только локальный fallback) и проверяется CI `betaflight.yml` (`betaflight-desktop`,
+  `betaflight-windows`). MSVC cl для betaflight не поддерживается; cleanroom Windows MSVC не
+  менялся. См. `docs/handoff/fc_sitl.md`.
 - CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
   (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`; desktop-путь —
   `.github/workflows/betaflight.yml` (`push` в `main` + `pull_request`, SHA submodule
@@ -219,7 +252,7 @@ Golden: `tests/determinism/golden/*.hashes`.
 | `linux-x64` | ubuntu-latest, GCC, Python 3.12 | configure (Release/Ninja, default `MT_FC_BACKEND=cleanroom`) → build → `ctest -LE slow -j "$(nproc)"` (default/fast набор, ~33 теста, включая `level_race_ring_test` в fast-режиме; бюджет job ≤ 8 мин) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform linux` |
 | `linux-arm64` | ubuntu-latest, `gcc-aarch64-linux-gnu` + `qemu-user` | cross через `cmake/toolchains/aarch64-linux.cmake` → build → `ctest -LE "slow|level"` под QEMU (`QEMU_LD_PREFIX` и `MT_RUN_PREFIX="qemu-aarch64 -L /usr/aarch64-linux-gnu"`; level-тесты исключены по метке `level` — `mtbake` под QEMU ~6–7×) → `check_deps`, `check_flags`, `check_symbols --platform linux --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump` |
 | `wasm-node` | ubuntu-latest, Emscripten 7.0.5 (`mymindstorm/setup-emsdk` v14, pin SHA), Node 24, wabt (`wasm-objdump`) | toolchain `emscripten.cmake`, default cleanroom → build → `ctest -LE slow` под Node (в WASM-сборке нет `mtbake`/level-тестов: `det_hover_fc`, `fc_sitl_unit`, `check_symbols_selftest` и др.) → `check_deps`, `check_flags --wasm`, `check_symbols --platform wasm --wasm build/wasm/mt_sim.wasm` |
-| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools (`llvm-nm`/`llvm-objdump`) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest -LE slow -j 4` (default/fast) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
+| `windows-msvc` | windows-latest, MSVC через `ilammy/msvc-dev-cmd` (pin SHA), LLVM tools **20.1.8** (`llvm-nm`/`llvm-objdump`; проверка версии, при несовпадении — официальный релиз `llvmorg-20.1.8`, T-104) | configure `-DCMAKE_C_COMPILER=cl` (default cleanroom), `_CRT_SECURE_NO_WARNINGS` → build → `ctest -LE slow -j 4` (default/fast) → `check_deps`, `check_flags`, `check_symbols --platform windows` |
 | `linux-x64-slow` (T-046) | ubuntu-latest, GCC, Python 3.12; `if:` push `main` / `schedule` / `workflow_dispatch` (НЕ на PR) | configure default cleanroom → build → `ctest -L slow -j 2` (полный double-run детерминизма: `level_race_ring_test_slow`, `level_bando_test` после T-041; timeout 30 мин) → артефакт hash-логов |
 | `llvmpipe-smoke` (T-047) | ubuntu-latest, GCC, Python 3.12, Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`) | configure default cleanroom → build `mt_gl_smoke`/`mt_ref_render` → probe EGL surfaceless без X (`GL_RENDERER=.*llvmpipe`) → `xvfb-run -a ctest -R '^(mt_gl_smoke_test\|render_golden_test)$' -V` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe` (SKIP 77/не-llvmpipe = fail) → bench synthetic + `race_ring`/`bando` → артефакт `llvmpipe-smoke-logs` |
 
@@ -249,6 +282,9 @@ T-010: оба workflow (`ci.yml`, `betaflight.yml`) пиннят actions на co
 также запускается на `push` в `main` и проверяет SHA submodule `77d01ba…`.
 Desktop-путь (`.github/workflows/betaflight.yml`): `betaflight-desktop` (ubuntu-latest, GCC,
 `MT_FC_BACKEND=betaflight`, ctest 25/25, check_deps/flags/symbols) и `betaflight-windows`
-(windows-latest, clang-cl + lld-link из LLVM/choco fallback, `ilammy/msvc-dev-cmd`, ctest 25/25,
+(windows-latest, **LLVM/clang-cl 20.1.8** + lld-link 20.1.8: проверка версии `clang-cl`/`lld-link`/
+`llvm-nm`/`llvm-objdump`, при несовпадении — официальный релиз `llvmorg-20.1.8` в `C:\LLVM-20.1.8`,
+без `choco` latest; 19.1.7 — только fallback; `ilammy/msvc-dev-cmd`, ctest 25/25,
 check_deps/flags/symbols `--platform windows`); SHA submodule `77d01ba…` проверяется в обоих
-job'ах.
+job'ах. Версия LLVM 20.1.8 закреплена в обоих Windows-job'ах (`betaflight-windows` и
+`windows-msvc` в `ci.yml`) — T-104.

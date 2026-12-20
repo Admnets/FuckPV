@@ -102,6 +102,8 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONUNBUFFERED: "1"
+      # T-104: единая закреплённая версия LLVM/clang-cl (решение PO 2026-12-20).
+      LLVM_VERSION: "20.1.8"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -129,26 +131,66 @@ jobs:
         with:
           arch: x64
 
-      # Версия LLVM не закреплена (D-12): clang-cl/lld-link обычно уже есть в
-      # C:\Program Files\LLVM\bin; choco install llvm — fallback (как в ci.yml).
-      - name: Ensure LLVM/clang-cl (clang-cl, lld-link, llvm-nm, llvm-objdump) in PATH
+      # T-104 (P0-1): точная версия LLVM/clang-cl закреплена — 20.1.8 (решение PO
+      # 2026-12-20; 19.1.7 — только локальный fallback, в CI не используется).
+      # Предустановленный LLVM не принимается на веру: проверяются версии всех
+      # используемых инструментов; при несовпадении скачивается и ставится
+      # официальный релиз llvmorg-20.1.8 (LLVM-20.1.8-win64.exe) в C:\LLVM-20.1.8.
+      # Никаких choco install llvm без версии; любая ошибка/несовпадение — fail.
+      - name: Ensure LLVM/clang-cl ${{ env.LLVM_VERSION }} (clang-cl, lld-link, llvm-nm, llvm-objdump) in PATH
         shell: pwsh
         run: |
-          $llvm = "C:\Program Files\LLVM\bin"
-          if (-not (Test-Path "$llvm\clang-cl.exe") -or -not (Test-Path "$llvm\lld-link.exe")) {
-            choco install llvm --no-progress -y --force
+          $ErrorActionPreference = "Stop"
+          $version = $env:LLVM_VERSION
+          $escaped = [regex]::Escape($version)
+
+          function Test-LlvmDir([string]$dir) {
+            $tools = @("clang-cl.exe", "lld-link.exe", "llvm-nm.exe", "llvm-objdump.exe")
+            foreach ($name in $tools) {
+              if (-not (Test-Path (Join-Path $dir $name))) { return $false }
+            }
+            $clangLine = (& (Join-Path $dir "clang-cl.exe") --version 2>&1 | Select-Object -First 1) -join ""
+            $lldLine = (& (Join-Path $dir "lld-link.exe") --version 2>&1 | Select-Object -First 1) -join ""
+            $nmOut = (& (Join-Path $dir "llvm-nm.exe") --version 2>&1 | Out-String)
+            $objdumpOut = (& (Join-Path $dir "llvm-objdump.exe") --version 2>&1 | Out-String)
+            return ($clangLine -match "^clang version $escaped(\s|$)") -and
+                   ($lldLine -match "^LLD $escaped(\s|$)") -and
+                   ($nmOut -match "LLVM version $escaped(\s|$)") -and
+                   ($objdumpOut -match "LLVM version $escaped(\s|$)")
           }
-          if (-not (Test-Path "$llvm\clang-cl.exe")) {
-            Write-Error "clang-cl.exe not found in $llvm"
-            exit 1
+
+          $candidates = @((Join-Path ${env:ProgramFiles} "LLVM\bin"), "C:\LLVM-$version\bin")
+          $llvmDir = $null
+          foreach ($candidate in $candidates) {
+            if ((Test-Path $candidate) -and (Test-LlvmDir $candidate)) {
+              $llvmDir = $candidate
+              break
+            }
           }
-          if (-not (Test-Path "$llvm\lld-link.exe")) {
-            Write-Error "lld-link.exe not found in $llvm"
-            exit 1
+          if (-not $llvmDir) {
+            $installer = Join-Path $env:RUNNER_TEMP "LLVM-$version-win64.exe"
+            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/LLVM-$version-win64.exe"
+            Write-Host "Pinned LLVM $version not found in $($candidates -join ', '); downloading official release: $url"
+            & curl.exe -L --fail --retry 3 --retry-delay 5 -o $installer $url
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to download LLVM $version from $url (curl exit code $LASTEXITCODE)"
+            }
+            $target = "C:\LLVM-$version"
+            $proc = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$target" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              throw "LLVM $version installer exited with code $($proc.ExitCode)"
+            }
+            $llvmDir = Join-Path $target "bin"
           }
-          Add-Content -Path $env:GITHUB_PATH -Value $llvm
-          & "$llvm\clang-cl.exe" --version | Select-Object -First 1
-          & "$llvm\lld-link.exe" --version | Select-Object -First 1
+          if (-not (Test-LlvmDir $llvmDir)) {
+            throw "LLVM $version verification failed for $llvmDir (expected clang version $version, LLD $version, LLVM version $version)"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $llvmDir
+          Write-Host "Pinned LLVM ${version}: $llvmDir"
+          & (Join-Path $llvmDir "clang-cl.exe") --version | Select-Object -First 1
+          & (Join-Path $llvmDir "lld-link.exe") --version | Select-Object -First 1
+          & (Join-Path $llvmDir "llvm-nm.exe") --version | Select-Object -Skip 1 -First 2
+          & (Join-Path $llvmDir "llvm-objdump.exe") --version | Select-Object -First 2
 
       - name: Toolchain info (informative)
         shell: pwsh
@@ -157,6 +199,8 @@ jobs:
           ninja --version
           clang-cl --version | Select-Object -First 1
           lld-link --version | Select-Object -First 1
+          llvm-nm --version | Select-Object -Skip 1 -First 2
+          llvm-objdump --version | Select-Object -First 2
           (Get-Command clang-cl.exe).Source
 
       - name: Configure (MT_FC_BACKEND=betaflight, clang-cl + lld-link)
