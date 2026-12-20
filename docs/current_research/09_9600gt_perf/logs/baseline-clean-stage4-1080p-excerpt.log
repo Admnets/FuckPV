@@ -1,0 +1,12 @@
+# Baseline cleanroom, stage4 race_ring, 1920x1080, 140 frames (excerpt)
+mt_app: SCENARIO name=stage4 frames=140
+GL_VENDOR=NVIDIA Corporation
+GL_RENDERER=GeForce 9600 GT/PCIe/SSE2
+GL_VERSION=3.3.0
+GLSL=3.30 NVIDIA via Cg compiler
+T089_CONFIG quality=1 scale_pct=100 no_post=0 no_osd=0 no_ui_draw=0
+T089_FRAME frame=40 screen=flight dc=102 tris=6944 batches=97 sc=38 ui_cmds=74 ui_quads=63 osd=1 osd_cells=44 total_ms=98.272 proc_ms=2.893 sim_ms=2.812 uiupd_ms=0.001 uibuild_ms=0.060 build_ms=0.017 submit_ms=2.125 gpu_ms=93.204 swap_ms=0.040
+T089_FRAME frame=41 screen=flight dc=102 tris=6944 batches=97 sc=38 ui_cmds=74 ui_quads=63 osd=1 osd_cells=44 total_ms=96.830 proc_ms=2.543 sim_ms=2.477 uiupd_ms=0.002 uibuild_ms=0.050 build_ms=0.013 submit_ms=2.434 gpu_ms=91.809 swap_ms=0.033
+T089_FRAME frame=42 screen=flight dc=102 tris=6944 batches=97 sc=38 ui_cmds=74 ui_quads=63 osd=1 osd_cells=44 total_ms=96.671 proc_ms=2.516 sim_ms=2.451 uiupd_ms=0.001 uibuild_ms=0.048 build_ms=0.013 submit_ms=2.304 gpu_ms=91.760 swap_ms=0.080
+mt_app: OK mode=window level=.../levels/race_ring/race_ring.mtlvl preset=.../presets/drone_5_freestyle.json width=1920 height=1080 frames=140 ticks=13600 sim_time_s=1.700 cp_hash=0x67bfd362e8e7c905 fc_hash=0x1df37097a6e74047 snr_db=40.00 snr_fixed=1 snr_set_db=40.00 snr_manual=0 osd_font_rev=0 osd_font_loads=2 osd=1 osd_cells=52 osd_hash=0xf1d052193462a515 osd_seq=19 osd_frames=140 spawn_y=0.0850 pos_x=10.3934 pos_y=0.1358 pos_z=51.8401 vel_y=-0.0243 flight_starts=1 respawns=0 crashes=0 nan=0 vsync=0 draw_calls=505 triangles=7496 vram_kb=20250 fps=9.71 frame_ms=103.019 scenario=stage4 ui_screen=main ui_cmds=482 ui_quads=434 ui_texts=48 ui_lines=0 ui_text_bytes=850 ui_dropped=0 ui_hash=0xb5dfe0d4eef436e2 ui_requests=3 ui_quits=0 ui_frames=140 ui_overflows=0 ui_preset=1 ui_focus=0 ui_scale=1.50 assets=1 gl_assets=1 asset_vram=12009472 settings_source=disabled settings_lang=0 settings_units=0 settings_hud=100 settings_osd=80 settings_stick_mode=0 settings_indicators=1 settings_saved=0 hid_profile_saved=0 hid_profile_loaded=1 hid_mode=synthetic hid_connected=1 fc_armed=1 rc_thr_us=1500 rc_arm_us=2000
+# Flight stats (89 frames): total median 97.401 ms, mean 98.693 ms, p95 101.943 ms; GPU median 94.487 ms; proc median 1.665 ms; sim median 1.614 ms.

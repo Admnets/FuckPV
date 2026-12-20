@@ -1,0 +1,167 @@
+{
+  "research_id": "09_9600gt_perf",
+  "task": "T-089",
+  "date": "2026-12-20",
+  "status": "review",
+  "platform": {
+    "gpu": "NVIDIA GeForce 9600 GT",
+    "gpu_adapter_ram_bytes_wmi": 1073741824,
+    "driver_version": "21.21.13.4201",
+    "driver_date": "2016-11-14",
+    "gl_vendor": "NVIDIA Corporation",
+    "gl_renderer": "GeForce 9600 GT/PCIe/SSE2",
+    "gl_version": "3.3.0",
+    "glsl": "3.30 NVIDIA via Cg compiler",
+    "cpu": "AMD Ryzen 5 3600 6-Core Processor, 6C/12T, 3600 MHz",
+    "os": "Microsoft Windows 10 Enterprise LTSC 10.0.19044 x64",
+    "desktop": "1920x1080 @ 60 Hz",
+    "toolchain": "clang-cl 20.1.8, lld-link 20.1.8, CMake 4.5.0, Ninja 1.13.2, Python 3.12.4, SDL3 3.4.22 static",
+    "main_commit": "b1c9fbdfe2b8a0e4b2f572788583555459a85593",
+    "ready_builds_source_commit": "309d943af600c769c0eae4ed6f845b7a687c1519 (code-identical to b1c9fbd; docs-only diff)",
+    "launch": "--width 1920 --height 1080 --vsync 0 --no-save; HID synthetic; settings_source=disabled; OSD SD, SNR 40 dB, settings_hud=100, settings_osd=80",
+    "presets": {
+      "race_ring": "presets/drone_5_freestyle.json",
+      "bando": "presets/drone_3_cinewhoop.json"
+    }
+  },
+  "scenarios": {
+    "stage4": {
+      "level": "race_ring",
+      "flight_frames_of_140": 89,
+      "screen_counts_140": {"main": 22, "levels": 6, "flight": 89, "pause": 23},
+      "flight_dc_median": 102,
+      "flight_triangles_median": 6974,
+      "flight_ui_cmds_median": 74,
+      "flight_ui_quads_median": 63,
+      "flight_osd_cells_range_clean": [44, 53],
+      "menu_ui_cmds": 482,
+      "menu_ui_quads": 434,
+      "menu_dc_range": [505, 512]
+    },
+    "stage4-bando": {
+      "level": "bando",
+      "flight_frames_of_140": 74,
+      "flight_dc_median": 135,
+      "flight_triangles_median": 12916,
+      "flight_ui_cmds_median": 74,
+      "flight_ui_quads_median": 63,
+      "flight_osd_cells_range_clean": [45, 50]
+    },
+    "snr": {
+      "level": "race_ring",
+      "note": "stays in FLIGHT after start; SNR keys change SNR 40->39/41 dB; used for actual uncapped flight FPS"
+    }
+  },
+  "baseline_1080p_flight": {
+    "cleanroom_stage4": {
+      "n": 89,
+      "total_ms": {"median": 97.401, "mean": 98.693, "p95": 101.943, "min": 96.593, "max": 163.316},
+      "gpu_ms_median": 94.487,
+      "proc_ms_median": 1.665,
+      "sim_ms_median": 1.614,
+      "swap_ms_median": 0.024,
+      "fps_from_total_median": 10.3
+    },
+    "betaflight_stage4": {
+      "n": 89,
+      "total_ms": {"median": 96.968, "mean": 97.971, "p95": 101.916, "min": 95.006, "max": 164.745},
+      "gpu_ms_median": 93.308,
+      "proc_ms_median": 2.294,
+      "sim_ms_median": 2.251,
+      "swap_ms_median": 0.024,
+      "fps_from_total_median": 10.3
+    },
+    "cleanroom_full_cycle_140": {"fps": 9.71, "frame_ms": 103.019, "draw_calls": 505, "triangles": 7496, "vram_kb": 20250, "asset_vram": 12009472},
+    "betaflight_full_cycle_140": {"fps": 9.77, "frame_ms": 102.307, "draw_calls": 512, "triangles": 8574, "vram_kb": 20250, "asset_vram": 12009472},
+    "cleanroom_bando_1080p": {
+      "n": 74,
+      "total_ms": {"median": 95.65, "mean": 97.554, "p95": 104.165},
+      "gpu_ms_median_range": [90.6, 92.43],
+      "proc_ms_median_range": [3.19, 5.25],
+      "fps_from_median": 10.5
+    },
+    "betaflight_bando_1080p": {
+      "n": 74,
+      "total_ms": {"median": 95.45, "mean": 97.16, "p95": 104.886},
+      "gpu_ms_median": 89.35,
+      "proc_ms_median": 5.54,
+      "fps_from_median": 10.5
+    },
+    "cleanroom_bando_full_cycle_140": {"fps": 9.80, "frame_ms": 102.059, "draw_calls": 545, "triangles": 14516},
+    "betaflight_bando_full_cycle_140": {"fps": 9.86, "frame_ms": 101.396, "draw_calls": 541, "triangles": 14366}
+  },
+  "baseline_720p_flight": {
+    "cleanroom_stage4": {"n": 89, "total_ms_median": 59.754, "total_ms_mean": 59.908, "p95": 65.39, "gpu_ms_median": 57.197, "proc_ms_median": 1.741, "full_cycle_fps": 15.88, "full_cycle_frame_ms": 62.968},
+    "betaflight_stage4": {"n": 89, "total_ms_median": 58.156, "total_ms_mean": 59.457, "p95": 64.97, "gpu_ms_median": 56.546, "proc_ms_median": 2.384, "full_cycle_fps": 15.97, "full_cycle_frame_ms": 62.613}
+  },
+  "ab_breakdown_1080p_race_ring_flight": {
+    "method": "temp diagnostic build (uncommitted); single glFinish at end of frame; medians over 89 flight frames; deltas include same present overhead",
+    "baseline_total_median_ms": 97.401,
+    "baseline_gpu_median_ms": 94.487,
+    "no_post": {"total_ms": 36.733, "delta_ms": -60.668, "gpu_ms": 31.342},
+    "skip_optics": {"total_ms": 83.904, "delta_ms": -13.497, "gpu_ms": 80.742},
+    "skip_vtx": {"total_ms": 69.149, "delta_ms": -28.252, "gpu_ms": 66.02},
+    "skip_grade": {"total_ms": 77.685, "delta_ms": -19.716, "gpu_ms": 73.947},
+    "skip_scene": {"total_ms": 78.371, "delta_ms": -19.03, "gpu_ms": 75.75},
+    "skip_osd_no_osd": {"total_ms": 95.598, "delta_ms": -1.803, "gpu_ms": 93.167},
+    "no_ui_draw": {"total_ms": 96.758, "delta_ms": -0.643, "gpu_ms": 94.005},
+    "menu_main": {"baseline_total_ms": 104.38, "no_ui_draw_ms": 96.91, "ui_cost_ms_estimate": 7.47},
+    "scale_75": {"total_ms": 70.205, "gpu_ms": 65.082},
+    "scale_50": {"total_ms": 50.553, "gpu_ms": 45.334},
+    "scale_50_no_post": {"total_ms": 19.721, "gpu_ms": 14.746},
+    "scale_25": {"total_ms": 38.697, "gpu_ms": 36.415},
+    "scale_25_no_post": {"total_ms": 15.709, "gpu_ms": 10.569},
+    "quality_low": {"total_ms": 95.996},
+    "post_profile_low": {"total_ms": 85.111},
+    "post_profile_low_quality_low": {"total_ms": 83.816},
+    "analog_clean": {"total_ms": 72.511}
+  },
+  "present_floor_1080p": {
+    "floor_window": {"total_ms": 14.386, "gpu_ms": 9.206, "swap_async_ms": 0.042, "swap_finish_total_ms": 16.263, "swap_finish_swap_ms": 9.587},
+    "floor_borderless": {"total_ms": 4.229, "gpu_ms": 1.038, "swap_ms": 0.797},
+    "floor_fullscreen": {"total_ms": 4.172, "gpu_ms": 1.038, "swap_ms": 0.768},
+    "baseline_window_swap_finish": {"total_ms": 99.952, "gpu_render_ms": 88.697, "swap_present_ms": 9.243, "proc_ms": 1.682},
+    "optimized_proto_s25_race_ring": {"window_flight_mean_ms": 21.54, "window_fps_mean": 46.4, "borderless_flight_mean_ms": 10.56, "borderless_fps_mean": 94.7}
+  },
+  "temp_test_patches_1080p": [
+    {"name": "post_grade uniform fast-path around identity pow", "total_ms": 97.8, "delta_ms_vs_97.4": 0.0, "result": "no gain"},
+    {"name": "post_grade compile-time no identity pow/saturation (dither+OSD branch kept)", "total_ms": 83.7, "delta_ms_vs_97.4": -13.7},
+    {"name": "post_grade minimal copy (no dither/OSD branch)", "total_ms": 81.7, "delta_ms_vs_97.4": -15.7},
+    {"name": "post_vtx compile-time vignette+AGC+interlace", "total_ms": 86.4, "delta_ms_vs_97.4": -11.0},
+    {"name": "post_vtx compile-time vignette+interlace (no AGC)", "total_ms": 78.5, "delta_ms_vs_97.4": -18.9},
+    {"name": "post_vtx compile-time vignette only", "total_ms": 73.4, "delta_ms_vs_97.4": -24.0},
+    {"name": "post_vtx clean variant (analog_clean A/B)", "total_ms": 72.5, "delta_ms_vs_97.4": -24.9},
+    {"name": "post_optics no_ca when CA flag off", "total_ms": 95.996, "delta_ms_vs_97.4": -1.4, "note": "quality=low proxy; isolated estimate 1-2 ms"}
+  ],
+  "optimized_prototype_actual_flight_1080p": {
+    "method": "temp build: post_grade minimal identity copy; post_vtx compile-time vignette+interlace (no identity AGC pow); post_optics no_ca when CA off; no diagnostic glFinish; --scenario snr --frames 200 or stage4-bando --frames 97; interval_ms of flight frames; borderless unless stated",
+    "race_ring": {
+      "100pct": {"n": 185, "borderless_mean_ms": 76.78, "borderless_median_ms": 74.49, "borderless_p95_ms": 93.03, "borderless_fps_mean": 13.0, "window_mean_ms": 63.28, "window_fps_mean": 15.8},
+      "50pct": {"n": 185, "mean_ms": 20.77, "median_ms": 22.17, "p95_ms": 23.44, "fps_mean": 48.2, "fps_median": 45.1},
+      "45pct": {"n": 185, "mean_ms": 18.24, "median_ms": 20.02, "p95_ms": 21.27, "fps_mean": 54.8, "fps_median": 49.9},
+      "40pct": {"n": 185, "mean_ms": 16.06, "median_ms": 15.59, "p95_ms": 19.44, "fps_mean": 62.3, "fps_median": 64.1},
+      "35pct": {"n": 185, "mean_ms": 14.06, "median_ms": 13.96, "p95_ms": 17.36, "fps_mean": 71.1, "fps_median": 71.6},
+      "30pct": {"n": 185, "mean_ms": 12.01, "median_ms": 9.28, "p95_ms": 15.86, "fps_mean": 83.2, "fps_median": 107.8},
+      "25pct": {"n": 185, "mean_ms": 10.56, "median_ms": 8.02, "p95_ms": 14.71, "fps_mean": 94.7, "fps_median": 124.7},
+      "25pct_window": {"n": 185, "mean_ms": 21.54, "median_ms": 21.08, "p95_ms": 34.10, "fps_mean": 46.4}
+    },
+    "bando": {
+      "30pct": {"n": 74, "mean_ms": 15.06, "median_ms": 13.61, "p95_ms": 20.34, "fps_mean": 66.4, "fps_median": 73.5},
+      "25pct": {"n": 74, "mean_ms": 13.48, "median_ms": 12.81, "p95_ms": 19.30, "fps_mean": 74.2, "fps_median": 78.1},
+      "full_97_frames_with_menu_25pct": {"fps": 51.92, "frame_ms": 19.259}
+    }
+  },
+  "budgets_stage3_4": {
+    "fps_60_plus": {"required": "60+ FPS (Stage 3 1280x720; PO 1920x1080)", "baseline_1080p": "~10.3 FPS flight", "baseline_720p": "~16.7-17.2 FPS flight", "optimized_25_30pct_1080p": "66-95 FPS flight in borderless/fullscreen", "status": "FAIL baseline; PASS only performance-tier prototype"},
+    "draw_calls_le_250": {"flight_race_ring": 102, "flight_bando": 135, "menu": "505-512", "status": "PASS flight; FAIL menu"},
+    "triangles_le_150k": {"race_ring": 6974, "bando": 12916, "status": "PASS"},
+    "vram_le_64mb": {"rt_estimate_kb": 20250, "rt_estimate_mib": 19.78, "asset_vram_bytes": 12009472, "asset_vram_mib": 11.45, "post_b_mib": 7.91, "total_estimate_mib": 39.14, "status": "PASS"}
+  },
+  "limitations": [
+    "GPU Engine Windows counters return 0 on 9600 GT/driver 342.01; nvidia-smi telemetry unavailable",
+    "run-to-run variance up to ~20-30% observed (one repeat 125.5 ms vs 97.4-97.5 ms); sequential A/B used",
+    "borderless/fullscreen render time occasionally higher than windowed at heavy native load; present saving dominates only at low render load",
+    "temp test patches not production-ready; dither removal/AGC clamp must be validated visually and with golden/SSIM",
+    "PO 15 vs 19-20 FPS discrepancy not reproduced under controlled equal scenarios"
+  ]
+}

@@ -1,0 +1,23 @@
+case,scope,total_ms_median,delta_ms,gpu_ms_median,notes
+baseline,flight_1080p_race_ring,97.401,0,94.487,cleanroom stage4 n=89
+no_post,flight_1080p_race_ring,36.733,-60.668,31.342,skip all 3 post passes
+skip_optics,flight_1080p_race_ring,83.904,-13.497,80.742,skip post_optics
+skip_vtx,flight_1080p_race_ring,69.149,-28.252,66.020,skip post_vtx
+skip_grade,flight_1080p_race_ring,77.685,-19.716,73.947,skip post_grade
+skip_scene,flight_1080p_race_ring,78.371,-19.030,75.750,skip geometry+sky+transparent
+no_osd,flight_1080p_race_ring,95.598,-1.803,93.167,skip OSD burn-in
+no_ui_draw,flight_1080p_race_ring,96.758,-0.643,94.005,skip UI emit/draw in flight
+scale75,flight_1080p_race_ring,70.205,-27.196,65.082,internal RT 1440x810
+scale50,flight_1080p_race_ring,50.553,-46.848,45.334,internal RT 960x540
+scale50_no_post,flight_1080p_race_ring,19.721,-77.680,14.746,internal RT 960x540 + NO_POST
+scale25,flight_1080p_race_ring,38.697,-58.704,36.415,internal RT 480x270
+scale25_no_post,flight_1080p_race_ring,15.709,-81.692,10.569,internal RT 480x270 + NO_POST
+quality_low,flight_1080p_race_ring,95.996,-1.405,,renderer quality low
+post_low,flight_1080p_race_ring,85.111,-12.290,,analog feature mask low
+post_low_quality_low,flight_1080p_race_ring,83.816,-13.585,,analog low + renderer low
+analog_clean,flight_1080p_race_ring,72.511,-24.890,,RR_POST_VTX_CLEAN via mt_analog_clean
+main_baseline,menu_1080p,104.380,,,menu UI 434 quads / 482 cmds
+main_no_ui_draw,menu_1080p,96.910,-7.470,,menu UI cost estimate
+present_floor_window,floor_1080p,14.386,9.206,includes async present; swap_finish total 16.263 swap 9.587
+present_floor_borderless,floor_1080p,4.229,1.038,swap 0.797
+present_floor_fullscreen,floor_1080p,4.172,1.038,swap 0.768

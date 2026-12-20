@@ -1,0 +1,16 @@
+case,scene,internal_scale_pct,internal_rt,mode,n,interval_mean_ms,interval_median_ms,interval_p95_ms,fps_mean,fps_median,notes
+baseline_stage4,race_ring,100,1920x1080,window,89,98.693,97.401,101.943,10.1,10.3,serialized/logged baseline clean
+prototype_100,race_ring,100,1920x1080,borderless,185,76.78,74.49,93.03,13.0,13.4,combo2 temp; no glFinish
+prototype_100_window,race_ring,100,1920x1080,window,185,63.28,62.75,115.17,15.8,15.9,combo2 temp; no glFinish
+prototype_50,race_ring,50,960x540,borderless,185,20.77,22.17,23.44,48.2,45.1,combo2 temp
+prototype_45,race_ring,45,864x486,borderless,185,18.24,20.02,21.27,54.8,49.9,combo2 temp
+prototype_40,race_ring,40,768x432,borderless,185,16.06,15.59,19.44,62.3,64.1,combo2 temp; p95 > 16.67
+prototype_35,race_ring,35,672x378,borderless,185,14.06,13.96,17.36,71.1,71.6,combo2 temp; p95 > 16.67
+prototype_30,race_ring,30,576x324,borderless,185,12.01,9.28,15.86,83.2,107.8,combo2 temp
+prototype_25,race_ring,25,480x270,borderless,185,10.56,8.02,14.71,94.7,124.7,combo2 temp
+prototype_25_window,race_ring,25,480x270,window,185,21.54,21.08,34.10,46.4,47.4,combo2 temp; window present penalty
+prototype_bando_30,bando,30,576x324,borderless,74,15.06,13.61,20.34,66.4,73.5,combo2 temp
+prototype_bando_25,bando,25,480x270,borderless,74,13.48,12.81,19.30,74.2,78.1,combo2 temp
+# temp test patches (1080p race_ring flight, total median ms): grade uniform guard 97.8 (0); grade no-pow compile-time 83.7 (-13.7);
+# grade minimal copy 81.7 (-15.7); vtx spec vignette+AGC+interlace 86.4 (-11.0); vtx spec vignette+interlace 78.5 (-18.9);
+# vtx spec vignette only 73.4 (-24.0); analog_clean 72.5 (-24.9).
