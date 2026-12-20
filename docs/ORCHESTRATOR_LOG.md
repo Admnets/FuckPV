@@ -1497,3 +1497,12 @@
 - decisions: Волна 2026-12-20: T-114 (Dev-I/Dev-E, worktree wt_T-114, ветка task/T-114-graphics-presets-settings) и T-125 (Dev-C/Dev-A/Dev-I, worktree wt_T-125, ветка task/T-125-contact-ground-support) запускаются параллельно; T-115/T-116/T-117 уже done, T-125 зависит от T-113/T-094 (done); после приёмки обоих PR — один CI-прогон на main (§15.4); T-137 и T-124 не запускаются
 - next: Дождаться отчётов/PR T-114 и T-125, провести ревью и приёмку, слить волну и выполнить один CI на main
 - refs: T-114; T-125; T-115; T-116; T-117; T-113; T-094; L-160
+
+## L-162 — 2026-12-20 — Принята волна T-114 + T-125; CI на main зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью и приёмку PR #116 (T-125) и PR #117 (T-114), слить их в main после локальных гейтов и выполнить один CI-прогон на main после слияния волны (§15.4)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: T-125 PR #116 squash f8aefea: ctest build-T-125 57/57 PASS (mt_app_gl_smoke SKIP, headless); betaflight-цели 9/9 PASS; golden crash обновлён; check_deps OK; check_mojibake OK; PR CI PASS. T-114 PR #117 squash 7b971f0: локальный ctest build-T-114 57/57 PASS (GL smoke SKIP, headless); после merge main ctest 60/60 PASS; MSVC-сборка/тесты PASS; первый CI PR #117 выявил windows-msvc FAIL (C4310 в ui_calib.c:390), исправлен 98bbeff, повторный CI PASS; check_deps/check_mojibake OK. CI на main после волны: ci 50638470344 PASS; betaflight-desktop 50638470435 PASS
+- decisions: T-125: 4 сферы опоры в точках лучей arm_pos_m вместо 3 коллинеарных, дедупликация ground_y_m с OBB/мешем по нормали/глубине; golden crash перегенерирован (финал 0x5e795a66d27d90e8), остальные det_* без изменений; контактный cb_step 9.49–9.63 мкс/тик, cp_step 10.68–11.14 мкс/тик. T-114: settings_graphics.json v1 с валидацией/клампами/атомарной записью/миграцией, 7 пресетов + Custom, окно/разрешение/VSync отдельно, экран «Графика/Видео» 24 строки, применение к рендеру/OSD/HUD/камере/VSync, приватный rr__core_graphics_apply. Запрещённые файлы/зоны не менялись; include/mt_api не изменён. T-114/T-125 done; волна принята
+- next: Продолжать по указанию PO; T-114 разблокирует T-137/T-122 (в части настроек); T-125 — P0-очередь паритета; следующий CI-прогон — после следующей волны
+- refs: T-114; T-125; PR #116; PR #117; f8aefea; 7b971f0; 98bbeff; L-161; AUDIT-010
