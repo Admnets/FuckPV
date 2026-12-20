@@ -52,9 +52,11 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
                                     "set.vsync",      "set.flight_hud",     "set.osd",
                                     "set.osd_mode",   "set.camera_profile", "set.scanlines",
                                     "set.crt"};
-    static const char *t_in[9] = {"set.device",       "set.stick_mode",  "set.calibration",
-                                  "set.bindings",     "set.deadzone",    "set.trim",
-                                  "set.repeat_delay", "set.repeat_rate", "set.invert_y"};
+    static const char *t_in[19] = {
+        "set.device",   "set.stick_mode", "set.calibration",  "set.bindings",   "set.dz_roll",
+        "set.dz_pitch", "set.dz_yaw",     "set.dz_thr",       "set.trim_roll",  "set.trim_pitch",
+        "set.trim_yaw", "set.trim_thr",   "set.inv_roll",     "set.inv_pitch",  "set.inv_yaw",
+        "set.inv_thr",  "set.reset_cal",  "set.repeat_delay", "set.repeat_rate"};
     static const char *t_dr[8] = {"set.preset",    "set.camera_profile", "set.vtx_power",
                                   "set.antenna",   "set.frequency",      "set.mass_tw",
                                   "set.pid_rates", "set.garage_parts"};
@@ -69,7 +71,7 @@ const char *ui_settings_row_title_key(int tab, uint16_t row) {
     case 1:
         return row < 10u ? t_gfx[row] : "";
     case 2:
-        return row < 9u ? t_in[row] : "";
+        return row < 19u ? t_in[row] : "";
     case 3:
         return row < 8u ? t_dr[row] : "";
     case 4:
@@ -205,7 +207,9 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             break;
         }
         break;
-    case 2:
+    case 2: {
+        hid_profile prof;
+        int have_prof = ui_cal_profile_get(ctx, &prof);
         switch (row) {
         case 0:
             ui_s2_cat(buf, cap, ui_s2_device_label(ctx, st));
@@ -223,34 +227,65 @@ void ui_settings_row_get(const struct ui_ctx *ctx, const ui_state *st, int tab, 
             meta->action = 1;
             break;
         case 4:
-            ui_s2_cat_int(buf, cap, ((int32_t)s->deadzone_permille + 5) / 10);
+        case 5:
+        case 6:
+        case 7: {
+            static const uint8_t chs[4] = {0u, 1u, 3u, 2u};
+            int ch = (int)chs[(row - 4u) & 3u];
+            float dz = have_prof ? prof.deadband[ch] : 0.0f;
+            int pct = (int)(dz * 100.0f + 0.5f);
+            ui_s2_cat_int(buf, cap, (int32_t)pct);
             ui_s2_cat(buf, cap, " %");
             meta->arrows = 1;
             meta->tip_key = "set.deadzone_tip";
             break;
-        case 5:
-            ui_s2_cat_int(buf, cap, (int32_t)ctx->trim_us);
-            ui_s2_cat(buf, cap, " · 1000–2000");
+        }
+        case 8:
+        case 9:
+        case 10:
+        case 11: {
+            static const uint8_t chs[4] = {0u, 1u, 3u, 2u};
+            int ch = (int)chs[(row - 8u) & 3u];
+            float tr = have_prof ? prof.trim[ch] : 0.0f;
+            int pct = (int)(tr * 100.0f + (tr >= 0.0f ? 0.5f : -0.5f));
+            if (pct > 0)
+                ui_s2_cat(buf, cap, "+");
+            ui_s2_cat_int(buf, cap, (int32_t)pct);
+            ui_s2_cat(buf, cap, " %");
             meta->arrows = 1;
             break;
-        case 6:
+        }
+        case 12:
+        case 13:
+        case 14:
+        case 15: {
+            static const uint8_t chs[4] = {0u, 1u, 3u, 2u};
+            int ch = (int)chs[(row - 12u) & 3u];
+            int inv = have_prof ? (int)prof.invert[ch] : 0;
+            ui_s2_cat(buf, cap, inv ? "[✓] " : "[ ] ");
+            ui_s2_cat(buf, cap, ui_tr(ctx, inv ? "set.on" : "set.off"));
+            meta->arrows = 1;
+            break;
+        }
+        case 16:
+            ui_s2_cat(buf, cap, ui_tr(ctx, "set.run"));
+            meta->action = 1;
+            break;
+        case 17:
             ui_s2_cat_int(buf, cap, (int32_t)s->repeat_delay_ms);
             ui_s2_cat(buf, cap, " ms");
             meta->arrows = 1;
             break;
-        case 7:
+        case 18:
             ui_s2_cat_int(buf, cap, (int32_t)s->repeat_rate_ms);
             ui_s2_cat(buf, cap, " ms");
-            meta->arrows = 1;
-            break;
-        case 8:
-            ui_s2_cat(buf, cap, ui_tr(ctx, s->invert_stick_y ? "set.on" : "set.off"));
             meta->arrows = 1;
             break;
         default:
             break;
         }
         break;
+    }
     case 3:
         switch (row) {
         case 0:
@@ -666,6 +701,16 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
 
 /* ------------------------------------------------------------------ CALIBRATION */
 
+static void ui_cal_s2_pct(char *buf, size_t cap, float v, int sign_plus) {
+    int pct;
+    buf[0] = '\0';
+    pct = (int)(v * 100.0f + (v >= 0.0f ? 0.5f : -0.5f));
+    if (sign_plus && pct > 0)
+        ui_s2_cat(buf, cap, "+");
+    ui_s2_cat_int(buf, cap, (int32_t)pct);
+    ui_s2_cat(buf, cap, " %");
+}
+
 void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     static const char *keys[4] = {"↑↓", "Enter", "Q/E", "Esc"};
     static const char *labels[4] = {"hint.select", "hint.confirm", "hint.step", "hint.cancel"};
@@ -677,19 +722,26 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
     static const char *dir_keys[4] = {"cal.dir_roll_right", "cal.dir_pitch_up",
                                       "cal.dir_throttle_up", "cal.dir_yaw_right"};
     static const char *btn_keys[4] = {"cal.next", "cal.back", "cal.retry", "cal.cancel"};
+    static const uint8_t bar_ch[4] = {2u, 3u, 0u, 1u}; /* THR, YAW, ROLL, PITCH (8i1) */
+    static const char *bar_names[4] = {"THR", "YAW", "ROLL", "PITCH"};
+    static const char *axis_names[4] = {"ROLL", "PITCH", "YAW", "THR"};
+    static const uint8_t edit_ch[4] = {0u, 1u, 3u, 2u}; /* roll, pitch, yaw, throttle */
     int step = ctx->cal_step < 6u ? (int)ctx->cal_step : 0;
     int i;
     int active_dir = (step == 3) ? ui_cal_next_dir(ctx) : -1;
     const char *inst_key = inst_keys[step];
+    hid_profile prof;
+    int have_prof;
+    char buf[96], right[96];
+    float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
+    int mode = st->stick_mode;
     if (step == 3) {
         if (active_dir >= 0 && active_dir < 4)
             inst_key = dir_keys[active_dir];
         else
             inst_key = "cal.dir_done";
     }
-    char buf[96], right[96];
-    float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
-    int mode = st->stick_mode;
+    have_prof = ui_cal_profile_get(ctx, &prof);
     if (ctx->hid_connected) {
         if (mode == 0) {
             lx = ctx->hid_ch[3];
@@ -756,7 +808,7 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         ui_s2_cat(buf, sizeof(buf), " %");
         ui_d_text(ctx, 90.0f, 458.0f, buf, 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
     }
-    ui_d_text_wrap(ctx, 92.0f, 490.0f, 288.0f, ui_tr(ctx, "cal.timeout_note"), 1, UI_COL_DIM,
+    ui_d_text_wrap(ctx, 92.0f, 490.0f, 288.0f, ui_tr(ctx, "cal.hold_note"), 1, UI_COL_DIM,
                    UI_LAYER_CONTENT, 0);
 
     ui_d_panel(ctx, 420.0f, 98.0f, 500.0f, 524.0f);
@@ -767,7 +819,85 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         ui_d_text_clip(ctx, 444.0f, 188.0f, 452.0f, ui_tr(ctx, "cal.directions_inst"), 1,
                        UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u, NULL);
     }
-    {
+    if (step == 4) {
+        /* T-099 (8i2-b/8i4/Q10): deadzone, trim and inversion per axis with arrows. */
+        for (i = 0; i < 4; i++) {
+            float y = 172.0f + (float)i * 46.0f;
+            int ch = (int)edit_ch[i];
+            ui_d_text(ctx, 444.0f, y + 8.0f, axis_names[i], 1, UI_COL_OK, UI_LAYER_CONTENT, 0);
+            /* deadzone cell: edit_row = i*3 + 0 */
+            {
+                int er = i * 3;
+                float x = 522.0f;
+                float w = 132.0f;
+                int sel = (ctx->cal_edit_row == (uint8_t)er);
+                int hovl = ui_hit_hovered(ctx, 0x8300u + (uint32_t)er * 2u);
+                int hovr = ui_hit_hovered(ctx, 0x8300u + (uint32_t)er * 2u + 1u);
+                ui_cal_s2_pct(buf, sizeof(buf), have_prof ? prof.deadband[ch] : 0.0f, 0);
+                if (sel)
+                    ui_d_outline(ctx, x, y + 2.0f, w, 34.0f, 1.0f, UI_COL_AMBER,
+                                 UI_LAYER_CONTENT + 1u);
+                ui_d_text_clip_align(ctx, x, y + 9.0f, 24.0f, 24.0f, "←", 1,
+                                     hovl ? UI_COL_AMBER : UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0, 1,
+                                     0u, NULL);
+                ui_d_text_clip_align(ctx, x + 22.0f, y + 7.0f, w - 44.0f, w - 44.0f, buf, 0,
+                                     sel ? UI_COL_AMBER : UI_COL_HI, UI_LAYER_CONTENT + 1u, 0, 1,
+                                     0u, NULL);
+                ui_d_text_clip_align(ctx, x + w - 24.0f, y + 9.0f, 24.0f, 24.0f, "→", 1,
+                                     hovr ? UI_COL_AMBER : UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0, 1,
+                                     0u, NULL);
+                ui_d_hit(ctx, 0x8300u + (uint32_t)er * 2u, UI_HIT_ARROW, (uint16_t)er, -1, 0u, x,
+                         y + 2.0f, 24.0f, 34.0f);
+                ui_d_hit(ctx, 0x8300u + (uint32_t)er * 2u + 1u, UI_HIT_ARROW, (uint16_t)er, 1, 0u,
+                         x + w - 24.0f, y + 2.0f, 24.0f, 34.0f);
+            }
+            /* trim cell: edit_row = i*3 + 1 */
+            {
+                int er = i * 3 + 1;
+                float x = 664.0f;
+                float w = 132.0f;
+                int sel = (ctx->cal_edit_row == (uint8_t)er);
+                int hovl = ui_hit_hovered(ctx, 0x8300u + (uint32_t)er * 2u);
+                int hovr = ui_hit_hovered(ctx, 0x8300u + (uint32_t)er * 2u + 1u);
+                ui_cal_s2_pct(buf, sizeof(buf), have_prof ? prof.trim[ch] : 0.0f, 1);
+                if (sel)
+                    ui_d_outline(ctx, x, y + 2.0f, w, 34.0f, 1.0f, UI_COL_AMBER,
+                                 UI_LAYER_CONTENT + 1u);
+                ui_d_text_clip_align(ctx, x, y + 9.0f, 24.0f, 24.0f, "←", 1,
+                                     hovl ? UI_COL_AMBER : UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0, 1,
+                                     0u, NULL);
+                ui_d_text_clip_align(ctx, x + 22.0f, y + 7.0f, w - 44.0f, w - 44.0f, buf, 0,
+                                     sel ? UI_COL_AMBER : UI_COL_HI, UI_LAYER_CONTENT + 1u, 0, 1,
+                                     0u, NULL);
+                ui_d_text_clip_align(ctx, x + w - 24.0f, y + 9.0f, 24.0f, 24.0f, "→", 1,
+                                     hovr ? UI_COL_AMBER : UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0, 1,
+                                     0u, NULL);
+                ui_d_hit(ctx, 0x8300u + (uint32_t)er * 2u, UI_HIT_ARROW, (uint16_t)er, -1, 0u, x,
+                         y + 2.0f, 24.0f, 34.0f);
+                ui_d_hit(ctx, 0x8300u + (uint32_t)er * 2u + 1u, UI_HIT_ARROW, (uint16_t)er, 1, 0u,
+                         x + w - 24.0f, y + 2.0f, 24.0f, 34.0f);
+            }
+            /* invert checkbox cell: edit_row = i*3 + 2 */
+            {
+                int er = i * 3 + 2;
+                float x = 806.0f;
+                float w = 100.0f;
+                int sel = (ctx->cal_edit_row == (uint8_t)er);
+                int inv = have_prof ? (int)prof.invert[ch] : 0;
+                int hov = ui_hit_hovered(ctx, 0x8400u + (uint32_t)er);
+                if (sel || hov)
+                    ui_d_outline(ctx, x, y + 2.0f, w, 34.0f, 1.0f,
+                                 sel ? UI_COL_AMBER : UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
+                buf[0] = '\0';
+                ui_s2_cat(buf, sizeof(buf), inv ? "[✓] " : "[ ] ");
+                ui_s2_cat(buf, sizeof(buf), ui_tr(ctx, inv ? "set.on" : "set.off"));
+                ui_d_text_clip_align(ctx, x, y + 7.0f, w, w, buf, 0, sel ? UI_COL_AMBER : UI_COL_HI,
+                                     UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
+                ui_d_hit(ctx, 0x8400u + (uint32_t)er, UI_HIT_ACTION, (uint16_t)er, 0, 0u, x,
+                         y + 2.0f, w, 34.0f);
+            }
+        }
+    } else {
         int throttle_left = (mode == 0 || mode == 2) ? 1 : 0;
         float ldy = throttle_left ? (ly * 0.5f + 0.5f) : ly;
         float rdy = throttle_left ? ry : (ry * 0.5f + 0.5f);
@@ -775,25 +905,27 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         ui_d_stickbox(ctx, 760.0f, 238.0f, rx, rdy, !throttle_left);
     }
     {
-        static const char *chnames[4] = {"ROLL", "PITCH", "YAW", "THR"};
+        float bar_y = (step == 4) ? 392.0f : 376.0f;
         for (i = 0; i < 4; i++) {
-            float v = ctx->hid_connected ? ctx->hid_ch[i] : 0.0f;
-            float y = 376.0f + (float)i * 30.0f;
+            int ch = (int)bar_ch[i];
+            float v = ctx->hid_connected ? ctx->hid_ch[ch] : 0.0f;
+            float y = bar_y + (float)i * 30.0f;
             float norm = v;
-            if (i == 3)
-                norm = v * 0.5f; /* throttle -1..0..1 displayed around center */
+            uint32_t lcol = UI_COL_DIM;
+            if (step == 3 && active_dir >= 0 && active_dir == ch)
+                lcol = UI_COL_AMBER;
+            else if (step == 2) {
+                int sa = (int)ctx->cal_profile.src_axis[ch];
+                if (sa < 0 || sa >= (int)HID_MAX_AXES)
+                    sa = ch;
+                if ((ctx->cal_capture_mask & (uint8_t)(1u << sa)) == 0u)
+                    lcol = UI_COL_AMBER;
+            }
             if (norm < -1.0f)
                 norm = -1.0f;
             if (norm > 1.0f)
                 norm = 1.0f;
-            {
-                uint32_t lcol = UI_COL_DIM;
-                if (step == 3 && i == active_dir)
-                    lcol = UI_COL_AMBER;
-                else if (step == 2 && i < 4 && (ctx->cal_capture_mask & (1u << i)) == 0u)
-                    lcol = UI_COL_AMBER;
-                ui_d_text(ctx, 444.0f, y + 1.0f, chnames[i], 1, lcol, UI_LAYER_CONTENT, 0);
-            }
+            ui_d_text(ctx, 444.0f, y + 1.0f, bar_names[i], 1, lcol, UI_LAYER_CONTENT, 0);
             ui_d_well(ctx, 512.0f, y, 320.0f, 14.0f);
             ui_d_vline(ctx, 512.0f + 160.0f, y, 14.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
             if (norm >= 0.0f)
@@ -820,17 +952,17 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
             UI_COL_HI, 1);
     {
         uint8_t m = (step == 3) ? ctx->cal_dir_done : ctx->cal_capture_mask;
-        int cnt = 0;
+        uint32_t cnt = 0u;
         while (m) {
-            cnt += (m & 1);
+            cnt += (uint32_t)(m & 1u);
             m >>= 1;
         }
         buf[0] = '\0';
-        ui_s2_cat_int(buf, sizeof(buf), cnt);
+        ui_s2_cat_int(buf, sizeof(buf), (int32_t)(cnt > 4u ? 4u : cnt));
         ui_s2_cat(buf, sizeof(buf), " / 4");
         ui_d_kv(ctx, 960.0f, 216.0f, 232.0f,
                 ui_tr(ctx, (step == 3) ? "cal.directions" : "cal.captured"), buf,
-                (cnt >= 4) ? UI_COL_OK : UI_COL_HI, 1);
+                (cnt >= 4u) ? UI_COL_OK : UI_COL_HI, 1);
     }
     {
         float drift_pct = (float)ctx->cal_drift_permille / 10.0f;
@@ -861,9 +993,8 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         }
         ui_d_dotted_hline(ctx, 960.0f, 280.0f, 232.0f, UI_COL_LINE, UI_LAYER_CONTENT);
     }
-    ui_d_kv(ctx, 960.0f, 288.0f, 232.0f, ui_tr(ctx, "cal.step_timeout"),
-            ctx->cal_timeout ? ui_tr(ctx, "cal.timeout_err") : "20 s",
-            ctx->cal_timeout ? UI_COL_AMBER : UI_COL_HI, 1);
+    ui_d_kv(ctx, 960.0f, 288.0f, 232.0f, ui_tr(ctx, "cal.save_file"),
+            ui_tr(ctx, "cal.save_file_value"), UI_COL_HI, 1);
     for (i = 0; i < 4; i++) {
         float y = 340.0f + (float)i * 46.0f;
         ui_d_button(ctx, 956.0f, y, 240.0f, 38.0f, ui_tr(ctx, btn_keys[i]),

@@ -95,8 +95,9 @@ typedef enum {
     SCEN_SNR, /* T-096: полёт + ручное изменение SNR (вариант C) */
     SCEN_RESTART,
     SCEN_DBLCLICK,
+    SCEN_CALRESET,
     SCEN_BINDINGS,
-    SCEN_HOTPLUG /* T-101: hot-plug HID и выбор устройства */
+    SCEN_HOTPLUG
 } app_scenario;
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
@@ -115,6 +116,7 @@ typedef struct {
     char level_buf[4096];
     const char *screenshot_path;
     const char *settings_path;
+    const char *calibration_path;
     const char *hid_profile_path;
     const char *hid_profile_out;
     char hid_profile_buf[4096];
@@ -134,8 +136,8 @@ typedef struct {
     int profile;
     int snr_override_set;
     float snr_override_db;
-    mt_app_window_mode window_mode; /* T-117: независимо от пресетов рендера */
-    int internal_scale_pct;         /* T-117: внутренний масштаб RT, 25..200 */
+    mt_app_window_mode window_mode;      /* T-117: независимо от пресетов рендера */
+    int internal_scale_pct;              /* T-117: внутренний масштаб RT, 25..200 */
     app_visibility_mode visibility_mode; /* T-116: visibility prep (default off) */
     int visibility_strength_set;
     double visibility_strength;
@@ -342,13 +344,13 @@ static const scen_key g_keys_stage4[] = {
     {128, MT_APP_KEY_CONFIRM, 1}, {129, MT_APP_KEY_CONFIRM, 0}};
 
 static const scen_key g_keys_bando[] = {
-    {10, MT_APP_KEY_CONFIRM, 1}, {11, MT_APP_KEY_CONFIRM, 0}, {16, MT_APP_KEY_LEFT, 1},
-    {17, MT_APP_KEY_LEFT, 0},    {20, MT_APP_KEY_DOWN, 1},    {21, MT_APP_KEY_DOWN, 0},
-    {24, MT_APP_KEY_CONFIRM, 1}, {25, MT_APP_KEY_CONFIRM, 0}, {98, MT_APP_KEY_PAUSE, 1},
-    {99, MT_APP_KEY_PAUSE, 0},   {104, MT_APP_KEY_DOWN, 1},   {105, MT_APP_KEY_DOWN, 0},
-    {106, MT_APP_KEY_DOWN, 1},   {107, MT_APP_KEY_DOWN, 0},   {108, MT_APP_KEY_DOWN, 1},
+    {10, MT_APP_KEY_CONFIRM, 1}, {11, MT_APP_KEY_CONFIRM, 0},  {16, MT_APP_KEY_LEFT, 1},
+    {17, MT_APP_KEY_LEFT, 0},    {20, MT_APP_KEY_DOWN, 1},     {21, MT_APP_KEY_DOWN, 0},
+    {24, MT_APP_KEY_CONFIRM, 1}, {25, MT_APP_KEY_CONFIRM, 0},  {98, MT_APP_KEY_PAUSE, 1},
+    {99, MT_APP_KEY_PAUSE, 0},   {104, MT_APP_KEY_DOWN, 1},    {105, MT_APP_KEY_DOWN, 0},
+    {106, MT_APP_KEY_DOWN, 1},   {107, MT_APP_KEY_DOWN, 0},    {108, MT_APP_KEY_DOWN, 1},
     {109, MT_APP_KEY_DOWN, 0},   {110, MT_APP_KEY_CONFIRM, 1}, {111, MT_APP_KEY_CONFIRM, 0},
-    {114, MT_APP_KEY_RIGHT, 1},  {115, MT_APP_KEY_RIGHT, 0},  {116, MT_APP_KEY_CONFIRM, 1},
+    {114, MT_APP_KEY_RIGHT, 1},  {115, MT_APP_KEY_RIGHT, 0},   {116, MT_APP_KEY_CONFIRM, 1},
     {117, MT_APP_KEY_CONFIRM, 0}};
 
 static const scen_key g_keys_settings[] = {
@@ -380,26 +382,50 @@ static const scen_key g_keys_calib[] = {
     {29, MT_APP_KEY_CONFIRM, 0},
     {34, MT_APP_KEY_CONFIRM, 1},
     {35, MT_APP_KEY_CONFIRM, 0},
-    {40, MT_APP_KEY_CONFIRM, 1},
-    {41, MT_APP_KEY_CONFIRM, 0},
     {46, MT_APP_KEY_CONFIRM, 1},
     {47, MT_APP_KEY_CONFIRM, 0},
-    {52, MT_APP_KEY_CONFIRM, 1},
-    {53, MT_APP_KEY_CONFIRM, 0},
-    {58, MT_APP_KEY_CONFIRM, 1},
-    {59, MT_APP_KEY_CONFIRM, 0},
+    {136, MT_APP_KEY_CONFIRM, 1},
+    {137, MT_APP_KEY_CONFIRM, 0},
+    {138, MT_APP_KEY_RIGHT, 1},
+    {139, MT_APP_KEY_RIGHT, 0},
+    {140, MT_APP_KEY_DOWN, 1},
+    {141, MT_APP_KEY_DOWN, 0},
+    {142, MT_APP_KEY_RIGHT, 1},
+    {143, MT_APP_KEY_RIGHT, 0},
+    {144, MT_APP_KEY_CONFIRM, 1},
+    {145, MT_APP_KEY_CONFIRM, 0},
+    {150, MT_APP_KEY_CONFIRM, 1},
+    {151, MT_APP_KEY_CONFIRM, 0},
     /* T-085: после калибровки настройки возвращаются на ту же вкладку «Ввод» и пункт
      * «Калибровка» (focus=2), поэтому для перехода к привязкам достаточно одного DOWN. */
-    {66, MT_APP_KEY_DOWN, 1},
-    {67, MT_APP_KEY_DOWN, 0},
-    {72, MT_APP_KEY_CONFIRM, 1},
-    {73, MT_APP_KEY_CONFIRM, 0},
-    {82, MT_APP_KEY_CONFIRM, 1},
-    {83, MT_APP_KEY_CONFIRM, 0},
-    {88, MT_APP_KEY_BACK, 1},
-    {89, MT_APP_KEY_BACK, 0},
-    {92, MT_APP_KEY_BACK, 1},
-    {93, MT_APP_KEY_BACK, 0}};
+    {158, MT_APP_KEY_DOWN, 1},
+    {159, MT_APP_KEY_DOWN, 0},
+    {164, MT_APP_KEY_CONFIRM, 1},
+    {165, MT_APP_KEY_CONFIRM, 0},
+    {174, MT_APP_KEY_CONFIRM, 1},
+    {175, MT_APP_KEY_CONFIRM, 0},
+    {180, MT_APP_KEY_BACK, 1},
+    {181, MT_APP_KEY_BACK, 0},
+    {184, MT_APP_KEY_BACK, 1},
+    {185, MT_APP_KEY_BACK, 0}};
+
+/* T-099: settings -> INPUT -> «Сбросить калибровку» (row 16) -> сохранить/назад. */
+static const scen_key g_keys_calreset[] = {
+    {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
+    {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_TAB_NEXT, 1}, {13, MT_APP_KEY_TAB_NEXT, 0},
+    {16, MT_APP_KEY_TAB_NEXT, 1}, {17, MT_APP_KEY_TAB_NEXT, 0}, {20, MT_APP_KEY_DOWN, 1},
+    {21, MT_APP_KEY_DOWN, 0},     {22, MT_APP_KEY_DOWN, 1},     {23, MT_APP_KEY_DOWN, 0},
+    {24, MT_APP_KEY_DOWN, 1},     {25, MT_APP_KEY_DOWN, 0},     {26, MT_APP_KEY_DOWN, 1},
+    {27, MT_APP_KEY_DOWN, 0},     {28, MT_APP_KEY_DOWN, 1},     {29, MT_APP_KEY_DOWN, 0},
+    {30, MT_APP_KEY_DOWN, 1},     {31, MT_APP_KEY_DOWN, 0},     {32, MT_APP_KEY_DOWN, 1},
+    {33, MT_APP_KEY_DOWN, 0},     {34, MT_APP_KEY_DOWN, 1},     {35, MT_APP_KEY_DOWN, 0},
+    {36, MT_APP_KEY_DOWN, 1},     {37, MT_APP_KEY_DOWN, 0},     {38, MT_APP_KEY_DOWN, 1},
+    {39, MT_APP_KEY_DOWN, 0},     {40, MT_APP_KEY_DOWN, 1},     {41, MT_APP_KEY_DOWN, 0},
+    {42, MT_APP_KEY_DOWN, 1},     {43, MT_APP_KEY_DOWN, 0},     {44, MT_APP_KEY_DOWN, 1},
+    {45, MT_APP_KEY_DOWN, 0},     {46, MT_APP_KEY_DOWN, 1},     {47, MT_APP_KEY_DOWN, 0},
+    {48, MT_APP_KEY_DOWN, 1},     {49, MT_APP_KEY_DOWN, 0},     {50, MT_APP_KEY_DOWN, 1},
+    {51, MT_APP_KEY_DOWN, 0},     {54, MT_APP_KEY_CONFIRM, 1},  {55, MT_APP_KEY_CONFIRM, 0},
+    {64, MT_APP_KEY_BACK, 1},     {65, MT_APP_KEY_BACK, 0}};
 
 /* T-100 (HR-002-8j1..8j4): привязки — фронт AUX4 вверх (AUX2 вниз игнорируется),
  * затем правка МИН/МАКС стрелками и сохранение HID-профиля. */
@@ -437,7 +463,7 @@ static const scen_key g_keys_select[] = {
     {15, MT_APP_KEY_DOWN, 0},     {18, MT_APP_KEY_UP, 1},       {19, MT_APP_KEY_UP, 0},
     {22, MT_APP_KEY_TAB_NEXT, 1}, {23, MT_APP_KEY_TAB_NEXT, 0}, {26, MT_APP_KEY_DOWN, 1},
     {27, MT_APP_KEY_DOWN, 0},     {30, MT_APP_KEY_TAB_PREV, 1}, {31, MT_APP_KEY_TAB_PREV, 0},
-    {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0},     {50, MT_APP_KEY_CONFIRM, 1},
+    {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0}, {50, MT_APP_KEY_CONFIRM, 1},
     {51, MT_APP_KEY_CONFIRM, 0}};
 
 /* T-097 (PP2): двойной клик по карточке уровня запускает полёт; одиночный — только выбор. */
@@ -517,8 +543,7 @@ static void app_profile_frame(app_profile *p, uint64_t now_ns) {
             p->stalls_250ms++;
         if (p->sample_count < APP_PROFILE_SAMPLES) {
             uint64_t us = (d + 500ull) / 1000ull;
-            p->samples_us[p->sample_count++] =
-                (us > 4000000000ull) ? 4000000000u : (uint32_t)us;
+            p->samples_us[p->sample_count++] = (us > 4000000000ull) ? 4000000000u : (uint32_t)us;
         }
     }
     p->prev_ns = now_ns;
@@ -536,12 +561,15 @@ static double app_profile_percentile_ms(const app_profile *p, int pct) {
     static uint32_t sorted[APP_PROFILE_SAMPLES];
     uint32_t i;
     uint32_t idx;
-    if (n == 0u) return 0.0;
-    if (n > APP_PROFILE_SAMPLES) n = APP_PROFILE_SAMPLES;
+    if (n == 0u)
+        return 0.0;
+    if (n > APP_PROFILE_SAMPLES)
+        n = APP_PROFILE_SAMPLES;
     memcpy(sorted, p->samples_us, (size_t)n * sizeof(uint32_t));
     qsort(sorted, n, sizeof(uint32_t), app_profile_cmp_u32);
     idx = (uint32_t)(((uint64_t)(n - 1u) * (uint64_t)pct + 99ull) / 100ull);
-    if (idx >= n) idx = n - 1u;
+    if (idx >= n)
+        idx = n - 1u;
     i = idx;
     return (double)sorted[i] / 1000.0;
 }
@@ -561,12 +589,10 @@ static void app_profile_print(const app_profile *p, const app_options *o) {
            "stalls_100ms=%u stalls_250ms=%u window_mode=%s internal_scale_pct=%d "
            "visibility=%s visibility_strength=%.3f\n",
            (unsigned)p->frames, mean_ms, app_profile_percentile_ms(p, 50),
-           app_profile_percentile_ms(p, 95), (double)p->max_ns / 1e6,
-           (unsigned)p->stalls_50ms,
+           app_profile_percentile_ms(p, 95), (double)p->max_ns / 1e6, (unsigned)p->stalls_50ms,
            (unsigned)p->stalls_100ms, (unsigned)p->stalls_250ms,
            mt_app_window_mode_name(o ? o->window_mode : MT_APP_WINDOW_WINDOW),
-           o ? o->internal_scale_pct : 100,
-           o ? visibility_mode_name(o->visibility_mode) : "off",
+           o ? o->internal_scale_pct : 100, o ? visibility_mode_name(o->visibility_mode) : "off",
            o ? visibility_reported_strength(o) : 0.0);
 }
 
@@ -592,6 +618,8 @@ static const char *scenario_name(app_scenario s) {
         return "restart";
     case SCEN_DBLCLICK:
         return "dblclick";
+    case SCEN_CALRESET:
+        return "calreset";
     case SCEN_BINDINGS:
         return "bindings";
     case SCEN_HOTPLUG:
@@ -610,7 +638,7 @@ static int scenario_default_frames(app_scenario s) {
     case SCEN_SETTINGS:
         return 50;
     case SCEN_CALIB:
-        return 100;
+        return 200;
     case SCEN_INPUT:
         return 80;
     case SCEN_QUIT:
@@ -623,6 +651,8 @@ static int scenario_default_frames(app_scenario s) {
         return 230;
     case SCEN_DBLCLICK:
         return 160;
+    case SCEN_CALRESET:
+        return 80;
     case SCEN_BINDINGS:
         return 160;
     case SCEN_HOTPLUG:
@@ -1653,6 +1683,17 @@ static int app_hid_setup(app_ctx *ctx, int window_mode) {
         err_msg("MT-E-CONFIG", "hid_set_profile failed");
         return 1;
     }
+    {
+        char cerr[256];
+        int crc;
+        cerr[0] = '\0';
+        crc = app_settings_load_calibration(&ctx->settings, cerr, sizeof(cerr));
+        printf("mt_app: CALIBRATION_LOADED path=%s ok=%d migrated=%d skipped=%d\n",
+               ctx->settings.disabled ? "-" : ctx->settings.calibration_path, crc > 0 ? 1 : 0,
+               ctx->settings.calibration_migrated, ctx->settings.disabled ? 1 : 0);
+        if (crc < 0)
+            err_msg("MT-E-CONFIG", "calibration ignored: %s", cerr);
+    }
     ctx->hid_profile_loaded = 1;
     for (i = 0; i < 16; i++)
         ctx->sim.rc.rc_us[i] = 1500u;
@@ -1766,24 +1807,36 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
         a[i] = 1024;
     if (ctx->opt.scenario == SCEN_CALIB) {
         if (ctx->uist.screen == UI_SCREEN_CALIBRATION) {
-            /* center, min, max, roll+/pitch+/thr+/yaw+, center: закрывает шаги
-             * 1 (центр), 2 (края всех осей) и 3 (направления); последний сэмпл — центр. */
-            for (s = 0; s < 8; s++) {
-                for (i = 0; i < (int)HID_MAX_AXES; i++)
-                    a[i] = 1024;
-                if (s == 1) {
-                    for (i = 0; i < 4; i++)
-                        a[i] = 0;
-                } else if (s == 2) {
-                    for (i = 0; i < 4; i++)
-                        a[i] = 2047;
-                } else if (s >= 3 && s <= 6) {
-                    a[s - 3] = 2047;
+            /* T-099: детерминированный таймлайн по кадрам — центр (шаг 1), края всех
+             * осей (шаг 2), затем 4 направления с удержанием >=250 мс (шаг 3).
+             * Каждый кадр ≈133 тика 8 кГц; блок направления 22 кадра: 18 удержание,
+             * 4 возврат в центр (сброс захвата). Направления: roll=axis0 вверх,
+             * pitch=axis1 вниз (инверсия), throttle=axis2 вверх, yaw=axis3 вверх. */
+            (void)s;
+            for (i = 0; i < (int)HID_MAX_AXES; i++)
+                a[i] = 1024;
+            if (frame_no >= 34 && frame_no <= 45) {
+                int32_t v = (frame_no & 1) ? 2047 : 0;
+                for (i = 0; i < 4; i++)
+                    a[i] = v;
+            } else if (frame_no >= 46 && frame_no <= 133) {
+                int off = frame_no - 46;
+                int block = off / 22;
+                int phase = off % 22;
+                if (phase < 18) {
+                    if (block == 0)
+                        a[0] = 2047;
+                    else if (block == 1)
+                        a[1] = 0;
+                    else if (block == 2)
+                        a[2] = 2047;
+                    else if (block == 3)
+                        a[3] = 2047;
                 }
-                raw_fill(&r, a);
-                r.tick_hint = (uint32_t)ctx->app_tick;
-                (void)hid_inject_sample(&r);
             }
+            raw_fill(&r, a);
+            r.tick_hint = (uint32_t)ctx->app_tick;
+            (void)hid_inject_sample(&r);
             return;
         }
         if (ctx->uist.screen == UI_SCREEN_BINDINGS) {
@@ -1812,9 +1865,8 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
         if (ctx->opt.scenario == SCEN_STAGE4 || ctx->opt.scenario == SCEN_STAGE4_BANDO ||
             ctx->opt.scenario == SCEN_INPUT) {
             uint64_t ft = ctx->sim.fc_tick;
-            uint16_t tus = (ft < MT_APP_SCEN_THROTTLE_TICKS)
-                               ? 1000u
-                               : (uint16_t)ctx->opt.throttle_us;
+            uint16_t tus =
+                (ft < MT_APP_SCEN_THROTTLE_TICKS) ? 1000u : (uint16_t)ctx->opt.throttle_us;
             if (ft < MT_APP_SCEN_THROTTLE_TICKS) {
                 a[0] = 1024;
                 a[1] = 1024;
@@ -2172,13 +2224,21 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
     }
     if (req & (UI_REQ_CALIBRATION_SAVE | UI_REQ_SAVE_HID_PROFILE)) {
         int ok = 0;
+        int cal_ok = 0;
         if (!ctx->settings.disabled) {
             char herr[256];
             ok = (app_settings_save_hid_profile(&ctx->settings, herr, sizeof(herr)) == 0) ? 1 : 0;
             if (!ok)
                 err_msg("MT-E-IO-WRITE", "HID profile save failed: %s", herr);
+            cal_ok =
+                (app_settings_save_calibration(&ctx->settings, herr, sizeof(herr)) == 0) ? 1 : 0;
+            if (!cal_ok)
+                err_msg("MT-E-IO-WRITE", "calibration save failed: %s", herr);
         }
         printf("mt_app: HID_PROFILE_SAVED path=%s ok=%d skipped=%d\n", ctx->settings.hid_out, ok,
+               ctx->settings.disabled ? 1 : 0);
+        printf("mt_app: CALIBRATION_SAVED path=%s ok=%d skipped=%d\n",
+               ctx->settings.disabled ? "-" : ctx->settings.calibration_path, cal_ok,
                ctx->settings.disabled ? 1 : 0);
     }
     if (req & (UI_REQ_SAVE_PRESET | UI_REQ_DELETE_PRESET | UI_REQ_OPEN_REPLAY | UI_REQ_SAVE_RESULT |
@@ -2233,6 +2293,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
     case SCEN_DBLCLICK:
         keys = g_keys_dblclick;
         n = sizeof(g_keys_dblclick) / sizeof(g_keys_dblclick[0]);
+        break;
+    case SCEN_CALRESET:
+        keys = g_keys_calreset;
+        n = sizeof(g_keys_calreset) / sizeof(g_keys_calreset[0]);
         break;
     case SCEN_BINDINGS:
         keys = g_keys_bindings;
@@ -2386,39 +2450,42 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
 /* -------------------------------------------------------------- CLI/help */
 
 static void usage(FILE *out) {
-    fprintf(out, "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
-                 "              [--width W] [--height H] [--frames N]\n"
-                 "              [--headless | --smoke]\n"
-                 "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|"
-                 "select|snr|restart|dblclick|bindings|hotplug]\n"
-                 "              [--settings <file>] [--no-save] [--snr <dB>]\n"
-                 "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
-                 "              [--input auto|synthetic|keyboard]\n"
-                 "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
-                 "              [--window-mode window|borderless|fullscreen]\n"
-                 "              [--internal-scale <25..200>]\n"
-                 "              [--visibility off|contrast|presharp|contrast_presharp]\n"
-                 "              [--visibility-strength <0..2>]\n"
-                 "              [--visibility-contrast-strength <0..2>]\n"
-                 "              [--visibility-presharp-strength <0..2>]\n"
-                 "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
-                 "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
-                 "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
-                 "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
-                 "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
-                 "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
-                 "  --window-mode: режим окна независимо от пресетов (по умолчанию window;\n"
-                 "         синонимы: windowed, full; borderless/fullscreen снижают present-налог)\n"
-                 "  --internal-scale: внутренний масштаб RT в %% (25..200, по умолчанию 100);\n"
-                 "         не зависит от размера окна и качества; 125 = SSAA 1.25x (для True)\n"
-                 "  --visibility: source-res visibility prep в post_optics (по умолчанию off;\n"
-                 "         contrast+presharp — комбинация PO; применяется при internal-scale\n"
-                 "         25..99, на 100%%/SSAA — no-op; OSD/UI не затрагиваются)\n"
-                 "  --visibility-strength: сила 0..2 для выбранного режима (по умолчанию\n"
-                 "         contrast 1.5 / presharp 1.0; задаёт обе силы, если не переопределены)\n"
-                 "  --visibility-contrast-strength/--visibility-presharp-strength: раздельные\n"
-                 "         силы contrast/presharp 0..2 (переопределяют --visibility-strength)\n"
-                 "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
+    fprintf(out,
+            "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
+            "              [--width W] [--height H] [--frames N]\n"
+            "              [--headless | --smoke]\n"
+            "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|"
+            "select|snr|restart|dblclick|calreset|bindings|hotplug]\n"
+            "              [--settings <file>] [--calibration <file>] [--no-save] [--snr <dB>]\n"
+            "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
+            "              [--input auto|synthetic|keyboard]\n"
+            "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
+            "              [--window-mode window|borderless|fullscreen]\n"
+            "              [--internal-scale <25..200>]\n"
+            "              [--visibility off|contrast|presharp|contrast_presharp]\n"
+            "              [--visibility-strength <0..2>]\n"
+            "              [--visibility-contrast-strength <0..2>]\n"
+            "              [--visibility-presharp-strength <0..2>]\n"
+            "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
+            "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
+            "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
+            "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
+            "  --calibration: settings_calibration.json (по умолчанию "
+            "settings_calibration.json)\n"
+            "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
+            "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
+            "  --window-mode: режим окна независимо от пресетов (по умолчанию window;\n"
+            "         синонимы: windowed, full; borderless/fullscreen снижают present-налог)\n"
+            "  --internal-scale: внутренний масштаб RT в %% (25..200, по умолчанию 100);\n"
+            "         не зависит от размера окна и качества; 125 = SSAA 1.25x (для True)\n"
+            "  --visibility: source-res visibility prep в post_optics (по умолчанию off;\n"
+            "         contrast+presharp — комбинация PO; применяется при internal-scale\n"
+            "         25..99, на 100%%/SSAA — no-op; OSD/UI не затрагиваются)\n"
+            "  --visibility-strength: сила 0..2 для выбранного режима (по умолчанию\n"
+            "         contrast 1.5 / presharp 1.0; задаёт обе силы, если не переопределены)\n"
+            "  --visibility-contrast-strength/--visibility-presharp-strength: раздельные\n"
+            "         силы contrast/presharp 0..2 (переопределяют --visibility-strength)\n"
+            "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
 }
 
 static int resolve_preset_path(app_options *o) {
@@ -2515,6 +2582,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_RESTART;
     else if (strcmp(s, "dblclick") == 0)
         *out = SCEN_DBLCLICK;
+    else if (strcmp(s, "calreset") == 0)
+        *out = SCEN_CALRESET;
     else if (strcmp(s, "bindings") == 0)
         *out = SCEN_BINDINGS;
     else if (strcmp(s, "hotplug") == 0)
@@ -2565,6 +2634,7 @@ static int setup_ui(app_ctx *ctx, int width, int height) {
 
     disabled = (ctx->opt.no_save || (ctx->opt.headless && !ctx->opt.settings_explicit)) ? 1 : 0;
     app_settings_init(&ctx->settings, ctx->opt.settings_path, ctx->opt.hid_profile_out, disabled);
+    app_settings_set_calibration_path(&ctx->settings, ctx->opt.calibration_path);
     (void)ui_config_defaults(&ucfg);
     ucfg.width = (uint32_t)(width > 0 ? width : 1280);
     ucfg.height = (uint32_t)(height > 0 ? height : 720);
@@ -2668,16 +2738,15 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
                "respawns=%u crashes=%u nan=%u ",
                mode, mt_app_window_mode_name(ctx->opt.window_mode), ctx->opt.internal_scale_pct,
                visibility_mode_name(ctx->opt.visibility_mode),
-               visibility_reported_strength(&ctx->opt),
-               ctx->opt.visibility_contrast_strength, ctx->opt.visibility_presharp_strength,
-               ctx->opt.level_path, ctx->opt.preset_path, width, height, frames,
-               (unsigned long long)ctx->sim.tick_count,
+               visibility_reported_strength(&ctx->opt), ctx->opt.visibility_contrast_strength,
+               ctx->opt.visibility_presharp_strength, ctx->opt.level_path, ctx->opt.preset_path,
+               width, height, frames, (unsigned long long)ctx->sim.tick_count,
                (double)ctx->sim.tick_count / (double)MT_TICK_HZ,
                (unsigned long long)cp_state_hash(ctx->sim.world),
                (unsigned long long)fc_state_hash(ctx->sim.fc), (double)ctx->last_snr_db,
                ctx->scene.vl_cfg.snr_fixed ? 1 : 0, (double)ctx->scene.vl_cfg.snr_fixed_db,
-               (unsigned)ctx->snr_manual_changes,
-               (unsigned)ctx->last_font_rev, (unsigned)ctx->font_loads, ctx->font_loaded ? 1 : 0,
+               (unsigned)ctx->snr_manual_changes, (unsigned)ctx->last_font_rev,
+               (unsigned)ctx->font_loads, ctx->font_loaded ? 1 : 0,
                (unsigned)osd_nonblank_cells(ofr), (unsigned long long)osd_frame_hash(ofr),
                (unsigned)(ofr ? ofr->seq : 0u), (unsigned)ctx->osd_frames,
                (double)ctx->desc.spawn_pos.y, (double)ctx->sim.st.pose.pos.x,
@@ -2698,7 +2767,8 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
         "gl_assets=%d "
         "asset_vram=%u settings_source=%s settings_lang=%u settings_units=%u "
         "settings_hud=%u settings_osd=%u settings_stick_mode=%u settings_indicators=%u "
-        "settings_saved=%u hid_profile_saved=%u hid_profile_loaded=%u hid_mode=%s "
+        "settings_saved=%u hid_profile_saved=%u hid_profile_loaded=%u "
+        "calibration_loaded=%d calibration_saved=%u hid_mode=%s "
         "hid_connected=%d fc_armed=%d rc_thr_us=%u rc_arm_us=%u "
         "hid_hotplug_devices=%d hid_hotplug_selected=%d hid_hotplug_keyboard=%d "
         "hid_hotplug_manual_kb=%d hid_hotplug_events=%u hid_hotplug_switches=%u "
@@ -2715,6 +2785,7 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
         (unsigned)ctx->settings.s.hud_scale_pct, (unsigned)ctx->settings.s.osd_alpha_pct,
         (unsigned)ctx->settings.s.stick_mode, (unsigned)ctx->settings.s.show_stick_indicators,
         (unsigned)ctx->settings.saves, (unsigned)ctx->settings.hid_saves, ctx->hid_profile_loaded,
+        ctx->settings.calibration_loaded, (unsigned)ctx->settings.calibration_saves,
         hid_mode_name(ctx), hid_connected, (ctx->sim.fcout.status_flags & FC_STATUS_ARMED) ? 1 : 0,
         (unsigned)ctx->sim.rc.rc_us[2], (unsigned)ctx->sim.rc.rc_us[4], ctx->hid_hotplug_devices,
         ctx->hid_hotplug_selected, ctx->hid_hotplug_keyboard, ctx->hid_hotplug_manual_kb,
@@ -2749,6 +2820,7 @@ int main(int argc, char **argv) {
     o->level_path = MT_DEFAULT_LEVEL;
     o->preset_path = MT_DEFAULT_PRESET;
     o->settings_path = MT_DEFAULT_SETTINGS;
+    o->calibration_path = APP_DEFAULT_CALIBRATION_FILE;
     o->hid_profile_out = MT_DEFAULT_HID_PROFILE_OUT;
     o->frames = 0;
     o->frames_set = 0;
@@ -2807,9 +2879,8 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(a, "--window-mode") == 0 && i + 1 < argc) {
             if (!mt_app_window_mode_parse(argv[++i], &o->window_mode)) {
-                err_msg("MT-E-ARG",
-                        "--window-mode expects window|borderless|fullscreen "
-                        "(aliases: windowed, full)");
+                err_msg("MT-E-ARG", "--window-mode expects window|borderless|fullscreen "
+                                    "(aliases: windowed, full)");
                 return 1;
             }
         } else if (strcmp(a, "--internal-scale") == 0 && i + 1 < argc) {
@@ -2819,8 +2890,7 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(a, "--visibility") == 0 && i + 1 < argc) {
             if (!parse_visibility_mode(argv[++i], &o->visibility_mode)) {
-                err_msg("MT-E-ARG",
-                        "--visibility expects off|contrast|presharp|contrast_presharp");
+                err_msg("MT-E-ARG", "--visibility expects off|contrast|presharp|contrast_presharp");
                 return 1;
             }
         } else if (strcmp(a, "--visibility-strength") == 0 && i + 1 < argc) {
@@ -2830,18 +2900,14 @@ int main(int argc, char **argv) {
             }
             o->visibility_strength_set = 1;
         } else if (strcmp(a, "--visibility-contrast-strength") == 0 && i + 1 < argc) {
-            if (!parse_double_arg(argv[++i], 0.0, 2.0,
-                                  &o->visibility_contrast_strength)) {
-                err_msg("MT-E-ARG",
-                        "--visibility-contrast-strength expects 0..2");
+            if (!parse_double_arg(argv[++i], 0.0, 2.0, &o->visibility_contrast_strength)) {
+                err_msg("MT-E-ARG", "--visibility-contrast-strength expects 0..2");
                 return 1;
             }
             o->visibility_contrast_set = 1;
         } else if (strcmp(a, "--visibility-presharp-strength") == 0 && i + 1 < argc) {
-            if (!parse_double_arg(argv[++i], 0.0, 2.0,
-                                  &o->visibility_presharp_strength)) {
-                err_msg("MT-E-ARG",
-                        "--visibility-presharp-strength expects 0..2");
+            if (!parse_double_arg(argv[++i], 0.0, 2.0, &o->visibility_presharp_strength)) {
+                err_msg("MT-E-ARG", "--visibility-presharp-strength expects 0..2");
                 return 1;
             }
             o->visibility_presharp_set = 1;
@@ -2860,6 +2926,8 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "--settings") == 0 && i + 1 < argc) {
             o->settings_path = argv[++i];
             o->settings_explicit = 1;
+        } else if (strcmp(a, "--calibration") == 0 && i + 1 < argc) {
+            o->calibration_path = argv[++i];
         } else if (strcmp(a, "--no-save") == 0) {
             o->no_save = 1;
         } else if (strcmp(a, "--profile") == 0) {
@@ -2870,8 +2938,8 @@ int main(int argc, char **argv) {
             double v = strtod(sv, &end);
             if (end == sv || *end != '\0' ||
                 !(v >= (double)MT_VL_SNR_FIXED_MIN_DB && v <= (double)MT_VL_SNR_FIXED_MAX_DB)) {
-                err_msg("MT-E-ARG", "--snr expects %.0f..%.0f dB",
-                        (double)MT_VL_SNR_FIXED_MIN_DB, (double)MT_VL_SNR_FIXED_MAX_DB);
+                err_msg("MT-E-ARG", "--snr expects %.0f..%.0f dB", (double)MT_VL_SNR_FIXED_MIN_DB,
+                        (double)MT_VL_SNR_FIXED_MAX_DB);
                 return 1;
             }
             o->snr_override_set = 1;
@@ -3097,20 +3165,17 @@ int main(int argc, char **argv) {
         memset(&vc, 0, sizeof(vc));
         vc.struct_size = (uint32_t)sizeof(vc);
         vc.enabled = (o->visibility_mode != APP_VIS_OFF) ? 1u : 0u;
-        vc.contrast_strength =
-            (o->visibility_mode == APP_VIS_CONTRAST ||
-             o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
-                ? (float)o->visibility_contrast_strength
-                : 0.0f;
-        vc.presharp_strength =
-            (o->visibility_mode == APP_VIS_PRESHARP ||
-             o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
-                ? (float)o->visibility_presharp_strength
-                : 0.0f;
+        vc.contrast_strength = (o->visibility_mode == APP_VIS_CONTRAST ||
+                                o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
+                                   ? (float)o->visibility_contrast_strength
+                                   : 0.0f;
+        vc.presharp_strength = (o->visibility_mode == APP_VIS_PRESHARP ||
+                                o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
+                                   ? (float)o->visibility_presharp_strength
+                                   : 0.0f;
         rst = rr__core_visibility_controls_set(&vc);
         if (rst != RR_OK) {
-            err_msg("MT-E-ARG", "visibility controls rejected: %s",
-                    rr_last_error());
+            err_msg("MT-E-ARG", "visibility controls rejected: %s", rr_last_error());
             rc = 1;
             goto done;
         }

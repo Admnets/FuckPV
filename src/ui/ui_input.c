@@ -611,6 +611,9 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, u
             if (hit->focus_row < st->focus_count)
                 ui_focus_set(ctx, st, hit->focus_row, tick);
             ui_settings_step(ctx, st, hit->row, hit->aux, tick);
+        } else if (st->screen == UI_SCREEN_CALIBRATION) {
+            ctx->cal_edit_row = (uint8_t)(hit->row & 0xFFu);
+            ui_cal_edit_adjust(ctx, st, (int)hit->row, hit->aux, tick);
         } else if (st->screen == UI_SCREEN_BINDINGS) {
             if (hit->focus_row < st->focus_count)
                 ui_focus_set(ctx, st, hit->focus_row, tick);
@@ -618,6 +621,14 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, u
                                      tick);
         }
         return;
+    }
+    if (hit->kind == UI_HIT_ACTION) {
+        if (st->screen == UI_SCREEN_CALIBRATION && ctx->cal_running && ctx->cal_step == 4u &&
+            hit->row < UI_CAL_EDIT_ROWS) {
+            ctx->cal_edit_row = (uint8_t)hit->row;
+            ui_cal_edit_adjust(ctx, st, (int)hit->row, 1, tick);
+            return;
+        }
     }
     if (hit->kind == UI_HIT_ACTION) {
         if (st->screen == UI_SCREEN_SETTINGS) {
@@ -903,15 +914,7 @@ static void ui_stick_aux_action(struct ui_ctx *ctx, ui_state *st, int dir, mt_ti
     }
     case UI_SCREEN_CALIBRATION:
         if (ctx->cal_running && ctx->cal_step == 4u) {
-            ui_settings s = ctx->settings;
-            int n = (int)s.deadzone_permille + dir * 5;
-            if (n < 50)
-                n = 50;
-            if (n > 400)
-                n = 400;
-            s.deadzone_permille = (uint8_t)n;
-            (void)ui_settings_set_and_apply(ctx, st, &s, tick);
-            ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 4u, (uint32_t)n, tick);
+            ui_cal_edit_adjust(ctx, st, (int)ctx->cal_edit_row, dir, tick);
         }
         break;
     default:

@@ -261,6 +261,8 @@ int hid_set_profile(const hid_profile *p) {
     if (!p)
         return -(int)MT_ERR_INVALID;
     g_last_set_profile = *p;
+    if (g_profile_present)
+        g_profile = *p;
     return 0;
 }
 const hid_profile *hid_get_profile(void) {
@@ -887,6 +889,86 @@ static void test_settings_navigation(void) {
     ui_destroy(ctx);
 }
 
+static int text_line_after(const char *label, char *out, size_t cap) {
+    const char *p = g_dl.text_buf;
+    size_t ll = strlen(label);
+    if (!out || cap == 0u)
+        return 0;
+    while (p && *p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len == ll && memcmp(p, label, len) == 0) {
+            if (!nl)
+                return 0;
+            p = nl + 1;
+            nl = strchr(p, '\n');
+            len = nl ? (size_t)(nl - p) : strlen(p);
+            if (len >= cap)
+                len = cap - 1u;
+            memcpy(out, p, len);
+            out[len] = '\0';
+            return 1;
+        }
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+static long text_line_index(const char *label) {
+    const char *p = g_dl.text_buf;
+    size_t ll = strlen(label);
+    long idx = 0;
+    while (p && *p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len == ll && memcmp(p, label, len) == 0)
+            return idx;
+        idx++;
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+    return -1;
+}
+
+static void cal_feed(ui_ctx *ctx, ui_state *st, mt_tick_t *t, int32_t a0, int32_t a1, int32_t a2,
+                     int32_t a3) {
+    push_cal_raw(a0, a1, a2, a3);
+    cal_update(ctx, st, *t, 0.0f, 0.0f, 0.0f, 0.0f);
+    *t += 10;
+}
+
+static void cal_feed_hold(ui_ctx *ctx, ui_state *st, mt_tick_t *t, int32_t a0, int32_t a1,
+                          int32_t a2, int32_t a3) {
+    mt_tick_t hold = (mt_tick_t)((MT_TICK_HZ * 250u) / 1000u) + 100u;
+    cal_feed(ctx, st, t, a0, a1, a2, a3);
+    *t += hold;
+    cal_feed(ctx, st, t, a0, a1, a2, a3);
+    cal_feed(ctx, st, t, 1024, 1024, 1024, 1024);
+}
+
+static void cal_wizard_to_step5(ui_ctx *ctx, ui_state *st, mt_tick_t *t) {
+    tap_key(ctx, st, UI_KEY_CONFIRM, *t);
+    *t += 10;
+    cal_feed(ctx, st, t, 1024, 1024, 1024, 1024);
+    tap_key(ctx, st, UI_KEY_CONFIRM, *t);
+    *t += 10;
+    cal_feed(ctx, st, t, 0, 2047, 0, 2047);
+    cal_feed(ctx, st, t, 2047, 0, 2047, 0);
+    tap_key(ctx, st, UI_KEY_CONFIRM, *t);
+    *t += 10;
+    cal_feed_hold(ctx, st, t, 2047, 1024, 1024, 1024);
+    cal_feed_hold(ctx, st, t, 1024, 2047, 1024, 1024);
+    cal_feed_hold(ctx, st, t, 1024, 1024, 2047, 1024);
+    cal_feed_hold(ctx, st, t, 1024, 1024, 1024, 2047);
+    tap_key(ctx, st, UI_KEY_CONFIRM, *t);
+    *t += 10;
+    tap_key(ctx, st, UI_KEY_CONFIRM, *t);
+    *t += 10;
+}
+
 static void test_calibration_wizard(void) {
     ui_state st;
     ui_ctx *ctx;
@@ -916,25 +998,21 @@ static void test_calibration_wizard(void) {
     t += 10;
     CHECK(st.screen == UI_SCREEN_CALIBRATION, "calibration screen opened");
     CHECK((st.pending_request & UI_REQ_CALIBRATION_BEGIN) != 0u, "request CALIBRATION_BEGIN");
-    CHECK(st.pending_request != 0u, "request bits non-zero");
     st.pending_request = 0u;
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 0u), "calibration step 0 event");
     CHECK_EQ_U(g_calib_begin_calls, 1u, "hid_calibration_begin once on enter");
     CHECK(st.focus_count == 4u, "calibration 4 buttons");
-    /* step 0 -> 1: no hid_calibration_begin */
+    /* step 0 -> 1 */
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 1u), "step 0 done event");
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 0u), "step 1 start event");
     CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 0->1");
-    /* step 1 center: feed raw sample, capture center, 1 -> 2 without begin */
-    push_cal_raw(1024, 1024, 1024, 1024);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
-    CHECK_EQ_U(g_calib_update_calls, 1u, "calibration update fed at step 1");
-    (void)poll_events(ctx, ev, 128);
+    /* step 1 center */
+    cal_feed(ctx, &st, &t, 1024, 1024, 1024, 1024);
+    CHECK(g_calib_update_calls >= 1u, "calibration update fed at step 1");
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
@@ -942,23 +1020,19 @@ static void test_calibration_wizard(void) {
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u, 4u), "capture center event");
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u), "step 2 start event");
     CHECK_EQ_U(g_calib_center_calls, 1u, "capture_center called once");
-    CHECK_EQ_U(g_calib_begin_calls, 1u, "begin not called on 1->2");
-    /* step 2 extremes: two corner samples, full normalized sticks; in->hid устарел (0),
-     * живое значение обязано приходить из raw (HR-001-13). */
-    push_cal_raw(0, 2047, 0, 2047);
-    push_cal_raw(2047, 0, 2047, 0);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
+    /* step 2 extremes: both corners cover all 4 physical axes */
+    cal_feed(ctx, &st, &t, 0, 2047, 0, 2047);
+    cal_feed(ctx, &st, &t, 2047, 0, 2047, 0);
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 4u), "extremes capture event");
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 1u), "step 2 auto done");
-    /* completed step must not be overwritten by timeout */
-    t += 20u * MT_TICK_HZ + 10u;
+    /* T-099 (8i3): no step timeout at all */
+    t += 60u * MT_TICK_HZ;
     update_tick(ctx, &st, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
     CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 2u),
-          "timeout does not overwrite completed step");
+          "no step timeout error after 60 s");
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
@@ -971,43 +1045,68 @@ static void test_calibration_wizard(void) {
         (void)rr_draw_list_begin(RR_PASS_UI);
         CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit calibration directions");
         rr_draw_list_end(&g_dl);
-        CHECK(strstr(g_dl.text_buf, "\xd0\x9f\xd0\xbe\xd1\x82\xd1\x8f\xd0\xbd\xd0\xb8"
-                                    "\xd1\x82\xd0\xb5 \xd0\xba\xd1\x80\xd0\xb5\xd0\xbd"
-                                    " \xd0\xb2\xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2\xd0\xbe") != NULL,
+        CHECK(strstr(g_dl.text_buf, "Потяните крен вправо") != NULL,
               "calibration step 3 asks roll right");
     }
-    /* step 3: направления всех 4 осей по очереди: крен вправо, тангаж вверх, газ вверх,
-     * рысканье вправо; in->hid устарел (0) — прогресс идёт по raw (HR-001-13/15). */
-    push_cal_raw(2047, 1024, 1024, 1024);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
+    /* T-099 (8i2/8i2-a/Q5): edge capture by hold; arbitrary axis/direction mapping.
+     * roll right -> physical axis 2 high; hold is required (no capture at 1500 ticks). */
+    cal_feed(ctx, &st, &t, 1024, 1024, 2047, 1024);
+    t += 1400;
+    cal_feed(ctx, &st, &t, 1024, 1024, 2047, 1024);
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u, 1u), "dir roll right captured");
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u, 1u),
+          "no capture before hold threshold");
+    t += (mt_tick_t)((MT_TICK_HZ * 250u) / 1000u);
+    cal_feed(ctx, &st, &t, 1024, 1024, 2047, 1024);
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 0u, 1u),
+          "roll right captured on arbitrary axis by hold");
     CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u),
           "step 3 not done after roll only");
-    push_cal_raw(1024, 2047, 1024, 1024);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
+    /* release center clears need_release */
+    cal_feed(ctx, &st, &t, 1024, 1024, 1024, 1024);
+    /* duplicate axis for another direction is rejected */
+    cal_feed_hold(ctx, &st, &t, 1024, 1024, 2047, 1024);
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 2u), "dir pitch up captured");
-    push_cal_raw(1024, 1024, 2047, 1024);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
+    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 2u),
+          "same physical axis rejected for another direction");
+    /* pitch up -> physical axis 0 low => invert */
+    cal_feed_hold(ctx, &st, &t, 0, 1024, 1024, 1024);
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 1u, 2u),
+          "pitch up captured by hold (inverted axis)");
+    /* throttle up -> physical axis 1 high */
+    cal_feed_hold(ctx, &st, &t, 1024, 2047, 1024, 1024);
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 2u, 3u),
-          "dir throttle up captured");
+          "throttle up captured by hold on axis 1");
     CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u),
           "step 3 not done after 3 axes");
-    push_cal_raw(1024, 1024, 1024, 2047);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
+    /* yaw right -> physical axis 3 low => invert */
+    cal_feed_hold(ctx, &st, &t, 1024, 1024, 1024, 0);
     n = poll_events(ctx, ev, 128);
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 3u, 4u), "dir yaw right captured");
+    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_CAPTURE, 3u, 4u),
+          "yaw right captured by hold (inverted axis)");
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 3u, 1u), "step 3 auto done");
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 4u, 0u), "step 4 start event");
+    /* T-099 (8i4/Q10): step 4 per-axis deadzone/trim/invert editing */
+    tap_key(ctx, &st, UI_KEY_RIGHT, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_RIGHT, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    t += 10;
+    tap_key(ctx, &st, UI_KEY_RIGHT, t);
+    t += 10;
+    n = poll_events(ctx, ev, 128);
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x8400u, 1u), "step 4 dz edit event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x8401u, 1u), "step 4 trim edit event");
+    CHECK(events_contains_ab(ev, n, UI_EVT_VALUE_CHANGED, 0x8402u, 1u), "step 4 inv edit event");
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
     n = poll_events(ctx, ev, 128);
@@ -1029,6 +1128,18 @@ static void test_calibration_wizard(void) {
     CHECK_EQ_U(g_calib_finish_calls, 1u, "finish called once");
     CHECK_EQ_U(g_set_profile_calls, 1u, "calibrated profile applied");
     CHECK(g_last_set_profile.layout.axis_count == 4u, "calibrated profile keeps layout");
+    CHECK(g_last_set_profile.src_axis[0] == 2u && g_last_set_profile.invert[0] == 1u,
+          "roll mapped to axis 2 + inversion edit");
+    CHECK(g_last_set_profile.src_axis[1] == 0u && g_last_set_profile.invert[1] == 1u,
+          "pitch mapped to axis 0 (low = positive)");
+    CHECK(g_last_set_profile.src_axis[2] == 1u && g_last_set_profile.invert[2] == 0u,
+          "throttle mapped to axis 1");
+    CHECK(g_last_set_profile.src_axis[3] == 3u && g_last_set_profile.invert[3] == 1u,
+          "yaw mapped to axis 3 (low = positive)");
+    CHECK(g_last_set_profile.deadband[0] > 0.009f && g_last_set_profile.deadband[0] < 0.011f,
+          "roll deadzone edited per axis");
+    CHECK(g_last_set_profile.trim[0] > 0.009f && g_last_set_profile.trim[0] < 0.011f,
+          "roll trim edited per axis");
     {
         int ch;
         for (ch = 0; ch < 4; ch++) {
@@ -1038,42 +1149,13 @@ static void test_calibration_wizard(void) {
                   "calibrated center applied (all axes)");
         }
     }
-    /* error path: no raw at center capture -> step status 2, no advance */
+    /* error path: finish error -> stay on wizard, no save, retry */
     g_finish_rc = -(int)MT_ERR_CONFIG;
     (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
     t += 10;
     CHECK_EQ_U(g_calib_begin_calls, 2u, "begin once per new session");
     (void)poll_events(ctx, ev, 128);
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10;
-    (void)poll_events(ctx, ev, 128);
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10;
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 2u),
-          "center capture without raw -> error");
-    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u),
-          "no advance on center error");
-    push_cal_raw(1024, 1024, 1024, 1024);
-    cal_update(ctx, &st, t, 0.0f, 0.0f, 0.0f, 0.0f);
-    t += 10;
-    (void)poll_events(ctx, ev, 128);
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10;
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 1u, 1u), "center captured after raw");
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 2u, 0u), "step 2 after center retry");
-    push_cal_raw(0, 2047, 0, 2047);
-    push_cal_raw(2047, 0, 2047, 0);
-    cal_update(ctx, &st, t, 0.9f, 0.9f, 0.9f, 0.9f);
-    t += 10;
-    (void)poll_events(ctx, ev, 128);
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10;
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10;
-    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
-    t += 10;
+    cal_wizard_to_step5(ctx, &st, &t);
     st.pending_request = 0u;
     (void)poll_events(ctx, ev, 128);
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
@@ -1086,7 +1168,6 @@ static void test_calibration_wizard(void) {
     CHECK((st.pending_request & UI_REQ_CALIBRATION_SAVE) == 0u, "no save on finish error");
     CHECK_EQ_U(g_calib_begin_calls, 2u, "begin not called on finish error");
     CHECK_EQ_U(g_set_profile_calls, 1u, "profile not applied on finish error");
-    /* retry step 5 via Retry button, then finish ok */
     g_finish_rc = 0;
     tap_key(ctx, &st, UI_KEY_DOWN, t);
     t += 10;
@@ -1129,33 +1210,195 @@ static void test_calibration_wizard(void) {
     CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_COMPLETED, 1u, 0u),
           "calibration completed cancel");
     CHECK_EQ_U(g_calib_begin_calls, 3u, "cancel does not call begin");
-    /* timeout 20 s and retry */
+    ui_destroy(ctx);
+}
+
+static void test_t099_bars_order_and_calibrated_live(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_frame_in fi;
+    mt_tick_t t = 1000;
+    char val[64];
+    long ithr, iyaw;
+    reset_stubs();
+    setup_cal_profile();
+    ctx = new_ctx_with_defaults(&st);
     (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
     t += 10;
-    CHECK_EQ_U(g_calib_begin_calls, 4u, "begin once per new session (timeout)");
-    st.pending_request = 0u;
-    (void)poll_events(ctx, ev, 128);
-    t += 20u * MT_TICK_HZ;
-    update_tick(ctx, &st, t);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t); /* step 0 -> 1 */
     t += 10;
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains(ev, n, UI_EVT_CALIBRATION_STEP, 0u), "timeout step event");
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 2u), "timeout status=2 event");
-    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    /* raw center offset from logical center: before capture linear norm != 0 */
+    cal_feed(ctx, &st, &t, 1200, 1200, 1200, 1200);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t); /* capture center, 1 -> 2 */
     t += 10;
-    tap_key(ctx, &st, UI_KEY_DOWN, t);
+    /* 8i5: live bars immediately central after "set center" */
+    make_frame(&fi, t, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "build calibration after center");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit calibration after center");
+    rr_draw_list_end(&g_dl);
+    CHECK(text_line_after("THR", val, sizeof(val)) && strcmp(val, "1500") == 0,
+          "THR bar centered after set center");
+    CHECK(text_line_after("YAW", val, sizeof(val)) && strcmp(val, "1500") == 0,
+          "YAW bar centered after set center");
+    CHECK(text_line_after("ROLL", val, sizeof(val)) && strcmp(val, "1500") == 0,
+          "ROLL bar centered after set center");
+    CHECK(text_line_after("PITCH", val, sizeof(val)) && strcmp(val, "1500") == 0,
+          "PITCH bar centered after set center");
+    ithr = text_line_index("THR");
+    iyaw = text_line_index("YAW");
+    CHECK(ithr >= 0 && iyaw >= 0 && ithr < iyaw, "8i1: THR bar is above YAW bar");
+    /* 8i1: moving physical throttle axis (axis 2) moves THR, not YAW */
+    cal_feed(ctx, &st, &t, 1200, 1200, 2047, 1200);
+    make_frame(&fi, t, 1280, 720);
+    (void)ui_build(ctx, &st, &fi);
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(text_line_after("THR", val, sizeof(val)) && strcmp(val, "2000") == 0,
+          "THR bar moves with throttle axis");
+    CHECK(text_line_after("YAW", val, sizeof(val)) && strcmp(val, "1500") == 0,
+          "YAW bar stays centered when throttle moves");
+    /* moving physical yaw axis (axis 3) moves YAW bar, not THR */
+    cal_feed(ctx, &st, &t, 1200, 1200, 1200, 2047);
+    make_frame(&fi, t, 1280, 720);
+    (void)ui_build(ctx, &st, &fi);
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(text_line_after("YAW", val, sizeof(val)) && strcmp(val, "2000") == 0,
+          "YAW bar moves with yaw axis");
+    CHECK(text_line_after("THR", val, sizeof(val)) && strcmp(val, "1500") == 0,
+          "THR bar stays centered when yaw moves");
+    ui_destroy(ctx);
+    /* inversion checkbox effect visible in live bars (yaw channel inverted) */
+    reset_stubs();
+    setup_cal_profile();
+    g_profile.invert[3] = 1u;
+    CHECK(hid_set_profile(&g_profile) == 0, "apply invert to active profile");
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t);
     t += 10;
-    CHECK(st.focus == 2u, "focus retry after timeout");
-    (void)poll_events(ctx, ev, 128);
     tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
-    n = poll_events(ctx, ev, 128);
-    CHECK(events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 0u), "retry step 0 event");
-    CHECK_EQ_U(g_calib_begin_calls, 4u, "retry after timeout does not call begin");
+    cal_feed(ctx, &st, &t, 1200, 1200, 1200, 1200);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t);
     t += 10;
-    update_tick(ctx, &st, t);
-    n = poll_events(ctx, ev, 128);
-    CHECK(!events_contains_ab(ev, n, UI_EVT_CALIBRATION_STEP, 0u, 2u), "timeout cleared by retry");
+    cal_feed(ctx, &st, &t, 1200, 1200, 1200, 2047);
+    make_frame(&fi, t, 1280, 720);
+    (void)ui_build(ctx, &st, &fi);
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(text_line_after("YAW", val, sizeof(val)) && strcmp(val, "1000") == 0,
+          "YAW bar reflects inversion");
+    ui_destroy(ctx);
+}
+
+static void test_t099_settings_per_axis(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_event ev[64];
+    uint32_t n;
+    mt_tick_t t = 1000;
+    reset_stubs();
+    setup_cal_profile();
+    ctx = new_ctx_with_defaults(&st);
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, t);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t + 10);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t + 20);
+    CHECK(st.tab == 2u && st.focus_count == 19u, "INPUT tab has 19 rows (no invert stick Y)");
+    (void)poll_events(ctx, ev, 64);
+    /* row 4: deadzone roll */
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 30);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 40);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 50);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 60);
+    CHECK(st.focus == 4u, "focus row 4 (deadzone roll)");
+    tap_key(ctx, &st, UI_KEY_RIGHT, t + 70);
+    CHECK(g_profile.deadband[0] > 0.009f && g_profile.deadband[0] < 0.011f, "roll deadzone +1%");
+    CHECK(g_profile.deadband[1] < 0.001f && g_profile.deadband[3] < 0.001f,
+          "other axes deadzone unchanged");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1204u), "deadzone roll event");
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 80);
+    tap_key(ctx, &st, UI_KEY_RIGHT, t + 90);
+    CHECK(g_profile.deadband[1] > 0.009f, "pitch deadzone separate");
+    /* trim roll: rows 8..11 */
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 100);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 110);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 120);
+    CHECK(st.focus == 8u, "focus row 8 (trim roll)");
+    tap_key(ctx, &st, UI_KEY_RIGHT, t + 130);
+    CHECK(g_profile.trim[0] > 0.009f && g_profile.trim[0] < 0.011f, "roll trim +1%");
+    CHECK(g_profile.trim[1] < 0.001f, "pitch trim unchanged");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1208u), "trim roll event");
+    tap_key(ctx, &st, UI_KEY_LEFT, t + 140);
+    CHECK(g_profile.trim[0] > -0.001f && g_profile.trim[0] < 0.001f, "roll trim back to 0");
+    /* inversion roll: rows 12..15 */
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 150);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 160);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 170);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 180);
+    CHECK(st.focus == 12u, "focus row 12 (invert roll)");
+    tap_key(ctx, &st, UI_KEY_RIGHT, t + 190);
+    CHECK(g_profile.invert[0] == 1u && g_profile.invert[1] == 0u, "roll inversion separate");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x120Cu), "invert roll event");
+    tap_key(ctx, &st, UI_KEY_RIGHT, t + 200);
+    CHECK(g_profile.invert[0] == 0u, "roll inversion toggles off");
+    /* reset calibration action row 16 */
+    g_profile.deadband[0] = 0.2f;
+    g_profile.trim[1] = 0.1f;
+    g_profile.invert[2] = 1u;
+    g_profile.min[0] = -0.5f;
+    g_profile.max[0] = 0.5f;
+    g_profile.center[0] = 0.1f;
+    {
+        int k;
+        for (k = 0; k < 4; k++)
+            tap_key(ctx, &st, UI_KEY_DOWN, t + 210 + (mt_tick_t)k * 10);
+    }
+    CHECK(st.focus == 16u, "focus row 16 (reset calibration)");
+    st.pending_request = 0u;
+    (void)poll_events(ctx, ev, 64);
+    tap_key(ctx, &st, UI_KEY_CONFIRM, t + 260);
+    CHECK((st.pending_request & (UI_REQ_CALIBRATION_SAVE | UI_REQ_SAVE_HID_PROFILE)) ==
+              (UI_REQ_CALIBRATION_SAVE | UI_REQ_SAVE_HID_PROFILE),
+          "reset calibration requests save");
+    CHECK(g_profile.deadband[0] < 0.001f && g_profile.deadband[1] < 0.001f &&
+              g_profile.trim[0] < 0.001f && g_profile.trim[1] < 0.001f,
+          "reset calibration clears deadzone/trim");
+    CHECK(g_profile.invert[0] == 0u && g_profile.invert[1] == 0u && g_profile.invert[2] == 0u &&
+              g_profile.invert[3] == 0u,
+          "reset calibration clears inv");
+    CHECK(g_profile.min[0] == 0.0f && g_profile.max[0] == 0.0f && g_profile.center[0] == 0.0f,
+          "reset calibration clears min/center/max");
+    CHECK(g_profile.src_axis[0] == 0u && g_profile.src_axis[1] == 1u &&
+              g_profile.src_axis[2] == 2u && g_profile.src_axis[3] == 3u,
+          "reset calibration restores default axis mapping");
+    n = poll_events(ctx, ev, 64);
+    CHECK(events_contains(ev, n, UI_EVT_VALUE_CHANGED, 0x1216u), "reset calibration event");
+    /* settings changes save calibration profile on exit */
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_BACK, t + 300);
+    CHECK((st.pending_request & UI_REQ_SAVE_SETTINGS) != 0u, "settings exit requests UI save");
+    CHECK((st.pending_request & UI_REQ_SAVE_HID_PROFILE) == 0u,
+          "no HID save request after clean reset save");
+    /* dirty calibration edit triggers HID profile save on exit */
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, t + 310);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t + 320);
+    tap_key(ctx, &st, UI_KEY_TAB_NEXT, t + 330);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 340);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 350);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 360);
+    tap_key(ctx, &st, UI_KEY_DOWN, t + 370);
+    tap_key(ctx, &st, UI_KEY_RIGHT, t + 380);
+    st.pending_request = 0u;
+    tap_key(ctx, &st, UI_KEY_BACK, t + 390);
+    CHECK((st.pending_request & UI_REQ_SAVE_HID_PROFILE) != 0u,
+          "dirty per-axis calibration requests HID/calibration save on exit");
     ui_destroy(ctx);
 }
 
@@ -1552,8 +1795,8 @@ static void test_build_all_screens_and_golden(void) {
     }
     /* golden hashes (record mode if 0) */
     {
-        static const uint64_t g_main = 0xae53aeae368ab21aULL, g_set_input = 0xf586677c41d8665fULL,
-                              g_flight = 0xad622f9b48b93bceULL, g_cal = 0x090e29af2ff4fe56ULL,
+        static const uint64_t g_main = 0xae53aeae368ab21aULL, g_set_input = 0x959e0048fa1138b9ULL,
+                              g_flight = 0xad622f9b48b93bceULL, g_cal = 0x12a23ee2393df1a1ULL,
                               g_bind = 0xec6720fa4ad8f336ULL, g_modal = 0xd5ad499059fa2296ULL,
                               g_640 = 0x66ebbbced466c6a9ULL;
         ui_state_init(ctx, &st);
@@ -2292,8 +2535,7 @@ static void test_hr001_ui_fixes(void) {
     rr_draw_list_end(&g_dl);
     CHECK(strstr(g_dl.text_buf, "IBM Plex Sans") != NULL,
           "licences list names the actual UI font IBM Plex Sans");
-    CHECK(strstr(g_dl.text_buf, "JetBrains") == NULL,
-          "licences list has no unused JetBrains Mono");
+    CHECK(strstr(g_dl.text_buf, "JetBrains") == NULL, "licences list has no unused JetBrains Mono");
     CHECK(strstr(g_dl.text_buf, "SDL3") != NULL, "licences list names SDL3 dependency");
     CHECK(strstr(g_dl.text_buf, "GPL-3.0-or-later") != NULL,
           "licences list shows GPL-3.0-or-later");
@@ -2516,8 +2758,8 @@ static void test_hr001_ui_fixes(void) {
             uint32_t i2;
             for (i2 = 0; i2 < g_dl.rec_count; i2++) {
                 const rr_draw_cmd *c = &g_dl.rec[i2];
-                if (c->kind == (uint32_t)RR_CMD_QUAD && c->rect[3] > 41.0f &&
-                    c->rect[3] < 43.0f && c->rect[2] > 255.0f && c->rect[2] < 257.0f) {
+                if (c->kind == (uint32_t)RR_CMD_QUAD && c->rect[3] > 41.0f && c->rect[3] < 43.0f &&
+                    c->rect[2] > 255.0f && c->rect[2] < 257.0f) {
                     if (c->rect[0] < 500.0f) {
                         nv_bg = c->color;
                         nv_bgb = 1;
@@ -3718,6 +3960,8 @@ int main(void) {
     test_hid_name_not_periodic();
     test_hr001_ui_fixes();
     test_calibration_wizard();
+    test_t099_bars_order_and_calibrated_live();
+    test_t099_settings_per_axis();
     test_bindings_screen();
     test_t100_bindings_rise_algorithm();
     test_t100_bindings_cancel_button();

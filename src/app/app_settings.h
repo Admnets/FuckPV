@@ -17,18 +17,32 @@
 extern "C" {
 #endif
 
+#define APP_DEFAULT_CALIBRATION_FILE "settings_calibration.json"
+#define APP_LEGACY_CALIBRATION_FILE "calibration_settings.json"
+
 typedef struct {
     ui_settings s;
     char path[1024];
     char hid_out[1024];
-    int disabled;       /* UI_CFG_NO_SAVE: не читать/писать диск */
-    int loaded;         /* загружено из файла */
-    int source;         /* 0 default, 1 loaded, 2 disabled */
-    uint32_t saves;     /* успешных записей settings_ui.json */
-    uint32_t hid_saves; /* успешных записей профиля HID */
+    char calibration_path[1024];
+    int disabled; /* UI_CFG_NO_SAVE: не читать/писать диск */
+    int loaded;   /* загружено из файла */
+    int source;   /* 0 default, 1 loaded, 2 disabled */
+    int calibration_loaded;
+    int calibration_migrated;
+    uint32_t saves;             /* успешных записей settings_ui.json */
+    uint32_t hid_saves;         /* успешных записей профиля HID */
+    uint32_t calibration_saves; /* успешных записей settings_calibration.json */
 } app_settings_state;
 
 void app_settings_init(app_settings_state *ss, const char *path, const char *hid_out, int disabled);
+/* T-099: отдельный файл калибровки settings_calibration.json. */
+void app_settings_set_calibration_path(app_settings_state *ss, const char *path);
+/* Загрузка/применение калибровки к активному профилю HID: 1 загружено, 0 нет файла,
+ * -1 ошибка (профиль не изменён). Поддерживает миграцию старого имени. */
+int app_settings_load_calibration(app_settings_state *ss, char *err, size_t cap);
+/* Сохранение калибровки активного профиля HID (атомарно через .tmp). */
+int app_settings_save_calibration(app_settings_state *ss, char *err, size_t cap);
 /* Загрузка: 0 — файла нет/дефолты, 1 — загружено и применено, -1 — ошибка
  * (дефолты остаются). */
 int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *err, size_t cap);

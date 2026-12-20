@@ -779,6 +779,87 @@ static void test_calibration_all_axes(void) {
     }
 }
 
+static void test_t099_calibration_edges_and_mapping(void) {
+    hid_profile p;
+    hid_profile p2;
+    hid_report_layout layout;
+    hid_calibration c;
+    hid_raw_sample r;
+    mt_input_sample raw;
+    float out[16];
+    int i;
+
+    hid__default_profile(&p);
+    hid__default_layout(&layout);
+    p.layout = layout;
+    /* static aux/source channel is skipped; primary axis re-mapped with invert */
+    p.src_axis[0] = 2u;
+    p.invert[0] = 1u;
+    p.src_axis[4] = 4u; /* aux channel pointing to static switch axis */
+    hid_calibration_begin(&c);
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 1024;
+    hid_calibration_update(&c, &r);
+    hid_calibration_capture_center(&c, &r);
+    for (i = 0; i < 4; i++) {
+        int sel;
+        for (sel = 0; sel < 2; sel++) {
+            int k;
+            memset(&r, 0, sizeof(r));
+            r.axis_count = 8u;
+            for (k = 0; k < 8; k++)
+                r.axis_raw[k] = 1024;
+            for (k = 0; k < 4; k++)
+                r.axis_raw[k] = sel ? 2047 : 0;
+            hid_calibration_update(&c, &r);
+        }
+    }
+    CHECK(hid_calibration_finish(&c, &layout, &p) == 0);
+    CHECK(p.min[4] == 0.0f && p.max[4] == 0.0f && p.center[4] == 0.0f);
+    CHECK(p.min[0] <= -0.999f && p.max[0] >= 0.999f);
+    CHECK(feq(p.center[0], (1024.0f / 2047.0f) * 2.0f - 1.0f, 1e-4f));
+    /* apply_profile: raw ch0 +1 with invert=1 -> -1 */
+    memset(&raw, 0, sizeof(raw));
+    raw.ch[0] = 1.0f;
+    hid_apply_profile(&p, &raw, out);
+    CHECK(out[0] < -0.98f);
+
+    /* primary channel with static axis still fails finish */
+    p2 = p;
+    p2.src_axis[1] = 5u;
+    CHECK(hid_calibration_finish(&c, &layout, &p2) < 0);
+
+    /* throttle centered at its minimum edge: center == min is valid */
+    hid__default_profile(&p2);
+    p2.layout = layout;
+    hid_calibration_begin(&c);
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 1024;
+    hid_calibration_update(&c, &r);
+    hid_calibration_capture_center(&c, &r);
+    for (i = 0; i < 4; i++) {
+        c.min[i] = 0;
+        c.max[i] = 2047;
+        c.center[i] = 1024;
+    }
+    c.center[2] = 0;
+    c.min[2] = 0;
+    c.max[2] = 2047;
+    CHECK(hid_calibration_finish(&c, &layout, &p2) == 0);
+    CHECK(feq(p2.center[2], -1.0f, 1e-4f));
+    memset(&raw, 0, sizeof(raw));
+    raw.ch[2] = -1.0f;
+    hid_apply_profile(&p2, &raw, out);
+    CHECK(feq(out[2], 0.0f, 1e-4f));
+    raw.ch[2] = 1.0f;
+    hid_apply_profile(&p2, &raw, out);
+    CHECK(out[2] > 0.98f);
+}
+
 static void test_layout_override_non_hidapi(void) {
     hid_profile p;
     hid_report_layout layout;
@@ -1327,6 +1408,7 @@ int main(void) {
     test_tick_policy();
     test_calibration();
     test_calibration_all_axes();
+    test_t099_calibration_edges_and_mapping();
     test_layout_override_non_hidapi();
     test_replay();
     test_keyboard_and_status();

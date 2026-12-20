@@ -248,7 +248,7 @@ uint16_t ui_focus_count_for(ui_screen s, uint8_t tab) {
     case UI_SCREEN_RECORDS:
         return 2u;
     case UI_SCREEN_SETTINGS: {
-        static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 9u, 8u, 9u, 7u};
+        static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 8u, 9u, 7u};
         return (tab < UI_MAX_TABS) ? rows[tab] : rows[0];
     }
     case UI_SCREEN_CALIBRATION:
@@ -261,7 +261,7 @@ uint16_t ui_focus_count_for(ui_screen s, uint8_t tab) {
 }
 
 int ui_settings_row_count(int tab) {
-    static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 9u, 8u, 9u, 7u};
+    static const uint8_t rows[UI_MAX_TABS] = {7u, 10u, 19u, 8u, 9u, 7u};
     if (tab < 0 || tab >= (int)UI_MAX_TABS)
         return rows[0];
     return rows[tab];

@@ -29,7 +29,11 @@
 #define UI_BIND_AUX_W 408.0f
 #define UI_BIND_AUX_H 124.0f
 #define UI_CAL_STEP_COUNT 6u
-#define UI_CAL_TIMEOUT_TICKS (20u * MT_TICK_HZ)
+#define UI_CAL_EDGE_SPAN_FRAC 0.25f
+#define UI_CAL_DIR_HOLD_LEVEL 0.70f
+#define UI_CAL_DIR_RELEASE_LEVEL 0.25f
+#define UI_CAL_DIR_HOLD_TICKS (250u * MT_TICK_HZ / 1000u)
+#define UI_CAL_EDIT_ROWS 12u
 #define UI_DETECT_HOLD_TICKS (300u * MT_TICK_HZ / 1000u)
 #define UI_DETECT_TIMEOUT_TICKS (10u * MT_TICK_HZ)
 #define UI_DETECT_PROGRESS_TICKS (4u * MT_TICK_HZ)
@@ -209,10 +213,19 @@ struct ui_ctx {
     hid_profile cal_profile;
     uint8_t cal_have_profile;
     uint8_t cal_capture_mask;
-    uint8_t cal_edge_seen[4];
-    float cal_edge_min[4];
-    float cal_edge_max[4];
+    uint8_t cal_edge_seen[HID_MAX_AXES];
+    int32_t cal_edge_min[HID_MAX_AXES];
+    int32_t cal_edge_max[HID_MAX_AXES];
+    uint8_t cal_map_src[4];
+    int8_t cal_map_sign[4];
     uint8_t cal_dir_done;
+    uint8_t cal_dir_need_release;
+    uint8_t cal_dir_cand_axis;
+    int8_t cal_dir_cand_sign;
+    mt_tick_t cal_dir_cand_tick;
+    float cal_dir_cand_val;
+    uint8_t cal_edit_row;
+    uint8_t cal_profile_dirty;
     mt_tick_t cal_last_raw_tick;
     int16_t cal_drift_permille;
     uint8_t cal_prev_step_emit;
@@ -374,6 +387,9 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
                            mt_tick_t tick);
 void ui_hid_name_refresh(struct ui_ctx *ctx, mt_tick_t tick);
 int ui_cal_next_dir(const struct ui_ctx *ctx);
+int ui_cal_profile_get(const struct ui_ctx *ctx, hid_profile *out);
+void ui_cal_edit_adjust(struct ui_ctx *ctx, ui_state *st, int edit_row, int dir, mt_tick_t tick);
+void ui_cal_profile_reset(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick);
 void ui_bindings_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *in, mt_tick_t tick);
 
 /* key handling (ui_keys.c) */

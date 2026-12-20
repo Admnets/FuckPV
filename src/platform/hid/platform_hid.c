@@ -434,7 +434,7 @@ static float hid_apply_channel(const hid_profile *p, int c, float x0) {
         mn = -1.0f;
         mx = 1.0f;
         ce = 0.0f;
-    } else if (!(ce > mn && ce < mx)) {
+    } else if (!(ce >= mn && ce <= mx)) {
         ce = (mn + mx) * 0.5f;
     }
     if (x0 < ce) {
@@ -1351,24 +1351,37 @@ int hid_calibration_finish(const hid_calibration *c, const hid_report_layout *la
     for (cidx = 0; cidx < (int)HID_MAX_CHANNELS; cidx++) {
         int axis = p->src_axis[cidx];
         const hid_axis_field *a;
+        int primary = (cidx < 4) ? 1 : 0;
         if (axis == 0xFF) {
             continue;
         }
         if (axis < 0 || axis >= (int)HID_MAX_AXES) {
-            return -(int)MT_ERR_CONFIG;
+            if (primary)
+                return -(int)MT_ERR_CONFIG;
+            continue;
         }
         if (axis >= (int)layout->axis_count || axis >= (int)c->axis_count) {
-            return -(int)MT_ERR_CONFIG;
+            if (primary)
+                return -(int)MT_ERR_CONFIG;
+            continue;
         }
         a = &layout->axis[axis];
         if (a->logical_max <= a->logical_min) {
-            return -(int)MT_ERR_CONFIG;
+            if (primary)
+                return -(int)MT_ERR_CONFIG;
+            continue;
         }
+        /* T-099: вспомогательные оси (свитчи/неиспользуемые каналы) могут быть
+         * статичны во время калибровки стиков — пропускаем их, не ломая finish. */
         if (c->max[axis] <= c->min[axis]) {
-            return -(int)MT_ERR_CONFIG;
+            if (primary)
+                return -(int)MT_ERR_CONFIG;
+            continue;
         }
         if (c->center[axis] < c->min[axis] || c->center[axis] > c->max[axis]) {
-            return -(int)MT_ERR_CONFIG;
+            if (primary)
+                return -(int)MT_ERR_CONFIG;
+            continue;
         }
         p->min[cidx] = hid_norm_raw_axis(c->min[axis], a->logical_min, a->logical_max);
         p->max[cidx] = hid_norm_raw_axis(c->max[axis], a->logical_min, a->logical_max);

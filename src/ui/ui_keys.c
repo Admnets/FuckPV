@@ -393,8 +393,12 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
         else if (key == UI_KEY_CONFIRM)
             ui_settings_activate(ctx, st, st->focus, tick);
         else if (key == UI_KEY_BACK) {
-            if (!(ctx->cfg.flags & UI_CFG_NO_SAVE))
+            if (!(ctx->cfg.flags & UI_CFG_NO_SAVE)) {
                 ui_request(ctx, st, UI_REQ_SAVE_SETTINGS, tick);
+                if (ctx->cal_profile_dirty)
+                    ui_request(ctx, st, UI_REQ_SAVE_HID_PROFILE, tick);
+            }
+            ctx->cal_profile_dirty = 0u;
             st->dirty = 0u;
             st->flags &= ~UI_STATE_FLAG_DIRTY;
             st->state_rev++;
@@ -402,6 +406,21 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
         }
         break;
     case UI_SCREEN_CALIBRATION:
+        if (ctx->cal_running && ctx->cal_step == 4u &&
+            (key == UI_KEY_UP || key == UI_KEY_DOWN || key == UI_KEY_LEFT || key == UI_KEY_RIGHT)) {
+            if (key == UI_KEY_UP) {
+                ctx->cal_edit_row =
+                    (uint8_t)((ctx->cal_edit_row + UI_CAL_EDIT_ROWS - 1u) % UI_CAL_EDIT_ROWS);
+                st->state_rev++;
+            } else if (key == UI_KEY_DOWN) {
+                ctx->cal_edit_row = (uint8_t)((ctx->cal_edit_row + 1u) % UI_CAL_EDIT_ROWS);
+                st->state_rev++;
+            } else {
+                ui_cal_edit_adjust(ctx, st, (int)ctx->cal_edit_row, (key == UI_KEY_RIGHT) ? 1 : -1,
+                                   tick);
+            }
+            break;
+        }
         if (key == UI_KEY_UP)
             ui_focus_move(ctx, st, -1, tick);
         else if (key == UI_KEY_DOWN)

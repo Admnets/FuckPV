@@ -863,18 +863,21 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("settings_lang=1" in out, "e2e input: L key did not switch language")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e input: nan/dropped")
 
-    # 5) calib: калибровка (6 шагов) -> CALIBRATION_SAVE|SAVE_HID_PROFILE ->
-    #    BINDINGS; профиль сохраняется и читается обратно.
+    # 5) T-099 calib: 6 шагов, удержание краёв, 4 направления (в т.ч. инверсия),
+    #    deadzone/trim per-axis, сохранение settings_calibration.json отдельно от
+    #    settings_ui.json и профиля HID; профиль и калибровка читаются обратно.
     cal_settings = work / "cal_settings.json"
     hid_out = work / "input_profile_custom.json"
-    for p in (cal_settings, hid_out):
+    cal_file = work / "settings_calibration.json"
+    for p in (cal_settings, hid_out, cal_file):
         if p.exists():
             p.unlink()
-    r = run([app, "--headless", "--scenario", "calib", "--frames", "100",
+    r = run([app, "--headless", "--scenario", "calib", "--frames", "200",
              "--settings", str(cal_settings), "--hid-profile-out", str(hid_out)],
-            work, timeout=120)
+            work, timeout=180)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e calib rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=calib frames=200" in out, "e2e calib: scenario/frames")
     chk.check("REQUEST bits=0x00010000" in out, "e2e calib: CALIBRATION_BEGIN req")
     for seq in ("CAL_STEP step=0 status=0", "CAL_STEP step=0 status=1",
                 "CAL_STEP step=1 status=0", "CAL_STEP step=1 status=1",
@@ -885,16 +888,23 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         chk.check(seq in out, f"e2e calib: missing '{seq}'")
     chk.check("CAL_STEP step=1 status=2" not in out,
               "e2e calib: step 1 error (center lost after 1->2)")
+    chk.check("CAL_STEP step=2 status=2" not in out, "e2e calib: step 2 error")
     chk.check("CAL_STEP step=5 status=2" not in out, "e2e calib: finish error")
     chk.check("CAL_COMPLETED result=0" in out, "e2e calib: wizard did not complete ok")
     chk.check("REQUEST bits=0x000a0000" in out, "e2e calib: SAVE|SAVE_HID_PROFILE req")
     chk.check("HID_PROFILE_SAVED" in out and "ok=1" in out, "e2e calib: profile save failed")
+    chk.check("CALIBRATION_SAVED path=settings_calibration.json ok=1" in out,
+              "e2e calib: calibration save failed")
     chk.check("SCREEN from=settings to=calibration" in out, "e2e calib: calibration not opened")
     chk.check("SCREEN from=calibration to=settings" in out, "e2e calib: calibration back")
     chk.check("SCREEN from=settings to=bindings" in out, "e2e calib: bindings not opened")
     chk.check("SCREEN from=bindings to=settings" in out, "e2e calib: bindings back")
     chk.check("hid_profile_saved=1" in out, "e2e calib: summary profile saved != 1")
+    chk.check("calibration_saved=1" in out, "e2e calib: summary calibration saved != 1")
     chk.check(hid_out.exists(), "e2e calib: HID profile file not created")
+    chk.check(cal_file.exists(), "e2e calib: settings_calibration.json not created")
+    chk.check(not (work / "calibration_settings.json").exists(),
+              "e2e calib: wrong calibration filename created")
     pcontent = hid_out.read_text(encoding="utf-8") if hid_out.exists() else ""
     for needle in ('"format_version": 1', '"layout_override"', '"switches"', '"arm"'):
         chk.check(needle in pcontent, f"e2e calib: profile missing {needle}")
@@ -907,6 +917,7 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         chk.check(False, f"e2e calib: profile JSON invalid: {exc}")
     chk.check(len([c for c in chans if c.get("channel", -1) in (0, 1, 2, 3)]) == 4,
               "e2e calib: 4 axis channels exported")
+    by_ch = {c.get("channel"): c for c in chans}
     for c in chans:
         if c.get("channel", -1) not in (0, 1, 2, 3):
             continue
@@ -914,10 +925,103 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
                   f"e2e calib: channel {c.get('channel')} min/max not calibrated")
         chk.check(1015 <= c.get("center", -1) <= 1033,
                   f"e2e calib: channel {c.get('channel')} center not captured")
+    chk.check(by_ch.get(0, {}).get("invert") is False and
+              by_ch.get(1, {}).get("invert") is True and
+              by_ch.get(2, {}).get("invert") is False and
+              by_ch.get(3, {}).get("invert") is False,
+              "e2e calib: per-axis inversion flags exported")
+    chk.check(abs(float(by_ch.get(0, {}).get("deadband", 0)) - 0.02) < 1e-6 and
+              abs(float(by_ch.get(0, {}).get("trim", 0)) - 0.01) < 1e-6,
+              "e2e calib: step 4 deadzone/trim exported")
+    cj = {}
+    try:
+        cj = json.loads(cal_file.read_text(encoding="utf-8"))
+        axes = cj["axes"]
+    except Exception as exc:  # noqa: BLE001
+        axes = {}
+        chk.check(False, f"e2e calib: calibration JSON invalid: {exc}")
+    chk.check(isinstance(cj, dict) and cj.get("format_version") == 1,
+              "e2e calib: calibration format_version")
+    for name, ch_idx, inv in (("roll", 0, False), ("pitch", 1, True),
+                              ("yaw", 3, False), ("throttle", 2, False)):
+        ax = axes.get(name, {})
+        chk.check(ax.get("src_axis") == ch_idx and ax.get("invert") is inv,
+                  f"e2e calib: axis {name} mapping/invert")
+        chk.check(-1.001 <= float(ax.get("min", 0.0)) <= -0.999 and
+                  0.999 <= float(ax.get("max", 0.0)) <= 1.001 and
+                  abs(float(ax.get("center", 1.0))) < 0.01,
+                  f"e2e calib: axis {name} min/center/max")
+    chk.check(abs(float(axes.get("roll", {}).get("deadzone", 0)) - 0.02) < 1e-6 and
+              abs(float(axes.get("roll", {}).get("trim", 0)) - 0.01) < 1e-6,
+              "e2e calib: roll deadzone/trim in calibration file")
     r = run([app, "--headless", "--frames", "2", "--no-save",
              "--hid-profile", str(hid_out)], work, timeout=60)
     chk.check(r.returncode == 0, f"e2e calib: profile reload rc={r.returncode}: {r.stderr.strip()}")
     chk.check("hid_profile_loaded=1" in r.stdout, "e2e calib: profile not reloaded")
+    # calibration applied on load (with explicit settings path enabling disk reads)
+    r = run([app, "--headless", "--frames", "2", "--settings", str(cal_settings),
+             "--hid-profile", str(hid_out)], work, timeout=60)
+    chk.check(r.returncode == 0, f"e2e calib: calibration load rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("CALIBRATION_LOADED path=settings_calibration.json ok=1 migrated=0 skipped=0"
+              in r.stdout, "e2e calib: calibration not loaded")
+    chk.check("calibration_loaded=1" in r.stdout, "e2e calib: summary calibration_loaded")
+    # corrupt calibration is validated/ignored without breaking startup
+    bad_cal = work / "bad_calibration.json"
+    bad_cal.write_text("{not a calibration json", encoding="utf-8")
+    r = run([app, "--headless", "--frames", "2", "--settings", str(cal_settings),
+             "--calibration", str(bad_cal), "--hid-profile", str(hid_out)],
+            work, timeout=60)
+    chk.check(r.returncode == 0, f"e2e calib: corrupt calibration rc={r.returncode}")
+    chk.check("CALIBRATION_LOADED path=" in r.stdout and "ok=0" in r.stdout,
+              "e2e calib: corrupt calibration not reported")
+    chk.check("calibration ignored" in r.stderr, "e2e calib: corrupt calibration no warning")
+    chk.check("calibration_loaded=0" in r.stdout, "e2e calib: corrupt calibration loaded")
+    # legacy filename migration calibration_settings.json -> settings_calibration.json
+    leg_dir = work / "legacy_cal"
+    leg_dir.mkdir(parents=True, exist_ok=True)
+    leg_new = leg_dir / "settings_calibration.json"
+    leg_old = leg_dir / "calibration_settings.json"
+    if leg_new.exists():
+        leg_new.unlink()
+    leg_old.write_text(cal_file.read_text(encoding="utf-8"), encoding="utf-8")
+    r = run([app, "--headless", "--frames", "2", "--settings", str(cal_settings),
+             "--calibration", str(leg_new), "--hid-profile", str(hid_out)],
+            work, timeout=60)
+    chk.check(r.returncode == 0, f"e2e calib: legacy migration rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("ok=1 migrated=1" in r.stdout, "e2e calib: legacy migration not logged")
+    chk.check(leg_new.exists(), "e2e calib: migrated settings_calibration.json missing")
+    # separate reset of calibration (settings_calibration.json) vs settings_ui.json
+    reset_out = work / "input_profile_reset.json"
+    if reset_out.exists():
+        reset_out.unlink()
+    settings_before = settings.read_text(encoding="utf-8")
+    r = run([app, "--headless", "--scenario", "calreset", "--frames", "80",
+             "--settings", str(settings), "--hid-profile", str(hid_out),
+             "--hid-profile-out", str(reset_out)], work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e calreset rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("REQUEST bits=0x000a0000" in out, "e2e calreset: SAVE|SAVE_HID_PROFILE req")
+    chk.check("CALIBRATION_SAVED path=settings_calibration.json ok=1" in out,
+              "e2e calreset: calibration save failed")
+    chk.check("HID_PROFILE_SAVED path=" in out and "ok=1" in out,
+              "e2e calreset: profile save failed")
+    chk.check(settings.read_text(encoding="utf-8") == settings_before,
+              "e2e calreset: settings_ui.json changed by calibration reset")
+    cj = json.loads(cal_file.read_text(encoding="utf-8"))
+    for name in ("roll", "pitch", "yaw", "throttle"):
+        ax = cj["axes"].get(name, {})
+        chk.check(ax.get("invert") is False and float(ax.get("min", 1)) == 0.0 and
+                  float(ax.get("center", 1)) == 0.0 and float(ax.get("max", 1)) == 0.0 and
+                  float(ax.get("deadzone", 1)) == 0.0 and float(ax.get("trim", 1)) == 0.0,
+                  f"e2e calreset: axis {name} not reset")
+    chk.check(reset_out.exists(), "e2e calreset: reset profile not written")
+    rj = json.loads(reset_out.read_text(encoding="utf-8"))
+    rch = {c.get("channel"): c for c in rj["profile"]["channels"]}
+    for idx in (0, 1, 2, 3):
+        c = rch.get(idx, {})
+        chk.check(c.get("invert") is False and float(c.get("deadband", 1)) == 0.0 and
+                  float(c.get("trim", 1)) == 0.0,
+                  f"e2e calreset: profile channel {idx} not reset")
 
     # 5c) T-100 (HR-002-8j1..8j4): bindings — фронт AUX4 вверх привязывает FREE AUX,
     #     нисходящий фронт AUX2 игнорируется, диапазон правится стрелками и

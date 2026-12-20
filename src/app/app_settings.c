@@ -137,6 +137,355 @@ static int json_get_lang(const char *json, uint8_t *out) {
     return 0;
 }
 
+/* ------------------------------------------------------ calibration JSON */
+
+static float clampf_local(float v, float lo, float hi);
+
+typedef struct {
+    const char *name;
+    int ch;
+} app_cal_axis_name;
+
+static const app_cal_axis_name g_app_cal_axes[4] = {
+    {"roll", 0}, {"pitch", 1}, {"yaw", 3}, {"throttle", 2}};
+
+static int json_get_double(const char *json, const char *key, double *out) {
+    const char *p = json_value(json, key);
+    char *end = NULL;
+    double v;
+    if (!p || !out)
+        return 0;
+    if (strncmp(p, "true", 4) == 0 || strncmp(p, "false", 5) == 0)
+        return 0;
+    v = strtod(p, &end);
+    if (end == p)
+        return 0;
+    if (!(v == v) || v > 1e9 || v < -1e9)
+        return 0;
+    *out = v;
+    return 1;
+}
+
+static int json_get_bool(const char *json, const char *key, int *out) {
+    const char *p = json_value(json, key);
+    char *end = NULL;
+    long v;
+    if (!p || !out)
+        return 0;
+    if (strncmp(p, "true", 4) == 0) {
+        *out = 1;
+        return 1;
+    }
+    if (strncmp(p, "false", 5) == 0) {
+        *out = 0;
+        return 1;
+    }
+    v = strtol(p, &end, 10);
+    if (end == p)
+        return 0;
+    *out = (v != 0) ? 1 : 0;
+    return 1;
+}
+
+static int json_get_object(const char *json, const char *key, char *out, size_t cap) {
+    char pat[96];
+    const char *p;
+    const char *start;
+    int depth = 0;
+    int instr = 0;
+    int esc = 0;
+    size_t n;
+    if (!json || !key || !out || cap < 2u)
+        return 0;
+    if (snprintf(pat, sizeof(pat), "\"%s\"", key) >= (int)sizeof(pat))
+        return 0;
+    p = strstr(json, pat);
+    if (!p)
+        return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    if (*p != ':')
+        return 0;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    if (*p != '{')
+        return 0;
+    start = p;
+    for (; *p; p++) {
+        if (instr) {
+            if (esc)
+                esc = 0;
+            else if (*p == '\\')
+                esc = 1;
+            else if (*p == '"')
+                instr = 0;
+            continue;
+        }
+        if (*p == '"') {
+            instr = 1;
+        } else if (*p == '{') {
+            depth++;
+        } else if (*p == '}') {
+            depth--;
+            if (depth == 0) {
+                p++;
+                break;
+            }
+        }
+    }
+    if (depth != 0)
+        return 0;
+    n = (size_t)(p - start);
+    if (n + 1u > cap)
+        return 0;
+    memcpy(out, start, n);
+    out[n] = '\0';
+    return 1;
+}
+
+static float clamp_unit_f(float v) {
+    if (!(v == v))
+        return 0.0f;
+    if (v < -1.0f)
+        return -1.0f;
+    if (v > 1.0f)
+        return 1.0f;
+    return v;
+}
+
+static int calibration_build_json(const hid_profile *p, char *buf, size_t cap, size_t *out_len) {
+    size_t pos = 0u;
+    int i;
+#define CAL_APPEND(...)                                                                            \
+    do {                                                                                           \
+        int _n = snprintf(buf + pos, cap - pos, __VA_ARGS__);                                      \
+        if (_n < 0 || (size_t)_n >= cap - pos)                                                     \
+            return -1;                                                                             \
+        pos += (size_t)_n;                                                                         \
+    } while (0)
+    if (!p || !buf || cap == 0u)
+        return -1;
+    CAL_APPEND("{\n  \"$schema\": \"urn:fuckpv:schema:settings_calibration:v1\",\n");
+    CAL_APPEND("  \"format_version\": 1,\n  \"axes\": {\n");
+    for (i = 0; i < 4; i++) {
+        int ch = g_app_cal_axes[i].ch;
+        CAL_APPEND(
+            "    \"%s\": {\"src_axis\": %d, \"invert\": %s, \"min\": %.6f, \"center\": %.6f, "
+            "\"max\": %.6f, \"deadzone\": %.6f, \"trim\": %.6f}%s\n",
+            g_app_cal_axes[i].name, (int)p->src_axis[ch], p->invert[ch] ? "true" : "false",
+            (double)clamp_unit_f(p->min[ch]), (double)clamp_unit_f(p->center[ch]),
+            (double)clamp_unit_f(p->max[ch]), (double)clampf_local(p->deadband[ch], 0.0f, 0.5f),
+            (double)clampf_local(p->trim[ch], -0.5f, 0.5f), (i < 3) ? "," : "");
+    }
+    CAL_APPEND("  }\n}\n");
+#undef CAL_APPEND
+    if (out_len)
+        *out_len = pos;
+    return 0;
+}
+
+static int calibration_apply_json(const char *json, hid_profile *p, int *legacy, char *err,
+                                  size_t cap) {
+    char axes[4096];
+    char obj[1024];
+    hid_profile tmp;
+    uint8_t used_mask = 0u;
+    int fv;
+    int i;
+    if (!json || !p)
+        return -1;
+    tmp = *p;
+    if (json_get_int(json, "format_version", &fv)) {
+        if (fv != 1) {
+            set_err(err, cap, "calibration: unsupported format_version");
+            return -1;
+        }
+    } else if (legacy) {
+        *legacy = 1;
+    }
+    if (!json_get_object(json, "axes", axes, sizeof(axes))) {
+        set_err(err, cap, "calibration: missing axes object");
+        return -1;
+    }
+    for (i = 0; i < 4; i++) {
+        int ch = g_app_cal_axes[i].ch;
+        int src = -1;
+        int inv = 0;
+        double dmin = 0.0, dcenter = 0.0, dmax = 0.0, ddz = 0.0, dtr = 0.0;
+        if (!json_get_object(axes, g_app_cal_axes[i].name, obj, sizeof(obj))) {
+            set_err(err, cap, "calibration: missing axis");
+            return -1;
+        }
+        if (!json_get_int(obj, "src_axis", &src) || src < 0 || src >= (int)HID_MAX_AXES) {
+            set_err(err, cap, "calibration: invalid src_axis");
+            return -1;
+        }
+        if (!json_get_bool(obj, "invert", &inv)) {
+            set_err(err, cap, "calibration: invalid invert");
+            return -1;
+        }
+        if (!json_get_double(obj, "min", &dmin) || !json_get_double(obj, "center", &dcenter) ||
+            !json_get_double(obj, "max", &dmax) || !json_get_double(obj, "deadzone", &ddz) ||
+            !json_get_double(obj, "trim", &dtr)) {
+            set_err(err, cap, "calibration: invalid numeric field");
+            return -1;
+        }
+        if (ddz < 0.0 || ddz > 0.5 || dtr < -0.5 || dtr > 0.5) {
+            set_err(err, cap, "calibration: deadzone/trim out of range");
+            return -1;
+        }
+        if (used_mask & (uint8_t)(1u << src)) {
+            set_err(err, cap, "calibration: duplicate src_axis");
+            return -1;
+        }
+        used_mask |= (uint8_t)(1u << src);
+        if (dmin < -1.0 || dmax > 1.0 || dcenter < -1.0 || dcenter > 1.0) {
+            set_err(err, cap, "calibration: min/max/center out of range");
+            return -1;
+        }
+        if (!(dmin == 0.0 && dmax == 0.0 && dcenter == 0.0)) {
+            if (!(dmin < dmax)) {
+                set_err(err, cap, "calibration: min >= max");
+                return -1;
+            }
+            if (dcenter < dmin - 1e-6 || dcenter > dmax + 1e-6) {
+                set_err(err, cap, "calibration: center outside min/max");
+                return -1;
+            }
+        }
+        tmp.src_axis[ch] = (uint8_t)src;
+        tmp.invert[ch] = inv ? 1u : 0u;
+        if (dmin == 0.0 && dmax == 0.0 && dcenter == 0.0) {
+            tmp.min[ch] = 0.0f;
+            tmp.max[ch] = 0.0f;
+            tmp.center[ch] = 0.0f;
+        } else {
+            tmp.min[ch] = (float)dmin;
+            tmp.max[ch] = (float)dmax;
+            tmp.center[ch] = (float)dcenter;
+        }
+        tmp.deadband[ch] = (float)ddz;
+        tmp.trim[ch] = (float)dtr;
+    }
+    *p = tmp;
+    return 0;
+}
+
+static int sibling_calibration_path(const char *path, const char *file, char *out, size_t cap) {
+    const char *s1 = strrchr(path, '/');
+    const char *s2 = strrchr(path, '\\');
+    const char *sep = (s1 && (!s2 || s1 > s2)) ? s1 : s2;
+    size_t n;
+    if (!path || !file || !out || cap == 0u)
+        return 0;
+    if (!sep) {
+        return snprintf(out, cap, "%s", file) < (int)cap;
+    }
+    n = (size_t)(sep - path) + 1u;
+    if (n + strlen(file) + 1u > cap)
+        return 0;
+    memcpy(out, path, n);
+    memcpy(out + n, file, strlen(file) + 1u);
+    return 1;
+}
+
+int app_settings_load_calibration(app_settings_state *ss, char *err, size_t cap) {
+    uint8_t *buf;
+    size_t len = 0u;
+    const hid_profile *cur;
+    hid_profile prof;
+    int legacy = 0;
+    if (!ss || ss->disabled || !ss->calibration_path[0])
+        return 0;
+    cur = hid_get_profile();
+    if (!cur) {
+        set_err(err, cap, "calibration: no active HID profile");
+        return -1;
+    }
+    prof = *cur;
+    buf = read_file(ss->calibration_path, &len);
+    if (buf) {
+        int rc = calibration_apply_json((const char *)buf, &prof, &legacy, err, cap);
+        free(buf);
+        if (rc != 0)
+            return -1;
+        if (hid_set_profile(&prof) != 0) {
+            set_err(err, cap, "calibration: hid_set_profile failed");
+            return -1;
+        }
+        ss->calibration_loaded = 1;
+        ss->calibration_migrated = legacy;
+        return 1;
+    }
+    {
+        char legacy_path[1100];
+        if (sibling_calibration_path(ss->calibration_path, APP_LEGACY_CALIBRATION_FILE, legacy_path,
+                                     sizeof(legacy_path))) {
+            buf = read_file(legacy_path, &len);
+            if (buf) {
+                char json[4096];
+                size_t jlen = 0u;
+                int rc = calibration_apply_json((const char *)buf, &prof, &legacy, err, cap);
+                free(buf);
+                if (rc != 0)
+                    return -1;
+                if (calibration_build_json(&prof, json, sizeof(json), &jlen) != 0 ||
+                    write_atomic(ss->calibration_path, json, jlen) != 0) {
+                    set_err(err, cap, "calibration: legacy migration write failed");
+                    return -1;
+                }
+                if (hid_set_profile(&prof) != 0) {
+                    set_err(err, cap, "calibration: hid_set_profile failed");
+                    return -1;
+                }
+                ss->calibration_loaded = 1;
+                ss->calibration_migrated = 1;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int app_settings_save_calibration(app_settings_state *ss, char *err, size_t cap) {
+    const hid_profile *p;
+    char *buf;
+    size_t len = 0u;
+    if (!ss)
+        return -1;
+    if (ss->disabled)
+        return 0;
+    if (!ss->calibration_path[0]) {
+        set_err(err, cap, "calibration: empty path");
+        return -1;
+    }
+    p = hid_get_profile();
+    if (!p) {
+        set_err(err, cap, "calibration: no active HID profile");
+        return -1;
+    }
+    buf = (char *)malloc(8192u);
+    if (!buf) {
+        set_err(err, cap, "calibration: out of memory");
+        return -1;
+    }
+    if (calibration_build_json(p, buf, 8192u, &len) != 0) {
+        free(buf);
+        set_err(err, cap, "calibration: JSON too large");
+        return -1;
+    }
+    if (write_atomic(ss->calibration_path, buf, len) != 0) {
+        free(buf);
+        set_err(err, cap, "calibration: cannot write file");
+        return -1;
+    }
+    free(buf);
+    ss->calibration_saves++;
+    return 0;
+}
+
 void app_settings_init(app_settings_state *ss, const char *path, const char *hid_out,
                        int disabled) {
     if (!ss)
@@ -147,8 +496,16 @@ void app_settings_init(app_settings_state *ss, const char *path, const char *hid
         snprintf(ss->path, sizeof(ss->path), "%s", path);
     if (hid_out)
         snprintf(ss->hid_out, sizeof(ss->hid_out), "%s", hid_out);
+    snprintf(ss->calibration_path, sizeof(ss->calibration_path), "%s",
+             APP_DEFAULT_CALIBRATION_FILE);
     ss->disabled = disabled ? 1 : 0;
     ss->source = ss->disabled ? 2 : 0;
+}
+
+void app_settings_set_calibration_path(app_settings_state *ss, const char *path) {
+    if (!ss || !path || !path[0])
+        return;
+    snprintf(ss->calibration_path, sizeof(ss->calibration_path), "%s", path);
 }
 
 int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *err, size_t cap) {
@@ -314,17 +671,11 @@ int app_settings_on_event(app_settings_state *ss, const ui_event *ev) {
             }
         } else if (tab == 2u) {
             switch (row) {
-            case 4u:
-                s->deadzone_permille = (uint8_t)((int)s->deadzone_permille + dir * 5);
-                goto changed;
-            case 6u:
+            case 17u:
                 s->repeat_delay_ms = (uint16_t)((int)s->repeat_delay_ms + dir * 25);
                 goto changed;
-            case 7u:
+            case 18u:
                 s->repeat_rate_ms = (uint16_t)((int)s->repeat_rate_ms + dir * 10);
-                goto changed;
-            case 8u:
-                s->invert_stick_y = (uint8_t)(s->invert_stick_y ? 0u : 1u);
                 goto changed;
             default:
                 break;
@@ -449,6 +800,7 @@ int app_settings_save_hid_profile(app_settings_state *ss, char *err, size_t cap)
         int src = p->src_axis[i];
         int32_t lmin = 0;
         int32_t lmax = 2047;
+        int raw_min, raw_center, raw_max;
         const char *role = (i == 0)   ? "roll"
                            : (i == 1) ? "pitch"
                            : (i == 2) ? "throttle"
@@ -464,12 +816,22 @@ int app_settings_save_hid_profile(app_settings_state *ss, char *err, size_t cap)
             lmin = 0;
             lmax = 2047;
         }
+        /* T-099: uncalibrated channel (min/max == 0) must export the full logical
+         * range so the JSON round-trips through hid__validate_profile. */
+        if (p->min[i] == 0.0f && p->max[i] == 0.0f) {
+            raw_min = lmin;
+            raw_max = lmax;
+            raw_center = norm_to_raw(0.0f, lmin, lmax);
+        } else {
+            raw_min = norm_to_raw(p->min[i], lmin, lmax);
+            raw_center = norm_to_raw(p->center[i], lmin, lmax);
+            raw_max = norm_to_raw(p->max[i], lmin, lmax);
+        }
         PROF_APPEND("%s      {\"channel\": %d, \"role\": \"%s\", \"src_axis\": %d, "
                     "\"min\": %d, \"center\": %d, \"max\": %d, \"invert\": %s, "
                     "\"deadband\": %.4f, \"expo\": %.4f, \"rate\": %.4f, \"trim\": %.4f}",
-                    written ? ",\n" : "", i, role, (src == 0xFF) ? -1 : src,
-                    norm_to_raw(p->min[i], lmin, lmax), norm_to_raw(p->center[i], lmin, lmax),
-                    norm_to_raw(p->max[i], lmin, lmax), p->invert[i] ? "true" : "false",
+                    written ? ",\n" : "", i, role, (src == 0xFF) ? -1 : src, raw_min, raw_center,
+                    raw_max, p->invert[i] ? "true" : "false",
                     (double)clampf_local(p->deadband[i], 0.0f, 0.5f),
                     (double)clampf_local(p->expo[i], 0.0f, 1.0f),
                     (double)(p->rate[i] > 0.0f ? clampf_local(p->rate[i], 0.1f, 2.0f) : 1.0f),

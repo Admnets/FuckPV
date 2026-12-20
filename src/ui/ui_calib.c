@@ -4,6 +4,12 @@
 
 #include <string.h>
 
+/* Axis order used by the calibration/settings rows: roll, pitch, yaw, throttle ->
+ * canonical channel indices (AETR: 0=roll, 1=pitch, 2=throttle, 3=yaw). */
+static const uint8_t g_ui_cal_ch[4] = {0u, 1u, 3u, 2u};
+
+static void ui_cal_recompute_live(struct ui_ctx *ctx);
+
 static void ui_return_from_sub(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ui_screen target = st->prev_screen;
     if (target == st->screen || (int)target < 0 || (int)target >= (int)UI_SCREEN_COUNT) {
@@ -174,6 +180,133 @@ static int ui_clamp_int(int v, int lo, int hi) {
     return v;
 }
 
+int ui_cal_profile_get(const struct ui_ctx *ctx, hid_profile *out) {
+    const hid_profile *p;
+    if (!ctx || !out)
+        return 0;
+    if (ctx->cal_running && ctx->cal_have_profile) {
+        *out = ctx->cal_profile;
+        return 1;
+    }
+    p = hid_get_profile();
+    if (p) {
+        *out = *p;
+        return 1;
+    }
+    if (ctx->cal_have_profile) {
+        *out = ctx->cal_profile;
+        return 1;
+    }
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(*out);
+    out->format_version = 1u;
+    out->channel_count = 8u;
+    out->rate[0] = out->rate[1] = out->rate[2] = out->rate[3] = 1.0f;
+    out->src_axis[0] = 0u;
+    out->src_axis[1] = 1u;
+    out->src_axis[2] = 2u;
+    out->src_axis[3] = 3u;
+    return 0;
+}
+
+static int ui_cal_apply_edit(struct ui_ctx *ctx, hid_profile *p, int ch, int field, int dir,
+                             mt_tick_t tick) {
+    float v;
+    if (!ctx || !p || ch < 0 || ch >= 4)
+        return 0;
+    if (field == 0) {
+        v = p->deadband[ch] + (float)dir * 0.01f;
+        if (v < 0.0f)
+            v = 0.0f;
+        if (v > 0.30f)
+            v = 0.30f;
+        p->deadband[ch] = v;
+    } else if (field == 1) {
+        v = p->trim[ch] + (float)dir * 0.01f;
+        if (v < -0.5f)
+            v = -0.5f;
+        if (v > 0.5f)
+            v = 0.5f;
+        p->trim[ch] = v;
+    } else if (field == 2) {
+        p->invert[ch] = p->invert[ch] ? 0u : 1u;
+    } else {
+        return 0;
+    }
+    (void)tick;
+    return 1;
+}
+
+void ui_cal_edit_adjust(struct ui_ctx *ctx, ui_state *st, int edit_row, int dir, mt_tick_t tick) {
+    hid_profile prof;
+    int axis_idx, field, ch, changed = 0;
+    if (!ctx || !st || dir == 0)
+        return;
+    if (edit_row < 0 || edit_row >= (int)UI_CAL_EDIT_ROWS)
+        return;
+    axis_idx = edit_row / 3;
+    field = edit_row % 3;
+    ch = (int)g_ui_cal_ch[axis_idx];
+    if (ctx->cal_running && ctx->cal_have_profile) {
+        changed = ui_cal_apply_edit(ctx, &ctx->cal_profile, ch, field, dir, tick);
+        if (changed) {
+            ctx->cal_profile_dirty = 1u;
+            ctx->cal_edit_row = (uint8_t)edit_row;
+            ui_cal_recompute_live(ctx);
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x8400u + (uint32_t)edit_row, (uint32_t)dir,
+                          tick);
+            st->state_rev++;
+        }
+        return;
+    }
+    if (!hid_get_profile())
+        return;
+    prof = *hid_get_profile();
+    changed = ui_cal_apply_edit(ctx, &prof, ch, field, dir, tick);
+    if (changed) {
+        if (hid_set_profile(&prof) == 0) {
+            if (ctx->cal_have_profile) {
+                ctx->cal_profile = prof;
+            }
+            ctx->cal_profile_dirty = 1u;
+            ui_cal_recompute_live(ctx);
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED,
+                          0x1000u + 2u * 0x100u + (uint32_t)(4 + axis_idx + field * 4),
+                          (uint32_t)dir, tick);
+            st->state_rev++;
+        }
+    }
+}
+
+void ui_cal_profile_reset(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
+    hid_profile prof;
+    int i;
+    if (!ctx || !st)
+        return;
+    if (!ui_cal_profile_get(ctx, &prof))
+        return;
+    for (i = 0; i < 4; i++) {
+        prof.src_axis[i] = (uint8_t)i;
+        prof.invert[i] = 0u;
+        prof.deadband[i] = 0.0f;
+        prof.trim[i] = 0.0f;
+        prof.min[i] = 0.0f;
+        prof.max[i] = 0.0f;
+        prof.center[i] = 0.0f;
+        ctx->cal_map_src[i] = (uint8_t)i;
+        ctx->cal_map_sign[i] = 1;
+    }
+    if (hid_set_profile(&prof) != 0)
+        return;
+    if (ctx->cal_have_profile)
+        ctx->cal_profile = prof;
+    ctx->cal_profile_dirty = 0u;
+    ui_cal_recompute_live(ctx);
+    ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1216u, 0u, tick);
+    ui_request(ctx, st, UI_REQ_CALIBRATION_SAVE | UI_REQ_SAVE_HID_PROFILE, tick);
+    st->state_rev++;
+}
+
 void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, mt_tick_t tick) {
     ui_settings s;
     ui_row_meta meta;
@@ -274,38 +407,36 @@ void ui_settings_step(struct ui_ctx *ctx, ui_state *st, uint16_t row, int dir, m
             st->flags |= UI_STATE_FLAG_DIRTY;
         }
         break;
-    case 2: /* INPUT */
+    case 2: /* INPUT: per-axis deadzone/trim/invert rows 4..15 (T-099, Q10/Q11) */
         switch (row) {
         case 1:
             s.stick_mode = (uint8_t)(((int)s.stick_mode + (dir > 0 ? 1 : 3)) & 3);
             changed = 1;
             break;
         case 4:
-            s.deadzone_permille = (uint8_t)((int)s.deadzone_permille + dir * 5);
-            changed = 1;
-            break;
-        case 5: {
-            int nv = (int)ctx->trim_us + dir * 25;
-            if (nv < 1450)
-                nv = 1450;
-            if (nv > 1550)
-                nv = 1550;
-            if ((int16_t)nv != ctx->trim_us) {
-                ctx->trim_us = (int16_t)nv;
-                changed = 2;
-            }
-            break;
-        }
+        case 5:
         case 6:
+        case 7:
+            ui_cal_edit_adjust(ctx, st, (int)(row - 4u) * 3, dir, tick);
+            return;
+        case 8:
+        case 9:
+        case 10:
+        case 11:
+            ui_cal_edit_adjust(ctx, st, (int)(row - 8u) * 3 + 1, dir, tick);
+            return;
+        case 12:
+        case 13:
+        case 14:
+        case 15:
+            ui_cal_edit_adjust(ctx, st, (int)(row - 12u) * 3 + 2, dir, tick);
+            return;
+        case 17:
             s.repeat_delay_ms = (uint16_t)((int)s.repeat_delay_ms + dir * 25);
             changed = 1;
             break;
-        case 7:
+        case 18:
             s.repeat_rate_ms = (uint16_t)((int)s.repeat_rate_ms + dir * 10);
-            changed = 1;
-            break;
-        case 8:
-            s.invert_stick_y = s.invert_stick_y ? 0u : 1u;
             changed = 1;
             break;
         default:
@@ -406,6 +537,10 @@ void ui_settings_activate(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt_tic
             (void)ui_go(ctx, st, UI_SCREEN_BINDINGS, tick);
             return;
         }
+        if (st->tab == 2 && row == 16) {
+            ui_cal_profile_reset(ctx, st, tick);
+            return;
+        }
         if (st->tab == 5 && row == 4) {
             ctx->licenses_scroll =
                 (uint8_t)((ctx->licenses_scroll >= 2u) ? 0u : (ctx->licenses_scroll + 1u));
@@ -443,8 +578,27 @@ void ui_settings_apply_action(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt
 /* ------------------------------------------------------------------ calibration */
 
 #define UI_CAL_LIVE_CAP 16
-#define UI_CAL_EDGE_SPAN 1.2f
-#define UI_CAL_DIR_THRESHOLD 0.85f
+
+static float ui_cal_clampf(float v, float lo, float hi) {
+    if (!(v == v))
+        return 0.0f;
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+static void ui_cal_axis_range(const hid_profile *p, int axis, int32_t *lmin, int32_t *lmax) {
+    if (p && axis >= 0 && axis < (int)p->layout.axis_count &&
+        p->layout.axis[axis].logical_max > p->layout.axis[axis].logical_min) {
+        *lmin = p->layout.axis[axis].logical_min;
+        *lmax = p->layout.axis[axis].logical_max;
+    } else {
+        *lmin = 0;
+        *lmax = 2047;
+    }
+}
 
 static float ui_cal_norm_axis(int32_t raw, int32_t lmin, int32_t lmax) {
     int64_t den = (int64_t)lmax - (int64_t)lmin;
@@ -452,16 +606,11 @@ static float ui_cal_norm_axis(int32_t raw, int32_t lmin, int32_t lmax) {
     if (den <= 0)
         return 0.0f;
     x = ((float)((int64_t)raw - (int64_t)lmin) / (float)den) * 2.0f - 1.0f;
-    if (x < -1.0f)
-        x = -1.0f;
-    if (x > 1.0f)
-        x = 1.0f;
-    return x;
+    return ui_cal_clampf(x, -1.0f, 1.0f);
 }
 
-static uint32_t ui_cal_popcount4(uint8_t m) {
+static uint32_t ui_cal_popcount8(uint8_t m) {
     uint32_t c = 0u;
-    m &= 0x0Fu;
     while (m) {
         c += (uint32_t)(m & 1u);
         m >>= 1;
@@ -480,28 +629,119 @@ int ui_cal_next_dir(const struct ui_ctx *ctx) {
     return -1;
 }
 
-/* Живые значения каналов для мастера калибровки: линейная нормализация raw по
- * logical_min/max из раскладки профиля (без кривых/калибровки). Это не зависит от
- * hid_get_last_sample(), который в CALIBRATION не обновляется (hid_tick_begin выключен). */
-static void ui_cal_live_from_raw(const struct ui_ctx *ctx, const hid_raw_sample *r, float out[4]) {
-    const hid_profile *p;
-    int c;
-    p = ctx->cal_have_profile ? &ctx->cal_profile : hid_get_profile();
-    for (c = 0; c < 4; c++) {
-        int src = c;
-        int32_t lmin = 0;
-        int32_t lmax = 2047;
-        int32_t raw;
-        if (p && p->src_axis[c] != 0xFFu && p->src_axis[c] < HID_MAX_AXES)
-            src = (int)p->src_axis[c];
-        if (p && src < (int)p->layout.axis_count &&
-            p->layout.axis[src].logical_max > p->layout.axis[src].logical_min) {
-            lmin = p->layout.axis[src].logical_min;
-            lmax = p->layout.axis[src].logical_max;
+static float ui_cal_channel_value(const struct ui_ctx *ctx, const hid_profile *prof, int c,
+                                  const hid_raw_sample *r) {
+    int axis;
+    int32_t lmin, lmax, raw;
+    float x0, mn, mx, ce, x1, x2, x3, x4, x5, x6;
+    float d, e, rate, tr;
+
+    if (!prof || !r || c < 0 || c >= 4)
+        return 0.0f;
+    axis = (int)prof->src_axis[c];
+    if (axis < 0 || axis >= (int)HID_MAX_AXES || axis == 0xFF)
+        axis = c;
+    ui_cal_axis_range(prof, axis, &lmin, &lmax);
+    if (axis < (int)r->axis_count)
+        raw = r->axis_raw[axis];
+    else
+        raw = (int32_t)(((int64_t)lmin + (int64_t)lmax) / 2);
+    x0 = ui_cal_norm_axis(raw, lmin, lmax);
+    mn = prof->min[c];
+    mx = prof->max[c];
+    ce = prof->center[c];
+    if (ctx && ctx->cal_running && ctx->cal.has_center && axis < (int)ctx->cal.axis_count) {
+        ce = ui_cal_norm_axis(ctx->cal.center[axis], lmin, lmax);
+        if (ctx->cal.max[axis] > ctx->cal.min[axis]) {
+            mn = ui_cal_norm_axis(ctx->cal.min[axis], lmin, lmax);
+            mx = ui_cal_norm_axis(ctx->cal.max[axis], lmin, lmax);
+        } else {
+            mn = -1.0f;
+            mx = 1.0f;
         }
-        raw = (src < (int)r->axis_count) ? r->axis_raw[src] : lmin;
-        out[c] = ui_cal_norm_axis(raw, lmin, lmax);
+        if (ce < mn)
+            mn = ce;
+        if (ce > mx)
+            mx = ce;
     }
+    if (!(mn < mx)) {
+        mn = -1.0f;
+        mx = 1.0f;
+        ce = 0.0f;
+    } else if (!(ce >= mn && ce <= mx)) {
+        ce = (mn + mx) * 0.5f;
+    }
+    if (x0 < ce) {
+        float den = ce - mn;
+        x1 = (den > 0.0f) ? (x0 - ce) / den : 0.0f;
+    } else {
+        float den = mx - ce;
+        x1 = (den > 0.0f) ? (x0 - ce) / den : 0.0f;
+    }
+    x1 = ui_cal_clampf(x1, -1.0f, 1.0f);
+    x2 = prof->invert[c] ? -x1 : x1;
+    d = ui_cal_clampf(prof->deadband[c], 0.0f, 0.5f);
+    if ((x2 < 0.0f ? -x2 : x2) <= d) {
+        x3 = 0.0f;
+    } else {
+        float sgn = x2 < 0.0f ? -1.0f : 1.0f;
+        x3 = sgn * ((x2 < 0.0f ? -x2 : x2) - d) / (1.0f - d);
+    }
+    e = ui_cal_clampf(prof->expo[c], 0.0f, 1.0f);
+    x4 = x3 * (1.0f - e) + x3 * x3 * x3 * e;
+    rate = prof->rate[c];
+    if (rate == 0.0f)
+        rate = 1.0f;
+    rate = ui_cal_clampf(rate, 0.1f, 2.0f);
+    x5 = ui_cal_clampf(x4 * rate, -1.0f, 1.0f);
+    tr = ui_cal_clampf(prof->trim[c], -0.5f, 0.5f);
+    x6 = ui_cal_clampf(x5 + tr, -1.0f, 1.0f);
+    return x6;
+}
+
+/* Живые значения каналов для мастера калибровки: применяет текущую калибровку
+ * (центр/края/маппинг/инверсию/deadzone/trim), поэтому после «установить центр»
+ * бары и крестики сразу центральные (8i5). */
+static void ui_cal_live_from_raw(const struct ui_ctx *ctx, const hid_raw_sample *r, float out[4]) {
+    hid_profile prof;
+    const hid_profile *src = NULL;
+    int c;
+    if (!ctx || !r)
+        return;
+    if (ctx->cal_have_profile)
+        src = &ctx->cal_profile;
+    else
+        src = hid_get_profile();
+    if (src) {
+        prof = *src;
+    } else {
+        memset(&prof, 0, sizeof(prof));
+        prof.struct_size = (uint32_t)sizeof(prof);
+        prof.layout.axis_count = 0u;
+        for (c = 0; c < 4; c++) {
+            prof.src_axis[c] = (uint8_t)c;
+            prof.rate[c] = 1.0f;
+        }
+    }
+    for (c = 0; c < 4; c++) {
+        if (prof.src_axis[c] == 0xFFu || prof.src_axis[c] >= HID_MAX_AXES)
+            prof.src_axis[c] = (uint8_t)c;
+        out[c] = ui_cal_channel_value(ctx, &prof, c, r);
+    }
+}
+
+static void ui_cal_apply_live(struct ui_ctx *ctx, const hid_raw_sample *r) {
+    float live[4];
+    int c;
+    ui_cal_live_from_raw(ctx, r, live);
+    for (c = 0; c < 4; c++)
+        ctx->hid_ch[c] = live[c];
+}
+
+static void ui_cal_recompute_live(struct ui_ctx *ctx) {
+    if (!ctx || !ctx->cal_have_raw)
+        return;
+    ui_cal_apply_live(ctx, &ctx->cal_last_raw);
 }
 
 static void ui_cal_reset_edges(struct ui_ctx *ctx) {
@@ -514,17 +754,36 @@ static void ui_cal_reset_edges(struct ui_ctx *ctx) {
     memset(ctx->cal.max, 0, sizeof(ctx->cal.max));
 }
 
+static void ui_cal_reset_dir_map(struct ui_ctx *ctx) {
+    int i;
+    for (i = 0; i < 4; i++) {
+        ctx->cal_map_src[i] = 0xFFu;
+        ctx->cal_map_sign[i] = 1;
+        if (ctx->cal_have_profile) {
+            ctx->cal_profile.src_axis[i] = (uint8_t)i;
+            ctx->cal_profile.invert[i] = 0u;
+        }
+    }
+    ctx->cal_dir_done = 0u;
+    ctx->cal_dir_need_release = 0u;
+    ctx->cal_dir_cand_axis = 0xFFu;
+    ctx->cal_dir_cand_sign = 1;
+    ctx->cal_dir_cand_tick = 0u;
+    ctx->cal_dir_cand_val = 0.0f;
+}
+
 static void ui_cal_reset_step(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) {
     ctx->cal_step = step;
     ctx->cal_step_tick = tick;
-    ctx->cal_timeout = 0u;
     ctx->cal_prev_step_emit = 0u;
     if (step < UI_CAL_STEP_COUNT)
         ctx->cal_status[step] = 0u;
     if (step == 2u)
         ui_cal_reset_edges(ctx);
     else if (step == 3u)
-        ctx->cal_dir_done = 0u;
+        ui_cal_reset_dir_map(ctx);
+    else if (step == 4u)
+        ctx->cal_edit_row = 0u;
 }
 
 static void ui_cal_mark_done(struct ui_ctx *ctx, uint8_t step, mt_tick_t tick) {
@@ -548,6 +807,13 @@ void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     ctx->cal_step_tick = tick;
     ctx->cal_capture_mask = 0u;
     ctx->cal_dir_done = 0u;
+    ctx->cal_dir_need_release = 0u;
+    ctx->cal_dir_cand_axis = 0xFFu;
+    ctx->cal_dir_cand_sign = 1;
+    ctx->cal_dir_cand_tick = 0u;
+    ctx->cal_dir_cand_val = 0.0f;
+    ctx->cal_edit_row = 0u;
+    ctx->cal_profile_dirty = 0u;
     ctx->cal_last_raw_tick = 0u;
     ctx->cal_drift_permille = 0;
     ctx->cal_have_raw = 0u;
@@ -555,6 +821,8 @@ void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     memset(ctx->cal_edge_seen, 0, sizeof(ctx->cal_edge_seen));
     memset(ctx->cal_edge_min, 0, sizeof(ctx->cal_edge_min));
     memset(ctx->cal_edge_max, 0, sizeof(ctx->cal_edge_max));
+    memset(ctx->cal_map_src, 0xFF, sizeof(ctx->cal_map_src));
+    memset(ctx->cal_map_sign, 0, sizeof(ctx->cal_map_sign));
     memset(ctx->hid_ch, 0, sizeof(ctx->hid_ch));
     ctx->hid_connected = 0u;
     ui_hid_name_refresh(ctx, tick);
@@ -568,6 +836,10 @@ void ui_calibration_enter(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
     } else {
         memset(&ctx->cal_profile, 0, sizeof(ctx->cal_profile));
         ctx->cal_have_profile = 0u;
+    }
+    for (i = 0u; i < 4u; i++) {
+        ctx->cal_map_src[i] = ctx->cal_profile.src_axis[i];
+        ctx->cal_map_sign[i] = ctx->cal_profile.invert[i] ? -1 : 1;
     }
     ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, 0u, 0u, tick);
 }
@@ -593,8 +865,36 @@ void ui_calibration_advance(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t
     }
 }
 
+static void ui_cal_expand_margin(const hid_profile *prof, hid_calibration *c) {
+    int ch;
+    for (ch = 0; ch < 4; ch++) {
+        int axis = prof ? (int)prof->src_axis[ch] : ch;
+        int32_t lmin, lmax, span, margin, lo, hi;
+        if (axis < 0 || axis >= (int)HID_MAX_AXES || axis >= (int)c->axis_count)
+            continue;
+        if (c->max[axis] <= c->min[axis])
+            continue;
+        ui_cal_axis_range(prof, axis, &lmin, &lmax);
+        span = c->max[axis] - c->min[axis];
+        margin = (int32_t)((float)span * 0.03f);
+        if (margin < 1)
+            margin = 1;
+        lo = c->min[axis] - margin;
+        hi = c->max[axis] + margin;
+        if (lo < lmin)
+            lo = lmin;
+        if (hi > lmax)
+            hi = lmax;
+        c->min[axis] = lo;
+        c->max[axis] = hi;
+        if (c->center[axis] < lo)
+            c->center[axis] = lo;
+        if (c->center[axis] > hi)
+            c->center[axis] = hi;
+    }
+}
+
 void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
-    uint32_t count;
     if (!ctx || !st || !ctx->cal_running)
         return;
     switch (ctx->cal_step) {
@@ -608,27 +908,22 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
             break;
         }
         hid_calibration_capture_center(&ctx->cal, &ctx->cal_last_raw);
+        ui_cal_recompute_live(ctx);
         ui_cal_mark_done(ctx, 1u, tick);
         ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 0u, 4u, tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
     }
-    case 2:
+    case 2: {
+        uint32_t cnt = ui_cal_popcount8(ctx->cal_capture_mask);
         ui_cal_mark_done(ctx, 2u, tick);
-        count = 0u;
-        {
-            uint8_t m = ctx->cal_capture_mask;
-            while (m) {
-                count += (m & 1u);
-                m >>= 1;
-            }
-        }
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, count ? count : 4u, tick);
+        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, cnt > 4u ? 4u : (cnt ? cnt : 4u), tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
+    }
     case 3:
         ui_cal_mark_done(ctx, 3u, tick);
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 3u, ui_cal_popcount4(ctx->cal_dir_done),
+        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 3u, ui_cal_popcount8(ctx->cal_dir_done),
                       tick);
         ui_calibration_advance(ctx, st, 1, tick);
         break;
@@ -640,6 +935,7 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         int rc = 0;
         hid_profile prof;
         hid_report_layout layout;
+        hid_calibration calcopy;
         const hid_profile *cur = hid_get_profile();
         if (ctx->cal_have_profile)
             prof = ctx->cal_profile;
@@ -650,7 +946,9 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         if (prof.layout.axis_count == 0u && cur)
             prof.layout = cur->layout;
         layout = prof.layout;
-        rc = hid_calibration_finish(&ctx->cal, &layout, &prof);
+        calcopy = ctx->cal;
+        ui_cal_expand_margin(&prof, &calcopy);
+        rc = hid_calibration_finish(&calcopy, &layout, &prof);
         if (rc == 0)
             rc = hid_set_profile(&prof);
         if (rc < 0) {
@@ -659,6 +957,8 @@ void ui_calibration_next(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
             ui_emit_event(ctx, UI_EVT_CALIBRATION_COMPLETED, 2u, 0u, tick);
             break; /* stay running: user may retry/back/cancel */
         }
+        ctx->cal_profile = prof;
+        ctx->cal_profile_dirty = 0u;
         ui_cal_mark_done(ctx, 5u, tick);
         ui_request(ctx, st, UI_REQ_CALIBRATION_SAVE | UI_REQ_SAVE_HID_PROFILE, tick);
         ui_emit_event(ctx, UI_EVT_CALIBRATION_COMPLETED, 0u, 0u, tick);
@@ -685,7 +985,9 @@ void ui_calibration_retry(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         } else if (ctx->cal_step == 2u) {
             ui_cal_reset_edges(ctx);
         } else if (ctx->cal_step == 3u) {
-            ctx->cal_dir_done = 0u;
+            ui_cal_reset_dir_map(ctx);
+        } else if (ctx->cal_step == 4u) {
+            ctx->cal_edit_row = 0u;
         }
     }
     ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, ctx->cal_step, 0u, tick);
@@ -696,9 +998,152 @@ void ui_calibration_cancel(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick) {
         return;
     ctx->cal_running = 0u;
     ctx->cal_timeout = 0u;
+    ctx->cal_profile_dirty = 0u;
     ui_request(ctx, st, UI_REQ_CALIBRATION_CANCEL, tick);
     ui_emit_event(ctx, UI_EVT_CALIBRATION_COMPLETED, 1u, 0u, tick);
     ui_return_from_sub(ctx, st, tick);
+}
+
+static void ui_cal_step2_capture(struct ui_ctx *ctx, uint32_t tick) {
+    uint8_t mask = 0u;
+    uint32_t cnt;
+    int i;
+    int axes = (int)ctx->cal.axis_count;
+    if (axes > (int)HID_MAX_AXES)
+        axes = (int)HID_MAX_AXES;
+    for (i = 0; i < axes; i++) {
+        int32_t lmin, lmax, span, thresh;
+        ui_cal_axis_range(&ctx->cal_profile, i, &lmin, &lmax);
+        span = ctx->cal.max[i] - ctx->cal.min[i];
+        thresh = (int32_t)((float)(lmax - lmin) * UI_CAL_EDGE_SPAN_FRAC);
+        if (thresh < 4)
+            thresh = 4;
+        if (span >= thresh)
+            mask |= (uint8_t)(1u << i);
+    }
+    if (mask != ctx->cal_capture_mask) {
+        ctx->cal_capture_mask = mask;
+        cnt = ui_cal_popcount8(mask);
+        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, cnt > 4u ? 4u : cnt, tick);
+        if (cnt >= 4u)
+            ui_cal_mark_done(ctx, 2u, tick);
+    }
+}
+
+static float ui_cal_deflection(const struct ui_ctx *ctx, int axis, int32_t raw, int8_t *sign) {
+    int32_t lmin, lmax, center, ref;
+    float t;
+    ui_cal_axis_range(&ctx->cal_profile, axis, &lmin, &lmax);
+    center = ctx->cal.center[axis];
+    if (raw >= center) {
+        if (ctx->cal.max[axis] > center)
+            ref = ctx->cal.max[axis] - center;
+        else if (lmax > center)
+            ref = lmax - center;
+        else
+            ref = 1;
+        t = (float)(raw - center) / (float)ref;
+        if (t < 0.0f)
+            t = 0.0f;
+        if (t > 1.0f)
+            t = 1.0f;
+        if (sign)
+            *sign = 1;
+    } else {
+        if (ctx->cal.min[axis] < center)
+            ref = center - ctx->cal.min[axis];
+        else if (center > lmin)
+            ref = center - lmin;
+        else
+            ref = 1;
+        t = (float)(raw - center) / (float)ref;
+        if (t > 0.0f)
+            t = 0.0f;
+        if (t < -1.0f)
+            t = -1.0f;
+        if (sign)
+            *sign = -1;
+    }
+    return t;
+}
+
+static void ui_cal_step3_sample(struct ui_ctx *ctx, const hid_raw_sample *r, mt_tick_t tick) {
+    int axes = (int)r->axis_count;
+    int i;
+    int best_axis = -1;
+    int8_t best_sign = 1;
+    float best_abs = 0.0f;
+    int d;
+    if (axes > (int)HID_MAX_AXES)
+        axes = (int)HID_MAX_AXES;
+    if (!ctx->cal.has_center)
+        return;
+
+    if (ctx->cal_dir_need_release) {
+        for (i = 0; i < axes; i++) {
+            int8_t sg = 1;
+            float t = ui_cal_deflection(ctx, i, r->axis_raw[i], &sg);
+            float a = t < 0.0f ? -t : t;
+            if (a > best_abs)
+                best_abs = a;
+        }
+        if (best_abs < UI_CAL_DIR_RELEASE_LEVEL) {
+            ctx->cal_dir_need_release = 0u;
+            ctx->cal_dir_cand_axis = 0xFFu;
+        }
+        return;
+    }
+
+    for (i = 0; i < axes; i++) {
+        int8_t sg = 1;
+        float t = ui_cal_deflection(ctx, i, r->axis_raw[i], &sg);
+        float a = t < 0.0f ? -t : t;
+        if (a > best_abs) {
+            best_abs = a;
+            best_axis = i;
+            best_sign = sg;
+        }
+    }
+    if (best_axis < 0 || best_abs < UI_CAL_DIR_HOLD_LEVEL) {
+        ctx->cal_dir_cand_axis = 0xFFu;
+        return;
+    }
+    d = ui_cal_next_dir(ctx);
+    if (d < 0)
+        return;
+    /* reject an axis already assigned to another direction */
+    for (i = 0; i < 4; i++) {
+        if (i != d && (ctx->cal_dir_done & (uint8_t)(1u << i)) != 0u &&
+            (int)ctx->cal_map_src[i] == best_axis) {
+            ctx->cal_dir_cand_axis = 0xFFu;
+            return;
+        }
+    }
+    if (ctx->cal_dir_cand_axis != (uint8_t)best_axis || ctx->cal_dir_cand_sign != best_sign) {
+        ctx->cal_dir_cand_axis = (uint8_t)best_axis;
+        ctx->cal_dir_cand_sign = best_sign;
+        ctx->cal_dir_cand_tick = tick;
+        ctx->cal_dir_cand_val = best_abs;
+        return;
+    }
+    if (tick >= ctx->cal_dir_cand_tick && tick - ctx->cal_dir_cand_tick >= UI_CAL_DIR_HOLD_TICKS) {
+        uint32_t cnt;
+        ctx->cal_map_src[d] = (uint8_t)best_axis;
+        ctx->cal_map_sign[d] = best_sign;
+        if (ctx->cal_have_profile) {
+            ctx->cal_profile.src_axis[d] = (uint8_t)best_axis;
+            ctx->cal_profile.invert[d] = (best_sign < 0) ? 1u : 0u;
+        }
+        ctx->cal_dir_done |= (uint8_t)(1u << d);
+        ctx->cal_dir_need_release = 1u;
+        ctx->cal_dir_cand_axis = 0xFFu;
+        ctx->cal_dir_cand_tick = 0u;
+        ui_cal_apply_live(ctx, r);
+        cnt = ui_cal_popcount8(ctx->cal_dir_done);
+        ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, (uint32_t)d, cnt, tick);
+        if (cnt >= 4u)
+            ui_cal_mark_done(ctx, 3u, tick);
+    }
 }
 
 void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_frame *in,
@@ -709,7 +1154,6 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
     if (!ctx || !st)
         return;
     n = hid_poll_raw(raws, UI_CAL_LIVE_CAP);
-    /* tests stubs may return negative / zero; clamp */
     if (n < 0)
         n = 0;
     if (n > (int)UI_CAL_LIVE_CAP)
@@ -723,6 +1167,8 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
         ctx->cal_have_raw = 1u;
         ctx->cal_last_raw_tick = tick;
         ctx->hid_connected = 1u;
+        if (ctx->cal_running && ctx->cal_step >= 1u && ctx->cal_step <= 3u)
+            hid_calibration_update(&ctx->cal, r);
         ui_cal_live_from_raw(ctx, r, live);
         for (c = 0; c < 4; c++) {
             float av;
@@ -731,45 +1177,13 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
             if (av > maxdev)
                 maxdev = av;
         }
-        if (ctx->cal_running && ctx->cal_step >= 1u && ctx->cal_step <= 3u)
-            hid_calibration_update(&ctx->cal, r);
         if (!ctx->cal_running)
             continue;
         ctx->cal_drift_permille = (int16_t)(maxdev * 1000.0f);
         if (ctx->cal_step == 2u && ctx->cal_status[2] == 0u) {
-            uint8_t mask = 0u;
-            uint32_t cnt;
-            for (c = 0; c < 4; c++) {
-                if (ctx->cal_edge_seen[c] == 0u) {
-                    ctx->cal_edge_min[c] = live[c];
-                    ctx->cal_edge_max[c] = live[c];
-                    ctx->cal_edge_seen[c] = 1u;
-                } else {
-                    if (live[c] < ctx->cal_edge_min[c])
-                        ctx->cal_edge_min[c] = live[c];
-                    if (live[c] > ctx->cal_edge_max[c])
-                        ctx->cal_edge_max[c] = live[c];
-                }
-                if (ctx->cal_edge_max[c] - ctx->cal_edge_min[c] >= UI_CAL_EDGE_SPAN)
-                    mask |= (uint8_t)(1u << c);
-            }
-            if (mask != ctx->cal_capture_mask) {
-                ctx->cal_capture_mask = mask;
-                cnt = ui_cal_popcount4(mask);
-                ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, 1u, cnt, tick);
-                if (cnt == 4u)
-                    ui_cal_mark_done(ctx, 2u, tick);
-            }
+            ui_cal_step2_capture(ctx, (uint32_t)tick);
         } else if (ctx->cal_step == 3u && ctx->cal_status[3] == 0u) {
-            int d = ui_cal_next_dir(ctx);
-            if (d >= 0 && ctx->hid_ch[d] >= UI_CAL_DIR_THRESHOLD) {
-                uint32_t cnt;
-                ctx->cal_dir_done |= (uint8_t)(1u << d);
-                cnt = ui_cal_popcount4(ctx->cal_dir_done);
-                ui_emit_event(ctx, UI_EVT_CALIBRATION_CAPTURE, (uint32_t)d, cnt, tick);
-                if (cnt == 4u)
-                    ui_cal_mark_done(ctx, 3u, tick);
-            }
+            ui_cal_step3_sample(ctx, r, tick);
         }
     }
     if (!ctx->cal_running)
@@ -777,13 +1191,6 @@ void ui_calibration_update(struct ui_ctx *ctx, ui_state *st, const ui_input_fram
     if (n == 0 && ctx->hid_connected && ctx->cal_have_raw && tick > ctx->cal_last_raw_tick &&
         tick - ctx->cal_last_raw_tick > (MT_TICK_HZ / 2u)) {
         ctx->hid_connected = 0u;
-    }
-    if (ctx->cal_timeout == 0u && ctx->cal_step < UI_CAL_STEP_COUNT &&
-        ctx->cal_status[ctx->cal_step] == 0u && tick >= ctx->cal_step_tick &&
-        tick - ctx->cal_step_tick >= UI_CAL_TIMEOUT_TICKS) {
-        ctx->cal_timeout = 1u;
-        ctx->cal_status[ctx->cal_step] = 2u;
-        ui_emit_event(ctx, UI_EVT_CALIBRATION_STEP, ctx->cal_step, 2u, tick);
     }
 }
 
