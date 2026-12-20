@@ -12,6 +12,10 @@
  * моторов 0=FR, 1=RL, 2=FL, 3=RR; +roll — правый борт вниз (+x), +pitch —
  * нос вверх (+y), +yaw — по часовой стрелке сверху (+z).
  * MSP/CLI/Blackbox/OSD — безопасные заглушки (см. docs/handoff/fc_sitl.md).
+ * T-126: семантика IMU единая с Betaflight — модель шума/смещения работает
+ * только при imu_mode=FC_IMU_INTERNAL && gyro_model != FC_GYRO_IDEAL; при
+ * IDEAL гироскоп отдаёт чистый вход. Калибровка нуля (~500 мс) запускается
+ * на фронте ARM и вычитает оценённое смещение.
  *
  * // thread: sim thread only (владелец — mt_app).
  * // deterministic: yes для заданных (config, seed, поток входов).
@@ -50,6 +54,10 @@ extern uint64_t mt_xxh64(const void* data, size_t len, uint64_t seed);
 #define FC_MOTOR_MAX_RPM         26000.0f
 
 #define FC_IMU_NOISE_STREAM      0x1111u
+
+/* T-126: калибровка нуля гироскопа при арме — ~500 мс, как Betaflight
+ * (gyroCalibrationDuration=50). Счёт идёт по шагам контура (4000 при 8 кГц). */
+#define FC_GYRO_CALIB_S          0.5f
 
 typedef struct {
     float b0, b1, b2, a1, a2;
@@ -98,6 +106,14 @@ typedef struct {
     float bb_sigma;
     float bias_const;
     float dt_loop;
+
+    /* T-126: калибровка нуля гироскопа (только реалистичный IMU-профиль). */
+    uint32_t calib_samples;
+    uint32_t calib_total;
+    float    calib_sum[3];
+    float    calib_bias[3];
+    uint8_t  calib_active;
+    uint8_t  calib_just_done; /* reset PID integrators after calibration */
 
     float motor_cmd[4];
     uint16_t dshot[4];
@@ -393,6 +409,15 @@ static void fc_disarm_state(fc_ctx* c) {
         st->dshot[i] = 0u;
         st->motor_rpm[i] = 0.0f;
     }
+    /* T-126: DISARM сбрасывает калибровку; следующий ARM калибруется заново. */
+    st->calib_active = 0u;
+    st->calib_just_done = 0u;
+    st->calib_samples = 0u;
+    st->calib_total = 0u;
+    for (int i = 0; i < 3; i++) {
+        st->calib_sum[i] = 0.0f;
+        st->calib_bias[i] = 0.0f;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -505,18 +530,59 @@ static void fc_init_state(fc_ctx* c) {
 /* Управляющий контур                                                         */
 /* ------------------------------------------------------------------------- */
 
+/* T-126: единая с Betaflight семантика IMU. Модель шума активна ТОЛЬКО при
+ * FC_IMU_INTERNAL и gyro_model != FC_GYRO_IDEAL. В режиме IDEAL гироскоп
+ * отдаёт входной чистый сигнал без шума и без смещения (как BF 4.5.1). */
+static int fc_noise_active(const fc_ctx* c) {
+    return c->cfg.imu_mode == (uint8_t)FC_IMU_INTERNAL &&
+           c->cfg.gyro_model != (uint8_t)FC_GYRO_IDEAL;
+}
+
+/* Калибровка нуля при арме (T-126): усредняем показания гироскопа с шумом
+ * за FC_GYRO_CALIB_S и затем вычитаем оценённое смещение. В IDEAL/EXTERNAL
+ * калибровки нет — выход равен входу. */
+static void fc_start_calibration(fc_ctx* c) {
+    fc_state* st = &c->st;
+    st->calib_active = 0u;
+    st->calib_just_done = 0u;
+    st->calib_samples = 0u;
+    st->calib_total = 0u;
+    for (int i = 0; i < 3; i++) {
+        st->calib_sum[i] = 0.0f;
+        st->calib_bias[i] = 0.0f;
+    }
+    if (fc_noise_active(c)) {
+        float n = FC_GYRO_CALIB_S / st->dt_loop;
+        if (!(n >= 1.0f)) n = 1.0f;
+        st->calib_total = (uint32_t)n;
+        st->calib_active = 1u;
+    }
+}
+
 static void fc_inject_noise(fc_ctx* c, mt_vec3* gyro) {
-    if (c->cfg.imu_mode != (uint8_t)FC_IMU_INTERNAL) return;
+    if (!fc_noise_active(c)) return;
+    fc_state* st = &c->st;
     float out[3];
     float base[3] = { gyro->x, gyro->y, gyro->z };
     for (int i = 0; i < 3; i++) {
-        float n_arw = mt_rng_gauss(&c->st.rng) * c->st.arw_sigma;
-        float xi = mt_rng_gauss(&c->st.rng);
-        float nb = c->st.bias_g[i] * c->st.ou_a + c->st.ou_sigma * xi;
-        c->st.bias_g[i] = fc_sanitize(c, nb);
-        float n_bb = mt_rng_gauss(&c->st.rng) * c->st.bb_sigma;
-        out[i] = base[i] + c->st.bias_const + c->st.bias_g[i] + n_arw + n_bb;
-        out[i] = fc_sanitize(c, out[i]);
+        float n_arw = mt_rng_gauss(&st->rng) * st->arw_sigma;
+        float xi = mt_rng_gauss(&st->rng);
+        float nb = st->bias_g[i] * st->ou_a + st->ou_sigma * xi;
+        st->bias_g[i] = fc_sanitize(c, nb);
+        float n_bb = mt_rng_gauss(&st->rng) * st->bb_sigma;
+        float v = fc_sanitize(c, base[i] + st->bias_const + st->bias_g[i] + n_arw + n_bb);
+        if (st->calib_active) st->calib_sum[i] += v;
+        out[i] = fc_sanitize(c, v - st->calib_bias[i]);
+    }
+    if (st->calib_active) {
+        st->calib_samples++;
+        if (st->calib_samples >= st->calib_total) {
+            float inv = 1.0f / (float)st->calib_samples;
+            for (int i = 0; i < 3; i++)
+                st->calib_bias[i] = fc_sanitize(c, st->calib_sum[i] * inv);
+            st->calib_active = 0u;
+            st->calib_just_done = 1u;
+        }
     }
     gyro->x = out[0];
     gyro->y = out[1];
@@ -541,12 +607,15 @@ static void fc_control_step(fc_ctx* c, const fc_sensors* s) {
         float y = fc_biquad_process(c, &st->gyro_lpf[i], g_in[i]);
         st->gyro_filt[i] = y;
     }
-    if (first) {
+    /* T-126: on calibration completion reset PID/D state accumulated with the
+     * old biased gyro reading (equivalent to a clean re-arm). */
+    if (first || st->calib_just_done) {
         for (int i = 0; i < 3; i++) {
             st->gyro_prev[i] = st->gyro_filt[i];
             st->d_filt[i] = 0.0f;
             st->i_term[i] = 0.0f;
         }
+        st->calib_just_done = 0u;
     }
     st->was_armed = 1u;
 
@@ -832,6 +901,7 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     st->total_ticks++;
 
     /* ARM/DISARM по AUX1 с гистерезисом. */
+    int prev_armed = st->armed ? 1 : 0;
     uint16_t aux = st->rc.rc_us[FC_AUX_ARM_CH];
     if (aux <= FC_AUX_ARM_LOW) st->arm_lock = 0u;
     int armed = st->armed ? 1 : 0;
@@ -844,6 +914,8 @@ void fc_step(fc_ctx* c, const fc_sensors* s, fc_outputs* out) {
     } else {
         st->armed = 1u;
         st->arming_flags = 0u;
+        /* T-126: калибровка нуля гироскопа начинается на фронте ARM. */
+        if (!prev_armed) fc_start_calibration(c);
     }
 
     st->loop_count++;
@@ -1049,7 +1121,7 @@ static void hb_f32(fc_hbuf* b, float v) {
 
 uint64_t fc_state_hash(const fc_ctx* c) {
     if (!c) return 0u;
-    uint8_t buf[256];
+    uint8_t buf[288]; /* T-126: запас под +18 Б состояния калибровки гироскопа */
     fc_hbuf b;
     b.p = buf;
     b.n = 0u;
@@ -1089,6 +1161,11 @@ uint64_t fc_state_hash(const fc_ctx* c) {
      * (MSP_OSD_CHAR_WRITE), а MSP-трафик исключён из fc_state_hash. */
     for (int i = 0; i < 3; i++) hb_f32(&b, c->st.bias_g[i]);
     for (int i = 0; i < 4; i++) hb_u64(&b, c->st.rng.s[i]);
+    /* T-126: состояние калибровки гироскопа (детерминированная часть состояния). */
+    for (int i = 0; i < 3; i++) hb_f32(&b, c->st.calib_bias[i]);
+    hb_u32(&b, c->st.calib_samples);
+    hb_u8(&b, c->st.calib_active);
+    hb_u8(&b, c->st.calib_just_done);
 
     return mt_xxh64(buf, b.n, 0u);
 }
