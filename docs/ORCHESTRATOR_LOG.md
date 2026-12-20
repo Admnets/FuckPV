@@ -1551,3 +1551,12 @@
 - decisions: в CMakeLists для test_fc_sitl_bf_rc_smoothing добавлен if(NOT MSVC) target_link_libraries(... PRIVATE m) endif() — по образцу test_flight_control_e2e; на Windows clang-cl/MSVC libm не линкуется; golden hover_fc/hover_bf после merge не менялись, перегенерация не потребовалась; артефакты output/last-build обновлены со слитого кода; main не изменялся
 - next: ждать указаний PO — либо продолжить P1/P2 паритета в hy4-p0-parity, либо слить ветку в main с глобальной перенумерацией по §15.5
 - refs: T-127; L-165; CI 50645288970; CI 50645292208; CI 50645678607; 7bda4ef
+
+## L-167 — 2026-12-20 — T-129 принята (ADR-040), запущена T-130 (cleanroom-паритет)
+- actor: orchestrator (hy4-flash-free/high)
+- task: По указанию PO начать T-129 и T-130: зафиксировать единый профиль управления полётом и запустить реализацию его в cleanroom-бэкенде; работу вести в hy4-p0-parity
+- files: docs/adr/ADR-040-fc-flight-control-parity-profile.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка task/T-130-cleanroom-parity-profile (worktree wt_T-130)
+- checks: docs-only запланирование и старт; check_mojibake и git diff --check — перед коммитом; код/тесты T-130 выполняет субагент в своей ветке
+- decisions: ADR-040 принят без изменения include/mt_api: приватный fc_parity_profile со struct_size/version, дефолты BF 4.5.1, Level A/B допуски из RESEARCH-08 §5.3, zero => default; публичное расширение профиля — отдельный ADR после v0.1; T-130 зависит от ADR-040 и запускается после его принятия; T-131/T-132/T-133/T-134/T-135 остаются planned; golden hover_fc перегенерируется владельцем T-130 по процедуре docs/perf/mt_sim.md
+- next: дождаться PR/отчёта T-130, код-ревью и локальные гейты, слияние в hy4-p0-parity; затем T-131 (BF host-HAL) и T-132
+- refs: T-129; T-130; ADR-040; RESEARCH-08; L-166
