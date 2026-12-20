@@ -1470,3 +1470,12 @@
 - decisions: Волна HR-002: T-098 (настройки Графика/окно/Дрон-VTX), T-099 (калибровка HID), T-100 (привязки), T-101 (HID hot-plug/выбор устройства), T-102 (Betaflight Configurator hot-connect); все in_progress; параллельно в worktree wt_T-098…wt_T-102; приёмка с локальными проверками, один CI после слияния волны; конфликты решаются владельцами
 - next: Запустить 5 субагентов; ревью/слияние PR; один CI на main; исправить красные гейты
 - refs: HR-002; T-098; T-099; T-100; T-101; T-102; §15.4; L-157
+
+## L-159 — 2026-12-20 — Принята волна HR-002 (T-098…T-102); CI зелёный после TCP_NODELAY фикса T-102
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять 5 PR HR-002, синхронизировать конфликтующие ветки через их владельцев, выполнить один CI-прогон на main после слияния; при падении исправить самостоятельно
+- files: src/app/app_settings.c; src/app/mt_app.c; src/app/app_hid_device.c; src/app/app_bf_bridge.c; src/app/fc_bridge_transport.c; src/platform/hid/platform_hid.c; src/ui/ui_calib.c; src/ui/ui_draw_screens2.c; src/ui/ui_gfx.h; tests/unit/test_app_bf_bridge.c; tests/unit/test_ui_layer.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: T-101 PR #111 69429c1; T-100 PR #112 642d6e5; T-099 PR #113 634ecbf; T-098 PR #114 0b2b640; T-102 PR #115 8e52978; CI main 50624161591 ci PASS; betaflight-desktop 50624161527 FAIL (Linux app_bf_bridge_test, 2 проверки partial frame); фикс 2a76e89 TCP_NODELAY; повторный CI 50627073424 ci PASS, 50627073422 betaflight PASS; clang-cl /Zs /W4 /WX изменённых файлов PASS; check_mojibake OK; локальные тесты — отчёты субагентов (ui_layer 897, platform_hid 5462, mt_app e2e 343 и др.)
+- decisions: Все 5 PR приняты; конфликты разрешены владельцами веток (T-100/T-099/T-098/T-102), новых субагентов не создавали. Причина Linux-падения — задержка доставки хвоста частичного TCP MSP-кадра (Nagle/delayed ACK) в коротком тесте; фикс 2a76e89: TCP_NODELAY на принятом сокете моста и тестовом клиенте. Волна HR-002 закрыта; T-098..T-102 done
+- next: Ждать указаний PO; остаются planned T-114 ... и parity T-125…T-136
+- refs: HR-002; T-098; T-099; T-100; T-101; T-102; L-158
