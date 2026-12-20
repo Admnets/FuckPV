@@ -1281,3 +1281,12 @@
 - decisions: Решение PO: единая версия clang-cl 20.1.8 (19.1.7 fallback). Queue 1 (сильный эффект, блокирует T-095): T-104 пин 20.1.8, T-105 guarded pragma post_update_lut, T-106 идемпотентный prepare_betaflight, T-107 переиспользуемые build-каталоги + Windows headless MT_ENABLE_SDL=OFF, T-108 валидация/переход cleanroom на clang-cl 20.1.8. Queue 2 (малый эффект/высокая стоимость, перед AUDIT-010): T-109 ccache/sccache+ADR, T-110 обрезка/предсобранный SDL, T-111 кэш субмодуля/зависимостей CI, T-112 отдельный SDL3 job в CI (покрытие, не ускорение). Не планируются PCH/unity и оптимизация времени тестов (отдельная тема). T-095 wip заблокирована T-104…T-108; AUDIT-010 зависит от T-104…T-112; ничего не запускать без указания PO
 - next: По указанию PO запустить Queue 1 (T-104…T-108), принять; затем T-095; Queue 2 (T-109…T-112) — перед AUDIT-010
 - refs: T-103; T-104…T-112; T-095; AUDIT-010; L-135; L-136
+
+## L-138 — 2026-12-20 — Запущена Queue 1 (волна 1): T-104, T-105, T-106
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запустить параллельно T-104 (пин clang-cl 20.1.8), T-105 (guarded pragma post_update_lut), T-106 (идемпотентный prepare_betaflight) с изолированными worktree/build и минимальными сборками; T-107/T-108 не запускать до merge волны 1; T-095 остаётся заблокирована
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only регистрация старта; код/сборки не запускались; минимальные локальные проверки в задачах, полный CI на PR
+- decisions: Волна 1: T-104 (infra/T-104-pin-clangcl-20-1-8, .github/workflows+DEV_SETUP version), T-105 (fix/T-105-post-update-lut-pragma, src/render+тесты), T-106 (fix/T-106-idempotent-prepare-betaflight, bf_host/scripts/CMake); T-107/T-108 после merge; T-095 ждёт T-104…T-108; T-104/T-105/T-106 не пересекаются по файлам; build только минимальные/целевые
+- next: Получить PR/отчёты T-104/T-105/T-106; ревью и merge волны 1; затем запустить T-107/T-108
+- refs: T-104; T-105; T-106; T-095; L-137
