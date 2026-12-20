@@ -672,12 +672,88 @@ int main(int argc, char** argv) {
     memset(&stats_ui, 0, sizeof(stats_ui));
     stats_ui.struct_size = (uint32_t)sizeof(stats_ui);
     rr_get_stats(&stats_ui);
-    CHECK(stats_ui.draw_calls >= stats_clean.draw_calls + 3u,
-          "UI pass counted in draw_calls");
+    /* T-119: LINE batch + one merged solid triangle batch (quad + fallback
+     * text boxes) = 2 UI draw calls instead of one draw per quad. */
+    CHECK(stats_ui.draw_calls == stats_clean.draw_calls + 2u,
+          "UI pass batched into 2 draw calls");
     CHECK(stats_ui.triangles >= stats_clean.triangles + 6u,
           "UI quads/text counted in triangles");
     CHECK(stats_ui.state_changes >= stats_clean.state_changes,
           "UI pass state_changes tracked");
+
+    /* 5b. T-119 UI batching on real GL: consecutive solid quads collapse
+     * into one indexed draw call; painter order is preserved for overlapping
+     * quads inside the batch; repeated frames are bit-exact. */
+    {
+        rr_draw_list* dl;
+        rr_draw_cmd c;
+        rr_stats st_np;
+        rr_stats st_b;
+        uint64_t h_np;
+        uint64_t h_b;
+        uint64_t h_b2;
+        int qi;
+        make_frame(&fd, &cam, id);
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &h_np), "t119 ui base nopost");
+        memset(&st_np, 0, sizeof(st_np));
+        st_np.struct_size = (uint32_t)sizeof(st_np);
+        rr_get_stats(&st_np);
+        dl = rr_draw_list_begin(RR_PASS_UI);
+        CHECK(dl != NULL, "t119 ui list begin");
+        if (dl) {
+            for (qi = 0; qi < 64; qi++) {
+                memset(&c, 0, sizeof(c));
+                c.struct_size = (uint32_t)sizeof(c);
+                c.kind = (uint32_t)RR_CMD_QUAD;
+                c.layer = 2u;
+                c.rect[0] = (float)(2 + (qi % 16) * 4);
+                c.rect[1] = (float)(2 + (qi / 16) * 4);
+                c.rect[2] = 2.0f;
+                c.rect[3] = 2.0f;
+                c.uv[2] = 1.0f;
+                c.uv[3] = 1.0f;
+                c.color = 0xFF0000FFu;
+                CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                      "t119 push solid quad");
+            }
+            memset(&c, 0, sizeof(c));
+            c.struct_size = (uint32_t)sizeof(c);
+            c.kind = (uint32_t)RR_CMD_QUAD;
+            c.layer = 2u;
+            c.rect[0] = 200.0f;
+            c.rect[1] = 100.0f;
+            c.rect[2] = 20.0f;
+            c.rect[3] = 20.0f;
+            c.uv[2] = 1.0f;
+            c.uv[3] = 1.0f;
+            c.color = 0xFF0000FFu;
+            CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                  "t119 push red overlap quad");
+            c.color = 0xFF00FF00u;
+            CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK,
+                  "t119 push green overlap quad");
+            rr_draw_list_end(dl);
+        }
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI;
+        CHECK(render_capture(&fd, pix_b, pix_cap, &h_b),
+              "t119 batched UI render");
+        memset(&st_b, 0, sizeof(st_b));
+        st_b.struct_size = (uint32_t)sizeof(st_b);
+        rr_get_stats(&st_b);
+        CHECK(st_b.draw_calls == st_np.draw_calls + 1u,
+              "t119 66 solid quads one draw call");
+        CHECK(st_b.triangles == st_np.triangles + 66u * 2u,
+              "t119 batched quads keep all triangles");
+        CHECK(post_pixel_near(pix_b, 3, 3, 255, 0, 0, 1),
+              "t119 batched solid quad pixel");
+        CHECK(post_pixel_near(pix_b, 210, 110, 0, 255, 0, 1),
+              "t119 painter order green over red inside batch");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &h_b2), "t119 repeat render");
+        CHECK(h_b2 == h_b && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t119 batched UI deterministic");
+        CHECK(h_b != h_np, "t119 UI changes captured frame");
+    }
 
     /* 6. UI under NO_POST renders into the scene target. */
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI | RR_FLAG_NO_POST;
