@@ -1272,3 +1272,12 @@
 - decisions: T-095 остаётся wip (не принята); ветка fix/T-095-osd-render-levels с коммитом aacc336, draft PR #91; реализованы 2a/2d/2f, осталось: betaflight-сборка/тесты, handoff/perf, check_deps/flags/symbols, полный CI, приёмка; новые задачи не начинать
 - next: Дозавершить T-095 по отдельному указанию PO: betaflight-сборка/тесты, handoff/perf, гейты, обновление PR и перевод из draft после CI; затем принять
 - refs: T-095; PR #91; aacc336; L-133; L-134; L-135
+
+## L-137 — 2026-12-20 — Запланированы T-104…T-112: ускорение сборки как блокер Stage 4; clang-cl 20.1.8
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По решению PO зафиксировать единую версию clang-cl 20.1.8 и запланировать задачи ускорения сборки как блокер Stage 4: сильные по эффекту — в Queue 1 (блокируют T-095), малоэффективные/дорогие — Queue 2 (перед AUDIT-010)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only: сверка плана с docs/current_research/07_build_speedup/report.md §10; check_mojibake будет проверен при коммите; код/CI не менялись; задачи не запускались
+- decisions: Решение PO: единая версия clang-cl 20.1.8 (19.1.7 fallback). Queue 1 (сильный эффект, блокирует T-095): T-104 пин 20.1.8, T-105 guarded pragma post_update_lut, T-106 идемпотентный prepare_betaflight, T-107 переиспользуемые build-каталоги + Windows headless MT_ENABLE_SDL=OFF, T-108 валидация/переход cleanroom на clang-cl 20.1.8. Queue 2 (малый эффект/высокая стоимость, перед AUDIT-010): T-109 ccache/sccache+ADR, T-110 обрезка/предсобранный SDL, T-111 кэш субмодуля/зависимостей CI, T-112 отдельный SDL3 job в CI (покрытие, не ускорение). Не планируются PCH/unity и оптимизация времени тестов (отдельная тема). T-095 wip заблокирована T-104…T-108; AUDIT-010 зависит от T-104…T-112; ничего не запускать без указания PO
+- next: По указанию PO запустить Queue 1 (T-104…T-108), принять; затем T-095; Queue 2 (T-109…T-112) — перед AUDIT-010
+- refs: T-103; T-104…T-112; T-095; AUDIT-010; L-135; L-136
