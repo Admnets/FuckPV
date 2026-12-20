@@ -6044,16 +6044,19 @@ static void test_frame_osd_composite(void) {
               mock_buffers[vbo_idx].size == 192,
           "osd VBO back to one quad");
 
-    /* Safe area 80% canon: cols 3..26, rows 2..13 for SD. */
+    /* T-095 / HR-002-2a: full 30x16 canvas is rendered - edge cells that the
+     * old 80% safe-area crop dropped must emit quads (real Betaflight OSD
+     * places telemetry/warnings at the frame borders). */
     test_osd_frame_init(&fr, 4u);
+    test_osd_put(&fr, 0u, 0u, 2u, 0u);
     test_osd_put(&fr, 1u, 3u, 2u, 0u);
     test_osd_put(&fr, 14u, 3u, 2u, 0u);
-    test_osd_put(&fr, 2u, 2u, 2u, 0u);
-    test_osd_put(&fr, 2u, 27u, 2u, 0u);
+    test_osd_put(&fr, 15u, 29u, 2u, 0u);
     before_bd = mock_calls[EV_BUFFER_DATA];
-    CHECK(rr_osd_upload(&fr) == 4u, "osd upload outside-safe frame");
-    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd,
-          "osd outside-safe cells emit no quads/no VBO upload");
+    CHECK(rr_osd_upload(&fr) == 4u, "osd upload edge-cells frame");
+    CHECK(mock_calls[EV_BUFFER_DATA] == before_bd + 1 &&
+              mock_buffers[vbo_idx].size == 4 * 192,
+          "osd edge/corner cells emit quads (full 30x16 canvas)");
 
     test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
@@ -6068,14 +6071,14 @@ static void test_frame_osd_composite(void) {
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK,
-          "osd outside-safe frame render");
+          "osd edge-cells frame render");
     fetch_stats(&st);
-    CHECK(st.draw_calls == st_base.draw_calls &&
-              st.triangles == st_base.triangles &&
-              st.batches == st_base.batches &&
-              st.state_changes == st_base.state_changes &&
-              (uint32_t)mock_draw_count == st_base.draw_calls,
-          "osd outside-safe glyphs are not drawn (no-op stats)");
+    CHECK(st.draw_calls == st_base.draw_calls + 1u &&
+              st.triangles == st_base.triangles + 8u &&
+              st.batches == st_base.batches + 1u &&
+              st.state_changes == st_base.state_changes + 1u &&
+              (uint32_t)mock_draw_count == st_base.draw_calls + 1u,
+          "osd full-canvas edge glyphs are drawn");
 
     /* Visible glyph inside safe area: one VBO draw call, NO_POST scene FBO. */
     test_osd_frame_init(&fr, 5u);
@@ -6258,24 +6261,24 @@ static void test_frame_osd_composite(void) {
         }
     }
 
-    /* HD mode: 53x20 grid geometry; only the HD safe area is visible. */
+    /* HD mode: 53x20 grid geometry; T-095 renders the full canvas. */
     CHECK(rr_osd_set_mode(RR_OSD_HD) == (mt_status)RR_OK, "osd mode HD");
     test_osd_frame_init(&fr, 11u);
-    test_osd_put(&fr, 2u, 5u, 2u, 0u); /* inside HD safe area (cols 5..46) */
-    test_osd_put(&fr, 2u, 4u, 2u, 0u); /* outside HD safe area (col 4) */
-    test_osd_put(&fr, 1u, 5u, 2u, 0u); /* outside HD safe area (row 1) */
+    test_osd_put(&fr, 2u, 5u, 2u, 0u);
+    test_osd_put(&fr, 2u, 4u, 2u, 0u);
+    test_osd_put(&fr, 1u, 5u, 2u, 0u);
     reset_event_log();
     CHECK(rr_osd_upload(&fr) == 11u, "osd HD upload");
     CHECK(mock_calls[EV_BUFFER_DATA] == 1 &&
-              mock_buffers[vbo_idx].size == 192,
-          "HD safe area keeps one visible glyph");
+              mock_buffers[vbo_idx].size == 3 * 192,
+          "HD full canvas keeps all three glyphs");
     fd.osd = &fr;
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd HD frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 4u && st.triangles == 28u,
-          "HD safe area renders only in-safe glyph");
+    CHECK(st.draw_calls == 4u && st.triangles == 32u,
+          "HD full canvas renders all glyphs");
     CHECK(rr_osd_set_mode(RR_OSD_SD) == (mt_status)RR_OK, "osd mode back SD");
 
     /* Post placement: realistic after A (into FBO post), readable after B. */
@@ -6450,28 +6453,28 @@ static void test_frame_osd_composite(void) {
               mock_draws[4].program == osd_prog,
           "UI GLYPH/TEXT drawn via osd_glyph from client arrays");
 
-    /* Full SD safe area (24x12 = 288 glyphs): one draw call, <=250 total. */
+    /* Full SD canvas (30x16 = 480 glyphs): one draw call, <=250 total. */
     test_osd_frame_init(&fr, 20u);
-    for (r = 2u; r < 14u; r++) {
-        for (c = 3u; c < 27u; c++) {
+    for (r = 0u; r < 16u; r++) {
+        for (c = 0u; c < 30u; c++) {
             test_osd_put(&fr, r, c, 2u, 0u);
         }
     }
     CHECK(rr_osd_upload(&fr) == 20u, "osd full-grid upload");
-    CHECK(mock_buffers[vbo_idx].size == 288 * 192,
-          "osd full safe-area VBO size");
+    CHECK(mock_buffers[vbo_idx].size == 480 * 192,
+          "osd full-canvas VBO size");
     test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
     fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
     fd.osd = &fr;
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "osd full-grid frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 4u && st.triangles == 26u + 2u * 288u &&
+    CHECK(st.draw_calls == 4u && st.triangles == 26u + 2u * 480u &&
               st.batches == 4u,
-          "full OSD grid = 1 draw call, 576 triangles");
+          "full OSD grid = 1 draw call, 960 triangles");
     CHECK(st.draw_calls <= 250u, "OSD frame within 250 draw call budget");
-    CHECK(mock_draw_count == 4 && mock_draws[3].count == 288 * 6,
-          "full grid one draw_arrays of 1728 vertices");
+    CHECK(mock_draw_count == 4 && mock_draws[3].count == 480 * 6,
+          "full grid one draw_arrays of 2880 vertices");
     CHECK(st.gpu_ms_osd == 0.0f && st.cpu_ms_osd == 0.0f,
           "deterministic OSD timing fields stay 0");
 

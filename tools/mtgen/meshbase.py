@@ -39,7 +39,13 @@ def gen_quad(params, b: MeshBuilder):
     else:
         pts = [(0.0, -hh, hw), (0.0, -hh, -hw), (0.0, hh, -hw), (0.0, hh, hw)]
         nrm = (1.0, 0.0, 0.0)
-    uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    # T-095 / HR-002-2f: label textures are authored top-down (row 0 = top =
+    # texture v=0); vertical quads must put v=0 on the top edge so BANDO/RING
+    # text is not mirrored vertically.
+    if axis == "xz":
+        uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    else:
+        uvs = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
     uv1 = list(uvs)
     b.add_quad(pts[0], pts[1], pts[2], pts[3], normal=nrm, uvs=uvs,
                uv1s=uv1)
@@ -285,7 +291,7 @@ def gen_gate(params, b: MeshBuilder):
         y1 = y0 + bh
         b.add_quad((-bw / 2, y0, zb + 0.01), (bw / 2, y0, zb + 0.01),
                    (bw / 2, y1, zb + 0.01), (-bw / 2, y1, zb + 0.01),
-                   normal=(0, 0, 1), uvs=[(0, 0), (1, 0), (1, 1), (0, 1)])
+                   normal=(0, 0, 1), uvs=[(0, 1), (1, 1), (1, 0), (0, 0)])
     # number plate
     plate_on, plate = _feature(params, ("number_plate", "number", "plate"), False)
     if plate_on:
@@ -295,7 +301,7 @@ def gen_gate(params, b: MeshBuilder):
         z = zb + 0.012
         b.add_quad((-pw / 2, cy - ph / 2, z), (pw / 2, cy - ph / 2, z),
                    (pw / 2, cy + ph / 2, z), (-pw / 2, cy + ph / 2, z),
-                   normal=(0, 0, 1), uvs=[(0, 0), (1, 0), (1, 1), (0, 1)])
+                   normal=(0, 0, 1), uvs=[(0, 1), (1, 1), (1, 0), (0, 0)])
     # arrow
     arrow_on, arrow = _feature(params, ("arrow",), True)
     if arrow_on:
@@ -309,7 +315,7 @@ def gen_gate(params, b: MeshBuilder):
         z = zb + 0.014
         b.add_quad((-sz / 2, cy - sz / 2, z), (sz / 2, cy - sz / 2, z),
                    (sz / 2, cy + sz / 2, z), (-sz / 2, cy + sz / 2, z),
-                   normal=(0, 0, 1), uvs=[(0, 0), (1, 0), (1, 1), (0, 1)])
+                   normal=(0, 0, 1), uvs=[(0, 1), (1, 1), (1, 0), (0, 0)])
     # lights
     lights_on, lights = _feature(params, ("lights",), True)
     if lights_on:
@@ -442,9 +448,11 @@ def gen_banner(params, b: MeshBuilder):
     h = pnum(params, ("height_m", "height"), 0.5, lo=0.1, hi=10.0)
     rods = pbool(params, ("rods",), True)
     hw, hh = w / 2.0, h / 2.0
+    # T-095 / HR-002-2f: top edge carries v=0 (texture row 0) so banner text
+    # (BANDO) is upright.
     b.add_quad((-hw, -hh, 0.0), (hw, -hh, 0.0), (hw, hh, 0.0),
                (-hw, hh, 0.0), normal=(0, 0, 1),
-               uvs=[(0, 0), (1, 0), (1, 1), (0, 1)])
+               uvs=[(0, 1), (1, 1), (1, 0), (0, 0)])
     if rods:
         r = 0.025
         for y in (-hh, hh):

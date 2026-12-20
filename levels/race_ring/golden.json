@@ -2,8 +2,8 @@
   "schema": "mt_level_golden-1.0",
   "level_id": "race_ring",
   "source_hash": "0xd8405dad2886210c",
-  "content_hash": "0x6b4999df9dd8cf6c",
-  "mtlvl_sha256": "32a11ca1728c21d93fcb9689e379c81f99667f0181187838fa1218aed300c6f5",
+  "content_hash": "0x39aa00aff3ec6ea4",
+  "mtlvl_sha256": "8894164012fb79816beb76311666fd2920c104689e1e4bf422947629f0c4f533",
   "mtlvl_size": 3838472,
   "lightmap_pages": 1,
   "lightmap_pages_hash": "0x060b953199f1b286",
@@ -244,9 +244,9 @@
         "vertices": 8,
         "triangles_lod0": 4,
         "size_bytes": 368,
-        "sha256": "4e6ddf6679bb258cee104bc7e3a7877a54af033af1405e230dc583579fb665ae",
-        "file_hash": "0x748b76dd92a1d1bc",
-        "content_hash": "0x748b76dd92a1d1bc"
+        "sha256": "2ca8893c6c515285f9840136758c9d75351dd761dbc16946e23ef2f1704e95e5",
+        "file_hash": "0x57ccacaaaa798665",
+        "content_hash": "0x57ccacaaaa798665"
       },
       {
         "id": "mesh://levels/race_ring/meshes/gate_arch_4x2_8.mtmesh",
@@ -288,9 +288,9 @@
         "vertices": 4,
         "triangles_lod0": 2,
         "size_bytes": 228,
-        "sha256": "c3661a4a8b5ab227a66b8a4c24a5bb04c921bc7b1d7f1c719afcf64cf90a934f",
-        "file_hash": "0xa5a4cd2c929a5470",
-        "content_hash": "0xa5a4cd2c929a5470"
+        "sha256": "ffada01ffbac6d60c12239be0d13570b46bb63526af9921fac87bee28fb11a2b",
+        "file_hash": "0x7d2f4bcf93c964e6",
+        "content_hash": "0x7d2f4bcf93c964e6"
       },
       {
         "id": "mesh://levels/race_ring/meshes/gate_square_2.mtmesh",
@@ -321,9 +321,9 @@
         "vertices": 8,
         "triangles_lod0": 4,
         "size_bytes": 368,
-        "sha256": "4a995429d289053b5bccb0b0898a6eef94caf9719c4165134019cdba32a3907a",
-        "file_hash": "0x6be8f5911eb95212",
-        "content_hash": "0x6be8f5911eb95212"
+        "sha256": "1cd94d06d2f26b25e6c53ce4349a574f169e492bd0d25db8165fa902c8644ef7",
+        "file_hash": "0x1db61945203da201",
+        "content_hash": "0x1db61945203da201"
       },
       {
         "id": "mesh://levels/race_ring/meshes/lamp_quad_1_2x0_6.mtmesh",
@@ -332,9 +332,9 @@
         "vertices": 8,
         "triangles_lod0": 4,
         "size_bytes": 368,
-        "sha256": "774bfb12ce6e1c5173e31db935e25ce48d8cf0eb0adf28f764037cfb138059f1",
-        "file_hash": "0x7f48bbe955bb7015",
-        "content_hash": "0x7f48bbe955bb7015"
+        "sha256": "41a3820c2ca99df546e5e66108667a436a6cfe42c7134544f8848f49d9cb8a2d",
+        "file_hash": "0x22239ef37ba46ca0",
+        "content_hash": "0x22239ef37ba46ca0"
       },
       {
         "id": "mesh://levels/race_ring/meshes/quad_3_6x0_6.mtmesh",
@@ -343,9 +343,9 @@
         "vertices": 4,
         "triangles_lod0": 2,
         "size_bytes": 228,
-        "sha256": "a3c7a9d4fa6b1cf1080e51384d347721c4cb84c8caa9bb49b9fd25095a2cbc4d",
-        "file_hash": "0xe87a760c7fce95cd",
-        "content_hash": "0xe87a760c7fce95cd"
+        "sha256": "bd674b47050949cb04ce54798127e739b75ef45c56b35a18ee849e29d6fb2fac",
+        "file_hash": "0x6c9d11db92c626ff",
+        "content_hash": "0x6c9d11db92c626ff"
       },
       {
         "id": "mesh://levels/race_ring/meshes/quad_4x0_8.mtmesh",
@@ -365,9 +365,9 @@
         "vertices": 4,
         "triangles_lod0": 2,
         "size_bytes": 228,
-        "sha256": "a76b7329775a2691108296f9438b2cf8b8683f563e4cd6c483be5298756016b8",
-        "file_hash": "0x05b6de6d658835df",
-        "content_hash": "0x05b6de6d658835df"
+        "sha256": "ca91ac933805e8cb7159dd9223922628fc407d40a388d1ad38789055dc5f6796",
+        "file_hash": "0xe78f5124f502ee26",
+        "content_hash": "0xe78f5124f502ee26"
       },
       {
         "id": "mesh://levels/race_ring/meshes/start_pad.mtmesh",

@@ -445,8 +445,28 @@ static void test_multipath(void) {
     CHECK(l0.snr_db < l_nomp.snr_db, "multipath reduces SNR");
     CHECK(mt_vl_eval_link(&l2, &cfg, &home, &pose, NULL, 1.57079633f, NULL) == MT_OK,
           "eval multipath t=pi/2 OK");
-    CHECK(l2.fade_db > -1.0f, "multipath fade changes with time");
-    CHECK(l2.fade_db > l0.fade_db + 5.0f, "fade phase modulation");
+    /* T-095 / HR-002-2d: no time-driven oscillation while hovering. */
+    CHECK(l2.fade_db == l0.fade_db && l2.snr_db == l0.snr_db,
+          "multipath fade/SNR time-independent (no periodic blur)");
+    mt_pose pose_hi = pose;
+    pose_hi.pos.y = 20.0f;
+    mt_video_link l3;
+    CHECK(mt_vl_eval_link(&l3, &cfg, &home, &pose_hi, NULL, 0.0f, NULL) == MT_OK,
+          "eval multipath height change OK");
+    CHECK(l3.fade_db > l0.fade_db + 5.0f,
+          "multipath phase follows real geometry (height)");
+    {
+        mt_vl_state stg;
+        mt_vl_state_init(&stg);
+        cp_state cs_hi;
+        set_pose(&cs_hi, pose_hi.pos, pose_hi.rot);
+        mt_vl_frame fhi;
+        CHECK(mt_vl_update(&stg, &cfg, &home, &cs_hi, NULL, 0.0f, 1.0f / 60.0f, &fhi) == MT_OK,
+              "update multipath height change OK");
+        CHECK(fhi.analog.ghost >= 0.0f && fhi.analog.ghost <= 1.0f &&
+                  fhi.analog.ghost_offset_px >= 2.0f && fhi.analog.ghost_offset_px <= 24.0f,
+              "ghost bounded after geometry change");
+    }
 
     mt_vl_state st;
     mt_vl_state_init(&st);
@@ -457,6 +477,22 @@ static void test_multipath(void) {
           "update multipath t=0 OK");
     CHECK(f0.analog.ghost > 0.2f, "multipath ghost in analog params");
     CHECK(f0.link.fade_db <= -8.5f, "update carries fade diagnostic");
+    CHECK_NEAR(f0.analog.ghost_offset_px, 0.25 * 13.85, 1e-3,
+               "ghost echo offset follows 0.25 us cable delay (canon ~3.46 px)");
+    mt_vl_frame f1;
+    CHECK(mt_vl_update(&st, &cfg, &home, &cs, NULL, 100.0f, 1.0f / 60.0f, &f1) == MT_OK,
+          "update multipath t=100 OK");
+    CHECK(f1.analog.ghost == f0.analog.ghost && f1.link.fade_db == f0.link.fade_db,
+          "ghost/fade constant while hovering (no periodic blur)");
+    mt_vl_state st_h;
+    mt_vl_state_init(&st_h);
+    cp_state cs_h;
+    set_pose(&cs_h, pose_hi.pos, pose_hi.rot);
+    mt_vl_frame fh;
+    CHECK(mt_vl_update(&st_h, &cfg, &home, &cs_h, NULL, 0.0f, 1.0f / 60.0f, &fh) == MT_OK,
+          "update multipath moved pose OK");
+    CHECK(fh.analog.ghost != f0.analog.ghost || fh.link.fade_db != f0.link.fade_db,
+          "ghost/fade react to real movement (height change)");
 }
 
 static void test_occlusion(const char* race_path) {

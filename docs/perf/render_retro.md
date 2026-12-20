@@ -1393,3 +1393,32 @@ strict-FP (`/FI mt_fp_strict.h`, `/clang:-ffp-contract=off`) зависал в `
 Цикл холодный (LUT пересчитывается только при смене `k1`/`k2`), поэтому влияние на FPS
 ожидается нулевым; отдельный bench и полный `ctest`/golden/SSIM/`det_*`/clang-cl 20.1.8 —
 на PR CI (локально только компиляция TU в temp-каталоге, без сборки SDL/BF).
+
+## 28. T-095: завершение и проверка новых правил сборки (clang-cl 20.1.8, T-104…T-108)
+
+**Статус:** T-095 (2026-12-20), ветка `fix/T-095-osd-render-levels`, merge main `a848f5a` (T-092/T-093/T-104…T-108). Локальная машина: Windows 10 x64, Ryzen 5 3600 (6C/12T), CMake 4.5.1, Ninja, Python 3.12/miniconda; **clang-cl 20.1.8 + lld-link 20.1.8** (официальный `LLVM-20.1.8-win64.exe` распакован в temp `C:\Users\Kot\AppData\Local\Temp\gigatool\llvm-20.1.8`; системный LLVM 23.1.3 не использовался). В окружении `vcvars64.bat` (VS2022 Professional); для preset локально добавлен `CXX=clang-cl` (CMake 4.5.1 иначе выбирает `clang++` для CXX).
+
+### 28.1 Сравнение cleanroom: MinGW GCC T-095 WIP vs clang-cl 20.1.8 preset
+
+| Сборка | Компилятор / preset | Configure | Build tasks | Build CPU sum | Build wall span | ctest `-LE slow` |
+|---|---|---:|---:|---:|---:|---:|
+| `build-t095-clean2` (T-095 WIP, до merge) | GCC 16.2.0 MinGW, cleanroom, SDL ON | Configuring done **63,9 с** | 416 | **227,5 с** | **57,54 с** (по `.ninja_log`) | 53/53 PASS, 62,42 с |
+| `build/windows-clangcl-cleanroom` (T-095 final) | clang-cl 20.1.8, preset `windows-clangcl-cleanroom`, SDL ON | Configuring done **14,8 с** (wall 15,72 с) | 420 (уник. в `.ninja_log`) | **156,16 с** | **12,19 с** span (wall 12,85 с) | **55/55 PASS**, 59,26 с |
+
+- Configure: **14,8 с против 63,9 с** (~4,3× быстрее); Build CPU: **156,16 с против 227,5 с** (~1,46× меньше, при большем числе целей: добавлены T-092/T-106 тесты); Build wall: **12,19 с против 57,54 с** (~4,7× быстрее).
+- Тесты: 55/55 PASS (включая `render_golden_test`, `mt_app_gl_smoke`, `mt_app_e2e`, `level_race_ring_test`, `level_bando_fast`, `props_catalog_test`, все `det_*`); рост числа тестов 53→55 — новые T-092/T-106, не регрессия.
+- Гейты cleanroom: `check_deps: OK (14 модулей)`; `check_flags: OK (30 детерминированных файлов, clang-cl: 30)`; `check_symbols: OK (9 библиотек, 72 314 инструкций, render_retro 27 628)`; `check_mojibake: OK (645 файлов)`; `compile_commands.json` содержит `/O2` и strict-FP-флаги для `rr_core.c` (guard pragma T-105 присутствует в коде).
+
+### 28.2 Betaflight preset `windows-clangcl` (clang-cl 20.1.8, T-106/T-107)
+
+| Операция | Результат |
+|---|---|
+| Первый configure (`cmake --preset windows-clangcl`) | wall **20,33 с** (Configuring done 19,3 с; `prepare_betaflight` скопировал bf-src и применил 23 патча, stamp записан) |
+| Сборка (`cmake --build --preset windows-clangcl`) | **559** уникальных записей `.ninja_log`, CPU sum **176,13 с**, wall span **13,65 с** (wall 14,3 с); `rr_core.c` собран с `/O2` без зависания; SDL3 собиралась в этом же каталоге |
+| Повторный configure | wall **2,09 с** (Configuring done 1,2 с; `bf-src: up to date`, stamp совпал, prepare пропущен) |
+| Повторный build | wall **0,93 с**, `ninja: no work to do`, 0 BF-объектов пересобрано |
+| `ctest -LE "slow|level" -j4` | **61/61 PASS**, 53,34 с (включая `fc_sitl_bf_*` 8 тестов, `det_hover_bf`, `mt_app_gl_smoke`, `mt_app_e2e`) |
+| Гейты betaflight | `check_deps: OK (14)`; `check_flags: OK (140, clang-cl)`; `check_symbols: OK (10 библиотек, 143 017 инструкций, fc_sitl_bf 71 020)`; `check_mojibake: OK (645)` |
+
+- Сравнение с прошлыми проблемами: `build-t095-bf` на clang-cl 23.1.3 зависал на `rr_core.c` при `/O2` (T-103: 539 записей/86,9 с CPU/23,3 с wall до зависания, `rr_core.c.obj` отсутствовал); T-093 использовал fallback 19.1.7; T-091-bf требовал ручной подмены `/O2`→`/O1`. Новый прогон на 20.1.8 + guard pragma T-105 + идемпотентный `prepare_betaflight` T-106: полная сборка и 61/61 тестов PASS, повторный configure/build не пересобирает BF/SDL-объекты.
+- Ограничение: локальный замер выполнен на официальном LLVM 20.1.8, распакованном в temp; в CI версия 20.1.8 проверяется workflow `windows-clangcl-cleanroom` и `betaflight-windows`.

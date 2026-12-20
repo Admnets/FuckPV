@@ -1025,6 +1025,40 @@ int main(int argc, char** argv) {
         CHECK(st_osd.gpu_ms_osd == 0.0f && st_osd.cpu_ms_osd == 0.0f,
               "deterministic OSD timing fields are zero");
 
+        /* 7g. T-095 / HR-002-2a: the full 30x16 OSD canvas is rendered (the
+         * old 80% safe-area crop dropped edge cells).  Default SD layout
+         * 24x36 in the 720x576 raster; corner cells (0,0) and (15,29). */
+        {
+            fc_osd_frame cfr;
+            uint64_t hc_base, hc_osd;
+            int bb[4];
+            rr_osd_set_layout(0.0f, 0.0f, 24.0f, 36.0f);
+            post_osd_frame_init(&cfr, 13u);
+            post_osd_put(&cfr, 0u, 0u, 2u, 0u);
+            post_osd_put(&cfr, 15u, 29u, 2u, 0u);
+            CHECK(rr_osd_upload(&cfr) == 13u, "osd full-canvas upload");
+            make_frame(&fd, &cam, id);
+            fd.osd = NULL;
+            fd.analog = NULL;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST;
+            CHECK(render_capture(&fd, pix_a, pix_cap, &hc_base),
+                  "osd full-canvas baseline");
+            fd.osd = &cfr;
+            fd.flags = RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_OSD;
+            CHECK(render_capture(&fd, pix_b, pix_cap, &hc_osd),
+                  "osd full-canvas frame");
+            CHECK(hc_osd != hc_base, "full-canvas OSD changes frame");
+            CHECK(post_fg_bbox(pix_b, 0, 0, 14, 20, 2, bb) > 20,
+                  "OSD cell (row 0,col 0) drawn in top-left corner");
+            CHECK(post_fg_bbox(pix_b, 305, 220, 320, 240, 2, bb) > 20,
+                  "OSD cell (row 15,col 29) drawn in bottom-right corner");
+            CHECK(post_fg_bbox(pix_a, 0, 0, 14, 20, 2, bb) == 0,
+                  "baseline top-left corner has no OSD foreground");
+            rr_osd_set_layout(0.0f, 0.0f, 60.0f, 48.0f);
+            ofr.seq = 12u;
+            CHECK(rr_osd_upload(&ofr) == 12u, "osd restore layout/frame");
+        }
+
         /* 8. T-083 / ADR-036: motion blur and rolling shutter. */
         {
             uint64_t th_base, th_zero, th_x, th_y, th_rep, th_flag0, th_null;

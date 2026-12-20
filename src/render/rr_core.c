@@ -775,10 +775,6 @@ static void osd_vbo_quad(uint32_t vbase, float x0, float y0, float x1,
 static rr_status osd_rebuild_vbo(void) {
     uint32_t cols;
     uint32_t rows;
-    uint32_t inner_c;
-    uint32_t inner_r;
-    uint32_t cx0;
-    uint32_t cy0;
     uint32_t counts[RR_OSD_MAX_BATCHES];
     uint32_t written[RR_OSD_MAX_BATCHES];
     uint32_t r;
@@ -799,10 +795,9 @@ static rr_status osd_rebuild_vbo(void) {
     if (!g_osd.font_loaded || !g_osd.have_frame) return RR_OK;
 
     osd_grid_dims(&cols, &rows);
-    inner_c = (cols * 4u) / 5u;
-    inner_r = (rows * 4u) / 5u;
-    cx0 = (cols - inner_c) / 2u;
-    cy0 = (rows - inner_r) / 2u;
+    /* T-095 / HR-002-2a: render the entire 30x16 OSD canvas.  Real Betaflight
+     * places warnings/telemetry at the frame edges; the former 80% safe-area
+     * crop silently dropped those cells and clipped the OSD content. */
     osd_get_layout(cols, rows, &lx, &ly, &cw, &chh);
     for (c = 0u; c <= cols; c++) {
         xs[c] = osd_floorf(lx + (float)c * cw + 0.5f);
@@ -812,8 +807,8 @@ static rr_status osd_rebuild_vbo(void) {
     }
 
     memset(counts, 0, sizeof(counts));
-    for (r = cy0; r < cy0 + inner_r; r++) {
-        for (c = cx0; c < cx0 + inner_c; c++) {
+    for (r = 0u; r < rows; r++) {
+        for (c = 0u; c < cols; c++) {
             uint8_t g = osd_cell_glyph(r, c);
             uint8_t attr;
             uint32_t key;
@@ -841,8 +836,8 @@ static rr_status osd_rebuild_vbo(void) {
     }
     if (total == 0u) return RR_OK;
 
-    for (r = cy0; r < cy0 + inner_r; r++) {
-        for (c = cx0; c < cx0 + inner_c; c++) {
+    for (r = 0u; r < rows; r++) {
+        for (c = 0u; c < cols; c++) {
             uint8_t g = osd_cell_glyph(r, c);
             uint8_t attr;
             uint32_t key;

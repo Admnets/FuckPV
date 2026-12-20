@@ -164,7 +164,7 @@
         "shared",
         "bando"
       ],
-      "manifest_hash": "0xa997529516d761c1"
+      "manifest_hash": "0x08273f0f5090e39d"
     },
     {
       "id": "shared/props/bush",
@@ -239,5 +239,5 @@
       "manifest_hash": "0x1767584627e5be94"
     }
   ],
-  "catalog_hash": "0x7dd5fff860859815"
+  "catalog_hash": "0xbeb9bf5577532950"
 }

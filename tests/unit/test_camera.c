@@ -355,6 +355,15 @@ static void test_build_view(void) {
     CHECK(near_f(v.motion_x, -0.014579f, 2e-4f), "motion_x yaw golden");
     CHECK(near_f(v.motion_y, 0.0f, 1e-6f), "motion_y zero for yaw");
 
+    /* T-095 / HR-002-2d: below the canon 0.15 rad/s threshold the view is
+     * static (no motion-blur vector); roll_shear is unaffected. */
+    mt_vec3 wslow = { 0.0f, 0.0f, 0.1f };
+    mt_cam_build_view(&v, &lens, &rig, &pose, &wslow, NULL, 60.0f, 1280, 720);
+    CHECK(near_f(v.motion_x, 0.0f, 1e-7f) && near_f(v.motion_y, 0.0f, 1e-7f),
+          "motion zero below 0.15 rad/s threshold");
+    CHECK(v.roll_shear > 0.0f,
+          "roll_shear still follows angular rate below blur threshold");
+
     mt_vec3 wpitch = { 0.0f, 2.0f, 0.0f };
     mt_cam_build_view(&v, &lens, &rig, &pose, &wpitch, NULL, 60.0f, 1280, 720);
     float vhalf = lens.vfov_eff_deg * 0.5f * MT_DEG_TO_RAD;
@@ -604,6 +613,18 @@ static void test_link_eval(void) {
     CHECK(mt_link_eval(&l2, &d, drone_h, &idq, home_h, &idq, NULL, NULL, 0.0f) == MT_OK,
           "link multipath deterministic call");
     CHECK(memcmp(&l, &l2, sizeof(l)) == 0, "link deterministic bitwise");
+    /* T-095 / HR-002-2d: phase depends on geometry, never on elapsed time. */
+    mt_video_link lt;
+    CHECK(mt_link_eval(&lt, &d, drone_h, &idq, home_h, &idq, NULL, NULL, 1.57079633f) == MT_OK,
+          "link multipath t=pi/2 ok");
+    CHECK(lt.fade_db == l.fade_db && lt.snr_db == l.snr_db,
+          "multipath fade/SNR independent of sim_time (no periodic blur)");
+    mt_vec3 drone_hi = { 0.0f, 20.0f, -1000.0f };
+    mt_video_link lg;
+    CHECK(mt_link_eval(&lg, &d, drone_hi, &idq, home_h, &idq, NULL, NULL, 0.0f) == MT_OK,
+          "link multipath geometry change ok");
+    CHECK(lg.fade_db > l.fade_db + 5.0f,
+          "multipath fade follows real geometry change (height)");
 
     /* NO_ANTENNA / OVER_RANGE / config clamp. */
     d = link_base_desc();

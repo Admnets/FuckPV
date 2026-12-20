@@ -834,13 +834,23 @@ void mt_cam_build_view(mt_cam_view* out,
     }
 
     /* Motion vector за одну экспозицию (в локальных осях камеры GL). */
+    /* T-095 / HR-002-2d: canon threshold |omega_perp| > 0.15 rad/s - below it
+     * the view is treated as static, so residual hover wobble does not switch
+     * the motion-blur variant on; the smear scales with real angular rate. */
     float shutter = mt_is_finite(rig->shutter_s) ? rig->shutter_s : 0.0f;
     if (shutter < 0.0f) shutter = 0.0f;
     if (shutter > 0.0f && hfov_half > 1.0e-4f && vfov_half > 1.0e-4f) {
         mt_vec3 w_cam;
         mt_quat_unrotate_vec3(&w_cam, q_cam_body, w_frd);
-        o.motion_x = w_cam.y * shutter / hfov_half;
-        o.motion_y = -w_cam.x * shutter / vfov_half;
+        float wx = mt_is_finite(w_cam.x) ? w_cam.x : 0.0f;
+        float wy = mt_is_finite(w_cam.y) ? w_cam.y : 0.0f;
+        if (wx * wx + wy * wy > 0.15f * 0.15f) {
+            o.motion_x = wy * shutter / hfov_half;
+            o.motion_y = -wx * shutter / vfov_half;
+        } else {
+            o.motion_x = 0.0f;
+            o.motion_y = 0.0f;
+        }
     } else {
         o.motion_x = 0.0f;
         o.motion_y = 0.0f;
@@ -1026,7 +1036,12 @@ mt_status mt_link_eval(mt_video_link* out,
     float h_tx = drone_pos.y > 0.0f ? drone_pos.y : 0.0f;
     float h_rx = home_pos.y > 0.0f ? home_pos.y : 0.0f;
     float delta_d = 2.0f * h_tx * h_rx / d_eff;
-    float phi = CAM_TWO_PI_F * delta_d / lam + 2.0f * (mt_is_finite(sim_time_s) ? sim_time_s : 0.0f);
+    /* T-095 / HR-002-2d: phase follows the geometric path difference only
+     * (canon: phi = 2*pi*delta_d/lambda).  The old +2*sim_time_s term made
+     * ghost/fade oscillate every ~pi s while hovering, which read as a
+     * periodic motion blur unrelated to drone motion. */
+    (void)sim_time_s;
+    float phi = CAM_TWO_PI_F * delta_d / lam;
     float cphi = mt_cos(phi);
     float fade_db = -mp_gain * 9.0f * (0.5f - 0.5f * cphi);
     if (fade_db > 0.0f) fade_db = 0.0f;
@@ -1145,13 +1160,15 @@ void mt_analog_from_link(mt_analog_params* out,
     if (fade > 0.0f) fade = 0.0f;
     float fade_mag = mt_saturate(-fade / 9.0f);
     float ghost = 0.0f;
-    float ghost_px = 2.0f;
+    /* Canon echo delay: tau_echo = delta_d/c + 0.25 us for the cable/echo
+     * path; at FPV geometry delta_d/c is sub-ns, so 0.25 us * 13.85 px/us
+     * ~= 3.46 px.  The old up-to-24 px displacement produced a strong double
+     * image (T-095 / HR-002-2d). */
+    float ghost_px = mt_clampf(0.25f * 13.85f, 2.0f, 24.0f);
     if ((link->flags & MT_LINKF_MULTIPATH) != 0u) {
         ghost = mt_saturate(0.25f + 0.5f * fade_mag);
-        ghost_px = mt_clampf(2.0f + 22.0f * fade_mag, 2.0f, 24.0f);
     } else {
         ghost = mt_saturate(0.5f * fade_mag);
-        ghost_px = mt_clampf(2.0f + 11.0f * fade_mag, 2.0f, 24.0f);
     }
     float chroma_shift_px = 0.8f;
     float dirt = 0.2f;

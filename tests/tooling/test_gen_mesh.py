@@ -383,6 +383,30 @@ def main():
         check(all(0.0 <= u <= 1.0 and 0.0 <= v <= 1.0 for u, v in q_uvs)
               and max(u for u, _ in q_uvs) == 1.0,
               "quad UV0 in 0..1")
+        # T-095 / HR-002-2f: vertical label quad maps texture row 0 (v=0) to
+        # the top edge (max y), so text is not mirrored top-to-bottom.
+        q_pos = [struct.unpack_from("<3f", qd,
+                                    qi["vert_off"] + i * 32) for i in range(qi["vc"])]
+        top_v = [v for (x, y, z), (u, v) in zip(q_pos, q_uvs) if y > 0.0]
+        bot_v = [v for (x, y, z), (u, v) in zip(q_pos, q_uvs) if y < 0.0]
+        check(top_v and all(v == 0.0 for v in top_v) and
+              bot_v and all(v == 1.0 for v in bot_v),
+              "quad xy top edge v=0 / bottom edge v=1 (upright labels)")
+        bi = parse_mesh((out_a / "banner.mtmesh").read_bytes())
+        bd = bi["data"]
+        b_uvs = [struct.unpack_from("<2f", bd, bi["vert_off"] + i * 32 + 20)
+                 for i in range(bi["vc"])]
+        b_pos = [struct.unpack_from("<3f", bd, bi["vert_off"] + i * 32)
+                 for i in range(bi["vc"])]
+        # Banner mesh also contains rod cylinders; inspect the four cloth
+        # corners (x = +/-1.0, y = +/-0.25 for the default 2.0 x 0.5 m banner).
+        b_corner = [(p, uv) for p, uv in zip(b_pos, b_uvs)
+                    if abs(abs(p[0]) - 1.0) < 1e-4 and abs(abs(p[1]) - 0.25) < 1e-4]
+        b_top = [uv[1] for p, uv in b_corner if p[1] > 0.0]
+        b_bot = [uv[1] for p, uv in b_corner if p[1] < 0.0]
+        check(len(b_top) == 2 and all(v == 0.0 for v in b_top) and
+              len(b_bot) == 2 and all(v == 1.0 for v in b_bot),
+              "banner cloth top edge v=0 / bottom v=1 (upright BANDO text)")
         pq2 = write_spec(spec_dir / "quad2.json", {
             "type": "quad", "id": "quad2", "seed": 1, "lod": 1,
             "params": {"size_m": [1, 1], "two_sided": True}})

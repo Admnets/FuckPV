@@ -346,3 +346,9 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   вызовов `hid_enumerate()` (211/209/212/210/210 мс); однократное первичное
   перечисление при подключении реального HIDAPI-устройства сохранено (так же
   было и до фикса; публичный API `platform_hid` не расширялся).
+
+### T-095 (2026-12-20): OSD Betaflight полный 30×16, завершение
+
+- `render_retro` (`src/render/rr_core.c`): `osd_rebuild_vbo()` рисует весь канвас 30×16/53×20 без 80 % safe-area crop — реальный Betaflight OSD (крайние строки/колонки) помещается полностью; cleanroom-раскладка в центре не менялась. Добавлены unit- и real-GL-проверки угловых ячеек (0,0) и (15,29).
+- `camera`/`video_link`: multipath без временной фазы (geom-only), ghost offset ~3.46 px, порог motion blur 0.15 рад/с; `mtgen/meshbase.py`: вертикальные label-квады с v=0 на верхней кромке (BANDO/RING прямо), перегенерированы уровни/ассеты/эталоны.
+- Проверки clang-cl 20.1.8: cleanroom preset `windows-clangcl-cleanroom` `ctest -LE slow -j4` — 55/55 PASS; betaflight preset `windows-clangcl` `ctest -LE "slow|level" -j4` — 61/61 PASS (включая `mt_app_gl_smoke`, `mt_app_e2e`); гейты `check_deps/check_flags/check_symbols/check_mojibake` OK; замеры ускорения — `docs/perf/render_retro.md` §28. `include/mt_api/*` не менялись.

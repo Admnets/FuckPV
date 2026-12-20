@@ -9,49 +9,49 @@
     {
       "name": "race_ring",
       "level": "levels/race_ring/race_ring.mtlvl",
-      "level_content_hash": "0x6b4999df9dd8cf6c",
+      "level_content_hash": "0x39aa00aff3ec6ea4",
       "hashes": [
         {
           "name": "start_spawn",
           "spec": "10.331,1.2,54.105,59.420,0.000,120",
-          "rr_ref_hash": "0xaf7a30b3b2738153"
+          "rr_ref_hash": "0x00bcfd7d9cc37806"
         },
         {
           "name": "start_gate",
           "spec": "0,4.0,62,0.000,-4.000,110",
-          "rr_ref_hash": "0xeb9aa0dfea13f3b7"
+          "rr_ref_hash": "0x5501452c43cf66a7"
         },
         {
           "name": "arena_overview",
           "spec": "0,28,20,0.000,-55.000,110",
-          "rr_ref_hash": "0x231c70d130b86d6e"
+          "rr_ref_hash": "0xd77089a6175652f8"
         },
         {
           "name": "gate_01_west",
           "spec": "-22,4,30,-70.000,-4.400,110",
-          "rr_ref_hash": "0x340a74fd54f5b7fc"
+          "rr_ref_hash": "0xc1f4f18aefad2b65"
         },
         {
           "name": "warehouse_corner",
           "spec": "14,6,16,-41.200,-8.000,100",
-          "rr_ref_hash": "0x7bce1ae48190562f"
+          "rr_ref_hash": "0x68c86eaf42209ce6"
         },
         {
           "name": "tower_gate_03",
           "spec": "20,10,-18,-47.000,-7.900,110",
-          "rr_ref_hash": "0xedbe8b7274efc233"
+          "rr_ref_hash": "0xfef4040ed15e48dd"
         },
         {
           "name": "east_ring",
           "spec": "60,30,0,-90.000,-35.000,110",
-          "rr_ref_hash": "0xaec49ab5104bc9f0"
+          "rr_ref_hash": "0xd8d919299fb234d4"
         }
       ]
     },
     {
       "name": "bando",
       "level": "levels/bando/bando.mtlvl",
-      "level_content_hash": "0xb4b1f0718ac0a482",
+      "level_content_hash": "0x868dac5454fcb330",
       "hashes": [
         {
           "name": "start_spawn",
@@ -71,17 +71,17 @@
         {
           "name": "container_maze",
           "spec": "-10,5,26,-25.500,-4.900,110",
-          "rr_ref_hash": "0xb4a4594138a47895"
+          "rr_ref_hash": "0xbd557374f89dd178"
         },
         {
           "name": "silo_pipe",
           "spec": "5,8,0,-14.000,5.000,110",
-          "rr_ref_hash": "0x1c4cd81ed2b29abf"
+          "rr_ref_hash": "0x08e448eca37415be"
         },
         {
           "name": "frame_crane",
           "spec": "20,12,30,68.200,-8.800,110",
-          "rr_ref_hash": "0xbe89edfb5bae5f39"
+          "rr_ref_hash": "0x709edff7ea9e9ecc"
         },
         {
           "name": "arch_view",
