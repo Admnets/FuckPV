@@ -1515,3 +1515,12 @@
 - decisions: Добавлен §0 ORCHESTRATOR.md: по умолчанию main, одной фразы с именем ветки достаточно; в не-main ветке она родительская, дочерние PR сливаются в неё, main не изменяется (можно читать/fetch/merge main в свою ветку), один CI на родительской ветке; модели: giga — GigaChat 4 Reasoning, hy4 — Hy4 Flash, иначе DeepSeek v4.1 Flash, при недоступности спросить; все новые локальные ID (T/RESEARCH/AUDIT/ADR/HR/L/SPIKE и т.п.) с суффиксом -<BRANCH_NAME> (полное имя ветки), глобальные номера присваивает main-оркестратор при слиянии; §13 и §15 дополнены областью действия, AGENTS.md п.8/10/15 обновлены
 - next: Не-main оркестраторы руководствуются §0; новые ветки называют модель в имени (giga/hy4), локальные ID — с суффиксом -<BRANCH_NAME>
 - refs: docs/ORCHESTRATOR.md §0; §13; §15; AGENTS.md; L-162
+
+## L-001-giga — 2026-12-20 — giga: синхронизация с main, статусы паритета и remote gitverse
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Синхронизировать рабочую ветку giga с обновлённым main; отметить T-126-giga, T-127-giga, T-128-giga как выполняемые другим оркестратором; зафиксировать подключение второго remote gitverse для ветки giga без изменения GitHub
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; python scripts/check_mojibake.py → PASS; git diff --check → PASS; main не изменён (563521f)
+- decisions: T-126-giga, T-127-giga, T-128-giga помечены «выполняется другим оркестратором» (ветка hy4-p0-parity; в giga не запускать); T-139-giga — remote gitverse (`git@gitverse.ru:kotik1337/FuckPV.git`) подключён, SSH-ключ пользователя добавлен, ветка giga запушена в origin и gitverse; локальные ID ветки giga — с суффиксом -giga по §0
+- next: Продолжать работу оркестратора ветки giga по §0
+- refs: T-126-giga; T-127-giga; T-128-giga; T-139-giga; L-001-giga; main 563521f
