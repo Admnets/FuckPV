@@ -161,6 +161,58 @@ void mt_app_window_drawable_size(const mt_app_window *w, int *out_w, int *out_h)
         *out_h = hh;
 }
 
+/* T-094 (HR-002-2g): буквенные клавиши маппятся по физическому scancode,
+ * чтобы R/P/O/L/Q/E/W/A/S/D работали независимо от раскладки (RU/EN):
+ * SDL_Keycode зависит от активной раскладки (на RU физическая R даёт не SDLK_R).
+ * Keycode остаётся fallback для синтезированных событий без scancode. */
+static uint8_t map_sdl_scancode(SDL_Scancode sc, SDL_Keymod mod) {
+    switch (sc) {
+    case SDL_SCANCODE_UP:
+    case SDL_SCANCODE_W:
+        return (uint8_t)MT_APP_KEY_UP;
+    case SDL_SCANCODE_DOWN:
+    case SDL_SCANCODE_S:
+        return (uint8_t)MT_APP_KEY_DOWN;
+    case SDL_SCANCODE_LEFT:
+    case SDL_SCANCODE_A:
+        return (uint8_t)MT_APP_KEY_LEFT;
+    case SDL_SCANCODE_RIGHT:
+    case SDL_SCANCODE_D:
+        return (uint8_t)MT_APP_KEY_RIGHT;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER:
+    case SDL_SCANCODE_SPACE:
+        return (uint8_t)MT_APP_KEY_CONFIRM;
+    case SDL_SCANCODE_ESCAPE:
+    case SDL_SCANCODE_BACKSPACE:
+        return (uint8_t)MT_APP_KEY_BACK;
+    case SDL_SCANCODE_P:
+        return (uint8_t)MT_APP_KEY_PAUSE;
+    case SDL_SCANCODE_R:
+        return (uint8_t)MT_APP_KEY_RESTART;
+    case SDL_SCANCODE_Q:
+        return (uint8_t)MT_APP_KEY_TAB_PREV;
+    case SDL_SCANCODE_E:
+        return (uint8_t)MT_APP_KEY_TAB_NEXT;
+    case SDL_SCANCODE_TAB:
+        return (uint8_t)((mod & SDL_KMOD_SHIFT) ? MT_APP_KEY_TAB_PREV : MT_APP_KEY_TAB_NEXT);
+    case SDL_SCANCODE_DELETE:
+        return (uint8_t)MT_APP_KEY_DELETE;
+    case SDL_SCANCODE_PAGEUP:
+        return (uint8_t)MT_APP_KEY_PAGE_UP;
+    case SDL_SCANCODE_PAGEDOWN:
+        return (uint8_t)MT_APP_KEY_PAGE_DOWN;
+    case SDL_SCANCODE_L:
+        return (uint8_t)MT_APP_KEY_LANG;
+    case SDL_SCANCODE_O:
+        return (uint8_t)MT_APP_KEY_OSD_TOGGLE;
+    case SDL_SCANCODE_F3:
+        return (uint8_t)MT_APP_KEY_DEBUG;
+    default:
+        return (uint8_t)MT_APP_KEY_UNKNOWN;
+    }
+}
+
 static uint8_t map_sdl_key(SDL_Keycode key, SDL_Keymod mod) {
     switch (key) {
     case SDLK_UP:
@@ -255,7 +307,9 @@ void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
             break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP: {
-            uint8_t code = map_sdl_key(e.key.key, e.key.mod);
+            uint8_t code = map_sdl_scancode(e.key.scancode, e.key.mod);
+            if (code == (uint8_t)MT_APP_KEY_UNKNOWN)
+                code = map_sdl_key(e.key.key, e.key.mod);
             if (code != (uint8_t)MT_APP_KEY_UNKNOWN &&
                 out->key_count < (uint8_t)MT_APP_MAX_KEYS_PER_POLL) {
                 mt_app_key_event *ke = &out->keys[out->key_count++];

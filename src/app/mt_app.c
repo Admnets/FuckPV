@@ -20,6 +20,7 @@
 #include "mt_api/camera.h"
 #include "mt_api/render_retro.h"
 
+#include "app_level_colliders.h"
 #include "app_settings.h"
 #include "app_ui_assets.h"
 #include "mt_preset.h"
@@ -88,7 +89,8 @@ typedef enum {
     SCEN_CALIB,
     SCEN_INPUT,
     SCEN_QUIT,
-    SCEN_SELECT
+    SCEN_SELECT,
+    SCEN_RESTART
 } app_scenario;
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
@@ -385,8 +387,17 @@ static const scen_key g_keys_select[] = {
     {15, MT_APP_KEY_DOWN, 0},     {18, MT_APP_KEY_UP, 1},       {19, MT_APP_KEY_UP, 0},
     {22, MT_APP_KEY_TAB_NEXT, 1}, {23, MT_APP_KEY_TAB_NEXT, 0}, {26, MT_APP_KEY_DOWN, 1},
     {27, MT_APP_KEY_DOWN, 0},     {30, MT_APP_KEY_TAB_PREV, 1}, {31, MT_APP_KEY_TAB_PREV, 0},
-    {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0}, {50, MT_APP_KEY_CONFIRM, 1},
+    {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0},     {50, MT_APP_KEY_CONFIRM, 1},
     {51, MT_APP_KEY_CONFIRM, 0}};
+
+/* T-094 (HR-002-2g): R в полёте после 3 с (раньше UI молча не открывал модалку
+ * над FLIGHT) и R в паузе (раньше UI игнорировал R в PAUSE). Оба должны
+ * перезапускать полёт (RESTART quick=1; из PAUSE — возврат во FLIGHT). */
+static const scen_key g_keys_restart[] = {
+    {5, MT_APP_KEY_CONFIRM, 1},   {6, MT_APP_KEY_CONFIRM, 0},   {10, MT_APP_KEY_CONFIRM, 1},
+    {11, MT_APP_KEY_CONFIRM, 0},  {205, MT_APP_KEY_RESTART, 1}, {206, MT_APP_KEY_RESTART, 0},
+    {212, MT_APP_KEY_PAUSE, 1},   {213, MT_APP_KEY_PAUSE, 0},   {216, MT_APP_KEY_RESTART, 1},
+    {217, MT_APP_KEY_RESTART, 0}};
 
 typedef struct {
     int enabled;
@@ -451,6 +462,8 @@ static const char *scenario_name(app_scenario s) {
         return "quit";
     case SCEN_SELECT:
         return "select";
+    case SCEN_RESTART:
+        return "restart";
     default:
         return "none";
     }
@@ -472,6 +485,8 @@ static int scenario_default_frames(app_scenario s) {
         return 30;
     case SCEN_SELECT:
         return 60;
+    case SCEN_RESTART:
+        return 230;
     default:
         return 60;
     }
@@ -973,6 +988,15 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
         err_msg("MT-E-CONFIG", "cp_create failed (preset/level config)");
         return 1;
     }
+    {
+        uint32_t ncoll = 0u;
+        if (app_level_colliders_apply(nw, ctx->level, &ncoll) < 0) {
+            cp_destroy(nw);
+            err_msg("MT-E-CONFIG", "level colliders failed");
+            return 1;
+        }
+        printf("mt_app: COLLIDERS count=%u\n", (unsigned)ncoll);
+    }
     cp_reset(nw, &desc, desc.master_seed);
     if (!ctx->sim.fc) {
         ctx->sim.fc = fc_create(&fcfg, NULL);
@@ -1464,6 +1488,8 @@ static ui_key app_ui_key_from_code(uint8_t code) {
     }
 }
 
+static int app_try_restart(app_ctx *ctx);
+
 static void app_push_key(app_ctx *ctx, uint8_t code, int pressed, int repeat) {
     ui_key_event ev;
     ui_key key;
@@ -1472,6 +1498,13 @@ static void app_push_key(app_ctx *ctx, uint8_t code, int pressed, int repeat) {
     key = app_ui_key_from_code(code);
     if (key == UI_KEY_NONE)
         return;
+    /* T-094 (HR-002-2g): R — горячий рестарт в полёте/паузе. UI не обрабатывает
+     * R в PAUSE и не может открыть модалку поверх FLIGHT (accepts_modal=0),
+     * поэтому после 3 с полёта R «молчал»; приложение обрабатывает R само. */
+    if (key == UI_KEY_RESTART && pressed && !repeat) {
+        if (app_try_restart(ctx))
+            return;
+    }
     memset(&ev, 0, sizeof(ev));
     ev.struct_size = (uint32_t)sizeof(ev);
     ev.key = key;
@@ -1539,6 +1572,28 @@ static void app_reset_flight(app_ctx *ctx) {
     mt_cam_vib_init(&ctx->scene.vib);
     ctx->font_loaded = 0;
     ctx->last_font_rev = 0xFFFFFFFFu;
+}
+
+static int app_try_restart(app_ctx *ctx) {
+    ui_screen scr = ctx->uist.screen;
+    if (scr != UI_SCREEN_FLIGHT && scr != UI_SCREEN_PAUSE && scr != UI_SCREEN_OSD_MENU)
+        return 0;
+    if (!ctx->sim.world || !ctx->sim.fc)
+        return 0;
+    /* R в открытой модалке подтверждения рестарта — подтвердить. */
+    if (ctx->uist.modal == (uint8_t)UI_MODAL_CONFIRM_RESTART) {
+        (void)ui_close_modal(ctx->ui, &ctx->uist, 1u, (mt_tick_t)ctx->app_tick);
+        return 1;
+    }
+    if (ctx->uist.modal != (uint8_t)UI_MODAL_NONE &&
+        ctx->uist.modal != (uint8_t)UI_MODAL_ERROR_BANNER)
+        return 1;
+    if (scr != UI_SCREEN_FLIGHT)
+        (void)ui_go(ctx->ui, &ctx->uist, UI_SCREEN_FLIGHT, (mt_tick_t)ctx->app_tick);
+    app_reset_flight(ctx);
+    ctx->flight_active = 1;
+    printf("mt_app: RESTART quick=1\n");
+    return 1;
 }
 
 static void app_fail_flight_start(app_ctx *ctx) {
@@ -1701,6 +1756,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
         keys = g_keys_select;
         n = sizeof(g_keys_select) / sizeof(g_keys_select[0]);
         break;
+    case SCEN_RESTART:
+        keys = g_keys_restart;
+        n = sizeof(g_keys_restart) / sizeof(g_keys_restart[0]);
+        break;
     default:
         break;
     }
@@ -1831,7 +1890,7 @@ static void usage(FILE *out) {
             "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
             "              [--width W] [--height H] [--frames N]\n"
             "              [--headless | --smoke]\n"
-            "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|select]\n"
+            "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|select|restart]\n"
             "              [--settings <file>] [--no-save]\n"
             "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
             "              [--input auto|synthetic|keyboard]\n"
@@ -1879,6 +1938,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_QUIT;
     else if (strcmp(s, "select") == 0)
         *out = SCEN_SELECT;
+    else if (strcmp(s, "restart") == 0)
+        *out = SCEN_RESTART;
     else
         return 0;
     return 1;

@@ -455,6 +455,7 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check((_num(out, "osd_seq") or 0) > 0, "e2e stage4: osd_seq=0 (no OSD telemetry)")
     chk.check(extract_field(out, "osd") == "1", "e2e stage4: osd flag != 1")
     chk.check("SPAWN " in out and "grounded=1" in out, "e2e stage4: no grounded SPAWN log")
+    chk.check("COLLIDERS count=43" in out, "e2e stage4: race_ring colliders not in physics")
 
     # 1b) T-086 (HR-001-01): выбор пресета/уровня клавиатурой без старта полёта.
     r = run([app, "--headless", "--scenario", "select", "--frames", "40",
@@ -495,6 +496,7 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"e2e select-start: pos_y={pos_y} did not take off / fell")
     chk.check(vel_y is not None and abs(vel_y) < 100.0,
               f"e2e select-start: vel_y={vel_y} non-finite")
+    chk.check("COLLIDERS count=204" in out, "e2e select-start: bando colliders not in physics")
 
     # 2) stage4-bando: выбор пресета 3" и уровня bando через UI; запуск БЕЗ
     #    --frames проверяет дефолтную длину сценария (T-090 / A-005: 140
@@ -507,6 +509,7 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"e2e bando: default frames != 140 ({extract_field(out, 'frames')})")
     chk.check("bando.mtlvl" in out, "e2e bando: bando level not loaded")
     chk.check("drone_3_cinewhoop.json" in out, "e2e bando: 3in preset not applied")
+    chk.check("COLLIDERS count=204" in out, "e2e bando: bando colliders not in physics")
     chk.check("SCREEN from=levels to=flight" in out, "e2e bando: no flight")
     chk.check("SCREEN from=flight to=pause" in out, "e2e bando: pause not reached by default")
     chk.check("MODAL_OPEN modal=2" in out, "e2e bando: exit modal not opened")
@@ -628,6 +631,19 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
              "--hid-profile", str(hid_out)], work, timeout=60)
     chk.check(r.returncode == 0, f"e2e calib: profile reload rc={r.returncode}: {r.stderr.strip()}")
     chk.check("hid_profile_loaded=1" in r.stdout, "e2e calib: profile not reloaded")
+
+    # 5b) T-094 (HR-002-2g): R в полёте после 3 с (раньше модалка не открывалась
+    #     над FLIGHT и R молчал) и R в паузе (раньше UI игнорировал R в PAUSE).
+    r = run([app, "--headless", "--scenario", "restart", "--no-save"], work, timeout=180)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e restart rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=restart frames=230" in out, "e2e restart: scenario/frames")
+    chk.check(out.count("RESTART quick=1") == 2,
+              f"e2e restart: RESTART quick count={out.count('RESTART quick=1')} (want 2)")
+    chk.check("SCREEN from=flight to=pause" in out, "e2e restart: pause not reached")
+    chk.check("SCREEN from=pause to=flight" in out, "e2e restart: R in pause did not resume")
+    chk.check("ui_screen=flight" in out, "e2e restart: final screen != flight")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e restart: nan/dropped")
 
     # 6) quit: Esc -> модалка CONFIRM_QUIT_APP -> подтверждение -> UI_REQ_QUIT_APP.
     r = run([app, "--headless", "--scenario", "quit", "--no-save"], work, timeout=60)

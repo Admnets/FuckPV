@@ -18,6 +18,7 @@
 #include "mt_api/core_physics.h"
 #include "mt_api/core_math.h"
 #include "mt_api/mt_constants.h"
+#include "cp_world_geom.h"
 
 #include <string.h>
 
@@ -280,6 +281,23 @@ void cp_set_env(cp_world* w, const cp_env_state* env) {
 void cp_get_desc(const cp_world* w, cp_desc* out) {
     if (!w || !out) return;
     *out = w->desc;
+}
+
+/* ---------------- private geometry extension (cp_world_geom.h, T-094) ---------------- */
+
+mt_status cp_world_set_materials(cp_world* w, const cb_material* mats, uint32_t count) {
+    if (!w || !w->body) return MT_ERR_INVALID;
+    return cb_world_set_materials(w->body, mats, count);
+}
+
+mt_status cp_world_add_obb(cp_world* w, const cb_obb_desc* obb, uint32_t* out_index) {
+    if (!w || !w->body) return MT_ERR_INVALID;
+    return cb_world_add_obb(w->body, obb, out_index);
+}
+
+mt_status cp_world_finalize_geometry(cp_world* w) {
+    if (!w || !w->body) return MT_ERR_INVALID;
+    return cb_world_finalize(w->body);
 }
 
 /* ---------------- step ---------------- */

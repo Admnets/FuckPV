@@ -49,3 +49,11 @@ NaN/стресс 50k, детерминизм) PASS; `ctest -LE slow -j4` 35/35 P
 
 **Следующий шаг:** Stage 2 — `fc_sitl` (Betaflight 4.5.1 SITL / clean-room FC для web) и hover-реплей
 60 с с реальным ZOH-входом FC; загрузчик JSON-пресетов для `mt_sim`/`mt_app`.
+
+**T-094 (2026-12-20): приватное расширение геометрии мира (HR-002-2e).** Добавлен приватный
+заголовок `src/core/physics/cp_world_geom.h` (не публичный ABI, `include/mt_api/*` не менялся):
+`cp_world_set_materials`, `cp_world_add_obb`, `cp_world_finalize_geometry` — тонкие обёртки над
+`cb_world_set_materials/add_obb/finalize` для интеграционного слоя (`src/app`), чтобы перенести
+статический `COLL` уровня в `cb_world`. Тик, `cp_state_hash`, валидация и детерминизм не менялись
+(`det_*` PASS против прежних golden); `level_colliders_test` проверяет посадку на OBB/convex
+уровня и детерминизм.

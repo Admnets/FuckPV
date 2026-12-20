@@ -352,3 +352,51 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - `render_retro` (`src/render/rr_core.c`): `osd_rebuild_vbo()` рисует весь канвас 30×16/53×20 без 80 % safe-area crop — реальный Betaflight OSD (крайние строки/колонки) помещается полностью; cleanroom-раскладка в центре не менялась. Добавлены unit- и real-GL-проверки угловых ячеек (0,0) и (15,29).
 - `camera`/`video_link`: multipath без временной фазы (geom-only), ghost offset ~3.46 px, порог motion blur 0.15 рад/с; `mtgen/meshbase.py`: вертикальные label-квады с v=0 на верхней кромке (BANDO/RING прямо), перегенерированы уровни/ассеты/эталоны.
 - Проверки clang-cl 20.1.8: cleanroom preset `windows-clangcl-cleanroom` `ctest -LE slow -j4` — 55/55 PASS; betaflight preset `windows-clangcl` `ctest -LE "slow|level" -j4` — 61/61 PASS (включая `mt_app_gl_smoke`, `mt_app_e2e`); гейты `check_deps/check_flags/check_symbols/check_mojibake` OK; замеры ускорения — `docs/perf/render_retro.md` §28. `include/mt_api/*` не менялись.
+
+### T-094 (2026-12-20): коллизии препятствий (HR-002-2e) и рестарт R (HR-002-2g)
+
+- **Корень 2e (подтверждено):** `mt_app` создавал `cp_world` только из `cp_desc` пресета —
+  физический мир содержал бесконечную плоскость земли и НЕ получал геометрию уровня: секция
+  `COLL` `.mtlvl` была доступна только рендеру и raycast'у спавна (`rr_level_*`). Поэтому дрон
+  пролетал сквозь все коллайдеры уровня (в `src/app` не было ни одного `cb_world_add_obb/mesh`,
+  а публичный `core_physics.h` не имел функции передачи геометрии). Дефект воспроизведён в
+  детерминированном тесте: тело, отпущенное над стеной, падало сквозь неё до земли.
+- **Фикс 2e:** `src/app/app_level_colliders.c/.h` читает `COLL` загруженного `.mtlvl`
+  (`rr_level_internal.h`) и переносит статические OBB (`box`; для `convex` — локальный AABB по
+  вершинам хвоста, чтобы центр/полуразмеры учитывали смещение локальных вершин) + материалы
+  (`friction`/`restitution` из заголовка, дедупликация, до 32 пар) в `cp_world`; геометрия
+  финализируется до первого тика. Расширение фасада — приватный `src/core/physics/cp_world_geom.h`
+  (`cp_world_add_obb/set_materials/finalize_geometry`), без изменений `include/mt_api/*` и тика.
+  `scene_rebind` вызывает перенос при каждом создании мира (старт/смена уровня/пресета) и пишет
+  `COLLIDERS count=N` (race_ring 43, bando 204). CCD и дискретные контакты `core_body` не
+  менялись (при 8 кГц и радиусе ≥0,055 м туннелирования нет; OBB/материалы уже поддерживались
+  `cb_collide.c`). Детерминизм сохранён: добавление OBB детерминировано, `cb_hash` геометрию не
+  хеширует, `det_*` goldens совпадают.
+- **Корень 2g (подтверждено):** (1) в `ui_keys.c` R в FLIGHT при `flight_ticks > 3 с` вызывает
+  `ui_open_modal(CONFIRM_RESTART)`, но FLIGHT не принимает модалки (`accepts_modal=0`) —
+  запрос молча отклонялся, рестарт не происходил (работал только в первые 3 с); (2) в PAUSE
+  `UI_KEY_RESTART` вообще не обрабатывается; (3) буквенные клавиши в `mt_window_sdl.c`
+  маппились по `SDL_Keycode`, зависящему от раскладки (на RU физическая R даёт не `SDLK_R`).
+- **Фикс 2g:** `src/app/mt_app.c` — `app_push_key` перехватывает R (press, без auto-repeat): в
+  FLIGHT/PAUSE/OSD_MENU выполняет `app_reset_flight` и `RESTART quick=1`, из PAUSE возвращает
+  во FLIGHT (`ui_go`), в открытой модалке `CONFIRM_RESTART` подтверждает её; `src/ui/**` не
+  менялся. `src/platform/mt_window_sdl.c` — маппинг по физическому `SDL_Scancode` с fallback на
+  `SDL_Keycode` (раскладка RU/EN не влияет на R/P/O/L/Q/E/W/A/S/D).
+- **Регрессия:** `tests/unit/test_level_colliders.c` (ctest `level_colliders_test`, 29 проверок) —
+  `app_level_colliders_apply` (43/204), посадка на верх `col_wall_n` race_ring (y≈50,085) и на
+  convex `col_silo` bando (y≈24,085), контроль без коллайдеров (проваливается), детерминизм
+  двух прогонов; `tests/tooling/test_mt_app.py` — новый сценарий `restart` (R после 3 с полёта
+  и R в паузе → 2×`RESTART quick=1`, `pause→flight`) и проверки `COLLIDERS count=43/204`;
+  `mt_app_e2e` — 150 проверок.
+- **Проверки T-094 (локально, clang-cl 20.1.8 + lld-link, preset `windows-headless-nosdl`,
+  `-DMT_ENABLE_SDL=OFF`):** `level_colliders_test` PASS (29); `mt_app_e2e` PASS (150),
+  `mt_app_smoke` PASS (58); `core_body_unit`, `core_physics_unit`, `flight_control_e2e`,
+  `det_hover/step/terminal/crash`, `det_hover_fc` PASS; `check_deps` OK (14), `check_mojibake` OK
+  (645), `check_flags` OK (30, clang-cl), `check_symbols` OK (8 библиотек, 67 035 инструкций);
+  SDL-ветка `mt_window_sdl.c` проверена синтаксически clang-cl `/Zs` с заголовками SDL3
+  (`/W4 /WX`). Полный `ctest`/SDL-сборка/Betaflight — на CI PR.
+- **Отклонения:** trimesh-коллайдеры (`COLL.type=2`) в текущих уровнях отсутствуют и
+  пропускаются; для `convex` используется ограничивающий OBB (в уровнях один convex — silo);
+  R в FLIGHT теперь всегда быстрый рестарт без модалки подтверждения (модалка остаётся в
+  PAUSE-меню и подтверждается R/Enter); бут-оверлей после R не перезапускается; `include/mt_api/*`
+  не менялись.
