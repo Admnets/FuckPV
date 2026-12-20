@@ -1407,3 +1407,12 @@
 - decisions: Ответы PO: (1) постобработка — общий выключатель + тонкая настройка частей/эффектов; (2) быстрые пресеты — гибрид: Performance без тяжёлых FPV-эффектов (только visibility contrast+presharp), Competitive с лёгкими FPV-эффектами; (3) режим окна и разрешение ОТВЯЗАНЫ от пресетов (хранятся отдельно); (4) старт с Performance + подсказка, Ultra/True только вручную с предупреждением. План: T-114 7 пресетов/Custom/settings_graphics.json/UI; T-115 toggle post + compile-time шейдеры; T-116 visibility contrast+presharp; T-117 масштабы/SSAA/borderless + независимые окно/разрешение; T-118 финальный 1080p composite; T-119 UI batching ≤250 DC; T-120 sky/world шейдеры; T-121 CPU bando/BF; T-122 приёмка 9600GT 1080p clean stand; T-123 P2 динамическое разрешение. Все planned, не запускать без указания PO; AUDIT-010 зависит от T-114…T-123
 - next: Ждать указаний PO по запуску T-114…T-123; задачи не начинать
 - refs: T-089; PO note 2026-12-20; T-114…T-123; AUDIT-010; L-150
+
+## L-152 — 2026-12-20 — Правило волн/CI и приоритеты оптимизации графики T-114…T-123
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Добавить правило оркестратора: не ждать CI на каждом PR, один прогон CI после слияния волны в main; приоритизировать T-114…T-123 по эффекту/стоимости на основе RESEARCH-09 и решений PO
+- files: AGENTS.md; docs/ORCHESTRATOR.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; check_mojibake проверяется при коммите; код/сборки не запускались
+- decisions: Волны: CI не ждётся на каждом PR; после слияния волны в main один прогон CI; красный CI — fix-задача субагенту и следующий один прогон CI. Очередь 1: T-115 (compile-time шейдеры/переключатели постобработки, −11…−25 мс), T-117 (масштаб 25–100% + borderless/fullscreen, −9…−13 мс present), T-116 (visibility contrast+presharp, после T-115). Очередь 2: T-114, T-118, T-119, T-120, T-121, T-122, T-123. Зависимость T-115/T-117 от T-114 снята; T-114 зависит от T-115..T-117
+- next: Создать worktree и запустить волну 1: T-115 и T-117 параллельно
+- refs: RESEARCH-09; T-114…T-123; L-151
