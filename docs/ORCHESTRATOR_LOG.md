@@ -1569,3 +1569,12 @@
 - decisions: соответствие T-125 -> T-125-hy4-p0-parity, T-126 -> T-126-hy4-p0-parity, T-127 -> T-127-hy4-p0-parity, T-128 -> T-128-hy4-p0-parity, T-129 -> T-129-hy4-p0-parity, T-130 -> T-130-hy4-p0-parity, T-138 -> T-138-hy4-p0-parity. Старые номера остаются только в исторических записях журнала L-162...L-167, названиях веток и заголовках уже закрытых PR — эти записи не переписываются. Новые локальные ID не резервируют глобальные номера main; при слиянии hy4-p0-parity в main оркестратор main присвоит глобальные номера и зафиксирует соответствие. T-130 ещё в работе: владельцу задачи передано имя нового ID для коммита/PR.
 - next: дождаться PR T-130-hy4-p0-parity, принять и слить в hy4-p0-parity; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по зависимостям
 - refs: §0; T-125-hy4-p0-parity; T-126-hy4-p0-parity; T-127-hy4-p0-parity; T-128-hy4-p0-parity; T-129-hy4-p0-parity; T-130-hy4-p0-parity; T-138-hy4-p0-parity; L-167
+
+## L-002-hy4-p0-parity — 2026-12-21 — T-130-hy4-p0-parity принята; после слияния запущен CI
+- actor: orchestrator (hy4-flash-free/high)
+- task: Код-ревью PR #126, локальные гейты, squash-слитие в hy4-p0-parity и один CI-прогон после волны
+- files: src/fc_sitl/fc_parity.h/.c; src/fc_sitl/fc_cleanroom.c; tests/unit/test_fc_parity.c; tests/unit/test_fc_sitl.c; tests/unit/test_flight_control_e2e.c; tests/replays/hover_fc.mtreplay; tests/determinism/golden/hover_fc.hashes; docs/handoff/fc_sitl.md; docs/perf/fc_sitl.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: cleanroom ctest -LE "slow|level" -j4 — 58/58 PASS; test_fc_parity 128048/0; fc_sitl_unit 358/0; flight_control_e2e 131/0; check_deps/flags/symbols/mojibake PASS; clang-format на новых файлах PASS; golden hover_fc final 0x178bb4a0ef24bd8d (две генерации байт-идентичны, 3 replay, run_determinism OK); CI запущены: ci run 50658138279, betaflight-desktop run 50658141082
+- decisions: PR #126 закрыт с пометкой, что squash-слитие сделано только в hy4-p0-parity; include/mt_api не менялся; hover_bf не трогался; BF host-HAL и e2e-компаратор остаются за T-131-hy4-p0-parity и T-133-hy4-p0-parity; main не изменялся
+- next: дождаться зелёного CI 50658138279/50658141082; затем по указанию PO запустить T-131-hy4-p0-parity (BF host-HAL) и T-132-hy4-p0-parity (yaw limit)
+- refs: T-130-hy4-p0-parity; ADR-040; PR #126; fde589e; L-001-hy4-p0-parity
