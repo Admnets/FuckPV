@@ -179,3 +179,26 @@ GCC 16.2.0 MinGW, Release/Ninja) пять подряд вызовов `hid_enume
   9/63 101 и 10/144 290 инструкций).
 - Наблюдение вне T-093: на GeForce 9600 GT кадр меню рисует ~510 draw calls
   (~35–75 мс/кадр), это отдельная производительность рендера UI, не фриз.
+
+## 7. T-096 (2026-12-20): вариант C — постоянный SNR (HR-002-2c, Q3)
+
+- **Стоимость кадра.** В режиме варианта C (`snr_fixed=1`, по умолчанию)
+  `vl_eval_link_core()` не передаёт occlusion-колбэк в `mt_link_eval()`:
+  `ray_calls=0` на кадр вместо прежних `1+fresnel_samples` (для blocked/clear
+  в `race_ring` unit-тест фиксирует 5 вызовов `rr_level_raycast` в физическом
+  режиме `snr_fixed=0`). Остальной расчёт `mt_link_eval` (Friis/FSPL, шум)
+  выполняется без аллокаций; SNR/поля радиолинка переопределяются
+  детерминированно, `analog` при 40 дБ чистый.
+- **Headless-замеры (Windows, clang-cl 20.1.8, `windows-headless-nosdl`,
+  `build/windows-headless-nosdl`):** `mt_app --headless --scenario stage4
+  --frames 600 --width 1280 --height 720 --no-save` — 399 мс процесса;
+  `mt_app --headless --scenario snr --frames 100 --no-save` — 152 мс
+  (включая запуск/загрузку уровня/UI-ассетов; GL-бенчмарк в T-096 не
+  перемерялся — по правилу T-107/T-108 полная SDL-сборка только в CI).
+- **Тесты/гейты (тот же стенд; после синхронизации с main/T-094):**
+  `video_link_unit` — 285 проверок, `mt_app_smoke` — 63, `mt_app_e2e` — 164
+  (включая T-094 `restart`/`COLLIDERS`), `level_colliders_test` — 29; целевой
+  `ctest` — 4/4 PASS; `check_deps` OK (14), `check_flags` OK (30, clang-cl),
+  `check_symbols --platform windows` OK (8 библиотек, 67 141 инструкция),
+  `check_mojibake` OK (653 файла, 128 бинарных). В `mt_app` добавлены поля
+  сводки `snr_fixed=`, `snr_set_db=`, `snr_manual=` и лог `SNR_MANUAL`.

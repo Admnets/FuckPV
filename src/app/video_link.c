@@ -125,6 +125,38 @@ void mt_vl_config_default(mt_vl_config* cfg) {
     cfg->link.fresnel_samples = 4;
     mt_analog_defaults(&cfg->tuning);
     cfg->feature_mask = 0u;
+    /* T-096 (HR-002-2c, Q3): вариант C — постоянный SNR по умолчанию. */
+    cfg->snr_fixed = 1;
+    cfg->snr_fixed_db = MT_VL_SNR_FIXED_DEFAULT_DB;
+}
+
+static float vl_fixed_snr_clamp(float v) {
+    if (!mt_is_finite(v))
+        return MT_VL_SNR_FIXED_DEFAULT_DB;
+    if (v < MT_VL_SNR_FIXED_MIN_DB)
+        v = MT_VL_SNR_FIXED_MIN_DB;
+    if (v > MT_VL_SNR_FIXED_MAX_DB)
+        v = MT_VL_SNR_FIXED_MAX_DB;
+    return v;
+}
+
+void mt_vl_set_fixed_snr(mt_vl_config *cfg, float snr_db) {
+    if (cfg == NULL)
+        return;
+    cfg->snr_fixed = 1;
+    cfg->snr_fixed_db = vl_fixed_snr_clamp(snr_db);
+}
+
+void mt_vl_adjust_fixed_snr(mt_vl_config *cfg, float delta_db) {
+    if (cfg == NULL)
+        return;
+    if (!mt_is_finite(delta_db))
+        return;
+    float cur = vl_fixed_snr_clamp(cfg->snr_fixed_db);
+    float next = cur + delta_db;
+    if (!mt_is_finite(next))
+        next = (delta_db > 0.0f) ? MT_VL_SNR_FIXED_MAX_DB : MT_VL_SNR_FIXED_MIN_DB;
+    mt_vl_set_fixed_snr(cfg, next);
 }
 
 void mt_vl_config_apply_preset(mt_vl_config* cfg, const mt_preset_video_link* preset) {
@@ -212,6 +244,15 @@ static int vl_sanitize_config(const mt_vl_config* in, mt_vl_config* out) {
     out->tuning.max_freeze_s =
         vl_sane_f32(in->tuning.max_freeze_s, dt.max_freeze_s, 0.0f, 5.0f, &ch);
     out->feature_mask = in->feature_mask;
+    if (in->snr_fixed == 0) {
+        out->snr_fixed = 0;
+    } else {
+        out->snr_fixed = 1;
+        if (in->snr_fixed != 1)
+            ch = 1;
+    }
+    out->snr_fixed_db = vl_sane_f32(in->snr_fixed_db, MT_VL_SNR_FIXED_DEFAULT_DB,
+                                    MT_VL_SNR_FIXED_MIN_DB, MT_VL_SNR_FIXED_MAX_DB, &ch);
     return ch;
 }
 
@@ -471,21 +512,39 @@ static int vl_analog_finite(const mt_analog_params* p) {
            mt_is_finite(p->interlace) && mt_is_finite(p->noise_seed);
 }
 
-static mt_status vl_eval_link_core(mt_video_link* out, const mt_vl_config* scfg,
-                                   const mt_vl_home* shome, const mt_pose* spose,
-                                   const rr_level_gpu* level, float sim_time_s,
-                                   uint32_t* out_ray_calls) {
+static mt_status vl_eval_link_core(mt_video_link *out, const mt_vl_config *scfg,
+                                   const mt_vl_home *shome, const mt_pose *spose,
+                                   const rr_level_gpu *level, float sim_time_s,
+                                   uint32_t *out_ray_calls) {
     vl_occ_ctx octx;
     octx.level = level;
     octx.calls = 0u;
-    mt_link_occlusion_fn occ = (level != NULL) ? vl_occ_cb : NULL;
-    void* occ_ctx = (level != NULL) ? (void*)&octx : NULL;
-    mt_status st = mt_link_eval(out, &scfg->link, spose->pos, &spose->rot, shome->pos,
-                                &shome->rot, occ, occ_ctx, sim_time_s);
-    if (out_ray_calls != NULL) *out_ray_calls = octx.calls;
+    int fixed = scfg->snr_fixed ? 1 : 0;
+    /* T-096 (вариант C): при постоянном SNR окклюзия/Френель не считаются
+     * (лучи не трассируются), чтобы стены бетонного здания не роняли сигнал. */
+    mt_link_occlusion_fn occ = (level != NULL && !fixed) ? vl_occ_cb : NULL;
+    void *occ_ctx = (level != NULL && !fixed) ? (void *)&octx : NULL;
+    mt_status st = mt_link_eval(out, &scfg->link, spose->pos, &spose->rot, shome->pos, &shome->rot,
+                                occ, occ_ctx, sim_time_s);
+    if (out_ray_calls != NULL)
+        *out_ray_calls = octx.calls;
+    if (fixed) {
+        float snr = scfg->snr_fixed_db;
+        out->snr_db = snr;
+        out->rx_power_dbm = out->noise_dbm + snr;
+        out->obstruction = 0.0f;
+        out->fresnel_clearance = 1.0f;
+        out->pol_cos = 1.0f;
+        out->pol_loss_db = 0.0f;
+        out->fade_db = 0.0f;
+        out->flags = MT_LINKF_LOS;
+        if (snr < scfg->link.snr_usable_db)
+            out->flags |= MT_LINKF_OVER_RANGE;
+    }
     if (!vl_link_finite(out)) {
         vl_link_sanitize(out);
-        if (st == MT_OK) st = MT_ERR_CONFIG;
+        if (st == MT_OK)
+            st = MT_ERR_CONFIG;
     }
     return st;
 }

@@ -94,6 +94,8 @@ static void set_pose(cp_state* st, mt_vec3 pos, mt_quat rot) {
 static mt_vl_config fspl_cfg(void) {
     mt_vl_config c;
     mt_vl_config_default(&c);
+    /* T-096: физические тесты явно отключают вариант C (постоянный SNR). */
+    c.snr_fixed = 0;
     c.link.range_scale = 1.0f;
     c.link.multipath_gain = 0.0f;
     c.link.pol_loss_linear_db = 0.0f;
@@ -422,6 +424,7 @@ static void test_polarization(const char* p5) {
 static void test_multipath(void) {
     mt_vl_config cfg;
     mt_vl_config_default(&cfg);
+    cfg.snr_fixed = 0; /* T-096: физика multipath проверяется без варианта C */
     cfg.link.range_scale = 1.0f;
     cfg.link.multipath_gain = 1.0f;
     cfg.link.fresnel_samples = 0;
@@ -787,6 +790,199 @@ static void test_determinism_and_physics(const char* p5) {
     }
 }
 
+/* T-096 (HR-002-2c, Q3): вариант C — постоянный SNR + ручное изменение. */
+static void test_fixed_snr_variant_c(const char *race_path, const char *bando_path) {
+    mt_vl_config cfg;
+    mt_vl_config_default(&cfg);
+    CHECK(cfg.snr_fixed == 1, "variant C: fixed SNR enabled by default");
+    CHECK_NEAR(cfg.snr_fixed_db, MT_VL_SNR_FIXED_DEFAULT_DB, 1e-4,
+               "variant C: default fixed SNR 40 dB");
+
+    mt_vl_config c2 = cfg;
+    mt_vl_set_fixed_snr(&c2, 100.0f);
+    CHECK(c2.snr_fixed == 1 && c2.snr_fixed_db == MT_VL_SNR_FIXED_MAX_DB, "set_fixed clamps high");
+    mt_vl_set_fixed_snr(&c2, -100.0f);
+    CHECK(c2.snr_fixed_db == MT_VL_SNR_FIXED_MIN_DB, "set_fixed clamps low");
+    mt_vl_set_fixed_snr(&c2, mt_bits_f32(0x7FC00000u));
+    CHECK(c2.snr_fixed_db == MT_VL_SNR_FIXED_DEFAULT_DB, "set_fixed NaN -> default");
+    mt_vl_set_fixed_snr(&c2, 20.0f);
+    mt_vl_adjust_fixed_snr(&c2, MT_VL_SNR_FIXED_STEP_DB);
+    CHECK_NEAR(c2.snr_fixed_db, 21.0, 1e-5, "adjust +1 dB");
+    mt_vl_adjust_fixed_snr(&c2, -MT_VL_SNR_FIXED_STEP_DB);
+    CHECK_NEAR(c2.snr_fixed_db, 20.0, 1e-5, "adjust -1 dB");
+    mt_vl_adjust_fixed_snr(&c2, -1000.0f);
+    CHECK(c2.snr_fixed_db == MT_VL_SNR_FIXED_MIN_DB, "adjust clamps low");
+    mt_vl_adjust_fixed_snr(&c2, 1000.0f);
+    CHECK(c2.snr_fixed_db == MT_VL_SNR_FIXED_MAX_DB, "adjust clamps high");
+    mt_vl_adjust_fixed_snr(&c2, mt_bits_f32(0x7FC00000u));
+    CHECK(c2.snr_fixed_db == MT_VL_SNR_FIXED_MAX_DB, "adjust NaN delta ignored");
+    c2.snr_fixed = 0;
+    mt_vl_set_fixed_snr(&c2, 33.0f);
+    CHECK(c2.snr_fixed == 1 && near_f(c2.snr_fixed_db, 33.0f, 1e-4f),
+          "set_fixed enables variant C");
+
+    size_t len = 0;
+    char *data = slurp(race_path, &len);
+    CHECK(data != NULL, "race_ring readable for fixed SNR");
+    if (data) {
+        rr_level_gpu *lvl = NULL;
+        mt_status lst = rr_level_load(data, len, &lvl);
+        CHECK(lst == MT_OK && lvl != NULL, "rr_level_load race_ring for fixed SNR");
+        mt_vl_home home;
+        CHECK(mt_vl_home_from_mtlvl(data, len, MT_VL_SPAWN_ANY, &home) == MT_OK,
+              "home from race_ring for fixed SNR");
+        free(data);
+        if (lvl) {
+            mt_pose blocked;
+            memset(&blocked, 0, sizeof(blocked));
+            blocked.pos.x = -home.pos.x;
+            blocked.pos.y = home.pos.y;
+            blocked.pos.z = -home.pos.z;
+            blocked.rot = canon_q();
+            mt_pose clear = blocked;
+            clear.pos = home.pos;
+            clear.pos.y += 9.0f;
+            mt_pose farp = clear;
+            farp.pos.x = home.pos.x + 320.0f;
+            farp.pos.z = home.pos.z - 140.0f;
+
+            mt_video_link lb, lc, lf;
+            uint32_t rays = 99u;
+            CHECK(mt_vl_eval_link(&lb, &cfg, &home, &blocked, lvl, 0.0f, &rays) == MT_OK,
+                  "fixed eval blocked OK");
+            CHECK(rays == 0u, "fixed mode skips occlusion rays");
+            CHECK_NEAR(lb.snr_db, 40.0, 1e-4, "fixed blocked SNR stays 40 dB");
+            CHECK((lb.flags & MT_LINKF_LOS) != 0u, "fixed blocked LOS set");
+            CHECK((lb.flags & (MT_LINKF_OVER_RANGE | MT_LINKF_FRESNEL_BLOCKED |
+                               MT_LINKF_POL_MISMATCH | MT_LINKF_MULTIPATH)) == 0u,
+                  "fixed blocked has no degradation flags");
+            CHECK(lb.obstruction == 0.0f && lb.fade_db == 0.0f && lb.fresnel_clearance == 1.0f &&
+                      lb.pol_loss_db == 0.0f,
+                  "fixed blocked clears obstruction/fade/pol");
+            CHECK(mt_vl_eval_link(&lc, &cfg, &home, &clear, lvl, 10.0f, &rays) == MT_OK &&
+                      lc.snr_db == lb.snr_db,
+                  "fixed clear SNR equals blocked");
+            CHECK(mt_vl_eval_link(&lf, &cfg, &home, &farp, lvl, 123.0f, &rays) == MT_OK &&
+                      lf.snr_db == lb.snr_db && rays == 0u,
+                  "fixed far/time SNR equals blocked");
+
+            mt_vl_config phys = fspl_cfg();
+            phys.link.fresnel_samples = 4;
+            mt_video_link lp;
+            CHECK(mt_vl_eval_link(&lp, &phys, &home, &blocked, lvl, 0.0f, NULL) == MT_OK,
+                  "physical blocked eval OK");
+            CHECK(lp.snr_db < lb.snr_db - 20.0f, "physical blocked drops >=20 dB vs fixed");
+
+            mt_vl_state st;
+            mt_vl_state_init(&st);
+            cp_state cs;
+            set_pose(&cs, blocked.pos, blocked.rot);
+            mt_vl_frame fr;
+            CHECK(mt_vl_update(&st, &cfg, &home, &cs, lvl, 0.0f, 1.0f / 60.0f, &fr) == MT_OK,
+                  "fixed update blocked OK");
+            CHECK_NEAR(fr.link.snr_db, 40.0, 1e-4, "fixed update blocked SNR 40");
+            CHECK(fr.ray_calls == 0u, "fixed update blocked 0 rays");
+            CHECK(frame_finite(&fr), "fixed update blocked frame finite");
+            CHECK(fr.analog.noise == 0.0f && fr.analog.snow == 0.0f &&
+                      fr.analog.chroma_bleed == 0.0f && fr.analog.ringing == 0.0f &&
+                      fr.analog.ghost == 0.0f && fr.analog.sync_jitter == 0.0f &&
+                      fr.analog.saturation == 1.0f,
+                  "fixed 40 dB analog clean in concrete");
+            CHECK((fr.analog.flags &
+                   (MT_POSTF_NOISE | MT_POSTF_SNOW | MT_POSTF_CHROMA | MT_POSTF_RINGING |
+                    MT_POSTF_GHOST | MT_POSTF_SYNC | MT_POSTF_FREEZE)) == 0u,
+                  "fixed 40 dB no degradation flags");
+
+            mt_vl_config mcfg = cfg;
+            mt_vl_set_fixed_snr(&mcfg, 25.0f);
+            mt_vl_state_init(&st);
+            mt_vl_frame fm;
+            CHECK(mt_vl_update(&st, &mcfg, &home, &cs, lvl, 0.0f, 1.0f / 60.0f, &fm) == MT_OK,
+                  "manual SNR 25 update OK");
+            CHECK_NEAR(fm.link.snr_db, 25.0, 1e-4, "manual SNR 25 applied");
+            CHECK(fm.analog.noise > 0.0f && fm.analog.snow == 0.0f,
+                  "manual SNR 25 -> grain, no snow");
+            mt_vl_adjust_fixed_snr(&mcfg, 10.0f);
+            CHECK(mt_vl_update(&st, &mcfg, &home, &cs, lvl, 0.0f, 1.0f / 60.0f, &fm) == MT_OK,
+                  "manual SNR +10 update OK");
+            CHECK_NEAR(fm.link.snr_db, 35.0, 1e-4, "manual SNR 35 applied");
+            CHECK(fm.analog.noise == 0.0f && fm.analog.snow == 0.0f,
+                  "manual SNR 35 -> clean again");
+            mt_vl_adjust_fixed_snr(&mcfg, -37.0f);
+            CHECK(mt_vl_update(&st, &mcfg, &home, &cs, lvl, 0.0f, 1.0f / 60.0f, &fm) == MT_OK,
+                  "manual SNR -2 update OK");
+            CHECK_NEAR(fm.link.snr_db, -2.0, 1e-4, "manual SNR -2 applied");
+            CHECK((fm.link.flags & MT_LINKF_OVER_RANGE) != 0u, "manual SNR -2 sets OVER_RANGE");
+            CHECK(fm.analog.snow > 0.5f, "manual SNR -2 -> snow");
+
+            /* Постоянство при последовательности кадров и детерминизм с ручным
+             * изменением SNR. */
+            mt_vl_config da = cfg;
+            mt_vl_config db = cfg;
+            mt_vl_state sa, sb;
+            mt_vl_state_init(&sa);
+            mt_vl_state_init(&sb);
+            int det = 1;
+            int const_ok = 1;
+            for (int i = 0; i < 30; ++i) {
+                if (i == 10) {
+                    mt_vl_adjust_fixed_snr(&da, -5.0f);
+                    mt_vl_adjust_fixed_snr(&db, -5.0f);
+                }
+                if (i == 20) {
+                    mt_vl_adjust_fixed_snr(&da, 2.0f);
+                    mt_vl_adjust_fixed_snr(&db, 2.0f);
+                }
+                cp_state csi;
+                set_pose(&csi, (i & 1) ? blocked.pos : clear.pos, canon_q());
+                mt_vl_frame fa, fb;
+                mt_status s1 =
+                    mt_vl_update(&sa, &da, &home, &csi, lvl, (float)i / 60.0f, 1.0f / 60.0f, &fa);
+                mt_status s2 =
+                    mt_vl_update(&sb, &db, &home, &csi, lvl, (float)i / 60.0f, 1.0f / 60.0f, &fb);
+                if (s1 != MT_OK || s2 != MT_OK || memcmp(&fa, &fb, sizeof(fa)) != 0)
+                    det = 0;
+                float want = (i < 10) ? 40.0f : (i < 20 ? 35.0f : 37.0f);
+                if (!near_f(fa.link.snr_db, want, 1e-4f) || fa.analog.noise != 0.0f ||
+                    fa.analog.snow != 0.0f)
+                    const_ok = 0;
+            }
+            CHECK(det != 0, "fixed SNR manual sequence determinism x2");
+            CHECK(memcmp(&sa, &sb, sizeof(sa)) == 0, "fixed SNR manual state determinism x2");
+            CHECK(const_ok != 0, "fixed SNR constant across concrete/clear frames");
+            rr_level_free(lvl);
+        }
+    }
+
+    size_t blen = 0;
+    char *bdata = slurp(bando_path, &blen);
+    CHECK(bdata != NULL, "bando readable for fixed SNR");
+    if (bdata) {
+        rr_level_gpu *blvl = NULL;
+        CHECK(rr_level_load(bdata, blen, &blvl) == MT_OK && blvl != NULL,
+              "rr_level_load bando for fixed SNR");
+        mt_vl_home bhome;
+        CHECK(mt_vl_home_from_mtlvl(bdata, blen, MT_VL_SPAWN_ANY, &bhome) == MT_OK,
+              "home from bando for fixed SNR");
+        free(bdata);
+        if (blvl) {
+            mt_pose p;
+            memset(&p, 0, sizeof(p));
+            p.pos = bhome.pos;
+            p.pos.x += 3.0f;
+            p.pos.y += 2.0f;
+            p.pos.z += 3.0f;
+            p.rot = canon_q();
+            mt_video_link lb;
+            uint32_t rays = 77u;
+            CHECK(mt_vl_eval_link(&lb, &cfg, &bhome, &p, blvl, 0.0f, &rays) == MT_OK,
+                  "fixed bando eval OK");
+            CHECK(rays == 0u && near_f(lb.snr_db, 40.0f, 1e-4f), "fixed bando SNR 40 with 0 rays");
+            rr_level_free(blvl);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     const char* defs[5] = {
         "presets/drone_3_cinewhoop.json", "presets/drone_5_freestyle.json",
@@ -805,6 +1001,7 @@ int main(int argc, char** argv) {
     test_occlusion(args[3]);
     test_analog_levels();
     test_agc_freeze();
+    test_fixed_snr_variant_c(args[3], args[4]);
     test_determinism_and_physics(args[1]);
     printf("== checks=%d fails=%d ==\n", checks, fails);
     if (fails == 0) printf("ALL TESTS PASSED\n");

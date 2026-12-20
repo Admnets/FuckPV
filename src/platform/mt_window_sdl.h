@@ -38,7 +38,9 @@ typedef enum {
     MT_APP_KEY_PAGE_DOWN,
     MT_APP_KEY_LANG,
     MT_APP_KEY_OSD_TOGGLE,
-    MT_APP_KEY_DEBUG
+    MT_APP_KEY_DEBUG,
+    MT_APP_KEY_SNR_DOWN, /* T-096: ручное SNR -1 дБ (вариант C) */
+    MT_APP_KEY_SNR_UP    /* T-096: ручное SNR +1 дБ (вариант C) */
 } mt_app_key_code;
 
 typedef struct {

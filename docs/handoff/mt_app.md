@@ -400,3 +400,61 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   R в FLIGHT теперь всегда быстрый рестарт без модалки подтверждения (модалка остаётся в
   PAUSE-меню и подтверждается R/Enter); бут-оверлей после R не перезапускается; `include/mt_api/*`
   не менялись.
+
+### T-096 (2026-12-20, HR-002-2c, Q3): вариант C — постоянный SNR с ручным изменением в полёте
+
+- **Модель.** `src/app/video_link.c/.h`: в `mt_vl_config` добавлены `snr_fixed` и
+  `snr_fixed_db`; `mt_vl_config_default()` включает вариант C по умолчанию
+  (`snr_fixed=1`, `snr_fixed_db=40 дБ`). Диапазон — `-10..60 дБ`
+  (`MT_VL_SNR_FIXED_MIN_DB/MAX_DB`), шаг ручной регулировки — `1 дБ`
+  (`MT_VL_SNR_FIXED_STEP_DB`). `mt_vl_config_apply_preset()` эти поля не меняет.
+- **Поведение в режиме `snr_fixed=1`.** `vl_eval_link_core()` вызывает
+  `mt_link_eval()` без occlusion-колбэка (лучи `rr_level_raycast` не трассируются,
+  `ray_calls=0`) и переопределяет радиолинк: `snr_db=snr_fixed_db`,
+  `rx_power_dbm=noise_dbm+snr_db`, `obstruction=0`, `fresnel_clearance=1`,
+  `pol_cos=1`, `pol_loss_db=0`, `fade_db=0`, `flags=MT_LINKF_LOS`
+  (+`MT_LINKF_OVER_RANGE` только если ручной SNR ниже `snr_usable_db`). Поэтому
+  бетон/окклюзия/дистанция/поляризация/multipath не дают провалов и шума; при
+  40 дБ аналог чистый (`noise/snow/chroma/ringing/ghost/sync = 0`,
+  `saturation=1`, без `MT_POSTF_FREEZE`). Физическая модель `mt_link_eval`
+  сохранена как opt-in `snr_fixed=0` (тесты физики явно выставляют его).
+- **Ручное управление.** API `mt_vl_set_fixed_snr(cfg, snr_db)` и
+  `mt_vl_adjust_fixed_snr(cfg, delta_db)` (clamp в диапазон, включение
+  `snr_fixed`, нечисловые значения санитизируются). В приложении:
+  - клавиши в полёте: `[` или `-` — SNR −1 дБ, `]` или `=` — SNR +1 дБ
+    (`MT_APP_KEY_SNR_DOWN/UP` в `src/platform/mt_window_sdl.h/.c`,
+    `map_sdl_scancode`/`map_sdl_key`; обрабатываются в `app_push_key` до
+    `ui_layer`, UI не затрагивается);
+  - CLI `--snr <dB>` — стартовое значение (`-10..60`, вне диапазона/не число →
+    exit 1 `MT-E-ARG`), применяется в `scene_rebind` при выборе/старте;
+    ручное значение переживает рестарт полёта (`app_reset_flight` не сбрасывает
+    `vl_cfg`), при смене пресета/старте заново берётся `--snr`/дефолт 40 дБ;
+  - лог каждого изменения: `mt_app: SNR_MANUAL snr_db=.. fixed=1 screen=..
+    repeat=..`; в сводке `mt_app: OK` добавлены `snr_fixed=`, `snr_set_db=`,
+    `snr_manual=` рядом с фактическим `snr_db=`.
+- **Сценарий/тесты.** Новый детерминированный сценарий `--scenario snr`
+  (100 кадров по умолчанию): старт полёта как в stage4, затем −1 дБ (кадр 50),
+  −1 дБ (54), +1 дБ (70) → 40→38→39 дБ в полёте. Обновлены тесты:
+  `test_video_link.c` (`test_fixed_snr_variant_c`: дефолты/clamp/adjust;
+  race_ring blocked/clear/far/time → ровно 40 дБ, `ray_calls=0`, чистый флаг
+  LOS, физика при `snr_fixed=0` даёт провал ≥20 дБ; `mt_vl_update` в бетоне —
+  чистый аналог; ручные 25/35/−2 дБ и реакция аналога; детерминизм ×2 с
+  ручными изменениями; bando 40 дБ/0 лучей), `test_mt_app.py` (headless:
+  `snr_fixed=1/snr_db=40.00`, ошибки `--snr 999`/`abc`; e2e stage4/bando 40 дБ,
+  сценарий `snr` с 3 `SNR_MANUAL` в полёте и итогом 39.00, CLI `--snr 25`).
+- **Счётчики/проверки (Windows clang-cl 20.1.8, `windows-headless-nosdl`,
+  `build/windows-headless-nosdl`, configure 0.5–1.3 с; после синхронизации с
+  main/T-094):** `video_link_unit` — **285 проверок**, `mt_app_smoke` — **63**,
+  `mt_app_e2e` — **164** (включая T-094 `restart`/`COLLIDERS`), `level_colliders_test`
+  — 29; целевой `ctest -R "^(video_link_unit|mt_app_smoke|mt_app_e2e|level_colliders_test)$"`
+  — **4/4 PASS**; `check_deps` OK (14), `check_mojibake` OK (653 файла,
+  128 бинарных), `check_flags` OK (30, clang-cl), `check_symbols --platform
+  windows` OK (8 библиотек, 67 141 инструкция, `video_link` 1936),
+  `git diff --check` чисто. Полная SDL/Betaflight-сборка локально не
+  запускалась (правило T-107/T-108) — проверяется CI на PR.
+- **Отклонения/ограничения:** вариант C временный по решению PO (Q3);
+  физическая модель остаётся доступной через `snr_fixed=0`; визуальная
+  индикация текущего SNR в HUD не добавлялась (только лог/сводка и клавиши —
+  чтобы не конфликтовать с T-097); при ручном SNR < 15 дБ аналог показывает
+  шум/снег как раньше (это ручной тест, не провал от бетона); реальный GL/
+  ручной прогон клавиш в окне не выполнялся (headless/e2e + GL в CI).
