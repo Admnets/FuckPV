@@ -1389,3 +1389,12 @@
 - decisions: T-089 addendum 2 done (8afd764): visibility 25% — source-res contrast/saturation prep в post_vtx (60,7–61,9 FPS race; bando median +~2.3 мс; полные FSR/CAS/bicubic/depth-aware на 1080p не удерживают 60+; runtime-ветвление в шейдере +12–18 мс, нужны compile-time варианты); 7 пресетов PO: Performance 25%, Competitive 30%, Balanced 35%, Quality 40%, High 50%, Ultra 100% native, True 100%+SSAA1.25; тонкая настройка → Custom при любом отличии; settings_graphics.json отдельный версионируемый файл (preset+снимок настроек, валидация/клампы, атомарная запись; settings_ui.json — только общие UI-настройки); минимальное качество — 25% с visibility prep (если возможно); реализация — отдельными задачами, новые задачи не начинать
 - next: Ждать указаний PO; новые задачи не начинать
 - refs: T-089; PR #103; 8afd764; PR #102; L-148
+
+## L-150 — 2026-12-20 — Пометка PO: переключаемая постобработка/части; visibility contrast+presharp
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Зафиксировать в отчёте T-089 пометку PO: возможность включать/выключать постобработку или её части (без post максимальный FPS); в visibility оставляем contrast+presharp; быстрый docs-коммит без ожидания CI
+- files: docs/current_research/09_9600gt_perf/report.md; docs/current_research/README.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; без запуска/ожидания CI по указанию PO; check_mojibake проверяется при коммите
+- decisions: Постобработка или её части должны иметь переключатели (общий выключатель + части/проходы post_optics/post_vtx/post_grade/эффекты и visibility prep), сохраняться в settings_graphics.json; NO_POST даёт максимальный FPS, но ухудшает визуал; visibility = contrast+presharp
+- next: Задать PO вопросы по реализации оптимизации с рекомендованными дефолтами (макс. FPS/мин. потеря качества) и запланировать задачи; задачи не начинать
+- refs: T-089; PO note 2026-12-20; L-149
