@@ -1551,3 +1551,12 @@
 - decisions: T-121 done; цель ≤3–4 мс CPU/кадр bando выполнена: headless 600 кадров cleanroom 5,142→1,558 мс, Betaflight 8,863→1,593 мс (полётный 90-кадровый участок 4,884→1,767 / 5,207→2,072); причина — `cb_collect_contacts` без broadphase, добавлен консервативный world-AABB OBB (`aabb_mn/mx`, не хешируется) и отсев в `cb_collect_contacts`/`cb_world_distance`/`cb_overlap_sphere`; добавлен диагностический `--profile-cpu`; модели/порядок контактов/детерминизм сохранены; `main` не изменялся; GPU/present 1080p — T-122
 - next: один CI-прогон на родительской ветке `deepseek` (workflow `ci` и `betaflight-desktop`, workflow_dispatch) по §15.4 и фиксация идентификаторов; далее ждать указаний PO (T-122 и следующие)
 - refs: T-121; T-119; PR #130; 7793a3a; RESEARCH-09 §4.5/§7.3; L-003-deepseek
+
+## L-005-deepseek — 2026-12-21 — Красный CI на deepseek после волны T-119+T-121; заведена fix-задача T-001-deepseek
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Запустить один CI-прогон на deepseek после слияния волны T-119+T-121 (§15.4), разобрать падения и завести fix-задачу владельцам зон
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `fix/T-001-deepseek-ci-green` (worktree `wt_T-001-deepseek`) от `deepseek`
+- checks: `ci` run 50661707586 — FAIL: wasm-node (`tests/unit/test_rr_core.c`: `mock_cap_array_size`/`mock_cap_index_size` set but not used, `-Werror,-Wunused-but-set-global`), linux-x64/linux-arm64/windows-msvc (`src/app/mt_app.c:1445`: `ta` may be used uninitialized, `-Werror=maybe-uninitialized`/C2220); llvmpipe-smoke PASS, windows-clangcl-cleanroom PASS; `betaflight-desktop` run 50661710500 — FAIL из-за того же `mt_app.c:1445`; локальные гейты T-119/T-121 были зелёными, но не поймали чужие компиляторы
+- decisions: красный CI не маскируется; создана fix-задача `T-001-deepseek` (Dev-G/Dev-D/Dev-I): минимальные правки в `tests/unit/test_rr_core.c` и `src/app/mt_app.c`, воспроизведение предупреждений под строгими флагами; PR в `deepseek`, `main` не изменяется
+- next: запустить субагента `fix/T-001-deepseek-ci-green`; принять PR и слить в `deepseek`; выполнить следующий один CI-прогон на `deepseek` (`ci` + `betaflight-desktop`)
+- refs: T-001-deepseek; T-119; T-121; CI 50661707586; CI 50661710500; L-002-deepseek; L-004-deepseek
