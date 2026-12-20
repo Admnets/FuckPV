@@ -462,7 +462,10 @@ float fc_parity_rates_actual_dps(int axis, float stick, const fc_parity_profile 
     float expof = abs_c * (c5 * expo + stick * (1.0f - expo));
     float center = p->rc_rate[a] * 10.0f;
     float movement = fc_fmax(0.0f, p->rate[a] * 10.0f - center);
-    return stick * center + movement * expof;
+    float rate = stick * center + movement * expof;
+    /* Канонический нуль: знак нуля входит в fc_state_hash, а его выбор
+     * зависит от компиляторной обработки промежуточных результатов. */
+    return rate == 0.0f ? 0.0f : rate;
 }
 
 float fc_parity_max_rate_dps(int axis, const fc_parity_profile *p) {
@@ -529,8 +532,9 @@ void fc_parity_ctrl_reset_pid(fc_parity_ctrl *c) {
     c->first_tick = 1u;
 }
 
+/* Массив ровно из 4 каналов BF: ROLL, PITCH, YAW, THROTTLE. */
 static void fc_update_rc_command(fc_parity_ctrl *c, const fc_parity_profile *p,
-                                 const uint16_t rc_us[16]) {
+                                 const uint16_t rc_us[4]) {
     const float center = p->rc_center_us;
     const float deadband = p->rc_deadband_us;
     for (int i = 0; i < 3; i++) {
