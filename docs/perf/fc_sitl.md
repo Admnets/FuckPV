@@ -259,3 +259,33 @@ CMake/Ninja, Python 3.12.4; `-DMT_FC_BACKEND=betaflight` (`bf-src` = submodule 4
 `check_mojibake` OK (640), `check_flags` OK (30 gcc / 140 clang-cl), `check_symbols --platform windows`
 OK (9/63143 и 10/144302 инстр.). `hover_fc`/`hover_bf` 60 с: финальные хеши `0x6a8aa9167f7804fd` /
 `0x9de6277f64abd453`; повторная генерация/прогон бит-в-бит.
+
+---
+
+## T-127 — RC smoothing: seed pt3-фильтров в SITL (2026-12-20)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 19.1.7 + lld-link 19.1.7
+(`build/t127-bf`, `MT_FC_BACKEND=betaflight`), патч-сет 0001–0024. **Характер изменения:**
+одноразовая инициализация состояний pt3-фильтров RC smoothing в первом кадре после
+`filterInitialized` (`millis() > 1000`), только под `FC_SITL_VIRTUAL_CLOCK`; в установившемся
+тике дополнительных операций и аллокаций нет.
+
+| Контур (`test_fc_sitl_bf_bench`, N=100 000, checks=28/28) | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| `bf_armed_pid` | 0.720 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_msp_crsf_rpm` | 1.130 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_osd_bb` | 0.960 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_imu_noise` | 2.120 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Команда замера:** `.\build\t127-bf\test_fc_sitl_bf_bench.exe` (строки `BENCH ... us/tick`,
+`clock()/CLOCKS_PER_SEC`, armed, 8 кГц). Числа в пределах разброса T-016/T-018/T-092
+(0.690–0.840 / 1.130–1.360 / 0.960–1.370 / 2.100–2.430 мкс/тик); бюджет C4 ≤60 мкс/тик
+соблюдён с запасом >28×.
+
+**Функциональные результаты (`fc_sitl_bf_rc_smoothing`, T-127):** до фикса провал
+`rcCommand[THROTTLE]` до 0 на ~120–170 тиков при `millis()≈1000`; после фикса
+`early_hover`/`high_1800`/`high_2000` без провала (gate 1202/1789/1998, idle=0, min_motor
+0.257/0.803/0.990). Полный газ 2000 мкс остаётся нестабильным по угловой скорости
+(2.0272 рад/с, 10.25°) — отдельная проблема, не RC smoothing. `hover_bf` golden изменился
+(финальный хеш `0xa59d15027b25ce1e` при эталоне `0x9de6277f64abd453`), эталон не
+перегенерирован — решение за оркестратором (подробности — `docs/handoff/fc_sitl.md`, T-127).

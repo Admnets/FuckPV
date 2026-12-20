@@ -1930,3 +1930,74 @@ mtime `bf-src` неизменны, `up to date`), инвалидацию при 
   сборка `fc_sitl_bf` выполнена с `-DCMAKE_C_FLAGS=/clang:-Wno-error=unused-but-set-global`;
   на PR проверяются штатные CI job'ы `ci` и `betaflight-desktop`/`betaflight-windows`
   с закреплённым компилятором.
+
+---
+
+## T-127 — RC smoothing: seed pt3-фильтров в SITL (провал газа на `millis()≈1000`)
+
+**Дата:** 2026-12-20. **Ветка:** `fix/T-127-rc-smoothing-init`. **Патч-сет:** новый
+`src/fc_sitl/patches/0024-fc-rc-smoothing-sitl-seed.patch` (применяется идемпотентно через
+`prepare_betaflight`, T-106; `betaflight_prepare_idempotency_test` PASS).
+
+**Причина:** upstream `pt3FilterInit` обнуляет состояния pt3-фильтров RC smoothing в момент
+активации авто-фильтров (`millis() > 1000`). При раннем взлёте (arm 5200 = 0.65 с, throttle
+5800 = 0.725 с) `rcCommand[THROTTLE]` на ~170 тиков проваливается почти до нуля (моторы
+0.070/0.073), что на высоком газе приводит к срыву полёта.
+
+**Исправление:** в `src/main/fc/rc.c` (`processRcSmoothingFilter`) под
+`#ifdef FC_SITL_VIRTUAL_CLOCK` добавлен одноразовый `static bool smoothingSeeded`: в первом
+кадре после `filterInitialized && isRxDataNew` все состояния `filterSetpoint[i]`,
+`filterFeedforward[axis]`, `filterRcDeflection[axis]` (state/state1/state2) заполняются
+текущими входами `rxDataToSmooth[i]`, `feedforwardRaw[axis]`, `rcDeflection[axis]`. Вне SITL
+(без `FC_SITL_VIRTUAL_CLOCK`) поведение реального Betaflight 4.5.1 не меняется; до 1 с и в
+тике аллокаций нет, новых зависимостей нет.
+
+**Тест:** `tests/unit/test_fc_sitl_bf_rc_smoothing.c` (цель/ctest
+`fc_sitl_bf_rc_smoothing`, регистрация в `CMakeLists.txt` только для
+`MT_FC_BACKEND=betaflight`). Прогон `cp_step + fc_step`, `FC_GYRO_IDEAL`, `FC_IMU_EXTERNAL`,
+воздушный спавн `y=1000`, seed 1; сценарии:
+- `early_hover` (1242 мкс, arm 5200, throttle 5800, 18 000 тиков);
+- `high_1800` (1800 мкс, arm 5200, throttle 5800, 14 000 тиков);
+- `high_2000` (2000 мкс, arm 6200, throttle 7000, 14 000 тиков) — проверяется только
+  отсутствие RC-smoothing-провала (`check_stability=0`), см. открытый вопрос ниже;
+- `late_2000` (2000 мкс, arm 8400, throttle 9200, 16 000 тиков) — контрольный прогон с
+  arm/throttle после 1 с (информативные метрики).
+
+**Результаты до/после фикса (вывод теста):**
+| Сценарий | До | После |
+|---|---|---|
+| `early_hover` | gate[thr] min=0.0, min_motor=0.070, idle=168 | gate 1202..1202, min_motor=0.257, idle=0, rate 0.0030 рад/с, tilt 0.06° |
+| `high_1800` | gate[thr] min=0.0, min_motor=0.070, idle=127 | gate 1789..1789, min_motor=0.803, idle=0, rate 0.0023 рад/с, tilt 0.00° |
+| `high_2000` | gate[thr] min=0.0, min_motor=0.073, idle=122, rate 0.8638, tilt 4.15° | gate 1998..1998, min_motor=0.990, idle=0, rate 2.0272, tilt 10.25° (известная отдельная нестабильность полного газа) |
+
+Ожидаемый `rcCommand[THROTTLE]` после маппинга Betaflight (mincheck=1050):
+`1000 + (us - 1050) * 1000 / 950` — `early_hover` 1202, `high_1800` 1789, `high_2000` 1998.
+
+**Golden-предупреждение (`hover_bf`):** после фикса golden `hover_bf` изменился — первый
+mismatch на тике 8100: want `0xc7a533daf98676c6`, got `0x48faf11e1450ec86`; финальный хеш:
+want `0x9de6277f64abd453`, got `0xa59d15027b25ce1e`. Два независимых прогона
+`mt_sim --headless --replay tests/replays/hover_bf.mtreplay --scenario hover_bf --out ...`
+дали бит-идентичные логи (SHA-256 обоих
+`9c05ed618a0e4d6b117f5aa929a73c807c6283042edbf471d195c1ed5502f49b`). Эталоны
+(`tests/replays/hover_bf.mtreplay`, `tests/determinism/golden/hover_bf.hashes`) **не
+перегенерированы** — требуется согласованное решение оркестратора; поэтому `det_hover_bf`
+локально FAIL, остальные тесты betaflight-сборки зелёные. `hover_fc`/cleanroom не затронуты.
+
+**Открытый вопрос (вне T-127):** полный газ 2000 мкс даёт неустойчивость (пик ~2.03 рад/с,
+наклон ~10.3°) и при arm/throttle после 1 с (`late_2000`: 2.0451 рад/с, 10.30°) — это
+отдельная от RC smoothing проблема физики/полного газа, отражена в комментариях теста.
+
+**Проверки (Windows, worktree `build/t127-bf` clang-cl 19.1.7 + lld-link 19.1.7, Release,
+`MT_FC_BACKEND=betaflight`):**
+- `ctest -LE 'slow|level' -j 4`: 62/63 PASS + 1 SKIP (`mt_app_gl_smoke`), единственный FAIL —
+  `det_hover_bf` (ожидаемое golden-расхождение выше); `fc_sitl_bf_rc_smoothing`,
+  `flight_control_e2e`, `fc_sitl_bf_smoke` PASS; `betaflight_prepare_idempotency_test` PASS.
+- Cleanroom (GCC 16.2.0 MinGW, `build/t127-cr-gcc`): `ctest -LE 'slow|level' -j 4` — 53 PASS
+  + 1 SKIP (`mt_app_gl_smoke`) из 54, регрессий нет.
+- Гейты: `check_deps` OK (14 модулей); `check_flags` OK (140 детерминированных файлов,
+  `{'clang-cl': 140}`); `check_symbols --platform windows` OK (10 библиотек, 145 104
+  инструкции); `check_mojibake --root .` OK (668 файлов, 140 бинарных пропущено).
+- Bench (`test_fc_sitl_bf_bench`, N=100000, checks=28/28): `bf_armed_pid` 0.720,
+  `bf_msp_crsf_rpm` 1.130, `bf_osd_bb` 0.960, `bf_imu_noise` 2.120 мкс/тик; бюджет C4
+  ≤60 мкс/тик соблюдён с большим запасом (см. `docs/perf/fc_sitl.md`).
+- CI на PR не ожидался (по регламенту волны); PR открыт с base `hy4-p0-parity`.
