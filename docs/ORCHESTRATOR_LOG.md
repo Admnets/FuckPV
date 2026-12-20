@@ -1524,3 +1524,12 @@
 - decisions: T-119 in_progress (Dev-D/Dev-E, зона `src/render/rr_core.c`, `src/ui/`, тесты, handoff/perf); PR субагента направляется в `deepseek` (base = `deepseek`); `main` не изменяется; после приёмки T-119 — слияние squash-merge в `deepseek`, затем запуск T-121
 - next: дождаться PR/отчёта T-119; код-ревью, локальные гейты, слияние в `deepseek`; затем T-121
 - refs: T-119; T-121; L-163
+
+## L-002-deepseek — 2026-12-21 — T-119 принята: батчинг UI и меню ≤250 DC
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести код-ревью и приёмку PR #127 (T-119, ветка `task/T-119-ui-batching`), слить squash-merge в `deepseek`, обновить STATUS/журнал
+- files: src/render/rr_core.c; tests/unit/test_rr_core.c; tests/unit/test_rr_post_gl.c; docs/perf/render_retro.md; docs/handoff/render_retro.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ревью диффа (5 файлов, только зона T-119; `include/mt_api/*`, `src/ui/*`, `shaders/*`, `src/app/*` не изменены); локально `ctest -R render_retro_core_unit` PASS, `ctest -R render_retro_post_gl_test` PASS (8,82 с); `git diff --check` чисто; `check_mojibake` OK (673 файла); gates субагента: `render_retro_core_unit` 4001/0, `post_gl` 429/0, `render_retro_shader_unit` 3625/0, `ui_layer_unit` 938/0, `render_golden_test` 569/569, `mt_app_smoke/gl_smoke/e2e` PASS, ctest 59/59, check_deps/flags/symbols/mojibake PASS; PR #127 merged в `deepseek` (`5ab40fa`); worktree/branch убраны
+- decisions: T-119 done; D-40 принято (бюджет DC ≤250 выполнен: 66/54/54/29, CPU-эмиссия <0,1 мс, пиксельная идентичность подтверждена; UI-проход 1280×720 ~5–8 мс — fill-rate оверлея вне зоны T-119, итоговая приёмка 9600GT 1080p — T-122); ветка `task/T-119-ui-batching` удалена локально и на remote; `main` не изменялся
+- next: запустить T-121 (CPU bando/Betaflight, P1 графика) от `deepseek`; CI-прогон на `deepseek` — по §15.4 после волны/серии задач
+- refs: T-119; PR #127; 5ab40fa; D-40; L-001-deepseek
