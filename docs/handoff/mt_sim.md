@@ -208,13 +208,20 @@ cleanroom всё равно шумел (не уважал `gyro_model`), а Beta
 общий контракт `tests/unit/imu_semantics.h` проверяет обе семантики в сборках
 cleanroom и betaflight (10 с на земле/в воздухе, дрейф/смещение в допусках).
 
-**Golden/replay (НЕ перегенерированы):** `hover_fc` изменил хеши из-за нового
-профиля и калибровки: tick 0 `0x7fd0b22b934e3bbc` → `0xa1c4078a22fc7a76`,
-final `0x6a8aa9167f7804fd` → `0x0fa95e0ad910bbdf`. Детерминизм подтверждён:
-двойная генерация во временном каталоге бит-в-бит (SHA-256
-`0D35C2F7D674C0B02943ED6EB500F817C9A4862740F71F654E93A45BE165143E`), `--replay`
-проходит. Нашим изменением `hover_bf` не затронут (после rebase на
-`hy4-p0-parity` с T-127 локальный `det_hover_bf` PASS).
-Перегенерацию `tests/replays/hover_fc.mtreplay` и
-`tests/determinism/golden/hover_fc.hashes` передать оркестратору отдельной
-согласованной задачей — в этой задаче эталоны молча не перегенерируются.
+**Golden/replay перегенерированы (одобрено оркестратором, после rebase на
+`origin/hy4-p0-parity` a04f9ff с T-128):** `hover_fc` изменил хеши из-за нового
+профиля, калибровки и расширенного `fc_state_hash`: tick 0
+`0x7fd0b22b934e3bbc` → `0x7db9abfcfc628333`, final `0x2460f92da3643505` →
+**`0x1eef63128801fe52`**. Реплей `tests/replays/hover_fc.mtreplay` 38 528 Б,
+SHA-256 `f5606671e84e593508c20ba56f4df49104075af963b5fa128d6ea8ebdecc8e0e`;
+golden `tests/determinism/golden/hover_fc.hashes` (4801 хеш), SHA-256
+`3d12884e0eaf5c71916280d71e1a7f50d215e42e15b51738d210e8b51be675a2`,
+`platform=windows-gcc-local`, `replay_crc32=0x2e09a474`.
+Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
+hover_fc --ticks 480000 --hash-every 100` и `mt_sim --headless --replay
+tests/replays/hover_fc.mtreplay --out tests/determinism/golden/hover_fc.hashes
+--platform windows-gcc-local --scenario hover_fc`. Две независимые генерации и три
+replay-прогона байт-идентичны; `run_determinism.py --scenario hover_fc` → OK
+(4801 hashes); `det_hover_fc` PASS. `hover_bf` не трогали: `det_hover_bf` PASS.
+Локально BF проверен на clang-cl 23.1.3 (не закреплённый 20.1.8) с
+`-Wno-error=unused-but-set-global` — финальная приёмка CI.

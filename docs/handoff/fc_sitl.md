@@ -2134,23 +2134,31 @@ cleanroom калибровка на ARM убирает `bias0=30 dps` (разм�
 (ранее неявно полагался на IDEAL+шум).
 
 **Проверки (Windows GCC 16.2.0, headless без SDL, `build/windows-headless-nosdl-gcc`):**
-- сборка OK; `fc_sitl_unit` **358/0 PASS**; `ctest -LE slow -j4` **55/56 PASS**,
-  1 skipped (GL), единственный FAIL — `det_hover_fc` по устаревшему golden.
+- сборка OK; `fc_sitl_unit` **358/0 PASS**; `ctest -LE 'slow|level' -j4`
+  **55/55 PASS**, 1 skipped (GL), включая `det_hover_fc` и `rc_center_throttle`.
 - Betaflight (локально clang-cl 23.1.3 + `-Wno-error=unused-but-set-global`,
   `build/windows-headless-bf`): `fc_sitl_bf_smoke` **135/0 PASS** (включая
-  `imu_semantics`) и после rebase на `hy4-p0-parity` (включая T-127)
-  `ctest -LE slow -j4` **65/65 PASS** (1 skipped GL), в т.ч. `det_hover_bf` и
-  `fc_sitl_bf_rc_smoothing` PASS.
+  `imu_semantics`); `ctest -LE 'slow|level' -j4` **64/64 PASS**, 1 skipped (GL),
+  включая `det_hover_bf` и `fc_sitl_bf_rc_smoothing`.
 - `check_deps` OK (14), `check_flags` OK (30 файлов, gcc), `check_symbols --platform windows`
-  OK (9 библиотек, 64 844 инструкции), `check_mojibake` OK (671 файл).
+  OK (9 библиотек, 64 819 инструкций), `check_mojibake` OK (674 файла), `git diff --check` чистый.
 
-**Golden (НЕ перегенерированы — требуется согласованная перегенерация оркестратором):**
-`hover_fc` при новом общем профиле `ICM42688P+INTERNAL` + калибровке: tick 0
-`0x7fd0b22b934e3bbc` → `0xa1c4078a22fc7a76`, final `0x6a8aa9167f7804fd` →
-`0x0fa95e0ad910bbdf`. Два независимых `--gen-replay` во временном каталоге дали
-бит-в-бит одинаковый файл (SHA-256
-`0D35C2F7D674C0B02943ED6EB500F817C9A4862740F71F654E93A45BE165143E`) и прошли
-`--replay` — детерминизм сохранён, изменилась только эталонная траектория.
-Нашим изменением `hover_bf` не затронут (явный оверрайд в `mt_sim_main.c`
-совпадает с новым дефолтом); после rebase на `hy4-p0-parity` (включая
-T-127/golden `hover_bf`) локальный `det_hover_bf` PASS.
+**Golden перегенерированы (одобрено оркестратором, процедура `docs/perf/mt_sim.md`,
+после rebase на `origin/hy4-p0-parity` a04f9ff с T-138/T-127/T-128):**
+- cleanroom `hover_fc`: tick 0 `0x7fd0b22b934e3bbc` → `0x7db9abfcfc628333` (хеш дополнен
+  состоянием калибровки), финальный хеш `0x2460f92da3643505` → **`0x1eef63128801fe52`**.
+  Реплей `tests/replays/hover_fc.mtreplay` 38 528 Б, SHA-256
+  `f5606671e84e593508c20ba56f4df49104075af963b5fa128d6ea8ebdecc8e0e`; golden
+  `tests/determinism/golden/hover_fc.hashes` (4801 хеш), SHA-256
+  `3d12884e0eaf5c71916280d71e1a7f50d215e42e15b51738d210e8b51be675a2`,
+  `platform=windows-gcc-local`, `replay_crc32=0x2e09a474`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
+  hover_fc --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
+  tests/replays/hover_fc.mtreplay --out tests/determinism/golden/hover_fc.hashes
+  --platform windows-gcc-local --scenario hover_fc`.
+- Детерминизм: две независимые генерации байт-идентичны (SHA-256 совпали), три
+  replay-прогона байт-идентичны, `scripts/run_determinism.py --scenario hover_fc` →
+  `determinism hover_fc: OK (4801 hashes)`; `ctest -R '^det_hover_fc$'` PASS.
+- `hover_bf` не трогали: после rebase `det_hover_bf` PASS (golden T-128 в базе).
+- **Открытый вопрос:** локально нет закреплённого clang-cl 20.1.8/19.1.7 — BF проверен
+  на 23.1.3 с подавлением `-Wno-error=unused-but-set-global`; финальная приёмка CI.
