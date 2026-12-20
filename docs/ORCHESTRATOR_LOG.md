@@ -1560,3 +1560,12 @@
 - decisions: красный CI не маскируется; создана fix-задача `T-001-deepseek` (Dev-G/Dev-D/Dev-I): минимальные правки в `tests/unit/test_rr_core.c` и `src/app/mt_app.c`, воспроизведение предупреждений под строгими флагами; PR в `deepseek`, `main` не изменяется
 - next: запустить субагента `fix/T-001-deepseek-ci-green`; принять PR и слить в `deepseek`; выполнить следующий один CI-прогон на `deepseek` (`ci` + `betaflight-desktop`)
 - refs: T-001-deepseek; T-119; T-121; CI 50661707586; CI 50661710500; L-002-deepseek; L-004-deepseek
+
+## L-006-deepseek — 2026-12-21 — T-001-deepseek принята: фикс сборки CI после T-119+T-121
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью и приёмку PR #131 (T-001-deepseek, `fix/T-001-deepseek-ci-green`), слить squash-merge в `deepseek`, обновить STATUS/журнал, повторить один CI-прогон на `deepseek`
+- files: src/app/mt_app.c; tests/unit/test_rr_core.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: дифф PR #131 (+6/-2, 2 файла, только зона fix: `ta`/`tb = 0u` в `sim_step_tick`, `(void)mock_cap_array_size`/`(void)mock_cap_index_size` в `test_rr_core.c`); субагент воспроизвёл GCC `-Wmaybe-uninitialized` и Emscripten `-Wunused-but-set-global` до правок; после: GCC cleanroom build + ctest 58/58 PASS, clang-cl build `mt_app`/`test_rr_core` + 2/2 PASS, Emscripten 7.0.5 build + ctest 42/42 PASS, `check_mojibake`/`git diff --check`/`check_deps`/`check_flags` PASS; PR #131 merged в `deepseek` (`47ae4e3`); ветка/worktree убраны
+- decisions: T-001-deepseek done; без подавлений предупреждений и без изменения функциональности; `main` не изменялся; запускается следующий один CI-прогон на `deepseek` (`ci` + `betaflight-desktop`) по §15.4
+- next: дождаться зелёного CI на `deepseek`; зафиксировать run-id/результат в `L-007-deepseek`; далее ждать указаний PO
+- refs: T-001-deepseek; PR #131; 47ae4e3; CI 50661707586; CI 50661710500; L-005-deepseek
