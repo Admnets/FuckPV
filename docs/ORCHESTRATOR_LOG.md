@@ -1308,3 +1308,12 @@
 - decisions: T-107 done (2135632); T-108 in_progress (infra/T-108-clangcl-cleanroom): валидация cleanroom golden/SSIM/det/gates на clang-cl 20.1.8 через отдельный CI job/локальный пресет, сохранить windows-msvc и Linux GCC; T-095 разблокируется после T-108; Queue 2 не запускать
 - next: Принять T-108; после merge разблокировать T-095
 - refs: T-107; PR #95; 2135632; T-108; T-095; L-139
+
+## L-141 — 2026-12-20 — Queue 1 завершена: T-107/T-108 приняты; T-095 разблокирована
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять PR #96 (T-108: clang-cl 20.1.8 cleanroom preset и CI job), зафиксировать завершение Queue 1 (T-104…T-108) и разблокировку T-095 в STATUS/журнале
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; CMakePresets.json; .github/workflows/ci.yml; docs/DEV_SETUP.md
+- checks: PR #96 CI: ci 50563712050 / betaflight 50563712036 success; новый job windows-clangcl-cleanroom PASS (clang 20.1.8, 48 passed + 6 GL skipped как windows-msvc, check_deps/flags/symbols OK, build CPU 75–90s/150 tasks); CMakePresets/list-presets PASS; docs-only check_mojibake проверяется при коммите
+- decisions: T-107 done (2135632); T-108 done (ec74fb9); Queue 1 (T-104…T-108) завершена: clang-cl 20.1.8 закреплён, pragma void-фикс T-105, prepare_betaflight идемпотентен T-106, build-reuse/headless preset T-107, cleanroom clang-cl CI preset T-108; T-095 разблокирована (wip, draft PR #91, ветка fix/T-095-osd-render-levels, коммит aacc336); Queue 2 (T-109…T-112) не запускать без указания PO
+- next: По указанию PO дозавершить T-095 (betaflight-сборка/тесты, handoff/perf, check_*, обновить draft PR #91, снять draft после зелёного CI, принять); затем Queue 2 перед AUDIT-010
+- refs: T-107; T-108; PR #95; PR #96; 2135632; ec74fb9; T-095; L-139; L-140
