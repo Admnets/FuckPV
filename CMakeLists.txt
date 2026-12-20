@@ -843,6 +843,11 @@ if(MT_BUILD_TESTS)
       PRIVATE src/app src/fc_sitl/bf_host src/core/math)
     target_link_libraries(test_fc_sitl_bf_rc_smoothing
       PRIVATE fc_sitl core_physics core_math)
+    if(NOT MSVC)
+      # T-127: тест считает наклон через acosf; на Linux/libm линкуется явно,
+      # на Windows (clang-cl/MSVC) `acosf` доступен из CRT.
+      target_link_libraries(test_fc_sitl_bf_rc_smoothing PRIVATE m)
+    endif()
     set_target_properties(test_fc_sitl_bf_rc_smoothing PROPERTIES
       C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MT_WERROR)
