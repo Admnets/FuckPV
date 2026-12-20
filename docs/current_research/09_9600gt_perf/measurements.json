@@ -190,17 +190,65 @@
       "bando": {"25": {"n": 74, "mean_ms": 22.63, "median_ms": 10.93, "p95_ms": 40.55, "p99_ms": 47.30, "fps_mean": 44.2}, "30": {"n": 74, "mean_ms": 26.11, "median_ms": 14.21, "p95_ms": 41.72, "p99_ms": 55.47, "fps_mean": 38.3}}
     },
     "recommended_presets": [
-      {"id": "performance", "target": "9600 GT / weak GPU; default on 9600 GT", "scale_pct": 25, "quality": "MEDIUM + specialized post", "window": "borderless/fullscreen", "expected_9600gt_fps": "94.7 race_ring / 74.2 bando (T-089 mean); p95 14.72/19.30 ms"},
-      {"id": "competitive", "target": "9600 GT readability option", "scale_pct": 30, "quality": "MEDIUM + specialized post", "window": "borderless/fullscreen", "expected_9600gt_fps": "83.2 race_ring / 66.4 bando (T-089 mean); p95 15.87/20.34 ms"},
-      {"id": "quality", "target": "strong GPU / transitional; warn on 9600 GT", "scale_pct": 40, "quality": "MEDIUM + specialized post", "window": "borderless/fullscreen", "expected_9600gt_fps": "62.3 race_ring mean only, p95 19.48 ms; bando 60+ not confirmed"},
+      {"id": "performance", "target": "9600 GT / weak GPU; default on 9600 GT; minimum quality", "scale_pct": 25, "quality": "MEDIUM + specialized post + visibility contrast/sat prep", "window": "borderless/fullscreen", "expected_9600gt_fps": "T-089 base 94.7 race_ring / 74.2 bando; prep median +~0.5-2.3 ms (estimate clean ~80-90 / ~60-70)"},
+      {"id": "competitive", "target": "9600 GT readability option", "scale_pct": 30, "quality": "MEDIUM + specialized post + visibility prep", "window": "borderless/fullscreen", "expected_9600gt_fps": "T-089 base 83.2 race_ring / 66.4 bando; p95 15.87/20.34 ms"},
+      {"id": "balanced", "target": "9600 GT/mid GPU compromise; not default", "scale_pct": 35, "quality": "MEDIUM + specialized post + visibility prep", "window": "borderless/fullscreen", "expected_9600gt_fps": "T-089 race_ring 71.1, p95 17.36 ms; bando 60+ not guaranteed"},
+      {"id": "quality", "target": "mid GPU / transitional; warn on 9600 GT", "scale_pct": 40, "quality": "MEDIUM + specialized post + visibility prep", "window": "borderless/fullscreen", "expected_9600gt_fps": "T-089 race_ring 62.3 mean only, p95 19.48 ms; bando 60+ not confirmed"},
+      {"id": "high", "target": "mid/high GPU; 9600 GT not 60+", "scale_pct": 50, "quality": "full FPV post + visibility prep optional/on", "window": "borderless/fullscreen", "expected_9600gt_fps": "T-089 race_ring 48.2 (NOT 60+)"},
       {"id": "ultra", "target": "strong GPU only", "scale_pct": 100, "quality": "full nominal FPV effects + scanlines/CRT", "window": "borderless/fullscreen", "expected_9600gt_fps": "~13-16, NOT 60+"},
       {"id": "true", "target": "top GPU / reference", "scale_pct": 100, "quality": "as Ultra without simplifications + SSAA 1.25x target", "window": "borderless/fullscreen", "expected_9600gt_fps": "definitely <60, NOT 60+"}
     ],
     "settings_plan": {
-      "default_ui": "5 curated presets; Advanced hidden behind explicit toggle",
-      "auto_detect": "GL_RENDERER heuristic -> Performance on 9600 GT; Ultra/Quality on modern discrete GPU; warning and expected FPS range shown",
-      "save": "versioned settings_ui.json: preset_id/schema version + Advanced flag + overrides + vsync/fps limit/window mode/OSD-HUD/camera profile + existing UI/a11y fields; auto-detect stored as hint only",
-      "implementation": "separate tasks; main 22982e4 GFX UI fields are not wired to renderer"
+      "po_decision": "7 curated presets; all graphics settings finely editable; any change vs selected preset shows Custom; storage in separate settings_graphics.json (not settings_ui.json); minimum quality 25% with visibility prep (if possible)",
+      "default_ui": "7 presets + Custom (when any value differs); reset to preset; no hidden Advanced toggle required",
+      "custom": "compare current values with preset definitions; exact match shows preset name, otherwise Custom; selecting preset overwrites all graphics values; manual file edits not matching preset load as Custom",
+      "auto_detect": "GL_RENDERER heuristic -> Performance on 9600 GT; Ultra/High/Quality on modern discrete GPU; warning and expected FPS range shown; stored as hint only",
+      "settings_graphics_json": "separate versioned file next to settings_ui.json; format_version=1, preset id (performance|competitive|balanced|quality|high|ultra|true|custom), full resolved settings snapshot (internal_scale_pct, window_mode, vsync, fps_limit, post_profile/effects, visibility_mode/strength, SSAA, OSD/HUD, camera_profile), optional last_detected_gpu/base_preset; atomic write on user change/reset only; validate/clamp (scale 25-200, strength 0-2), unknown fields ignored, corrupt/missing -> in-memory defaults without overwrite; settings_ui.json keeps lang/units/general UI/accessibility only; one-time migration of old hud_scale_pct/osd_alpha_pct if graphics file absent",
+      "implementation": "separate tasks; main ad9337d GFX UI fields are not wired to renderer; visibility prep not in main"
     }
+  },
+  "visibility_addendum": {
+    "date": "2026-12-20",
+    "report_section": 13,
+    "frames_manifest": "frames_visibility/FRAMES.md",
+    "prototype": "t089_vis_proto.exe (temp; env T089_SCALE/T089_QUALITY/T089_WIN_MODE/T089_VIS_MODE/T089_VIS_STRENGTH/T089_PERF; variant-selected post_vtx/post_grade, no runtime mode branch)",
+    "recommendation": {
+      "feasible_60plus": "source-res contrast/saturation prep in post_vtx at 480x270 before bilinear upscale (mode 9, strength 1.5 -> contrast x1.12, saturation x1.075); no extra 1080p taps",
+      "not_feasible_60plus": "FSR1 EASU/RCAS-like, CAS 5-tap at 1080p, CAS+clarity 1080p, bicubic 4x4 1080p, depth-aware 1080p, 9-tap source pre-sharp, 5-tap source pre-sharp+contrast for bando",
+      "minimum_quality": "25% with visibility prep; below 25% not allowed; if prep disabled -> Custom/baseline bilinear with warning; bando 60+ has small margin, clean recheck required",
+      "conditions": "9600 GT, 1920x1080, borderless/fullscreen, VSync off, 25%, P0-specialized shaders; OSD/UI native 1080p unchanged"
+    },
+    "measurements_ms": {
+      "race_ring": {
+        "baseline_vis0_3runs": {"n": 85, "mean_ms": 15.14, "median_ms": 8.20, "p95_ms": 27.11, "fps_mean": 66.0},
+        "contrast_src_mode9": {"n": 85, "stable_mean_ms_range": [16.16, 16.48], "median_ms_range": [8.74, 8.78], "fps_mean_range": [60.7, 61.9], "outlier_degraded_run_mean_ms": 30.56},
+        "presharp_contrast_mode8_3runs": {"n": 85, "mean_ms": 17.15, "median_ms": 9.54, "p95_ms": 28.43, "fps_mean": 58.3},
+        "cas5_1080p_mode1": {"n": 85, "mean_ms": 35.69, "median_ms": 38.06, "p95_ms": 43.06, "fps_mean": 28.0},
+        "clarity_1080p_mode2": {"n": 85, "mean_ms": 39.38, "median_ms": 40.12, "p95_ms": 47.04, "fps_mean": 25.4},
+        "bicubic_1080p_mode3": {"n": 85, "mean_ms": 58.30, "median_ms": 60.55, "p95_ms": 65.58, "fps_mean": 17.2},
+        "presharp5_mode4_one_run": {"n": 85, "mean_ms": 13.07, "median_ms": 9.30, "p95_ms": 18.75, "fps_mean": 76.5},
+        "presharp9_mode6": {"n": 85, "mean_ms": 22.29, "median_ms": 23.34, "fps_mean": 44.9}
+      },
+      "bando": {
+        "baseline_vis0_3runs": {"n": 74, "mean_ms": 18.11, "median_ms": 9.86, "p95_ms": 31.56, "fps_mean": 55.2, "note": "loaded session; baseline mean <60"},
+        "contrast_src_mode9": {"n": 74, "loaded_mean_ms_range": [19.63, 19.69], "median_ms_range": [11.53, 11.54], "loaded_fps_mean_range": [50.8, 50.9], "quiet_run": {"mean_ms": 13.05, "median_ms": 11.50, "p95_ms": 16.84, "fps_mean": 76.6}},
+        "presharp_contrast_mode8_3runs": {"n": 74, "mean_ms": 22.56, "median_ms": 17.79, "p95_ms": 32.89, "fps_mean": 44.3},
+        "presharp5_mode4_interleaved": {"median_ms_range": [14.21, 14.27], "mean_ms_range": [22.29, 23.17], "fps_mean_range": [43.2, 44.9]}
+      }
+    },
+    "visual_gradient_energy": {"race_ring": {"base": 87.7, "contrast_prep": 109.7, "presharp_contrast": 104.1}, "bando": {"base": 57.1, "contrast_prep": 71.5, "presharp_contrast": 71.8}},
+    "screenshots": [
+      {"file": "frames_visibility/race_ring_s25_before.png", "mode": "vis0 bilinear", "size_bytes": 745159, "sha256": "bf2dcfbb1d1e9a4bf32138e04efb8aa494932b0f08c40be93d8159fd3a71c1ba"},
+      {"file": "frames_visibility/race_ring_s25_after_contrast.png", "mode": "mode9 contrast/sat prep", "size_bytes": 805300, "sha256": "12a5437ce83c1851b40769b84fd8e948b038a0a3a29883e3a17520f3f15d37d5"},
+      {"file": "frames_visibility/race_ring_s25_after_presharp_contrast.png", "mode": "mode8 presharp+contrast", "size_bytes": 831366, "sha256": "9120d26ddaf8559efde4c2ab54e997413bd6e8d969f08aa7046deb0417d76304"},
+      {"file": "frames_visibility/bando_s25_before.png", "mode": "vis0 bilinear", "size_bytes": 946077, "sha256": "6053e3de7e1db2eec90013e439c1d18d838a073c067daf39442d4691eb446977"},
+      {"file": "frames_visibility/bando_s25_after_contrast.png", "mode": "mode9 contrast/sat prep", "size_bytes": 998392, "sha256": "d19a33b3829f56ebf80f4946c06edea818b8a7680afbb95de156d595654d7898"},
+      {"file": "frames_visibility/bando_s25_after_presharp_contrast.png", "mode": "mode8 presharp+contrast", "size_bytes": 1032522, "sha256": "a3abe0602ebad706d9130a9da60c7b712913b72581296b4b73805e7afdd322b4"}
+    ],
+    "limitations": [
+      "full FSR1 EASU/RCAS, depth-aware and 30% after not tested; 9-tap source pre-sharp and all 1080p multi-tap variants fail 60+",
+      "current session noisy (background spikes 27-33 ms); baseline bando mean <60; clean T-089 estimate is derived from median delta, not direct clean run",
+      "temp prototype only; dither/CRT/AGC off in baseline combo2; human readability PO test and golden/SSIM pending"
+    ]
   }
 }
