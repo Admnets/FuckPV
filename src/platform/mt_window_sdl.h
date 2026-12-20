@@ -20,6 +20,22 @@ extern "C" {
 typedef struct mt_app_window mt_app_window;
 typedef struct mt_app_gl mt_app_gl;
 
+/* T-117: режим окна (независимо от пресетов рендера).
+ * window     — обычное окно с рамкой и изменяемым размером;
+ * borderless — безрамочное окно запрошенного размера (низкий present-налог);
+ * fullscreen — полноэкранный режим на выбранном мониторе (режим рабочего стола
+ *              либо эксклюзивный режим под запрошенное разрешение). */
+typedef enum {
+    MT_APP_WINDOW_WINDOW = 0,
+    MT_APP_WINDOW_BORDERLESS = 1,
+    MT_APP_WINDOW_FULLSCREEN = 2
+} mt_app_window_mode;
+
+/* Название режима: "window" | "borderless" | "fullscreen". */
+const char *mt_app_window_mode_name(mt_app_window_mode mode);
+/* Разбор CLI-строки режима; синонимы: windowed, full. 1 — успех. */
+int mt_app_window_mode_parse(const char *s, mt_app_window_mode *out);
+
 /* Нейтральные коды клавиш (SDL-независимые; mt_app маппит в ui_key). */
 typedef enum {
     MT_APP_KEY_UNKNOWN = 0,
@@ -78,6 +94,9 @@ void mt_app_sdl_shutdown(void);
 
 /* Создать видимое окно с клиентской областью width x height (пиксели). */
 mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out);
+/* T-117: то же с явным режимом окна (window/borderless/fullscreen). */
+mt_status mt_app_window_create_ex(const char *title, int width, int height,
+                                  mt_app_window_mode mode, mt_app_window **out);
 void mt_app_window_destroy(mt_app_window *w);
 
 /* Фактический размер drawable/backbuffer GL (пиксели). */

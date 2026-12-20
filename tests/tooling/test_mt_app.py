@@ -207,6 +207,12 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"snr_set_db={extract_field(basic_out, 'snr_set_db')} (want 40.00)")
     chk.check(_num(basic_out, "snr_manual") == 0,
               f"headless basic: snr_manual={extract_field(basic_out, 'snr_manual')}")
+    # T-117: настройки окна/масштаба независимы от пресетов и отражены в сводке.
+    chk.check(extract_field(basic_out, "window_mode") == "window" and
+              extract_field(basic_out, "internal_scale_pct") == "100",
+              f"headless basic: window_mode={extract_field(basic_out, 'window_mode')} "
+              f"internal_scale_pct={extract_field(basic_out, 'internal_scale_pct')} "
+              "(want window/100)")
 
     # T-093: профиль главного цикла headless — без периодических фризов.
     rp = run([app, "--headless", "--frames", "600", "--width", "640", "--height", "360",
@@ -218,6 +224,44 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"headless profile: stalls_250ms={extract_field(rp.stdout, 'stalls_250ms')}")
     chk.check((_num(rp.stdout, "stalls_100ms") or 0) <= 1,
               f"headless profile: stalls_100ms={extract_field(rp.stdout, 'stalls_100ms')}")
+    chk.check("PROFILE frames=600 " in rp.stdout and
+              "window_mode=window internal_scale_pct=100" in rp.stdout,
+              "headless profile: window_mode/internal_scale_pct missing")
+
+    # T-117: CLI --window-mode / --internal-scale (синонимы, границы 25..200,
+    # отражение в сводке и --profile; окно/разрешение не привязаны к пресетам).
+    rw = run([app, "--headless", "--frames", "8", "--width", "640", "--height", "360",
+              "--level", level, "--preset", preset5, "--no-save", "--profile",
+              "--window-mode", "borderless", "--internal-scale", "30"], work)
+    chk.check(rw.returncode == 0, f"headless window-mode rc={rw.returncode}: {rw.stderr.strip()}")
+    chk.check("mode=headless" in rw.stdout and
+              extract_field(rw.stdout, "window_mode") == "borderless" and
+              extract_field(rw.stdout, "internal_scale_pct") == "30",
+              f"headless window-mode: mode={extract_field(rw.stdout, 'mode')} "
+              f"window_mode={extract_field(rw.stdout, 'window_mode')} "
+              f"internal_scale_pct={extract_field(rw.stdout, 'internal_scale_pct')}")
+    chk.check("window_mode=borderless internal_scale_pct=30" in rw.stdout,
+              "headless window-mode: PROFILE lacks window_mode/internal_scale_pct")
+    chk.check(extract_field(rw.stdout, "width") == "640" and
+              extract_field(rw.stdout, "height") == "360",
+              "headless window-mode: --width/--height changed by window mode")
+    rf = run([app, "--headless", "--frames", "5", "--width", "640", "--height", "360",
+              "--level", level, "--preset", preset5, "--no-save",
+              "--window-mode", "full", "--internal-scale", "125"], work)
+    chk.check(rf.returncode == 0, f"headless fullscreen/125 rc={rf.returncode}: {rf.stderr.strip()}")
+    chk.check(extract_field(rf.stdout, "window_mode") == "fullscreen" and
+              extract_field(rf.stdout, "internal_scale_pct") == "125",
+              f"headless fullscreen/125: window_mode={extract_field(rf.stdout, 'window_mode')} "
+              f"internal_scale_pct={extract_field(rf.stdout, 'internal_scale_pct')}")
+    rwd = run([app, "--headless", "--frames", "3", "--width", "640", "--height", "360",
+               "--level", level, "--preset", preset5, "--no-save",
+               "--window-mode", "windowed", "--internal-scale", "25"], work)
+    chk.check(rwd.returncode == 0 and
+              extract_field(rwd.stdout, "window_mode") == "window" and
+              extract_field(rwd.stdout, "internal_scale_pct") == "25",
+              f"headless windowed/25: rc={rwd.returncode} "
+              f"window_mode={extract_field(rwd.stdout, 'window_mode')} "
+              f"internal_scale_pct={extract_field(rwd.stdout, 'internal_scale_pct')}")
 
     # 2) Детерминизм: повторный прогон даёт те же хеши/тики.
     r2 = run([app, "--smoke", "--frames", "60", "--width", "640", "--height", "360",
@@ -284,12 +328,27 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
                               "--level", level, "--preset", preset5], 1),
         ("snr not a number", [app, "--headless", "--frames", "1", "--snr", "abc",
                               "--level", level, "--preset", preset5], 1),
+        ("window-mode unknown", [app, "--headless", "--frames", "1",
+                                 "--window-mode", "bogus",
+                                 "--level", level, "--preset", preset5], 1),
+        ("internal-scale low", [app, "--headless", "--frames", "1",
+                                "--internal-scale", "24",
+                                "--level", level, "--preset", preset5], 1),
+        ("internal-scale high", [app, "--headless", "--frames", "1",
+                                 "--internal-scale", "201",
+                                 "--level", level, "--preset", preset5], 1),
+        ("internal-scale not a number", [app, "--headless", "--frames", "1",
+                                         "--internal-scale", "abc",
+                                         "--level", level, "--preset", preset5], 1),
     ]
     for name, cmd, want in cases:
         rr = run(cmd, work, timeout=60)
         chk.check(rr.returncode == want,
                   f"error case '{name}': rc={rr.returncode}, want {want}; "
                   f"stderr={rr.stderr.strip()}")
+        if name.startswith(("window-mode", "internal-scale")):
+            chk.check("MT-E-ARG" in rr.stderr,
+                      f"error case '{name}': missing MT-E-ARG tag: {rr.stderr.strip()}")
 
     if chk.failures:
         print(f"mt_app_test: FAIL ({len(chk.failures)}/{chk.checks})", file=sys.stderr)
@@ -334,6 +393,49 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(ok, f"gl smoke: invalid PNG {png}")
     chk.check(ok and w == 640 and h == 360, f"gl smoke: PNG size {w}x{h}, want 640x360")
     chk.check(ok and size > 1000, f"gl smoke: PNG too small ({size} bytes)")
+    chk.check(extract_field(r.stdout, "window_mode") == "window" and
+              extract_field(r.stdout, "internal_scale_pct") == "100",
+              f"gl smoke: window_mode={extract_field(r.stdout, 'window_mode')} "
+              f"internal_scale_pct={extract_field(r.stdout, 'internal_scale_pct')} "
+              "(want window/100)")
+
+    # T-117: borderless с запрошенным размером drawable и малым internal-scale.
+    rb = run([app, "--frames", "2", "--width", "320", "--height", "180",
+              "--vsync", "0", "--no-save", "--window-mode", "borderless",
+              "--internal-scale", "25"], work, timeout=240)
+    chk.check(rb.returncode == 0, f"gl borderless rc={rb.returncode}: {rb.stderr.strip()}")
+    chk.check("mode=window" in rb.stdout and "window_mode=borderless" in rb.stdout and
+              "internal_scale_pct=25" in rb.stdout,
+              "gl borderless: summary window_mode/internal_scale_pct wrong")
+    chk.check("WINDOW mode=borderless requested=320x180 drawable=320x180" in rb.stdout,
+              "gl borderless: drawable size != requested "
+              f"({[ln for ln in rb.stdout.splitlines() if 'WINDOW mode=' in ln]})")
+    chk.check("nan=0" in rb.stdout, "gl borderless: nan != 0")
+
+    # T-117: fullscreen (режим рабочего стола/монитора, drawable от режима).
+    rfs = run([app, "--frames", "2", "--width", "320", "--height", "180",
+               "--vsync", "0", "--no-save", "--window-mode", "full"], work, timeout=240)
+    chk.check(rfs.returncode == 0, f"gl fullscreen rc={rfs.returncode}: {rfs.stderr.strip()}")
+    chk.check("mode=window" in rfs.stdout and "window_mode=fullscreen" in rfs.stdout,
+              "gl fullscreen: summary window_mode wrong")
+    chk.check(any(ln.startswith("mt_app: WINDOW mode=fullscreen requested=320x180 drawable=")
+                  for ln in rfs.stdout.splitlines()),
+              "gl fullscreen: missing WINDOW mode=fullscreen log")
+    fw = extract_field(rfs.stdout, "width")
+    fh = extract_field(rfs.stdout, "height")
+    chk.check(fw is not None and fh is not None and int(fw) > 0 and int(fh) > 0,
+              f"gl fullscreen: bad drawable {fw}x{fh}")
+    chk.check("nan=0" in rfs.stdout, "gl fullscreen: nan != 0")
+
+    # T-117: SSAA 1.25x (internal-scale 125) в оконном режиме.
+    rs = run([app, "--frames", "1", "--width", "640", "--height", "360",
+              "--vsync", "0", "--no-save", "--window-mode", "window",
+              "--internal-scale", "125"], work, timeout=240)
+    chk.check(rs.returncode == 0, f"gl scale-125 rc={rs.returncode}: {rs.stderr.strip()}")
+    chk.check("window_mode=window" in rs.stdout and
+              extract_field(rs.stdout, "internal_scale_pct") == "125",
+              f"gl scale-125: summary internal_scale_pct="
+              f"{extract_field(rs.stdout, 'internal_scale_pct')}")
 
     # T-076: реальный GL-кадр Stage 4 (FLIGHT с UI+OSD+стиками).
     flight_png = work / "mt_app_flight.png"

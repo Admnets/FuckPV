@@ -38,6 +38,36 @@ const char *mt_app_window_error(void) {
     return g_win_error;
 }
 
+const char *mt_app_window_mode_name(mt_app_window_mode mode) {
+    switch (mode) {
+    case MT_APP_WINDOW_BORDERLESS:
+        return "borderless";
+    case MT_APP_WINDOW_FULLSCREEN:
+        return "fullscreen";
+    case MT_APP_WINDOW_WINDOW:
+    default:
+        return "window";
+    }
+}
+
+int mt_app_window_mode_parse(const char *s, mt_app_window_mode *out) {
+    if (!s || !out)
+        return 0;
+    if (strcmp(s, "window") == 0 || strcmp(s, "windowed") == 0) {
+        *out = MT_APP_WINDOW_WINDOW;
+        return 1;
+    }
+    if (strcmp(s, "borderless") == 0) {
+        *out = MT_APP_WINDOW_BORDERLESS;
+        return 1;
+    }
+    if (strcmp(s, "fullscreen") == 0 || strcmp(s, "full") == 0) {
+        *out = MT_APP_WINDOW_FULLSCREEN;
+        return 1;
+    }
+    return 0;
+}
+
 #if MT_WINDOW_SDL_HAVE_SDL
 
 #ifndef SDL_MAIN_HANDLED
@@ -48,7 +78,8 @@ const char *mt_app_window_error(void) {
 
 struct mt_app_window {
     SDL_Window *win;
-    uint8_t buttons; /* T-097: persistent SDL button mask for click events */
+    mt_app_window_mode mode; /* T-117 */
+    uint8_t buttons;         /* T-097: persistent SDL button mask for click events */
     int cursor_pointer;
     SDL_Cursor *cursor_default;
     SDL_Cursor *cursor_hand;
@@ -98,13 +129,150 @@ void mt_app_sdl_shutdown(void) {
     }
 }
 
-mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out) {
+/* T-117: окно расположено на мониторе, чей рабочий режим совпадает с запросом
+ * (мультимонитор); иначе — на основном мониторе. */
+static SDL_DisplayID win_pick_display_for_size(int width, int height) {
+    SDL_DisplayID *disps;
+    SDL_DisplayID chosen = 0;
+    int n = 0;
+    int i;
+    disps = SDL_GetDisplays(&n);
+    if (disps && n > 0) {
+        for (i = 0; i < n; i++) {
+            const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(disps[i]);
+            if (dm && dm->w == width && dm->h == height) {
+                chosen = disps[i];
+                break;
+            }
+        }
+        if (!chosen)
+            chosen = SDL_GetPrimaryDisplay();
+        if (!chosen)
+            chosen = disps[0];
+    }
+    if (disps)
+        SDL_free(disps);
+    return chosen;
+}
+
+static void win_center_on_display(SDL_Window *win, SDL_DisplayID display, int width, int height) {
+    SDL_Rect b;
+    int x;
+    int y;
+    if (!win || !display)
+        return;
+    if (!SDL_GetDisplayBounds(display, &b))
+        return;
+    x = b.x + (b.w - width) / 2;
+    y = b.y + (b.h - height) / 2;
+    if (x < b.x)
+        x = b.x;
+    if (y < b.y)
+        y = b.y;
+    SDL_SetWindowPosition(win, x, y);
+}
+
+/* Borderless: клиентская область в пикселях должна совпадать с запрошенной
+ * (на HiDPI размер окна в координатах меньше; корректируем в пределах 2 попыток). */
+static void win_ensure_pixel_size(SDL_Window *win, int width, int height) {
+    int attempt;
+    for (attempt = 0; attempt < 2; attempt++) {
+        int pw = 0;
+        int ph = 0;
+        int ww = 0;
+        int wh = 0;
+        float scale;
+        int want_w;
+        int want_h;
+        if (!SDL_GetWindowSizeInPixels(win, &pw, &ph))
+            return;
+        if (pw == width && ph == height)
+            return;
+        scale = SDL_GetWindowDisplayScale(win);
+        if (!(scale > 0.0f))
+            scale = 1.0f;
+        want_w = (int)((float)width / scale + 0.5f);
+        want_h = (int)((float)height / scale + 0.5f);
+        if (want_w < 1)
+            want_w = 1;
+        if (want_h < 1)
+            want_h = 1;
+        if (!SDL_GetWindowSize(win, &ww, &wh))
+            ww = wh = 0;
+        if (ww == want_w && wh == want_h)
+            return;
+        SDL_SetWindowSize(win, want_w, want_h);
+        SDL_SyncWindow(win);
+    }
+}
+
+/* Fullscreen: предпочитаем режим рабочего стола выбранного монитора
+ * (borderless-desktop, без смены режима); если запрошенное разрешение
+ * совпадает с отдельным fullscreen-режимом на мониторе — используем его;
+ * иначе — полноэкранный режим рабочего стола основного монитора. */
+static void win_pick_fullscreen(int width, int height, SDL_DisplayID *out_display,
+                                SDL_DisplayMode *out_mode, int *out_have_mode) {
+    SDL_DisplayID *disps;
+    SDL_DisplayID chosen = 0;
+    SDL_DisplayMode chosen_mode;
+    int have_mode = 0;
+    int n = 0;
+    int i;
+    memset(&chosen_mode, 0, sizeof(chosen_mode));
+    disps = SDL_GetDisplays(&n);
+    if (disps && n > 0) {
+        for (i = 0; i < n && !chosen; i++) {
+            const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(disps[i]);
+            if (dm && dm->w == width && dm->h == height)
+                chosen = disps[i];
+        }
+        if (!chosen) {
+            for (i = 0; i < n && !chosen; i++) {
+                SDL_DisplayMode **modes;
+                int nm = 0;
+                int j;
+                modes = SDL_GetFullscreenDisplayModes(disps[i], &nm);
+                if (!modes)
+                    continue;
+                for (j = 0; j < nm; j++) {
+                    if (modes[j] && modes[j]->w == width && modes[j]->h == height) {
+                        chosen = disps[i];
+                        chosen_mode = *modes[j];
+                        have_mode = 1;
+                        break;
+                    }
+                }
+                SDL_free(modes);
+            }
+        }
+        if (!chosen)
+            chosen = SDL_GetPrimaryDisplay();
+        if (!chosen)
+            chosen = disps[0];
+    }
+    if (disps)
+        SDL_free(disps);
+    if (out_display)
+        *out_display = chosen;
+    if (out_mode)
+        *out_mode = chosen_mode;
+    if (out_have_mode)
+        *out_have_mode = have_mode;
+}
+
+mt_status mt_app_window_create_ex(const char *title, int width, int height,
+                                  mt_app_window_mode mode, mt_app_window **out) {
     mt_app_window *w;
     SDL_Window *win;
+    SDL_WindowFlags flags;
+    const char *ttl;
     if (!out)
         return MT_ERR_INVALID;
     *out = NULL;
     if (width <= 0 || height <= 0)
+        return MT_ERR_INVALID;
+    if (mode != MT_APP_WINDOW_WINDOW && mode != MT_APP_WINDOW_BORDERLESS &&
+        mode != MT_APP_WINDOW_FULLSCREEN)
         return MT_ERR_INVALID;
     win_clear_error();
     if (!g_sdl_video_up) {
@@ -120,11 +288,52 @@ mt_status mt_app_window_create(const char *title, int width, int height, mt_app_
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
-    win = SDL_CreateWindow((title && title[0]) ? title : "FuckPV", width, height,
-                           SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    ttl = (title && title[0]) ? title : "FuckPV";
+    flags = SDL_WINDOW_OPENGL;
+    if (mode == MT_APP_WINDOW_WINDOW) {
+        flags |= SDL_WINDOW_RESIZABLE;
+    } else if (mode == MT_APP_WINDOW_BORDERLESS) {
+        /* T-117: SDL3 по умолчанию добавляет WS_CAPTION/WS_SYSMENU
+         * (SDL_BORDERLESS_WINDOWED_STYLE=1) — это оконный стиль с DWM-композицией.
+         * Для низкого present-налога нужен истинно безрамочный WS_POPUP. */
+        SDL_SetHint("SDL_BORDERLESS_WINDOWED_STYLE", "0");
+        flags |= SDL_WINDOW_BORDERLESS;
+    } else {
+        flags |= SDL_WINDOW_HIDDEN; /* fullscreen настроим до показа */
+    }
+    win = SDL_CreateWindow(ttl, width, height, flags);
     if (!win) {
         win_set_error("SDL_CreateWindow failed: %s", SDL_GetError());
         return MT_ERR_CONFIG;
+    }
+    if (mode == MT_APP_WINDOW_BORDERLESS) {
+        SDL_DisplayID disp = win_pick_display_for_size(width, height);
+        win_center_on_display(win, disp, width, height);
+        win_ensure_pixel_size(win, width, height);
+        SDL_SyncWindow(win);
+    } else if (mode == MT_APP_WINDOW_FULLSCREEN) {
+        SDL_DisplayID disp = 0;
+        SDL_DisplayMode fsmode;
+        int have_mode = 0;
+        int ok;
+        win_pick_fullscreen(width, height, &disp, &fsmode, &have_mode);
+        win_center_on_display(win, disp, width, height);
+        if (have_mode)
+            ok = SDL_SetWindowFullscreenMode(win, &fsmode) ? 1 : 0;
+        else
+            ok = SDL_SetWindowFullscreenMode(win, NULL) ? 1 : 0;
+        if (!ok || !SDL_SetWindowFullscreen(win, true)) {
+            /* fallback: полноэкранный режим рабочего стола основного монитора */
+            if (!have_mode ||
+                !SDL_SetWindowFullscreenMode(win, NULL) ||
+                !SDL_SetWindowFullscreen(win, true)) {
+                win_set_error("SDL fullscreen failed: %s", SDL_GetError());
+                SDL_DestroyWindow(win);
+                return MT_ERR_CONFIG;
+            }
+        }
+        SDL_ShowWindow(win);
+        SDL_SyncWindow(win);
     }
     w = (mt_app_window *)calloc(1u, sizeof(*w));
     if (!w) {
@@ -132,8 +341,13 @@ mt_status mt_app_window_create(const char *title, int width, int height, mt_app_
         return MT_ERR_NOMEM;
     }
     w->win = win;
+    w->mode = mode;
     *out = w;
     return MT_OK;
+}
+
+mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out) {
+    return mt_app_window_create_ex(title, width, height, MT_APP_WINDOW_WINDOW, out);
 }
 
 void mt_app_window_destroy(mt_app_window *w) {
@@ -555,15 +769,21 @@ mt_status mt_app_sdl_init(void) {
 
 void mt_app_sdl_shutdown(void) {}
 
-mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out) {
+mt_status mt_app_window_create_ex(const char *title, int width, int height,
+                                  mt_app_window_mode mode, mt_app_window **out) {
     (void)title;
     (void)width;
     (void)height;
+    (void)mode;
     if (out)
         *out = NULL;
     win_set_error("SDL3 is not built (initialize third_party/SDL submodule or use "
                   "--headless)");
     return MT_ERR_CONFIG;
+}
+
+mt_status mt_app_window_create(const char *title, int width, int height, mt_app_window **out) {
+    return mt_app_window_create_ex(title, width, height, MT_APP_WINDOW_WINDOW, out);
 }
 
 void mt_app_window_destroy(mt_app_window *w) {

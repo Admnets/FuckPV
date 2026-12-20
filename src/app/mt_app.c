@@ -123,6 +123,8 @@ typedef struct {
     int profile;
     int snr_override_set;
     float snr_override_db;
+    mt_app_window_mode window_mode; /* T-117: независимо от пресетов рендера */
+    int internal_scale_pct;         /* T-117: внутренний масштаб RT, 25..200 */
     app_scenario scenario;
     app_input_mode input_mode;
 } app_options;
@@ -462,7 +464,7 @@ static void app_profile_frame(app_profile *p, uint64_t now_ns) {
     p->frames++;
 }
 
-static void app_profile_print(const app_profile *p) {
+static void app_profile_print(const app_profile *p, const app_options *o) {
     uint32_t n;
     double mean_ms;
     if (!p || !p->enabled)
@@ -470,9 +472,11 @@ static void app_profile_print(const app_profile *p) {
     n = (p->frames > 1u) ? (p->frames - 1u) : 0u;
     mean_ms = n ? ((double)p->total_ns / (double)n) / 1e6 : 0.0;
     printf("mt_app: PROFILE frames=%u mean_ms=%.3f max_ms=%.3f stalls_50ms=%u "
-           "stalls_100ms=%u stalls_250ms=%u\n",
+           "stalls_100ms=%u stalls_250ms=%u window_mode=%s internal_scale_pct=%d\n",
            (unsigned)p->frames, mean_ms, (double)p->max_ns / 1e6, (unsigned)p->stalls_50ms,
-           (unsigned)p->stalls_100ms, (unsigned)p->stalls_250ms);
+           (unsigned)p->stalls_100ms, (unsigned)p->stalls_250ms,
+           mt_app_window_mode_name(o ? o->window_mode : MT_APP_WINDOW_WINDOW),
+           o ? o->internal_scale_pct : 100);
 }
 
 static const char *scenario_name(app_scenario s) {
@@ -1986,12 +1990,18 @@ static void usage(FILE *out) {
                  "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
                  "              [--input auto|synthetic|keyboard]\n"
                  "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
+                 "              [--window-mode window|borderless|fullscreen]\n"
+                 "              [--internal-scale <25..200>]\n"
                  "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
                  "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
                  "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
                  "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
                  "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
                  "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
+                 "  --window-mode: режим окна независимо от пресетов (по умолчанию window;\n"
+                 "         синонимы: windowed, full; borderless/fullscreen снижают present-налог)\n"
+                 "  --internal-scale: внутренний масштаб RT в %% (25..200, по умолчанию 100);\n"
+                 "         не зависит от размера окна и качества; 125 = SSAA 1.25x (для True)\n"
                  "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
 }
 
@@ -2175,13 +2185,15 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
     }
     {
         const fc_osd_frame *ofr = ctx->sim.fc ? fc_osd_get(ctx->sim.fc) : NULL;
-        printf("mt_app: OK mode=%s level=%s preset=%s width=%d height=%d frames=%d ticks=%llu "
+        printf("mt_app: OK mode=%s window_mode=%s internal_scale_pct=%d level=%s preset=%s "
+               "width=%d height=%d frames=%d ticks=%llu "
                "sim_time_s=%.3f cp_hash=0x%016llx fc_hash=0x%016llx snr_db=%.2f snr_fixed=%d "
                "snr_set_db=%.2f snr_manual=%u osd_font_rev=%u "
                "osd_font_loads=%u osd=%d osd_cells=%u osd_hash=0x%016llx osd_seq=%u osd_frames=%u "
                "spawn_y=%.4f pos_x=%.4f pos_y=%.4f pos_z=%.4f vel_y=%.4f flight_starts=%u "
                "respawns=%u crashes=%u nan=%u ",
-               mode, ctx->opt.level_path, ctx->opt.preset_path, width, height, frames,
+               mode, mt_app_window_mode_name(ctx->opt.window_mode), ctx->opt.internal_scale_pct,
+               ctx->opt.level_path, ctx->opt.preset_path, width, height, frames,
                (unsigned long long)ctx->sim.tick_count,
                (double)ctx->sim.tick_count / (double)MT_TICK_HZ,
                (unsigned long long)cp_state_hash(ctx->sim.world),
@@ -2261,6 +2273,8 @@ int main(int argc, char **argv) {
     o->vsync = 1;
     o->osd_readable = 0;
     o->throttle_us = MT_APP_DEFAULT_THROTTLE_US;
+    o->window_mode = MT_APP_WINDOW_WINDOW;
+    o->internal_scale_pct = 100;
     o->scenario = SCEN_NONE;
     o->input_mode = APP_INPUT_AUTO;
 
@@ -2301,6 +2315,18 @@ int main(int argc, char **argv) {
         } else if (strcmp(a, "--vsync") == 0 && i + 1 < argc) {
             if (!parse_int_arg(argv[++i], 0, 1, &o->vsync)) {
                 err_msg("MT-E-ARG", "--vsync expects 0 or 1");
+                return 1;
+            }
+        } else if (strcmp(a, "--window-mode") == 0 && i + 1 < argc) {
+            if (!mt_app_window_mode_parse(argv[++i], &o->window_mode)) {
+                err_msg("MT-E-ARG",
+                        "--window-mode expects window|borderless|fullscreen "
+                        "(aliases: windowed, full)");
+                return 1;
+            }
+        } else if (strcmp(a, "--internal-scale") == 0 && i + 1 < argc) {
+            if (!parse_int_arg(argv[++i], 25, 200, &o->internal_scale_pct)) {
+                err_msg("MT-E-ARG", "--internal-scale expects 25..200 (percent)");
                 return 1;
             }
         } else if (strcmp(a, "--osd-readable") == 0) {
@@ -2437,7 +2463,7 @@ int main(int argc, char **argv) {
                 if (ctx.quit_requested)
                     break;
             }
-            app_profile_print(&prof);
+            app_profile_print(&prof, o);
         }
         print_summary(&ctx, "headless", o->width, o->height, executed, 0.0, 0.0, 0);
         rc = 0;
@@ -2459,9 +2485,10 @@ int main(int argc, char **argv) {
         goto done;
     }
     platform_up = 1;
-    st = mt_app_window_create("FuckPV", o->width, o->height, &win);
+    st = mt_app_window_create_ex("FuckPV", o->width, o->height, o->window_mode, &win);
     if (st != MT_OK) {
-        err_msg("MT-E-GL-UNAVAILABLE", "window create failed: %s", mt_app_window_error());
+        err_msg("MT-E-GL-UNAVAILABLE", "window create failed (%s): %s",
+                mt_app_window_mode_name(o->window_mode), mt_app_window_error());
         rc = 2;
         goto done;
     }
@@ -2469,12 +2496,16 @@ int main(int argc, char **argv) {
     {
         int dw = 0;
         int dh = 0;
+        int req_w = o->width;
+        int req_h = o->height;
         mt_app_window_drawable_size(win, &dw, &dh);
         if (dw <= 0 || dh <= 0) {
             err_msg("MT-E-GL-UNAVAILABLE", "window drawable size is %dx%d", dw, dh);
             rc = 2;
             goto done;
         }
+        printf("mt_app: WINDOW mode=%s requested=%dx%d drawable=%dx%d\n",
+               mt_app_window_mode_name(o->window_mode), req_w, req_h, dw, dh);
         o->width = dw;
         o->height = dh;
     }
@@ -2523,7 +2554,7 @@ int main(int argc, char **argv) {
     cfg.flags = 0u;
     cfg.width = o->width;
     cfg.height = o->height;
-    cfg.internal_scale_pct = 100;
+    cfg.internal_scale_pct = o->internal_scale_pct;
     cfg.alloc = NULL;
     st = rr_init(&cfg);
     if (st != MT_OK) {
@@ -2721,7 +2752,7 @@ int main(int argc, char **argv) {
             double ms = (rendered > 1u && elapsed_s > 0.0)
                             ? elapsed_s * 1000.0 / (double)(rendered - 1u)
                             : 0.0;
-            app_profile_print(&prof);
+            app_profile_print(&prof, o);
             print_summary(&ctx, "window", width, height, (int)rendered, fps, ms, vsync_eff);
         }
     }

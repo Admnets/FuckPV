@@ -476,3 +476,84 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   чтобы не конфликтовать с T-097); при ручном SNR < 15 дБ аналог показывает
   шум/снег как раньше (это ручной тест, не провал от бетона); реальный GL/
   ручной прогон клавиш в окне не выполнялся (headless/e2e + GL в CI).
+
+### T-117 (2026-12-20): режим окна и внутренний масштаб независимо от пресетов
+
+- **CLI (`mt_app`).** Добавлены независимые от пресетов опции:
+  - `--window-mode window|borderless|fullscreen` (по умолчанию `window`;
+    синонимы: `windowed` → `window`, `full` → `fullscreen`); неверное значение
+    или пропуск аргумента → exit 1 `MT-E-ARG`;
+  - `--internal-scale <25..200>` — внутренний масштаб RT в процентах (по
+    умолчанию `100`, прежнее поведение); вне диапазона/не число → exit 1
+    `MT-E-ARG`; значение передаётся в `rr_config.internal_scale_pct`
+    (`rr_init`, `include/mt_api/*` не менялся);
+  - `--width/--height/--vsync` остаются независимыми; окно/разрешение не
+    привязаны к пресетам.
+  - `usage()` и `--help` обновлены.
+  - **SSAA/True:** `--internal-scale 125` даёт внутренний RT 1.25× при native
+    выводе (1920×1080 → 2400×1350) и линейный downscale в `post_grade`; в
+    `rr_core` `quality=HIGH` по умолчанию тоже 125 %, но `mt_app` всегда
+    передаёт явный `internal_scale_pct`. T-114/пресет True должен задавать
+    `internal_scale_pct=125` (через CLI или будущий конфиг настроек) — окно и
+    разрешение при этом остаются независимыми.
+  - В сводке `mt_app: OK` добавлены `window_mode=` и `internal_scale_pct=`;
+    в `mt_app: PROFILE` — `window_mode=.. internal_scale_pct=..` (T-122 может
+    фиксировать режим/масштаб в логах); в оконном запуске печатается
+    `mt_app: WINDOW mode=<режим> requested=WxH drawable=WxH`.
+- **Платформа (`src/platform/mt_window_sdl.c/.h`).**
+  - `mt_app_window_mode` (`WINDOW/BORDERLESS/FULLSCREEN`),
+    `mt_app_window_mode_name`, `mt_app_window_mode_parse`,
+    `mt_app_window_create_ex(title, w, h, mode, out)`; прежний
+    `mt_app_window_create` сохранён как обёртка с `MT_APP_WINDOW_WINDOW`.
+    Stub-ветка без SDL возвращает `MT_ERR_CONFIG` для окна (имя/разбор режима
+    доступны и без SDL).
+  - `window` — прежние флаги `SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE`.
+  - `borderless` — `SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS`, перед
+    созданием выставляется подсказка `SDL_BORDERLESS_WINDOWED_STYLE=0`
+    (иначе SDL3 добавляет `WS_CAPTION/WS_SYSMENU` — оконный DWM-стиль);
+    окно центрируется на мониторе, чей рабочий режим совпадает с запросом,
+    иначе на основном; drawable на HiDPI подгоняется под запрошенные пиксели
+    (`SDL_SetWindowSize`/`SDL_SyncWindow`, до 2 попыток).
+  - `fullscreen` — скрытое окно позиционируется на выбранном мониторе: если
+    запрошенный размер совпадает с рабочим режимом монитора — desktop-
+    fullscreen без смены режима (`SDL_SetWindowFullscreenMode(NULL)` +
+    `SDL_SetWindowFullscreen(true)`); если совпадает с отдельным fullscreen-
+    режимом монитора — используется он; иначе — desktop-fullscreen основного
+    монитора (drawable = разрешение рабочего стола, приложение адаптируется
+    по фактическому drawable). Мультимонитор: выбор монитора по совпадению
+    размера, иначе основной.
+  - События `focus_lost/focus_gained`, `resize`, `minimized/restored`,
+    клавиатура/указатель/курсор и маппинг HID/UI не менялись; alt-tab из
+    fullscreen обрабатывается существующими событиями SDL (фокус/сворачивание).
+- **Тесты.** `tests/tooling/test_mt_app.py`: headless — дефолт
+  `window_mode=window internal_scale_pct=100`, `borderless/30`, `full/125`,
+  `windowed/25`, отражение в `--profile` и сводке, независимость
+  `--width/--height`, ошибки `MT-E-ARG` для `--window-mode bogus`,
+  `--internal-scale 24/201/abc` (итого **80** проверок); GL — borderless
+  `drawable=320x180` точно по запросу, fullscreen `WINDOW mode=fullscreen`,
+  SSAA `internal_scale_pct=125` (итого **41** проверка); e2e — без изменений
+  (**175** проверок).
+- **Проверки T-117 (локально, Windows, 9600 GT, GCC 16.2.0 MinGW,
+  Release/Ninja, отдельные build-каталоги вне репозитория):**
+  - SDL3-сборка (`MT_ENABLE_SDL=ON`): configure/build PASS; ctest
+    `mt_app_smoke` PASS (80), `mt_app_gl_smoke` PASS (41, реальный GL на
+    9600 GT), `mt_app_e2e` PASS (175);
+  - headless без SDL (`MT_ENABLE_SDL=OFF`): build PASS; `mt_app_smoke` PASS
+    (80), `mt_app_e2e` PASS (175), `mt_app_gl_smoke` SKIP 77 (ожидаемо);
+  - `check_deps` OK (14 модулей), `check_flags` OK (30, gcc, обе сборки),
+    `check_symbols --platform windows` OK (9 библиотек, 63 368 инструкций,
+    обе сборки), `check_mojibake` OK (659 файлов, 140 бинарных),
+    `git diff --check` чисто; синтаксическая проверка clang-cl 23.1.3
+    `/Zs /W4 /WX /std:c17` для `mt_window_sdl.c` и `mt_app.c` PASS.
+  - Локальные замеры 9600 GT 1920×1080 (`--scenario snr --frames 200 --vsync 0
+    --no-save --profile`, race_ring/5"): см. `docs/perf/mt_app.md` §8; логи в
+    temp (в репозиторий не входят).
+- **Отклонения/ограничения T-117:** на текущей ветке (без оптимизаций
+  T-115/T-116/T-118) borderless/fullscreen на 1920×1080 не дали ускорения
+  относительно окна (mean 42,0–42,3 мс против 39,2 мс на 25 %); снижение
+  present-налога нужно перепроверить в T-122 на оптимизированном рендере.
+  Автотесты подтверждают создание режимов, точный drawable borderless и
+  прохождение кадра; ручной alt-tab/мультимонитор в ctest не автоматизированы
+  (проверены кодом и локальным запуском на одном мониторе 1920×1080).
+  Headless принимает `--window-mode` как конфигурацию (валидация и сводка),
+  окно в headless не создаётся.
