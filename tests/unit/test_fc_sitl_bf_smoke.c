@@ -15,6 +15,7 @@
  *  - заглушки MSP/CLI/Blackbox/OSD (T-010+).
  */
 #include "mt_api/fc_sitl.h"
+#include "imu_semantics.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -527,6 +528,9 @@ int main(void) {
             fc_destroy(c);
         }
     }
+
+    /* T-126: тот же контракт IMU, что и у cleanroom (imu_semantics.h). */
+    imu_semantics_run("betaflight", &checks, &fails, 0);
 
     printf("== checks=%d fails=%d ==\n", checks, fails);
     if (fails == 0) printf("ALL TESTS PASSED\n");

@@ -9,6 +9,10 @@
 #include "mt_api/fc_sitl.h"
 #include "mt_api/core_math.h"
 
+#ifdef MT_FC_SITL_CLEANROOM
+#include "imu_semantics.h"
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1252,8 +1256,17 @@ static void test_nan_inputs(void) {
     fc_destroy(b);
 }
 
+static void test_imu_semantics(void) {
+    /* T-126: общий контракт-тест (IDEAL+INTERNAL — чистый сенсор; реалистичный
+     * профиль — шум и калибровка на ARM). Тело в tests/unit/imu_semantics.h. */
+    imu_semantics_run("cleanroom", &checks, &fails, 1);
+}
+
 static void test_imu_internal_determinism(void) {
     fc_config cfg = make_cfg();
+    /* T-126: шум включается только для реалистичного профиля; IDEAL теперь
+     * отключает модель (как в Betaflight), поэтому задаём модель явно. */
+    cfg.gyro_model = (uint8_t)FC_GYRO_ICM42688P;
     cfg.imu_mode = (uint8_t)FC_IMU_INTERNAL;
     cfg.imu.gyro_arw_dps_sqrthz = 0.0028f;
     cfg.imu.gyro_bias_instability_dps = 0.01f;
@@ -1384,6 +1397,7 @@ int main(void) {
     test_loop_rates();
     test_nan_inputs();
     test_imu_internal_determinism();
+    test_imu_semantics();
     test_benchmark();
 #else
     printf("-- stub backend (contract/lifecycle only) --\n");

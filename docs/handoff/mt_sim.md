@@ -189,3 +189,39 @@ Golden-реплеи/хеши не менялись. Проверки (Windows GC
 - betaflight: `hover_bf` (480000) финал `0x9de6277f64abd453`.
 `free_fall`/`terminal`/`crash` не изменились. Локально cleanroom `ctest -LE slow` 54/54, betaflight
 62/62 (Windows); повторная генерация/прогон реплеев бит-в-бит.
+
+---
+
+## T-126 — единый IMU-профиль в `mt_sim_fc_default_config` и golden `hover_fc`
+
+**Дата:** 2026-12-20. `src/app/mt_sim_fc.c`: `mt_sim_fc_default_config` теперь задаёт
+`gyro_model = FC_GYRO_ICM42688P`, `imu_mode = FC_IMU_INTERNAL` для обеих сборок
+(CR и BF) — реалистичный детерминированный шум из `master_seed` и калибровка
+гироскопа на ARM (~500 мс, как BF). Раньше дефолт был `FC_GYRO_IDEAL + INTERNAL`:
+cleanroom всё равно шумел (не уважал `gyro_model`), а Betaflight — нет; теперь
+скрытая разница устранена. Явный оверрайд `fcfg.gyro_model = FC_GYRO_ICM42688P`
+в `mt_sim_main.c` для `hover_bf` становится избыточным, но безвредным (то же
+значение; файл вне зоны задачи).
+
+Тесты задают чистый сенсор явно: `tests/unit/test_flight_control_e2e.c` и
+`make_cfg()` в `test_fc_sitl.c` используют `FC_GYRO_IDEAL + FC_IMU_EXTERNAL`;
+общий контракт `tests/unit/imu_semantics.h` проверяет обе семантики в сборках
+cleanroom и betaflight (10 с на земле/в воздухе, дрейф/смещение в допусках).
+
+**Golden/replay перегенерированы (одобрено оркестратором, после rebase на
+`origin/hy4-p0-parity` a04f9ff с T-128):** `hover_fc` изменил хеши из-за нового
+профиля, калибровки и расширенного `fc_state_hash`: tick 0
+`0x7fd0b22b934e3bbc` → `0x7db9abfcfc628333`, final `0x2460f92da3643505` →
+**`0x1eef63128801fe52`**. Реплей `tests/replays/hover_fc.mtreplay` 38 528 Б,
+SHA-256 `f5606671e84e593508c20ba56f4df49104075af963b5fa128d6ea8ebdecc8e0e`;
+golden `tests/determinism/golden/hover_fc.hashes` (4801 хеш), SHA-256
+`3d12884e0eaf5c71916280d71e1a7f50d215e42e15b51738d210e8b51be675a2`,
+`platform=windows-gcc-local`, `replay_crc32=0x2e09a474`.
+Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
+hover_fc --ticks 480000 --hash-every 100` и `mt_sim --headless --replay
+tests/replays/hover_fc.mtreplay --out tests/determinism/golden/hover_fc.hashes
+--platform windows-gcc-local --scenario hover_fc`. Две независимые генерации и три
+replay-прогона байт-идентичны; `run_determinism.py --scenario hover_fc` → OK
+(4801 hashes); `det_hover_fc` PASS. `hover_bf` не трогали: `det_hover_bf` PASS.
+Локально BF проверен на clang-cl 23.1.3 (не закреплённый 20.1.8) с
+`-Wno-error=unused-but-set-global` — финальная приёмка CI.
