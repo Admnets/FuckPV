@@ -1461,3 +1461,12 @@
 - decisions: Очередь 1 (P0): T-125 контакты/4 точки, T-126 IMU семантика/калибровка, T-127 RC smoothing BF init, T-128 RC центр/газ/deadband/trim (+T-099). Очередь 2 (P1): T-129 ADR-040 parity profile v1, T-130 cleanroom→BF 4.5.1, T-131 BF host-HAL профиль/моторы, T-132 yaw saturation/shared limit, T-133 e2e flight_control_parity Level A, T-134 интеграция приложения/калибровка/подсказки. Очередь 3 (P2): T-135 golden/fixtures/docs/ADR-039; T-136 angle/horizon опционально вне ядра, не блокирует AUDIT-010. T-125…T-135 добавлены в зависимости AUDIT-010; T-136 — нет
 - next: Ждать указаний PO по запуску T-125…T-135
 - refs: T-113; RESEARCH-08; решения PO 2026-12-20; T-125…T-136; AUDIT-010; L-156
+
+## L-158 — 2026-12-20 — Запущена волна HR-002 (T-098…T-102): один CI-прогон после слияния
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO запустить волну незавершённых задач HR-002 T-098…T-102 параллельно в изолированных worktree; приёмка PR, один прогон CI на main после слияния волны, локальные сборки при необходимости
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; код/сборки не запускались; check_mojibake при коммите
+- decisions: Волна HR-002: T-098 (настройки Графика/окно/Дрон-VTX), T-099 (калибровка HID), T-100 (привязки), T-101 (HID hot-plug/выбор устройства), T-102 (Betaflight Configurator hot-connect); все in_progress; параллельно в worktree wt_T-098…wt_T-102; приёмка с локальными проверками, один CI после слияния волны; конфликты решаются владельцами
+- next: Запустить 5 субагентов; ревью/слияние PR; один CI на main; исправить красные гейты
+- refs: HR-002; T-098; T-099; T-100; T-101; T-102; §15.4; L-157
