@@ -132,6 +132,43 @@ python scripts/check_symbols.py --build-dir C:\dev\build-win-bf --platform windo
 clang-cl 23.1.3 на `rr_core.c` решается закреплением 20.1.8 (T-104) и guarded pragma в коде
 (T-105), а не сменой флагов оптимизации.
 
+### 3.2. Переиспользуемые build-каталоги и быстрые итерации (T-107)
+
+Замеры и обоснование — `docs/current_research/07_build_speedup/report.md` (T-103).
+
+1. **Постоянный build-каталог на ветку/задачу.** Не удаляй и не пересоздавай каталог на каждую
+   задачу: держи один каталог (например, `build/windows-headless-nosdl` в своём worktree) и
+   переиспользуй его. Повторный configure — ~1 с (вместо ~58 с свежего с SDL), SDL3/Betaflight
+   при этом не пересобираются.
+2. **Никогда не делись одним изменяемым build-каталогом между параллельными агентами** (риск
+   загрязнения объектов и тестов, ложные hash mismatch в `det_*` — L-133). Для параллельных задач —
+   отдельные worktree и отдельные build-каталоги; для последовательных задач каталог
+   переиспользуется.
+3. **Быстрая итерация на Windows — headless-пресет без SDL.** В окружении `vcvars64.bat`:
+   ```powershell
+   cmake --preset windows-headless-nosdl    # MT_ENABLE_SDL=OFF, MT_HEADLESS=ON, MT_ENABLE_VIEWER=OFF, MT_FC_BACKEND=cleanroom
+   cmake --build --preset windows-headless-nosdl --target mt_sim
+   cmake --build --preset windows-headless-nosdl --target mt_app
+   ```
+   Configure ~1 с вместо ~58,5 с (SDL3 не подключается, 267 объектов SDL3 отсутствуют; `platform_hid`
+   собирается с виртуальным бэкендом), CPU сборки ~58 с вместо ~227,5 с по T-103. Для итераций
+   собирай конкретную цель (`--target mt_app`/`--target mt_sim`), а при необходимости отключай
+   тесты/инструменты через `-DMT_BUILD_TESTS=OFF`. В этом пресете нет desktop-окна/GL/HID — для их
+   проверки нужна сборка с SDL.
+4. **Релизные и desktop-сборки/артефакты — только с `MT_ENABLE_SDL=ON`.** Пресет
+   `windows-headless-nosdl` предназначен только для локальной headless-разработки; существующие
+   релизные/desktop-пресеты (`windows-clangcl`, `windows-msvc`, `linux-gcc`, `linux-arm64`, `wasm-*`)
+   остаются с `MT_ENABLE_SDL=ON` и не меняются.
+5. **Компилятор и Betaflight.** После T-104 целевой компилятор — **clang-cl 20.1.8** (19.1.7 — только
+   локальный fallback). После T-106 `prepare_betaflight` идемпотентен (stamp по SHA submodule,
+   патчей и скриптов): повторный configure betaflight-каталога не удаляет/не перепатчивает `bf-src`
+   и не пересобирает 106–109 BF-объектов; `-DBF_PREPARE_FORCE=ON` — только для принудительной
+   переподготовки.
+6. **Не запускай тяжёлые сборки параллельно без необходимости.** Полные сборки с SDL3/Betaflight и
+   `ctest` конкурируют за CPU; для параллельных задач используй изолированные build-каталоги и
+   минимальные цели, а полную сборку SDL/Betaflight и полный `ctest` оставляй CI или
+   последовательному прогону.
+
 ## 4. Гейты (обязательны перед PR)
 
 ```powershell

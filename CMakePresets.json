@@ -43,6 +43,19 @@
       }
     },
     {
+      "name": "windows-headless-nosdl",
+      "displayName": "Windows x64 / clang-cl headless (mt_sim/mt_app, без SDL/GL/окна)",
+      "description": "Быстрая локальная итерация и headless-разработка без SDL3: MT_ENABLE_SDL=OFF (platform_hid — виртуальный бэкенд), MT_HEADLESS=ON, MT_ENABLE_VIEWER=OFF, MT_FC_BACKEND=cleanroom, /D_CRT_SECURE_NO_WARNINGS как в windows-msvc CI. Configure ~1 с вместо ~58 с (T-103). НЕ для релизных/desktop-сборок и артефактов — там windows-clangcl с MT_ENABLE_SDL=ON. Запускать после vcvars64.bat.",
+      "inherits": "windows-clangcl",
+      "cacheVariables": {
+        "MT_HEADLESS": "ON",
+        "MT_ENABLE_SDL": "OFF",
+        "MT_ENABLE_VIEWER": "OFF",
+        "MT_FC_BACKEND": "cleanroom",
+        "CMAKE_C_FLAGS": "/D_CRT_SECURE_NO_WARNINGS"
+      }
+    },
+    {
       "name": "linux-gcc",
       "displayName": "Linux x86_64 / GCC 13+ (эталон golden-хешей)",
       "inherits": "base",
@@ -103,7 +116,7 @@
     {
       "name": "headless",
       "displayName": "Linux x86_64 headless (mt_sim, без SDL/GL/окна)",
-      "description": "Симуляция + fc_sitl + replay без рендера и окна. Для Windows: cmake --preset windows-clangcl -DMT_HEADLESS=ON.",
+      "description": "Симуляция + fc_sitl + replay без рендера и окна. Для Windows: см. пресет windows-headless-nosdl.",
       "inherits": "linux-gcc",
       "binaryDir": "${sourceDir}/build/headless",
       "cacheVariables": {
@@ -128,6 +141,7 @@
   "buildPresets": [
     { "name": "windows-msvc", "configurePreset": "windows-msvc" },
     { "name": "windows-clangcl", "configurePreset": "windows-clangcl" },
+    { "name": "windows-headless-nosdl", "configurePreset": "windows-headless-nosdl" },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" },
     { "name": "linux-arm64", "configurePreset": "linux-arm64" },
     { "name": "wasm-release", "configurePreset": "wasm-release" },
@@ -138,6 +152,7 @@
   "testPresets": [
     { "name": "windows-msvc", "configurePreset": "windows-msvc", "output": { "outputOnFailure": true } },
     { "name": "windows-clangcl", "configurePreset": "windows-clangcl", "output": { "outputOnFailure": true } },
+    { "name": "windows-headless-nosdl", "configurePreset": "windows-headless-nosdl", "output": { "outputOnFailure": true } },
     { "name": "linux-gcc", "configurePreset": "linux-gcc", "output": { "outputOnFailure": true } },
     { "name": "linux-arm64", "configurePreset": "linux-arm64", "output": { "outputOnFailure": true } },
     { "name": "wasm-release", "configurePreset": "wasm-release", "output": { "outputOnFailure": true } },
