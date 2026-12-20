@@ -171,7 +171,19 @@
         { "id": "base", "defines": [] },
         { "id": "no_ca", "defines": ["RR_NO_CA"] },
         { "id": "motion", "defines": ["RR_MOTION"] },
-        { "id": "no_ca_motion", "defines": ["RR_NO_CA", "RR_MOTION"] }
+        { "id": "no_ca_motion", "defines": ["RR_NO_CA", "RR_MOTION"] },
+        { "id": "contrast", "defines": ["RR_VIS_CONTRAST"] },
+        { "id": "presharp", "defines": ["RR_VIS_PRESHARP"] },
+        { "id": "contrast_presharp", "defines": ["RR_VIS_CONTRAST", "RR_VIS_PRESHARP"] },
+        { "id": "no_ca_contrast", "defines": ["RR_NO_CA", "RR_VIS_CONTRAST"] },
+        { "id": "no_ca_presharp", "defines": ["RR_NO_CA", "RR_VIS_PRESHARP"] },
+        { "id": "no_ca_contrast_presharp", "defines": ["RR_NO_CA", "RR_VIS_CONTRAST", "RR_VIS_PRESHARP"] },
+        { "id": "motion_contrast", "defines": ["RR_MOTION", "RR_VIS_CONTRAST"] },
+        { "id": "motion_presharp", "defines": ["RR_MOTION", "RR_VIS_PRESHARP"] },
+        { "id": "motion_contrast_presharp", "defines": ["RR_MOTION", "RR_VIS_CONTRAST", "RR_VIS_PRESHARP"] },
+        { "id": "no_ca_motion_contrast", "defines": ["RR_NO_CA", "RR_MOTION", "RR_VIS_CONTRAST"] },
+        { "id": "no_ca_motion_presharp", "defines": ["RR_NO_CA", "RR_MOTION", "RR_VIS_PRESHARP"] },
+        { "id": "no_ca_motion_contrast_presharp", "defines": ["RR_NO_CA", "RR_MOTION", "RR_VIS_CONTRAST", "RR_VIS_PRESHARP"] }
       ]
     },
     {

@@ -95,6 +95,8 @@ typedef enum {
     /* --- T-083 motion blur / rolling shutter uniforms (append-only) --- */
     RR_UNIFORM_ROLL,
     RR_UNIFORM_MOTION,
+    /* --- T-116 visibility prep uniform (append-only) --- */
+    RR_UNIFORM_VIS,
     RR_UNIFORM_COUNT
 } rr_shader_uniform;
 

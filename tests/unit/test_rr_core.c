@@ -193,6 +193,8 @@ typedef struct {
 #define MOCK_TRAIT_GRADE_NONID     (1u << 13)
 #define MOCK_TRAIT_GRADE_SCAN      (1u << 14)
 #define MOCK_TRAIT_GRADE_DITHER    (1u << 15)
+#define MOCK_TRAIT_OPTICS_VIS_CONTRAST (1u << 16)
+#define MOCK_TRAIT_OPTICS_VIS_PRESHARP (1u << 17)
 
 typedef struct {
     int alive;
@@ -518,6 +520,13 @@ static void mock_shader_source(rr_gl_uint shader, rr_gl_sizei count,
                     mock_saw_optics_motion_no_ca = 1;
                 }
             }
+            /* T-116 visibility prep compile-time branches. */
+            if (mock_src_has(s, len, "0.08 * u_vis.x")) {
+                traits |= MOCK_TRAIT_OPTICS_VIS_CONTRAST;
+            }
+            if (mock_src_has(s, len, "0.5 * u_vis.y")) {
+                traits |= MOCK_TRAIT_OPTICS_VIS_PRESHARP;
+            }
         }
         if (mock_src_has(s, len, "u_feat3")) {
             traits |= MOCK_TRAIT_VTX;
@@ -743,6 +752,8 @@ static int mock_loc_of(const char* name) {
     int h = 17;
     /* T-083: keep u_motion distinct from u_feat2 (both hash to 75). */
     if (name && strcmp(name, "u_motion") == 0) return 250;
+    /* T-116: keep u_vis distinct from all other uniform locations. */
+    if (name && strcmp(name, "u_vis") == 0) return 249;
     while (*p) {
         h = (h * 31 + (int)*p) % 251;
         p++;
@@ -7779,6 +7790,309 @@ static void test_post_controls_and_variants(void) {
     rr_level_free(lvl);
 }
 
+/* T-116: visibility prep controls (contrast + 5-tap presharp) and selector. */
+static int vis_set(uint8_t enabled, float contrast, float presharp) {
+    rr__visibility_controls vc;
+    memset(&vc, 0, sizeof(vc));
+    vc.struct_size = (uint32_t)sizeof(vc);
+    vc.enabled = enabled;
+    vc.contrast_strength = contrast;
+    vc.presharp_strength = presharp;
+    return rr__core_visibility_controls_set(&vc) == RR_OK ? 1 : 0;
+}
+
+static void test_visibility_controls_and_prep(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    rr__visibility_controls got;
+    rr__visibility_controls vc;
+    const uint32_t all_fx = (uint32_t)RR__POST_FX_ALL;
+    const uint32_t VN = 0u;
+    const uint32_t VC = (uint32_t)RR__VIS_FX_CONTRAST;
+    const uint32_t VP = (uint32_t)RR__VIS_FX_PRESHARP;
+    const uint32_t VCP = (uint32_t)RR__VIS_FX_ALL;
+    const uint32_t trails_opt = MOCK_TRAIT_OPTICS;
+    int loc;
+    int before_progs;
+
+    ensure_clean();
+    rr__core_visibility_controls_reset();
+
+    /* ---- 1. API defaults, validation, clamp, reset ------------------- */
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_visibility_controls_get(&got) == RR_OK,
+          "vis get defaults ok");
+    CHECK(got.enabled == 0u &&
+              got.contrast_strength == (float)RR__VIS_DEFAULT_CONTRAST &&
+              got.presharp_strength == (float)RR__VIS_DEFAULT_PRESHARP &&
+              got.reserved[0] == 0u && got.reserved[1] == 0u &&
+              got.reserved[2] == 0u,
+          "vis defaults off, contrast 1.5, presharp 1.0");
+    CHECK(rr__core_visibility_controls_get(NULL) == RR_ERR_INVALID,
+          "vis get NULL invalid");
+    got.struct_size = 1u;
+    CHECK(rr__core_visibility_controls_get(&got) == RR_ERR_INVALID,
+          "vis get bad struct_size invalid");
+    CHECK(rr__core_visibility_controls_set(NULL) == RR_ERR_INVALID,
+          "vis set NULL invalid");
+    memset(&vc, 0, sizeof(vc));
+    vc.struct_size = (uint32_t)sizeof(vc);
+    vc.enabled = 1u;
+    vc.struct_size = 1u;
+    CHECK(rr__core_visibility_controls_set(&vc) == RR_ERR_INVALID,
+          "vis set bad struct_size invalid");
+    vc.struct_size = (uint32_t)sizeof(vc);
+    vc.enabled = 2u;
+    CHECK(rr__core_visibility_controls_set(&vc) == RR_ERR_INVALID,
+          "vis set enabled>1 invalid");
+    vc.enabled = 1u;
+    vc.reserved[2] = 1u;
+    CHECK(rr__core_visibility_controls_set(&vc) == RR_ERR_INVALID,
+          "vis set non-zero reserved invalid");
+    vc.reserved[2] = 0u;
+    vc.contrast_strength = 0.0f / 0.0f;
+    vc.presharp_strength = 1.0f;
+    CHECK(rr__core_visibility_controls_set(&vc) == RR_ERR_INVALID,
+          "vis set NaN contrast invalid");
+    vc.contrast_strength = 1.0f;
+    vc.presharp_strength = 1.0f / 0.0f;
+    CHECK(rr__core_visibility_controls_set(&vc) == RR_ERR_INVALID,
+          "vis set Inf presharp invalid");
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_visibility_controls_get(&got) == RR_OK &&
+              got.enabled == 0u &&
+              got.contrast_strength == (float)RR__VIS_DEFAULT_CONTRAST,
+          "vis failed set leaves state unchanged");
+    CHECK(vis_set(1u, -5.0f, 9.0f), "vis set finite out-of-range clamps");
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_visibility_controls_get(&got) == RR_OK &&
+              got.enabled == 1u && got.contrast_strength == 0.0f &&
+              got.presharp_strength == RR__VIS_STRENGTH_MAX,
+          "vis strengths clamped to [0, 2]");
+    rr__core_visibility_controls_reset();
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_visibility_controls_get(&got) == RR_OK &&
+              got.enabled == 0u &&
+              got.contrast_strength == (float)RR__VIS_DEFAULT_CONTRAST &&
+              got.presharp_strength == (float)RR__VIS_DEFAULT_PRESHARP,
+          "vis reset restores defaults");
+
+    /* ---- 2. pure selector matrix (CA/motion x visibility) ------------ */
+    CHECK(strcmp(rr__core_post_select_optics_variant_vis(
+                     0, 0, 0.0f, 0, all_fx, VN), "no_ca") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 0, 0.0f, 0, all_fx, VC),
+                     "no_ca_contrast") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 0, 0.0f, 0, all_fx, VP),
+                     "no_ca_presharp") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 0, 0.0f, 0, all_fx, VCP),
+                     "no_ca_contrast_presharp") == 0,
+          "vis selector no_ca variants");
+    CHECK(strcmp(rr__core_post_select_optics_variant_vis(
+                     0, 1, 2.0f, 0, all_fx, VN), "base") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 1, 2.0f, 0, all_fx, VC),
+                     "contrast") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 1, 2.0f, 0, all_fx, VP),
+                     "presharp") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 1, 2.0f, 0, all_fx, VCP),
+                     "contrast_presharp") == 0,
+          "vis selector CA variants");
+    CHECK(strcmp(rr__core_post_select_optics_variant_vis(
+                     0, 0, 0.0f, 1, all_fx, VN), "no_ca_motion") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 0, 0.0f, 1, all_fx, VC),
+                     "no_ca_motion_contrast") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 0, 0.0f, 1, all_fx, VP),
+                     "no_ca_motion_presharp") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 0, 0.0f, 1, all_fx, VCP),
+                     "no_ca_motion_contrast_presharp") == 0,
+          "vis selector no_ca_motion variants");
+    CHECK(strcmp(rr__core_post_select_optics_variant_vis(
+                     0, 1, 2.0f, 1, all_fx, VN), "motion") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 1, 2.0f, 1, all_fx, VC),
+                     "motion_contrast") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 1, 2.0f, 1, all_fx, VP),
+                     "motion_presharp") == 0 &&
+              strcmp(rr__core_post_select_optics_variant_vis(
+                         0, 1, 2.0f, 1, all_fx, VCP),
+                     "motion_contrast_presharp") == 0,
+          "vis selector motion variants");
+    CHECK(strcmp(rr__core_post_select_optics_variant(0, 0, 0.0f, 0, all_fx),
+                 "no_ca") == 0,
+          "vis legacy selector stays off");
+
+    /* ---- 3. mock-GL: no extra pass, compile-time variants, u_vis ----- */
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "vis bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 25, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "vis init 25%");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "vis synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "vis upload");
+    id = rr_level_id();
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0, RR_FLAG_CAPTURE);
+    fd.flags = RR_FLAG_CAPTURE;
+    fd.analog = NULL;
+    fd.osd = NULL;
+    fd.cam.lens_k1 = 0.0f;
+    fd.cam.lens_k2 = 0.0f;
+
+    rr__core_post_controls_reset();
+    rr__core_visibility_controls_reset();
+    CHECK(rr__core_visibility_effective_fx() == 0u,
+          "vis effective off by default");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis off frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.batches == 6u,
+          "vis off keeps 6 draws (no extra pass)");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA),
+          "vis off selects optics/no_ca");
+    CHECK(mock_u4_seen[mock_loc_of("u_vis")] == 0,
+          "vis off uploads no u_vis");
+
+    /* Contrast only: new compile-time variant, u_vis with 1.5/0 + texel. */
+    CHECK(vis_set(1u, 1.5f, 0.0f), "vis set contrast");
+    CHECK(rr__core_visibility_effective_fx() == (uint32_t)VC,
+          "vis effective contrast only");
+    before_progs = mock_live_programs;
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis contrast frame");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.batches == 6u,
+          "vis contrast adds no fullscreen pass");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA |
+               MOCK_TRAIT_OPTICS_VIS_CONTRAST),
+          "vis contrast selects no_ca_contrast");
+    CHECK(mock_live_programs == before_progs + 1,
+          "vis contrast variant compiled lazily");
+    loc = mock_loc_of("u_vis");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.5f) &&
+              test_near_f(test_mock_u4(loc, 1), 0.0f) &&
+              test_near_f(test_mock_u4(loc, 2), 1.0f / 80.0f) &&
+              test_near_f(test_mock_u4(loc, 3), 1.0f / 60.0f),
+          "vis contrast uniform strengths and RT texel");
+
+    /* Presharp only. */
+    CHECK(vis_set(1u, 0.0f, 1.0f), "vis set presharp");
+    CHECK(rr__core_visibility_effective_fx() == (uint32_t)VP,
+          "vis effective presharp only");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis presharp frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA |
+               MOCK_TRAIT_OPTICS_VIS_PRESHARP),
+          "vis presharp selects no_ca_presharp");
+    loc = mock_loc_of("u_vis");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 0.0f) &&
+              test_near_f(test_mock_u4(loc, 1), 1.0f),
+          "vis presharp uniform strength");
+
+    /* PO combination contrast+presharp. */
+    CHECK(vis_set(1u, 1.5f, 1.0f), "vis set combo");
+    CHECK(rr__core_visibility_effective_fx() == (uint32_t)VCP,
+          "vis effective combo");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis combo frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA |
+               MOCK_TRAIT_OPTICS_VIS_CONTRAST |
+               MOCK_TRAIT_OPTICS_VIS_PRESHARP),
+          "vis combo selects no_ca_contrast_presharp");
+    loc = mock_loc_of("u_vis");
+    CHECK(mock_u4_seen[loc] == 1 &&
+              test_near_f(test_mock_u4(loc, 0), 1.5f) &&
+              test_near_f(test_mock_u4(loc, 1), 1.0f),
+          "vis combo uniform strengths");
+
+    /* Disabled with strengths set -> off. */
+    CHECK(vis_set(0u, 1.5f, 1.0f), "vis set disabled");
+    CHECK(rr__core_visibility_effective_fx() == 0u,
+          "vis disabled effective off");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis disabled frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA) &&
+              mock_u4_seen[mock_loc_of("u_vis")] == 0,
+          "vis disabled selects no_ca without u_vis");
+
+    /* Both strengths zero with enabled -> off. */
+    CHECK(vis_set(1u, 0.0f, 0.0f), "vis set zero strengths");
+    CHECK(rr__core_visibility_effective_fx() == 0u,
+          "vis zero strengths effective off");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis zero frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA) &&
+              mock_u4_seen[mock_loc_of("u_vis")] == 0,
+          "vis zero strengths selects no_ca without u_vis");
+
+    /* optics pass disabled -> no prep channel (no u_vis, no optic pass). */
+    CHECK(vis_set(1u, 1.5f, 1.0f), "vis combo before optics-off");
+    CHECK(pc_set(1u, (uint32_t)(RR__POST_PASS_VTX | RR__POST_PASS_GRADE),
+                 all_fx),
+          "vis set optics-off passes");
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis optics-off frame");
+    CHECK(mock_last_optics_traits == 0u &&
+              mock_u4_seen[mock_loc_of("u_vis")] == 0,
+          "vis inactive when post_optics disabled");
+    rr__core_post_controls_reset();
+
+    /* Native 100%: enabled visibility is a no-op (no variant/u_vis). */
+    rr_shutdown();
+    memset(&got, 0, sizeof(got));
+    got.struct_size = (uint32_t)sizeof(got);
+    CHECK(rr__core_visibility_controls_get(&got) == RR_OK &&
+              got.enabled == 0u &&
+              got.contrast_strength == (float)RR__VIS_DEFAULT_CONTRAST &&
+              got.presharp_strength == (float)RR__VIS_DEFAULT_PRESHARP,
+          "vis shutdown restores defaults");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "vis init 100%");
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "vis upload 100%");
+    CHECK(vis_set(1u, 1.5f, 1.0f), "vis set combo at 100%");
+    CHECK(rr__core_visibility_effective_fx() == 0u,
+          "vis at 100% effective off");
+    fd.level_id = rr_level_id();
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "vis 100% frame");
+    CHECK(mock_last_optics_traits ==
+              (trails_opt | MOCK_TRAIT_OPTICS_NOCA) &&
+              mock_u4_seen[mock_loc_of("u_vis")] == 0,
+          "vis at native 100% leaves variants/u_vis untouched");
+
+    rr__core_visibility_controls_reset();
+    CHECK(mock_protocol_errors == 0, "vis protocol errors");
+    rr_shutdown();
+    CHECK(rr__core_unbind_gl() == RR_OK, "vis unbind");
+    rr_level_free(lvl);
+}
+
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -7813,6 +8127,7 @@ int main(void) {
     test_frame_osd_composite();
     test_frame_motion_roll();
     test_post_controls_and_variants();
+    test_visibility_controls_and_prep();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif

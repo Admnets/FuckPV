@@ -157,17 +157,146 @@ void rr__core_post_controls_reset(void) {
     rr__clear_error();
 }
 
+/* T-116: internal visibility prep controls. Defaults are off and keep the
+ * pre-T-116 frame bit-for-bit. */
+static rr__visibility_controls g_visibility_controls = {
+    (uint32_t)sizeof(rr__visibility_controls),
+    0u,
+    { 0u, 0u, 0u },
+    RR__VIS_DEFAULT_CONTRAST,
+    RR__VIS_DEFAULT_PRESHARP
+};
+
+static void visibility_controls_set_defaults(rr__visibility_controls* c) {
+    memset(c, 0, sizeof(*c));
+    c->struct_size = (uint32_t)sizeof(*c);
+    c->enabled = 0u;
+    c->contrast_strength = RR__VIS_DEFAULT_CONTRAST;
+    c->presharp_strength = RR__VIS_DEFAULT_PRESHARP;
+}
+
+static int visibility_strength_valid(float v) {
+    /* Reject NaN/Inf; finite values are clamped to [0, 2] by the caller. */
+    return v == v && v >= -1.0e30f && v <= 1.0e30f;
+}
+
+static float visibility_strength_clamp(float v) {
+    if (v < 0.0f) return 0.0f;
+    if (v > RR__VIS_STRENGTH_MAX) return RR__VIS_STRENGTH_MAX;
+    return v;
+}
+
+rr_status rr__core_visibility_controls_set(const rr__visibility_controls* in) {
+    if (!in) {
+        rr__set_error("rr__core_visibility_controls_set: NULL controls");
+        return RR_ERR_INVALID;
+    }
+    if (in->struct_size != (uint32_t)sizeof(rr__visibility_controls)) {
+        rr__set_error(
+            "rr__core_visibility_controls_set: bad struct_size %u (want %u)",
+            (unsigned)in->struct_size,
+            (unsigned)sizeof(rr__visibility_controls));
+        return RR_ERR_INVALID;
+    }
+    if (in->enabled > 1u) {
+        rr__set_error("rr__core_visibility_controls_set: invalid enabled %u",
+                      (unsigned)in->enabled);
+        return RR_ERR_INVALID;
+    }
+    if (in->reserved[0] != 0u || in->reserved[1] != 0u ||
+        in->reserved[2] != 0u) {
+        rr__set_error(
+            "rr__core_visibility_controls_set: reserved bytes non-zero");
+        return RR_ERR_INVALID;
+    }
+    if (!visibility_strength_valid(in->contrast_strength) ||
+        !visibility_strength_valid(in->presharp_strength)) {
+        rr__set_error(
+            "rr__core_visibility_controls_set: non-finite strength");
+        return RR_ERR_INVALID;
+    }
+    g_visibility_controls = *in;
+    g_visibility_controls.struct_size =
+        (uint32_t)sizeof(rr__visibility_controls);
+    g_visibility_controls.reserved[0] = 0u;
+    g_visibility_controls.reserved[1] = 0u;
+    g_visibility_controls.reserved[2] = 0u;
+    g_visibility_controls.contrast_strength =
+        visibility_strength_clamp(in->contrast_strength);
+    g_visibility_controls.presharp_strength =
+        visibility_strength_clamp(in->presharp_strength);
+    rr__clear_error();
+    return RR_OK;
+}
+
+rr_status rr__core_visibility_controls_get(rr__visibility_controls* out) {
+    if (!out || out->struct_size != (uint32_t)sizeof(rr__visibility_controls)) {
+        rr__set_error("rr__core_visibility_controls_get: invalid out/struct_size");
+        return RR_ERR_INVALID;
+    }
+    *out = g_visibility_controls;
+    out->struct_size = (uint32_t)sizeof(rr__visibility_controls);
+    rr__clear_error();
+    return RR_OK;
+}
+
+void rr__core_visibility_controls_reset(void) {
+    visibility_controls_set_defaults(&g_visibility_controls);
+    rr__clear_error();
+}
+
+uint32_t rr__core_visibility_effective_fx(void) {
+    uint32_t fx = 0u;
+    if (g_visibility_controls.enabled == 0u) return 0u;
+    /* Prep is for downscaled internal RTs only: 25 <= scale < 100. Native
+     * 100% and SSAA (>100%) are left untouched. */
+    if (g_internal_scale_pct < (uint32_t)RR_CORE_MIN_SCALE ||
+        g_internal_scale_pct >= 100u) {
+        return 0u;
+    }
+    if (g_visibility_controls.contrast_strength > 0.0001f) {
+        fx |= (uint32_t)RR__VIS_FX_CONTRAST;
+    }
+    if (g_visibility_controls.presharp_strength > 0.0001f) {
+        fx |= (uint32_t)RR__VIS_FX_PRESHARP;
+    }
+    return fx;
+}
+
 static int post_f32_unity(float v) {
     return v > 0.9999f && v < 1.0001f;
+}
+
+const char* rr__core_post_select_optics_variant_vis(int quality_low,
+                                                    int ca_flag, float ca_px,
+                                                    int motion_active,
+                                                    uint32_t effects,
+                                                    uint32_t vis_fx) {
+    static const char* const k_optics_variants[2][2][4] = {
+        { /* no CA */
+          { "no_ca", "no_ca_contrast", "no_ca_presharp",
+            "no_ca_contrast_presharp" },
+          { "no_ca_motion", "no_ca_motion_contrast",
+            "no_ca_motion_presharp",
+            "no_ca_motion_contrast_presharp" } },
+        { /* CA active */
+          { "base", "contrast", "presharp", "contrast_presharp" },
+          { "motion", "motion_contrast", "motion_presharp",
+            "motion_contrast_presharp" } }
+    };
+    int ca = (!quality_low) && ca_flag && ((effects & RR__POST_FX_CA) != 0u) &&
+             (ca_px > 0.0f);
+    uint32_t vis_mode = 0u;
+    if (vis_fx & (uint32_t)RR__VIS_FX_CONTRAST) vis_mode |= 1u;
+    if (vis_fx & (uint32_t)RR__VIS_FX_PRESHARP) vis_mode |= 2u;
+    return k_optics_variants[ca ? 1 : 0][motion_active ? 1 : 0][vis_mode];
 }
 
 const char* rr__core_post_select_optics_variant(int quality_low, int ca_flag,
                                                 float ca_px, int motion_active,
                                                 uint32_t effects) {
-    int ca = (!quality_low) && ca_flag && ((effects & RR__POST_FX_CA) != 0u) &&
-             (ca_px > 0.0f);
-    if (motion_active) return ca ? "motion" : "no_ca_motion";
-    return ca ? "base" : "no_ca";
+    return rr__core_post_select_optics_variant_vis(
+        quality_low, ca_flag, ca_px, motion_active, effects, 0u);
 }
 
 uint32_t rr__core_post_effective_vtx_flags(uint32_t analog_flags,
@@ -3113,6 +3242,7 @@ void rr_shutdown(void) {
         g_capture_source_post = 0;
         osd_reset_state();
         post_controls_set_defaults(&g_post_controls);
+        visibility_controls_set_defaults(&g_visibility_controls);
         rr__clear_error();
         return;
     }
@@ -3146,6 +3276,7 @@ void rr_shutdown(void) {
     g_quality = RR_QUALITY_MEDIUM;
     g_dialect = RR_SHADER_GLSL120;
     post_controls_set_defaults(&g_post_controls);
+    visibility_controls_set_defaults(&g_visibility_controls);
     g_capture_valid = 0;
     g_capture_source_post = 0;
     g_frame_vp[0] = 0u;
@@ -5457,6 +5588,7 @@ static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
     float motion_y = 0.0f;
     rr_status st;
     const char* variant;
+    int vis_active = 0;
 
     if ((effects & RR__POST_FX_VIGNETTE) == 0u) lens_vig = 0.0f;
     if (a && (af & MT_POSTF_CA) && g_quality != RR_QUALITY_LOW &&
@@ -5475,10 +5607,17 @@ static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
         if (motion_x != 0.0f || motion_y != 0.0f) motion_active = 1;
     }
     /* T-115: CA variants are chosen by whether CA is actually active (flag,
-     * quality, nonzero shift, effect switch), not only by RR_QUALITY_LOW. */
-    variant = rr__core_post_select_optics_variant(
-        (g_quality == RR_QUALITY_LOW) ? 1 : 0, ca_flag, ca_px, motion_active,
-        effects);
+     * quality, nonzero shift, effect switch), not only by RR_QUALITY_LOW.
+     * T-116: visibility prep (contrast/presharp) is folded into the
+     * compile-time post_optics variant; it runs at internal RT resolution
+     * before OSD burn-in and before the bilinear upscale in post_grade. */
+    {
+        uint32_t vis_fx = rr__core_visibility_effective_fx();
+        variant = rr__core_post_select_optics_variant_vis(
+            (g_quality == RR_QUALITY_LOW) ? 1 : 0, ca_flag, ca_px,
+            motion_active, effects, vis_fx);
+        vis_active = (int)vis_fx;
+    }
 
     st = rr_shader_use_named("post_optics", variant, &prog);
     if (st != RR_OK) return st;
@@ -5506,6 +5645,12 @@ static rr_status frame_emit_post_optics(rr_frame_ctx* ctx,
     frame_u4f(prog, RR_UNIFORM_ASPECT, aspect, 0.0f, 0.0f, 0.0f);
     if (motion_active) {
         frame_u4f(prog, RR_UNIFORM_MOTION, motion_x, motion_y, 0.0f, 0.0f);
+    }
+    if (vis_active) {
+        float inv_w = (g_rt.width > 0u) ? (1.0f / (float)g_rt.width) : 0.0f;
+        float inv_h = (g_rt.height > 0u) ? (1.0f / (float)g_rt.height) : 0.0f;
+        frame_u4f(prog, RR_UNIFORM_VIS, g_visibility_controls.contrast_strength,
+                  g_visibility_controls.presharp_strength, inv_w, inv_h);
     }
 
     frame_fullscreen_attribs(ctx, k_frame_sky_quad);

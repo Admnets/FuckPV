@@ -3304,3 +3304,97 @@ V-37 mesh-дубликаты trimesh; перевод уровней на кат�
   единственном `post_optics` рисуется в default framebuffer (без промежуточного RT).
 - Публичный контракт `include/mt_api/*`, UI/настройки (`T-114`), масштаб/окно (`T-117`) не
   затрагивались.
+
+## T-116: visibility prep contrast+presharp при 25–40 % (source-res, до апскейла)
+
+**Статус:** T-116 (2026-12-20), ветка `task/T-116-visibility-contrast-presharp`. Зона:
+`shaders/src/post_*.glsl`, `shaders/variants.json`, `tools/shader_gen.py`, `src/render/rr_core.c/.h`,
+`src/app/mt_app.c` (CLI/сводка/PROFILE), `tests/unit/test_rr_*`, `tests/tooling/test_shader_gen.py`,
+`tests/tooling/test_mt_app.py`, `docs/handoff/{render_retro,mt_app}.md`, `docs/perf/render_retro.md`.
+`include/mt_api/*`, `research/`, `src/ui/*`, `src/platform/mt_window_sdl.*`, `docs/STATUS.md`,
+`docs/ORCHESTRATOR_LOG.md` не менялись.
+
+### Внутренний API (`src/render/rr_core.h/.c`)
+
+Не публичный контракт (`include/mt_api/` заморожен), отдельно от `rr__post_controls` T-115:
+
+- `rr__visibility_controls { uint32_t struct_size; uint8_t enabled; uint8_t reserved[3];
+  float contrast_strength; float presharp_strength; }`;
+- `rr_status rr__core_visibility_controls_set/get`, `void rr__core_visibility_controls_reset`,
+  `uint32_t rr__core_visibility_effective_fx(void)`;
+- дефолт/`reset`: `enabled=0`, `contrast_strength=1.5`, `presharp_strength=1.0` — выключено,
+  текущее поведение/default-кадр бит-в-бит сохранены (новый вариант шейдера не выбирается,
+  `u_vis` не передаётся);
+- валидация: NULL, неверный `struct_size`, `enabled>1`, ненулевые `reserved`, NaN/Inf силы →
+  `RR_ERR_INVALID`, состояние не меняется; конечные силы клампятся в `[0, 2]`; нулевая сила
+  отключает соответствующий эффект; `rr_shutdown()` сбрасывает к дефолтам;
+- **область действия:** prep эффективен только при `25 <= internal_scale_pct < 100` (downscaled
+  внутренний RT). На native `100%` и SSAA `>100%` — no-op даже при `enabled=1` (native не
+  ломается). Если `post_optics` выключен (нет source-res прохода до OSD burn-in) — prep неактивен;
+  `NO_POST`/выключенный master пост-обработки его также обходит.
+- **биты эффектов:** `RR__VIS_FX_CONTRAST (1<<0)`, `RR__VIS_FX_PRESHARP (1<<1)`; `effective_fx`
+  вычисляется из `enabled`, ненулевых сил и масштаба.
+
+### Место в цепочке и compile-time варианты
+
+Выбран **`post_optics`**, а не `post_vtx`: он выполняется на внутреннем RT **до** OSD burn-in
+(в `postA`) и **до** bilinear-апскейла в `post_grade`; OSD (burn-in и readable) и UI рисуются
+после prep и не затрагиваются, лишний полноэкранный проход не добавляется. Перенос в `post_vtx`
+затрагивал бы уже вожжённый OSD, а в `post_grade` — работал бы на 1080p (противоречит §13).
+Prep применяется к `c0` после линзы/CA/motion и до виньетки/border falloff:
+
+- `RR_VIS_PRESHARP` — 5-tap unsharp (центр + 4 соседа по `u_vis.zw = 1/RT size`):
+  `c0 += (c0 − 0.25·sum4) · 0.5·presharp_strength`;
+- `RR_VIS_CONTRAST` — контраст вокруг 0.5: `c0 = (c0 − 0.5)·(1 + 0.08·contrast_strength) + 0.5`
+  (strength 1.5 → ×1.12, как в RESEARCH-09 §13); saturation не добавлялась (не обязательна по PO).
+
+`post_optics` variants: 4 базовых (`base`/`no_ca`/`motion`/`no_ca_motion`) × 4 режима
+(`off`/`contrast`/`presharp`/`contrast_presharp`) = 16, всего каталог **13 программ / 50 вариантов
+/ 100 блобов**. Новые define-биты `RR_VIS_CONTRAST (1<<18)`, `RR_VIS_PRESHARP (1<<19)`.
+CPU-селектор `rr__core_post_select_optics_variant_vis(...)` (и обёртка T-115 без vis), в шейдере
+нет runtime-веток visibility. Uniform `u_vis (x=contrast, y=presharp, z/w=1/RT)` добавлен в
+`rr_shader.h` (`RR_UNIFORM_VIS`, append-only) и передаётся только при активном prep.
+
+### CLI `mt_app` и сводка
+
+- `--visibility off|contrast|presharp|contrast_presharp` (по умолчанию `off`);
+- `--visibility-strength <0..2>` — сила для выбранного режима (для `contrast_presharp` — обе силы;
+  дефолт combo: contrast 1.5 / presharp 1.0); отдельные
+  `--visibility-contrast-strength <0..2>` / `--visibility-presharp-strength <0..2>` переопределяют;
+- неверные значения/пропуск аргумента → exit 1 `MT-E-ARG`; опции независимы от
+  `--window-mode`/`--internal-scale` T-117; в `--headless` валидируются и отражаются в сводке;
+- сводка `mt_app: OK`: `visibility=`, `visibility_strength=` (contrast для combo/contrast,
+  presharp для presharp, 0 для off), `visibility_contrast_strength=`,
+  `visibility_presharp_strength=`; `mt_app: PROFILE` дополнен `visibility=`, `visibility_strength=`
+  и (для замеров T-122) `median_ms=`, `p95_ms=` (выборка интервалов кадров до 8192, мкс-точность);
+  `--visibility` передаётся в `rr__core_visibility_controls_set` после `rr_init`.
+
+### Тесты и проверки
+
+- `render_retro_core_unit`: **1811 проверок, 0 FAIL** — API (дефолты/валидация/NaN/Inf/клампы/
+  reset при shutdown), матрица селектора 4×2×4, эффективные биты, отсутствие лишнего прохода
+  (6 draw calls), загрузка `u_vis` со значениями/texel, off/disabled/zero/100%/optics-off без
+  нового варианта и без `u_vis`.
+- `render_retro_shader_unit`: **2983 проверки, 0 FAIL** (13/50/100, новые варианты, `u_vis`).
+- `shader_gen_test`: **1493 проверки, 0 FAIL** — 13/50/100, define-биты 18/19, parity
+  `post_optics` с research + задокументированные T-081/T-083/T-116 правки; preprocessed-варианты
+  содержат только выбранный prep (нет runtime-веток); `glslangValidator` отсутствует.
+- `render_retro_post_gl_test` (реальный GL, GeForce 9600 GT): **286 проверок, 0 FAIL** — prep на
+  внутреннем RT 25% (80×60→320×240): off/disabled/zero бит-в-бит, contrast повышает luma-разброс,
+  presharp повышает edge energy, combo детерминирован и отличается от обоих, draw calls не растут;
+  пиксели burn-in OSD, readable OSD и UI не изменяются prep.
+- `mt_app_smoke` (headless): **104 проверки PASS**, `mt_app_gl_smoke` PASS (SDL),
+  `mt_app_e2e`: **175 проверок PASS**; `check_deps` OK (14), `check_flags` OK (30, clang-cl),
+  `check_symbols` OK (9 библиотек, 73 195 инструкций), `check_mojibake` OK (659 файлов).
+
+### Отклонения/ограничения
+
+- Saturation prep не реализована (PO: не обязательна); contrast/presharp — раздельные силы.
+- Prep живёт только в `post_optics`: при выключенном optics или native/SSAA — no-op; в Custom
+  UI (T-114) это следует отразить (prep доступен при включённом optics и масштабе <100%).
+- 5-tap presharp дороже contrast (4 доп. выборки на внутреннем RT): по замерам T-116 combo
+  добавляет ~+0.6…+0.8 мс mean к off на 25% race_ring и ~+0.9 мс на bando (см.
+  `docs/perf/render_retro.md` §30); честная рекомендация для T-114/T-122 — combo включаема по PO,
+  contrast-only дешевле; стабильных 60+ с p95 ≤16,7 мс на 9600 GT 1080p замеры не подтверждают
+  (mean race_ring 25% ~60–63 FPS, p95 ~22 мс; bando mean ~48–50 FPS).
+- Публичный контракт `include/mt_api/*`, UI/настройки T-114, окно/масштаб T-117 не менялись.

@@ -1469,3 +1469,92 @@ NVIDIA GeForce 9600 GT, драйвер 21.21.13.4201), но не тайминг�
 - `render_retro_shader_unit`: PASS (2342 проверки; 38 вариантов/76 блобов).
 - `render_retro_post_gl_test`: PASS (227 проверок; реальный GL на локальной 9600 GT: компиляция
   новых вариантов, пиксельные сравнения частичных цепочек и переключателей; это не perf-замер).
+
+## 30. T-116: visibility prep contrast+presharp — локальные замеры 9600 GT 1920×1080
+
+**Статус:** T-116 (2026-12-20), ветка `task/T-116-visibility-contrast-presharp` (от `main` `cb15f0f`,
+включает T-115 и T-117). Реализованы `rr__visibility_controls` (contrast/presharp 0..2), compile-time
+варианты `post_optics` (4 базовых × 4 visibility = 16; каталог 13/50/100) и CLI `mt_app`
+`--visibility/--visibility-strength/...`. Prep применяется в `post_optics` на внутреннем RT до
+OSD burn-in и до bilinear-апскейла; OSD/UI не затрагиваются. `mt_app: PROFILE` дополнен
+`median_ms`/`p95_ms`.
+
+**Стенд:** Windows 10 x64, AMD Ryzen 5 3600, NVIDIA GeForce 9600 GT (драйвер 21.21.13.4201,
+`GL_RENDERER=GeForce 9600 GT/PCIe/SSE2`, OpenGL 3.3.0, GLSL 3.30 NVIDIA via Cg compiler),
+рабочий стол 1920×1080, clang-cl 20.1.8 + lld-link 20.1.8, Release/Ninja, `MT_ENABLE_SDL=ON`
+(SDL3 3.4.22 submodule), `MT_FC_BACKEND=cleanroom`, build-каталог вне репозитория. Команда:
+
+```powershell
+mt_app.exe --scenario <snr|stage4|stage4-bando> --frames <200|140> --width 1920 --height 1080 `
+  --vsync 0 --no-save --profile --window-mode <borderless|window> --internal-scale <25|30|40> `
+  --visibility <off|contrast|presharp|contrast_presharp>
+```
+
+HID synthetic, пресеты по умолчанию (`snr`/`stage4` — race_ring + `drone_5_freestyle.json`,
+`stage4-bando` — bando + `drone_3_cinewhoop.json`), OSD SD, SNR 40 дБ. `mean/median/p95/max` —
+по 199/139 интервалам кадров `PROFILE` (включают стартовые спайки 96–122 мс), `fps`/`frame_ms` —
+сводка `mt_app: OK` (200/140 кадров). Логи — в temp (`t116_logs/`), в репозиторий не входят.
+Прогоны последовательные, один стенд; разброс между повторами ±0,1–0,2 мс mean.
+
+### 30.1 `snr` (race_ring/5"), 25 %, borderless и окно
+
+| Режим окна | visibility (силы) | Прогон | mean, мс | median, мс | p95, мс | max, мс | FPS (OK) |
+|---|---|---|---:|---:|---:|---:|---:|
+| borderless | off | 1 | 15,663 | 14,508 | 21,739 | 106,719 | 63,54 |
+| borderless | off | 2 | 15,737 | 14,486 | 21,722 | 106,807 | 63,24 |
+| borderless | contrast (1,5) | 1 | 15,875 | 14,645 | 21,879 | 106,468 | 62,71 |
+| borderless | contrast (1,5) | 2 | 15,884 | 14,663 | 21,790 | 106,731 | 62,65 |
+| borderless | presharp (1,0) | 1 | 16,265 | 15,027 | 22,227 | 107,839 | 61,20 |
+| borderless | presharp (1,0) | 2 | 16,247 | 15,008 | 22,430 | 108,310 | 61,25 |
+| borderless | contrast_presharp (1,5/1,0) | 1 | 16,477 | 15,251 | 22,480 | 107,227 | 60,42 |
+| borderless | contrast_presharp (1,5/1,0) | 2 | 16,350 | 15,232 | 22,448 | 106,759 | 60,85 |
+| window | off | 1 | 15,626 | 15,387 | 22,274 | 96,536 | 63,69 |
+| window | off | 2 | 15,763 | 15,454 | 22,294 | 106,915 | 63,10 |
+| window | contrast (1,5) | 1 | 15,934 | 14,713 | 22,321 | 107,131 | 62,50 |
+| window | contrast (1,5) | 2 | 15,782 | 15,548 | 22,259 | 107,614 | 63,06 |
+| window | contrast_presharp (1,5/1,0) | 1 | 16,502 | 16,204 | 22,650 | 106,411 | 60,31 |
+| window | contrast_presharp (1,5/1,0) | 2 | 16,513 | 16,158 | 22,675 | 107,095 | 60,27 |
+
+### 30.2 `snr`, 30 % и 40 %, borderless (по 1 прогону)
+
+| Масштаб | visibility | mean, мс | median, мс | p95, мс | max, мс | FPS (OK) |
+|---|---|---:|---:|---:|---:|---:|
+| 30 % | off | 16,996 | 17,074 | 23,225 | 111,059 | 58,52 |
+| 30 % | contrast (1,5) | 17,211 | 17,176 | 23,448 | 109,071 | 57,86 |
+| 30 % | contrast_presharp (1,5/1,0) | 18,006 | 16,833 | 24,624 | 105,709 | 55,12 |
+| 40 % | off | 20,187 | 19,065 | 29,409 | 116,416 | 49,33 |
+| 40 % | contrast (1,5) | 20,572 | 21,481 | 26,610 | 121,920 | 48,41 |
+| 40 % | contrast_presharp (1,5/1,0) | 21,873 | 22,760 | 28,283 | 119,991 | 45,53 |
+
+### 30.3 `stage4` и `stage4-bando`, 140 кадров, 25 %, borderless
+
+| Сцена | visibility | mean, мс | median, мс | p95, мс | max, мс | FPS (OK) |
+|---|---|---:|---:|---:|---:|---:|
+| stage4 (race_ring, с меню) | off | 18,297 | 15,415 | 29,430 | 106,588 | 54,20 |
+| stage4 | contrast (1,5) | 18,677 | 15,604 | 29,524 | 107,387 | 53,10 |
+| stage4 | contrast_presharp (1,5/1,0) | 19,249 | 16,218 | 30,139 | 108,894 | 51,55 |
+| stage4-bando | off | 19,966 | 21,009 | 33,312 | 97,583 | 49,70 |
+| stage4-bando | contrast (1,5) | 20,055 | 19,689 | 30,218 | 96,151 | 49,48 |
+| stage4-bando | contrast_presharp (1,5/1,0) | 20,851 | 21,650 | 34,886 | 99,676 | 47,59 |
+
+### 30.4 Выводы и компромисс для T-114/T-122
+
+- **Стоимость prep на 25 %:** contrast добавляет ~+0,2 мс mean к off (race_ring 15,66→15,88 мс;
+  window 15,70→15,86; stage4-bando +0,1–0,2 мс), presharp ~+0,55 мс, combo contrast+presharp —
+  **+0,6…+0,8 мс mean** (race_ring 15,66→16,41 мс; bando 19,97→20,85 мс; +0,9 мс). p95 растёт
+  умеренно (+0,1…+1,5 мс); порядок соответствует RESEARCH-09 §13 (presharp дороже contrast).
+- **60+ FPS:** на 9600 GT 1920×1080 25 % race_ring (snr, borderless и окно) mean держится
+  ~60,3–63,7 FPS даже с combo, но **p95 ~22 мс > 16,7 мс** и единичные стартовые спайки 96–108 мс;
+  это не стабильные 60+ по p95. 30 % — mean ~55–58,5 FPS, 40 % — ~45,5–49,3 FPS. bando (stage4,
+  с меню) mean ~47,6–49,7 FPS; полётная часть не выделялась. **Заявлять стабильные 60+ по этим
+  замерам нельзя**; окончательная приёмка/чистый стенд и ≥3 повторов — T-122.
+- **Window vs borderless:** на текущем оптимизированном рендере 25 % разница в пределах шума
+  (window 15,63–16,51 мс, borderless 15,66–16,48 мс); снижения present-налога относительно окна
+  в этой сессии не видно (аналогично T-117). Не маскировать: для 60+ на 1080p нужны дальнейшие
+  P0/P1-оптимизации (T-118/T-119/T-120/T-121) и чистый стенд.
+- **Рекомендация T-114/T-122:** PO-комбинация `contrast_presharp` (1,5/1,0) реализована и
+  включаема; contrast-only дешевле на ~+0,4–0,6 мс и может быть разумным Custom/запасным
+  вариантом, если T-122 покажет просадку bando. Prep включать только для 25–50 % (в коде — 25–99 %),
+  на native/SSAA он автоматически no-op.
+- Это замеры корректности/эффекта T-116, а не финальная перф-приёмка: логи в temp, скриншоты/SSIM
+  и человеческая оценка читаемости — T-122.

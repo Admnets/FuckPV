@@ -12,8 +12,11 @@
 //
 // T-083 / ADR-036: variant RR_MOTION adds 4 scene taps along the NDC motion
 // vector (u_motion) before OSD burn-in; base/no_ca stay identical to T-081.
+// T-116 / RESEARCH-09 §13: compile-time visibility prep (RR_VIS_CONTRAST,
+// RR_VIS_PRESHARP) runs on the internal RT before OSD burn-in and the
+// bilinear upscale; no runtime branches in the selected variants.
 // Geometry: one quad, 2 triangles, attribute a_pos vec2 in [-1,1].
-// Uniform budget: VS 0 vec4, FS 3 vec4 (motion variant) + 2 samplers. Varyings: 1.
+// Uniform budget: VS 0 vec4, FS 4 vec4 (motion/visibility) + 2 samplers. Varyings: 1.
 
 attribute vec2 a_pos;
 
@@ -41,6 +44,9 @@ uniform vec4 u_lens;    // x: chromatic offset, y: vignette, z: rmax, w: unused
 uniform vec4 u_aspect;  // x: aspect (w/h), y: unused, z: border softness, w: unused
 #ifdef RR_MOTION
 uniform vec4 u_motion;  // xy: NDC motion vector over one exposure (T-083)
+#endif
+#if defined(RR_VIS_CONTRAST) || defined(RR_VIS_PRESHARP)
+uniform vec4 u_vis;     // x: contrast strength, y: presharp strength, zw: 1/RT size (T-116)
 #endif
 
 varying vec2 v_uv;
@@ -78,6 +84,25 @@ void main() {
         }
         c0 = mix(c0, acc * 0.25, clamp(length(u_motion.xy) * 80.0, 0.0, 0.7));
     }
+#endif
+
+#if defined(RR_VIS_CONTRAST) || defined(RR_VIS_PRESHARP)
+    // T-116 visibility prep at internal RT resolution, before OSD burn-in
+    // and before the bilinear upscale in post_grade. 5-tap unsharp uses the
+    // center + four source-texel neighbours; contrast is around mid-grey.
+#ifdef RR_VIS_PRESHARP
+    {
+        vec2 tx = u_vis.zw;
+        vec3 nb = texture2D(u_scene, uv + vec2(tx.x, 0.0)).rgb
+                + texture2D(u_scene, uv - vec2(tx.x, 0.0)).rgb
+                + texture2D(u_scene, uv + vec2(0.0, tx.y)).rgb
+                + texture2D(u_scene, uv - vec2(0.0, tx.y)).rgb;
+        c0 = c0 + (c0 - nb * 0.25) * (0.5 * u_vis.y);
+    }
+#endif
+#ifdef RR_VIS_CONTRAST
+    c0 = (c0 - 0.5) * (1.0 + 0.08 * u_vis.x) + 0.5;
+#endif
 #endif
 
     // Vignette + hard border falloff for pixels pushed outside the source.

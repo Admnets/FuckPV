@@ -97,6 +97,13 @@ typedef enum {
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
 
+typedef enum {
+    APP_VIS_OFF = 0,
+    APP_VIS_CONTRAST,
+    APP_VIS_PRESHARP,
+    APP_VIS_CONTRAST_PRESHARP
+} app_visibility_mode;
+
 typedef struct {
     const char *level_path;
     const char *preset_path;
@@ -125,6 +132,13 @@ typedef struct {
     float snr_override_db;
     mt_app_window_mode window_mode; /* T-117: независимо от пресетов рендера */
     int internal_scale_pct;         /* T-117: внутренний масштаб RT, 25..200 */
+    app_visibility_mode visibility_mode; /* T-116: visibility prep (default off) */
+    int visibility_strength_set;
+    double visibility_strength;
+    int visibility_contrast_set;
+    double visibility_contrast_strength;
+    int visibility_presharp_set;
+    double visibility_presharp_strength;
     app_scenario scenario;
     app_input_mode input_mode;
 } app_options;
@@ -430,6 +444,8 @@ static const scen_key g_keys_snr[] = {
     {51, MT_APP_KEY_SNR_DOWN, 0}, {54, MT_APP_KEY_SNR_DOWN, 1}, {55, MT_APP_KEY_SNR_DOWN, 0},
     {70, MT_APP_KEY_SNR_UP, 1},   {71, MT_APP_KEY_SNR_UP, 0}};
 
+#define APP_PROFILE_SAMPLES 8192u
+
 typedef struct {
     int enabled;
     uint32_t frames;
@@ -439,6 +455,8 @@ typedef struct {
     uint32_t stalls_100ms;
     uint32_t stalls_250ms;
     uint64_t prev_ns;
+    uint32_t sample_count;
+    uint32_t samples_us[APP_PROFILE_SAMPLES];
 } app_profile;
 
 static void app_profile_frame(app_profile *p, uint64_t now_ns) {
@@ -459,10 +477,39 @@ static void app_profile_frame(app_profile *p, uint64_t now_ns) {
         }
         if (d > 250000000ull)
             p->stalls_250ms++;
+        if (p->sample_count < APP_PROFILE_SAMPLES) {
+            uint64_t us = (d + 500ull) / 1000ull;
+            p->samples_us[p->sample_count++] =
+                (us > 4000000000ull) ? 4000000000u : (uint32_t)us;
+        }
     }
     p->prev_ns = now_ns;
     p->frames++;
 }
+
+static int app_profile_cmp_u32(const void *a, const void *b) {
+    uint32_t va = *(const uint32_t *)a;
+    uint32_t vb = *(const uint32_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static double app_profile_percentile_ms(const app_profile *p, int pct) {
+    uint32_t n = p->sample_count;
+    static uint32_t sorted[APP_PROFILE_SAMPLES];
+    uint32_t i;
+    uint32_t idx;
+    if (n == 0u) return 0.0;
+    if (n > APP_PROFILE_SAMPLES) n = APP_PROFILE_SAMPLES;
+    memcpy(sorted, p->samples_us, (size_t)n * sizeof(uint32_t));
+    qsort(sorted, n, sizeof(uint32_t), app_profile_cmp_u32);
+    idx = (uint32_t)(((uint64_t)(n - 1u) * (uint64_t)pct + 99ull) / 100ull);
+    if (idx >= n) idx = n - 1u;
+    i = idx;
+    return (double)sorted[i] / 1000.0;
+}
+
+static const char *visibility_mode_name(app_visibility_mode m);
+static double visibility_reported_strength(const app_options *o);
 
 static void app_profile_print(const app_profile *p, const app_options *o) {
     uint32_t n;
@@ -471,12 +518,18 @@ static void app_profile_print(const app_profile *p, const app_options *o) {
         return;
     n = (p->frames > 1u) ? (p->frames - 1u) : 0u;
     mean_ms = n ? ((double)p->total_ns / (double)n) / 1e6 : 0.0;
-    printf("mt_app: PROFILE frames=%u mean_ms=%.3f max_ms=%.3f stalls_50ms=%u "
-           "stalls_100ms=%u stalls_250ms=%u window_mode=%s internal_scale_pct=%d\n",
-           (unsigned)p->frames, mean_ms, (double)p->max_ns / 1e6, (unsigned)p->stalls_50ms,
+    printf("mt_app: PROFILE frames=%u mean_ms=%.3f median_ms=%.3f p95_ms=%.3f "
+           "max_ms=%.3f stalls_50ms=%u "
+           "stalls_100ms=%u stalls_250ms=%u window_mode=%s internal_scale_pct=%d "
+           "visibility=%s visibility_strength=%.3f\n",
+           (unsigned)p->frames, mean_ms, app_profile_percentile_ms(p, 50),
+           app_profile_percentile_ms(p, 95), (double)p->max_ns / 1e6,
+           (unsigned)p->stalls_50ms,
            (unsigned)p->stalls_100ms, (unsigned)p->stalls_250ms,
            mt_app_window_mode_name(o ? o->window_mode : MT_APP_WINDOW_WINDOW),
-           o ? o->internal_scale_pct : 100);
+           o ? o->internal_scale_pct : 100,
+           o ? visibility_mode_name(o->visibility_mode) : "off",
+           o ? visibility_reported_strength(o) : 0.0);
 }
 
 static const char *scenario_name(app_scenario s) {
@@ -1992,6 +2045,10 @@ static void usage(FILE *out) {
                  "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
                  "              [--window-mode window|borderless|fullscreen]\n"
                  "              [--internal-scale <25..200>]\n"
+                 "              [--visibility off|contrast|presharp|contrast_presharp]\n"
+                 "              [--visibility-strength <0..2>]\n"
+                 "              [--visibility-contrast-strength <0..2>]\n"
+                 "              [--visibility-presharp-strength <0..2>]\n"
                  "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
                  "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
                  "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
@@ -2002,6 +2059,13 @@ static void usage(FILE *out) {
                  "         синонимы: windowed, full; borderless/fullscreen снижают present-налог)\n"
                  "  --internal-scale: внутренний масштаб RT в %% (25..200, по умолчанию 100);\n"
                  "         не зависит от размера окна и качества; 125 = SSAA 1.25x (для True)\n"
+                 "  --visibility: source-res visibility prep в post_optics (по умолчанию off;\n"
+                 "         contrast+presharp — комбинация PO; применяется при internal-scale\n"
+                 "         25..99, на 100%%/SSAA — no-op; OSD/UI не затрагиваются)\n"
+                 "  --visibility-strength: сила 0..2 для выбранного режима (по умолчанию\n"
+                 "         contrast 1.5 / presharp 1.0; задаёт обе силы, если не переопределены)\n"
+                 "  --visibility-contrast-strength/--visibility-presharp-strength: раздельные\n"
+                 "         силы contrast/presharp 0..2 (переопределяют --visibility-strength)\n"
                  "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
 }
 
@@ -2022,6 +2086,58 @@ static int resolve_preset_path(app_options *o) {
         o->preset_path = o->preset_buf;
     }
     return 1;
+}
+
+static int parse_double_arg(const char *s, double lo, double hi, double *out) {
+    char *end = NULL;
+    double v;
+    if (!s || !*s || !out)
+        return 0;
+    v = strtod(s, &end);
+    if (end == s || *end != '\0')
+        return 0;
+    if (!(v == v) || v < lo || v > hi)
+        return 0;
+    *out = v;
+    return 1;
+}
+
+static const char *visibility_mode_name(app_visibility_mode m) {
+    switch (m) {
+    case APP_VIS_CONTRAST:
+        return "contrast";
+    case APP_VIS_PRESHARP:
+        return "presharp";
+    case APP_VIS_CONTRAST_PRESHARP:
+        return "contrast_presharp";
+    case APP_VIS_OFF:
+    default:
+        return "off";
+    }
+}
+
+static int parse_visibility_mode(const char *s, app_visibility_mode *out) {
+    if (strcmp(s, "off") == 0)
+        *out = APP_VIS_OFF;
+    else if (strcmp(s, "contrast") == 0)
+        *out = APP_VIS_CONTRAST;
+    else if (strcmp(s, "presharp") == 0)
+        *out = APP_VIS_PRESHARP;
+    else if (strcmp(s, "contrast_presharp") == 0)
+        *out = APP_VIS_CONTRAST_PRESHARP;
+    else
+        return 0;
+    return 1;
+}
+
+static double visibility_reported_strength(const app_options *o) {
+    if (o->visibility_mode == APP_VIS_CONTRAST)
+        return o->visibility_contrast_strength;
+    if (o->visibility_mode == APP_VIS_PRESHARP)
+        return o->visibility_presharp_strength;
+    if (o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
+        return o->visibility_contrast_strength;
+    return 0.0;
 }
 
 static int parse_scenario(const char *s, app_scenario *out) {
@@ -2185,7 +2301,9 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
     }
     {
         const fc_osd_frame *ofr = ctx->sim.fc ? fc_osd_get(ctx->sim.fc) : NULL;
-        printf("mt_app: OK mode=%s window_mode=%s internal_scale_pct=%d level=%s preset=%s "
+        printf("mt_app: OK mode=%s window_mode=%s internal_scale_pct=%d visibility=%s "
+               "visibility_strength=%.3f visibility_contrast_strength=%.3f "
+               "visibility_presharp_strength=%.3f level=%s preset=%s "
                "width=%d height=%d frames=%d ticks=%llu "
                "sim_time_s=%.3f cp_hash=0x%016llx fc_hash=0x%016llx snr_db=%.2f snr_fixed=%d "
                "snr_set_db=%.2f snr_manual=%u osd_font_rev=%u "
@@ -2193,6 +2311,9 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
                "spawn_y=%.4f pos_x=%.4f pos_y=%.4f pos_z=%.4f vel_y=%.4f flight_starts=%u "
                "respawns=%u crashes=%u nan=%u ",
                mode, mt_app_window_mode_name(ctx->opt.window_mode), ctx->opt.internal_scale_pct,
+               visibility_mode_name(ctx->opt.visibility_mode),
+               visibility_reported_strength(&ctx->opt),
+               ctx->opt.visibility_contrast_strength, ctx->opt.visibility_presharp_strength,
                ctx->opt.level_path, ctx->opt.preset_path, width, height, frames,
                (unsigned long long)ctx->sim.tick_count,
                (double)ctx->sim.tick_count / (double)MT_TICK_HZ,
@@ -2275,6 +2396,10 @@ int main(int argc, char **argv) {
     o->throttle_us = MT_APP_DEFAULT_THROTTLE_US;
     o->window_mode = MT_APP_WINDOW_WINDOW;
     o->internal_scale_pct = 100;
+    o->visibility_mode = APP_VIS_OFF;
+    o->visibility_strength = 0.0;
+    o->visibility_contrast_strength = (double)RR__VIS_DEFAULT_CONTRAST;
+    o->visibility_presharp_strength = (double)RR__VIS_DEFAULT_PRESHARP;
     o->scenario = SCEN_NONE;
     o->input_mode = APP_INPUT_AUTO;
 
@@ -2329,6 +2454,34 @@ int main(int argc, char **argv) {
                 err_msg("MT-E-ARG", "--internal-scale expects 25..200 (percent)");
                 return 1;
             }
+        } else if (strcmp(a, "--visibility") == 0 && i + 1 < argc) {
+            if (!parse_visibility_mode(argv[++i], &o->visibility_mode)) {
+                err_msg("MT-E-ARG",
+                        "--visibility expects off|contrast|presharp|contrast_presharp");
+                return 1;
+            }
+        } else if (strcmp(a, "--visibility-strength") == 0 && i + 1 < argc) {
+            if (!parse_double_arg(argv[++i], 0.0, 2.0, &o->visibility_strength)) {
+                err_msg("MT-E-ARG", "--visibility-strength expects 0..2");
+                return 1;
+            }
+            o->visibility_strength_set = 1;
+        } else if (strcmp(a, "--visibility-contrast-strength") == 0 && i + 1 < argc) {
+            if (!parse_double_arg(argv[++i], 0.0, 2.0,
+                                  &o->visibility_contrast_strength)) {
+                err_msg("MT-E-ARG",
+                        "--visibility-contrast-strength expects 0..2");
+                return 1;
+            }
+            o->visibility_contrast_set = 1;
+        } else if (strcmp(a, "--visibility-presharp-strength") == 0 && i + 1 < argc) {
+            if (!parse_double_arg(argv[++i], 0.0, 2.0,
+                                  &o->visibility_presharp_strength)) {
+                err_msg("MT-E-ARG",
+                        "--visibility-presharp-strength expects 0..2");
+                return 1;
+            }
+            o->visibility_presharp_set = 1;
         } else if (strcmp(a, "--osd-readable") == 0) {
             o->osd_readable = 1;
         } else if (strcmp(a, "--throttle-us") == 0 && i + 1 < argc) {
@@ -2372,6 +2525,18 @@ int main(int argc, char **argv) {
         } else {
             err_msg("MT-E-ARG", "unknown or incomplete argument: %s", a);
             return 1;
+        }
+    }
+    if (o->visibility_strength_set) {
+        if ((o->visibility_mode == APP_VIS_CONTRAST ||
+             o->visibility_mode == APP_VIS_CONTRAST_PRESHARP) &&
+            !o->visibility_contrast_set) {
+            o->visibility_contrast_strength = o->visibility_strength;
+        }
+        if ((o->visibility_mode == APP_VIS_PRESHARP ||
+             o->visibility_mode == APP_VIS_CONTRAST_PRESHARP) &&
+            !o->visibility_presharp_set) {
+            o->visibility_presharp_strength = o->visibility_strength;
         }
     }
     if (!o->hid_profile_path) {
@@ -2564,6 +2729,29 @@ int main(int argc, char **argv) {
         goto done;
     }
     rr_up = 1;
+    {
+        rr__visibility_controls vc;
+        memset(&vc, 0, sizeof(vc));
+        vc.struct_size = (uint32_t)sizeof(vc);
+        vc.enabled = (o->visibility_mode != APP_VIS_OFF) ? 1u : 0u;
+        vc.contrast_strength =
+            (o->visibility_mode == APP_VIS_CONTRAST ||
+             o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
+                ? (float)o->visibility_contrast_strength
+                : 0.0f;
+        vc.presharp_strength =
+            (o->visibility_mode == APP_VIS_PRESHARP ||
+             o->visibility_mode == APP_VIS_CONTRAST_PRESHARP)
+                ? (float)o->visibility_presharp_strength
+                : 0.0f;
+        rst = rr__core_visibility_controls_set(&vc);
+        if (rst != RR_OK) {
+            err_msg("MT-E-ARG", "visibility controls rejected: %s",
+                    rr_last_error());
+            rc = 1;
+            goto done;
+        }
+    }
     st = rr_upload_level(ctx.level);
     if (st != MT_OK) {
         err_msg("MT-E-RENDER", "rr_upload_level failed: %s (%s)", rr_status_string((rr_status)st),

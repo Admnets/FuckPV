@@ -2,7 +2,7 @@
  *
  * No OpenGL library/headers are used: a mock rr_gl_api table records the call
  * sequence, validates handles and exposes injectable compile/link failures.
- * Covers all 38 variants x 2 dialects (blob split, fragment prefix, non-empty
+ * Covers all 50 variants x 2 dialects (blob split, fragment prefix, non-empty
  * stages), material class/flag selection, cache reuse, error cleanup, uniform
  * location caching, shutdown cleanup and determinism.
  */
@@ -510,14 +510,14 @@ static void test_catalog_and_split(void) {
 
     CHECK(RR_SHADER_CATALOG_FORMAT_VERSION == 1u, "catalog format_version 1");
     CHECK(RR_SHADER_CATALOG_PROGRAM_COUNT == 13u, "catalog 13 programs");
-    CHECK(RR_SHADER_CATALOG_VARIANT_COUNT == 38u, "catalog 38 variants");
+    CHECK(RR_SHADER_CATALOG_VARIANT_COUNT == 50u, "catalog 50 variants");
     CHECK(RR_SHADER_CATALOG_DIALECT_COUNT == 2u, "catalog 2 dialects");
-    CHECK(RR_SHADER_CATALOG_BLOB_COUNT == 76u, "catalog 76 blobs");
+    CHECK(RR_SHADER_CATALOG_BLOB_COUNT == 100u, "catalog 100 blobs");
     CHECK(RR_SHADER_CATALOG_BINDING_COUNT == 18u, "catalog 18 material bindings");
     CHECK(sizeof(rr_shader_catalog_programs) / sizeof(rr_shader_catalog_programs[0]) == 13u,
           "program table has 13 entries");
-    CHECK(sizeof(rr_shader_catalog_variants) / sizeof(rr_shader_catalog_variants[0]) == 38u,
-          "variant table has 38 entries");
+    CHECK(sizeof(rr_shader_catalog_variants) / sizeof(rr_shader_catalog_variants[0]) == 50u,
+          "variant table has 50 entries");
     CHECK(sizeof(rr_shader_catalog_dialects) / sizeof(rr_shader_catalog_dialects[0]) == 2u,
           "dialect table has 2 entries");
     CHECK(sizeof(rr_shader_catalog_bindings) / sizeof(rr_shader_catalog_bindings[0]) == 18u,
@@ -621,7 +621,7 @@ static void test_catalog_and_split(void) {
                   "FS body contains main");
         }
     }
-    CHECK(blob_count == 76, "all 76 blobs inspected");
+    CHECK(blob_count == 100, "all 100 blobs inspected");
     CHECK(total_len > 50000u, "catalog carries full generated shader text");
 }
 
@@ -736,6 +736,22 @@ static void test_material_bindings(void) {
     CHECK(variant_of("post_optics", "motion") >= 0, "named variant post_optics/motion");
     CHECK(variant_of("post_optics", "no_ca_motion") >= 0,
           "named variant post_optics/no_ca_motion");
+    CHECK(variant_of("post_optics", "contrast") >= 0 &&
+          variant_of("post_optics", "presharp") >= 0 &&
+          variant_of("post_optics", "contrast_presharp") >= 0,
+          "named variants post_optics visibility CA");
+    CHECK(variant_of("post_optics", "no_ca_contrast") >= 0 &&
+          variant_of("post_optics", "no_ca_presharp") >= 0 &&
+          variant_of("post_optics", "no_ca_contrast_presharp") >= 0,
+          "named variants post_optics visibility no_ca");
+    CHECK(variant_of("post_optics", "motion_contrast") >= 0 &&
+          variant_of("post_optics", "motion_presharp") >= 0 &&
+          variant_of("post_optics", "motion_contrast_presharp") >= 0,
+          "named variants post_optics visibility motion");
+    CHECK(variant_of("post_optics", "no_ca_motion_contrast") >= 0 &&
+          variant_of("post_optics", "no_ca_motion_presharp") >= 0 &&
+          variant_of("post_optics", "no_ca_motion_contrast_presharp") >= 0,
+          "named variants post_optics visibility no_ca_motion");
     CHECK(variant_of("post_vtx", "clean") >= 0, "named variant post_vtx/clean");
     CHECK(variant_of("post_vtx", "vignette") >= 0,
           "named variant post_vtx/vignette");
@@ -815,6 +831,8 @@ static void test_init_errors(void) {
           "uniform name ROLL");
     CHECK(strcmp(rr_shader_uniform_name(RR_UNIFORM_MOTION), "u_motion") == 0,
           "uniform name MOTION");
+    CHECK(strcmp(rr_shader_uniform_name(RR_UNIFORM_VIS), "u_vis") == 0,
+          "uniform name VIS");
     CHECK(rr_shader_uniform_name(RR_UNIFORM_COUNT) == NULL,
           "uniform name out of range -> NULL");
     for (i = 0; i < (int)RR_UNIFORM_COUNT; i++) {
@@ -877,14 +895,14 @@ static void test_all_programs_both_dialects(void) {
                              split.fs_body.data, split.fs_body.length) == 0,
                   "FS source sent to GL has prefix + fragment body");
         }
-        CHECK(mock_create_shader_calls == 76,
-              "38 variants x 2 stages create_shader calls");
-        CHECK(mock_compile_calls == 76, "38 variants x 2 compile calls");
-        CHECK(mock_link_calls == 38, "38 link calls");
-        CHECK(mock_create_program_calls == 38, "38 programs created");
-        CHECK(mock_delete_shader_calls == 76, "all 76 shaders deleted");
+        CHECK(mock_create_shader_calls == 100,
+              "50 variants x 2 stages create_shader calls");
+        CHECK(mock_compile_calls == 100, "50 variants x 2 compile calls");
+        CHECK(mock_link_calls == 50, "50 link calls");
+        CHECK(mock_create_program_calls == 50, "50 programs created");
+        CHECK(mock_delete_shader_calls == 100, "all 100 shaders deleted");
         CHECK(mock_live_shaders == 0, "no live shaders after compile loop");
-        CHECK(mock_live_programs == 38, "38 cached programs alive");
+        CHECK(mock_live_programs == 50, "50 cached programs alive");
         CHECK(mock_protocol_errors == 0, "no mock protocol errors");
         CHECK(mock_current_program == 0 && mock_use_calls == 0,
               "get does not call glUseProgram");
@@ -913,7 +931,7 @@ static void test_all_programs_both_dialects(void) {
         rr_shader_shutdown();
         CHECK(mock_live_programs == 0, "shutdown deletes all programs");
         CHECK(mock_live_shaders == 0, "shutdown leaves no shaders");
-        CHECK(mock_delete_program_calls == 38, "shutdown delete_program count");
+        CHECK(mock_delete_program_calls == 50, "shutdown delete_program count");
         CHECK(mock_current_program == 0, "shutdown unbinds current program");
         CHECK(mock_protocol_errors == 0, "no protocol errors after shutdown");
     }

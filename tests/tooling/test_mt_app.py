@@ -213,6 +213,15 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"headless basic: window_mode={extract_field(basic_out, 'window_mode')} "
               f"internal_scale_pct={extract_field(basic_out, 'internal_scale_pct')} "
               "(want window/100)")
+    # T-116: visibility prep defaults off in summary/profile.
+    chk.check(extract_field(basic_out, "visibility") == "off" and
+              extract_field(basic_out, "visibility_strength") == "0.000",
+              f"headless basic: visibility={extract_field(basic_out, 'visibility')} "
+              f"visibility_strength={extract_field(basic_out, 'visibility_strength')} "
+              "(want off/0.000)")
+    chk.check(extract_field(basic_out, "visibility_contrast_strength") == "1.500" and
+              extract_field(basic_out, "visibility_presharp_strength") == "1.000",
+              "headless basic: visibility default strengths not 1.5/1.0")
 
     # T-093: профиль главного цикла headless — без периодических фризов.
     rp = run([app, "--headless", "--frames", "600", "--width", "640", "--height", "360",
@@ -227,6 +236,8 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("PROFILE frames=600 " in rp.stdout and
               "window_mode=window internal_scale_pct=100" in rp.stdout,
               "headless profile: window_mode/internal_scale_pct missing")
+    chk.check("visibility=off visibility_strength=0.000" in rp.stdout,
+              "headless profile: visibility defaults missing")
 
     # T-117: CLI --window-mode / --internal-scale (синонимы, границы 25..200,
     # отражение в сводке и --profile; окно/разрешение не привязаны к пресетам).
@@ -262,6 +273,67 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"headless windowed/25: rc={rwd.returncode} "
               f"window_mode={extract_field(rwd.stdout, 'window_mode')} "
               f"internal_scale_pct={extract_field(rwd.stdout, 'internal_scale_pct')}")
+
+    # T-116: CLI --visibility / --visibility-strength (+ раздельные силы) вместе с
+    # --window-mode/--internal-scale; поведение по умолчанию не меняется.
+    rv = run([app, "--headless", "--frames", "5", "--width", "640", "--height", "360",
+              "--level", level, "--preset", preset5, "--no-save", "--profile",
+              "--window-mode", "borderless", "--internal-scale", "30",
+              "--visibility", "contrast_presharp"], work)
+    chk.check(rv.returncode == 0, f"headless visibility combo rc={rv.returncode}: {rv.stderr.strip()}")
+    chk.check(extract_field(rv.stdout, "visibility") == "contrast_presharp" and
+              extract_field(rv.stdout, "visibility_strength") == "1.500" and
+              extract_field(rv.stdout, "visibility_contrast_strength") == "1.500" and
+              extract_field(rv.stdout, "visibility_presharp_strength") == "1.000",
+              f"headless visibility combo summary: visibility={extract_field(rv.stdout, 'visibility')} "
+              f"strength={extract_field(rv.stdout, 'visibility_strength')} "
+              f"contrast={extract_field(rv.stdout, 'visibility_contrast_strength')} "
+              f"presharp={extract_field(rv.stdout, 'visibility_presharp_strength')}")
+    chk.check("window_mode=borderless internal_scale_pct=30 visibility=contrast_presharp "
+              "visibility_strength=1.500" in rv.stdout,
+              "headless visibility combo: PROFILE fields missing")
+    chk.check(extract_field(rv.stdout, "width") == "640" and
+              extract_field(rv.stdout, "height") == "360",
+              "headless visibility combo: width/height changed")
+
+    rvc = run([app, "--headless", "--frames", "4", "--width", "640", "--height", "360",
+               "--level", level, "--preset", preset5, "--no-save",
+               "--internal-scale", "25", "--visibility", "contrast",
+               "--visibility-strength", "1.2"], work)
+    chk.check(rvc.returncode == 0, f"headless visibility contrast rc={rvc.returncode}: {rvc.stderr.strip()}")
+    chk.check(extract_field(rvc.stdout, "visibility") == "contrast" and
+              extract_field(rvc.stdout, "visibility_strength") == "1.200" and
+              extract_field(rvc.stdout, "visibility_contrast_strength") == "1.200" and
+              extract_field(rvc.stdout, "visibility_presharp_strength") == "1.000",
+              f"headless visibility contrast strength wrong: "
+              f"{extract_field(rvc.stdout, 'visibility_strength')}/"
+              f"{extract_field(rvc.stdout, 'visibility_contrast_strength')}/"
+              f"{extract_field(rvc.stdout, 'visibility_presharp_strength')}")
+
+    rvp = run([app, "--headless", "--frames", "4", "--width", "640", "--height", "360",
+               "--level", level, "--preset", preset5, "--no-save",
+               "--internal-scale", "40", "--visibility", "presharp",
+               "--visibility-presharp-strength", "0.75",
+               "--visibility-contrast-strength", "0.5"], work)
+    chk.check(rvp.returncode == 0, f"headless visibility presharp rc={rvp.returncode}: {rvp.stderr.strip()}")
+    chk.check(extract_field(rvp.stdout, "visibility") == "presharp" and
+              extract_field(rvp.stdout, "visibility_strength") == "0.750" and
+              extract_field(rvp.stdout, "visibility_contrast_strength") == "0.500" and
+              extract_field(rvp.stdout, "visibility_presharp_strength") == "0.750",
+              f"headless visibility presharp strengths wrong: "
+              f"{extract_field(rvp.stdout, 'visibility_strength')}/"
+              f"{extract_field(rvp.stdout, 'visibility_contrast_strength')}/"
+              f"{extract_field(rvp.stdout, 'visibility_presharp_strength')}")
+
+    rvo = run([app, "--headless", "--frames", "3", "--width", "640", "--height", "360",
+               "--level", level, "--preset", preset5, "--no-save",
+               "--visibility", "off", "--visibility-strength", "2.0"], work)
+    chk.check(rvo.returncode == 0 and
+              extract_field(rvo.stdout, "visibility") == "off" and
+              extract_field(rvo.stdout, "visibility_strength") == "0.000",
+              f"headless visibility off rc={rvo.returncode} "
+              f"visibility={extract_field(rvo.stdout, 'visibility')} "
+              f"strength={extract_field(rvo.stdout, 'visibility_strength')}")
 
     # 2) Детерминизм: повторный прогон даёт те же хеши/тики.
     r2 = run([app, "--smoke", "--frames", "60", "--width", "640", "--height", "360",
@@ -340,13 +412,31 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         ("internal-scale not a number", [app, "--headless", "--frames", "1",
                                          "--internal-scale", "abc",
                                          "--level", level, "--preset", preset5], 1),
+        ("visibility unknown", [app, "--headless", "--frames", "1",
+                                "--visibility", "bogus",
+                                "--level", level, "--preset", preset5], 1),
+        ("visibility-strength high", [app, "--headless", "--frames", "1",
+                                      "--visibility-strength", "2.1",
+                                      "--level", level, "--preset", preset5], 1),
+        ("visibility-strength low", [app, "--headless", "--frames", "1",
+                                     "--visibility-strength", "-0.1",
+                                     "--level", level, "--preset", preset5], 1),
+        ("visibility-strength nan", [app, "--headless", "--frames", "1",
+                                     "--visibility-strength", "abc",
+                                     "--level", level, "--preset", preset5], 1),
+        ("visibility-contrast high", [app, "--headless", "--frames", "1",
+                                      "--visibility-contrast-strength", "3",
+                                      "--level", level, "--preset", preset5], 1),
+        ("visibility-presharp nan", [app, "--headless", "--frames", "1",
+                                     "--visibility-presharp-strength", "abc",
+                                     "--level", level, "--preset", preset5], 1),
     ]
     for name, cmd, want in cases:
         rr = run(cmd, work, timeout=60)
         chk.check(rr.returncode == want,
                   f"error case '{name}': rc={rr.returncode}, want {want}; "
                   f"stderr={rr.stderr.strip()}")
-        if name.startswith(("window-mode", "internal-scale")):
+        if name.startswith(("window-mode", "internal-scale", "visibility")):
             chk.check("MT-E-ARG" in rr.stderr,
                       f"error case '{name}': missing MT-E-ARG tag: {rr.stderr.strip()}")
 
@@ -407,6 +497,19 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("mode=window" in rb.stdout and "window_mode=borderless" in rb.stdout and
               "internal_scale_pct=25" in rb.stdout,
               "gl borderless: summary window_mode/internal_scale_pct wrong")
+    # T-116: visibility prep вместе с borderless/internal-scale 25.
+    rv = run([app, "--frames", "2", "--width", "320", "--height", "180",
+              "--vsync", "0", "--no-save", "--window-mode", "borderless",
+              "--internal-scale", "25", "--visibility", "contrast_presharp"], work,
+             timeout=240)
+    chk.check(rv.returncode == 0, f"gl visibility rc={rv.returncode}: {rv.stderr.strip()}")
+    chk.check("mode=window" in rv.stdout and "window_mode=borderless" in rv.stdout and
+              "internal_scale_pct=25" in rv.stdout and
+              extract_field(rv.stdout, "visibility") == "contrast_presharp" and
+              extract_field(rv.stdout, "visibility_strength") == "1.500",
+              f"gl visibility: summary wrong visibility={extract_field(rv.stdout, 'visibility')} "
+              f"strength={extract_field(rv.stdout, 'visibility_strength')}")
+    chk.check("nan=0" in rv.stdout, "gl visibility: nan != 0")
     chk.check("WINDOW mode=borderless requested=320x180 drawable=320x180" in rb.stdout,
               "gl borderless: drawable size != requested "
               f"({[ln for ln in rb.stdout.splitlines() if 'WINDOW mode=' in ln]})")

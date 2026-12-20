@@ -344,6 +344,42 @@ static void post_image_diff(const unsigned char* a, const unsigned char* b,
     *out_sum = sum;
 }
 
+/* T-116 metrics: luma spread around mid-grey (contrast) and total absolute
+ * edge energy (presharp). */
+static long long post_luma_abs_dev(const unsigned char* pix) {
+    long long s = 0;
+    int x;
+    int y;
+    for (y = 0; y < H; y++) {
+        for (x = 0; x < W; x++) {
+            int i = (y * W + x) * 4;
+            int luma = (77 * (int)pix[i] + 150 * (int)pix[i + 1] +
+                        29 * (int)pix[i + 2]) >> 8;
+            s += abs(luma - 128);
+        }
+    }
+    return s;
+}
+
+static void post_first_diff_pixel(const unsigned char* a,
+                                  const unsigned char* b, int* out_x,
+                                  int* out_y) {
+    int x;
+    int y;
+    *out_x = -1;
+    *out_y = -1;
+    for (y = 0; y < H && *out_x < 0; y++) {
+        for (x = 0; x < W; x++) {
+            int i = (y * W + x) * 4;
+            if (memcmp(&a[i], &b[i], 3u) != 0) {
+                *out_x = x;
+                *out_y = y;
+                break;
+            }
+        }
+    }
+}
+
 
 static int post_pc_set(uint8_t enabled, uint32_t passes, uint32_t effects) {
     rr__post_controls c;
@@ -1434,6 +1470,261 @@ int main(int argc, char** argv) {
               "t115 restore default controls");
         fd.analog = NULL;
         fd.osd = NULL;
+    }
+
+    /* 9b. T-116: visibility prep (contrast + 5-tap presharp) at internal RT
+     *     25% (80x60 -> 320x240). Real GL pixel checks:
+     *     - defaults/off are bit-exact; zero strengths == off;
+     *     - contrast raises luma spread, presharp raises edge energy, combo
+     *       differs from both and is deterministic (no extra fullscreen pass);
+     *     - burn-in OSD, readable OSD and UI pixels are not affected by prep. */
+    {
+        static unsigned char t116_font[FC_OSD_FONT_BYTES];
+        fc_osd_frame t116_fr;
+        rr__visibility_controls vc;
+        rr_stats vst;
+        uint64_t hv_off, hv_off2, hv_c, hv_c2, hv_p, hv_p2, hv_cp, hv_cp2;
+        uint64_t hv_vis;
+        long long base_dev, c_dev, cp_dev;
+        long long base_edge, p_edge, cp_edge;
+        long long changed, sum;
+        int bb_off[4];
+        int bb_vis[4];
+        int n_off, n_vis;
+        int ux, uy;
+        int ok_px;
+
+        rr_shutdown();
+        cfg.internal_scale_pct = 25;
+        CHECK(rr_init(&cfg) == MT_OK, "t116 init 25%");
+        CHECK(rr_upload_level(lvl) == MT_OK, "t116 upload 25%");
+        id = rr_level_id();
+        CHECK(id != 0u, "t116 level id");
+        rr__core_post_controls_reset();
+        rr__core_visibility_controls_reset();
+
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE;
+        fd.cam.lens_k1 = 0.0f;
+        fd.cam.lens_k2 = 0.0f;
+
+        /* Baseline off + repeat. */
+        CHECK(render_capture(&fd, pix_a, pix_cap, &hv_off),
+              "t116 off render");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_off2),
+              "t116 off repeat");
+        CHECK(hv_off == hv_off2 && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t116 off deterministic");
+        memset(&vst, 0, sizeof(vst));
+        vst.struct_size = (uint32_t)sizeof(vst);
+        rr_get_stats(&vst);
+        CHECK(vst.draw_calls == 6u && vst.batches == 6u,
+              "t116 off keeps 6 draws (no extra pass)");
+        base_dev = post_luma_abs_dev(pix_a);
+        base_edge = post_edge_energy_x(pix_a) + post_edge_energy_y(pix_a);
+
+        /* Disabled with defaults strengths -> bit-exact off. */
+        memset(&vc, 0, sizeof(vc));
+        vc.struct_size = (uint32_t)sizeof(vc);
+        vc.enabled = 0u;
+        vc.contrast_strength = 1.5f;
+        vc.presharp_strength = 1.0f;
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 set disabled combo");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_off2),
+              "t116 disabled render");
+        CHECK(hv_off2 == hv_off && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t116 disabled mirrors off bit-exact");
+
+        /* Enabled but both strengths zero -> bit-exact off. */
+        vc.enabled = 1u;
+        vc.contrast_strength = 0.0f;
+        vc.presharp_strength = 0.0f;
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 set zero strengths");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_off2),
+              "t116 zero strengths render");
+        CHECK(hv_off2 == hv_off && memcmp(pix_a, pix_b, pix_cap) == 0,
+              "t116 zero strengths mirrors off bit-exact");
+
+        /* Contrast only (1.5). */
+        vc.enabled = 1u;
+        vc.contrast_strength = 1.5f;
+        vc.presharp_strength = 0.0f;
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 set contrast");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_c),
+              "t116 contrast render");
+        CHECK(hv_c != hv_off, "t116 contrast changes pixels");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &hv_c2),
+              "t116 contrast repeat");
+        CHECK(hv_c2 == hv_c && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t116 contrast deterministic");
+        memset(&vst, 0, sizeof(vst));
+        vst.struct_size = (uint32_t)sizeof(vst);
+        rr_get_stats(&vst);
+        CHECK(vst.draw_calls == 6u && vst.batches == 6u,
+              "t116 contrast adds no fullscreen pass");
+        post_image_diff(pix_a, pix_b, &changed, &sum);
+        CHECK(changed > 1000 && sum > changed * 2,
+              "t116 contrast changes a meaningful pixel area");
+        c_dev = post_luma_abs_dev(pix_b);
+        CHECK(c_dev > base_dev,
+              "t116 contrast increases luma spread around mid-grey");
+
+        /* Presharp only (1.0). */
+        vc.contrast_strength = 0.0f;
+        vc.presharp_strength = 1.0f;
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 set presharp");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_p),
+              "t116 presharp render");
+        CHECK(hv_p != hv_off, "t116 presharp changes pixels");
+        CHECK(hv_p != hv_c, "t116 presharp differs from contrast");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &hv_p2),
+              "t116 presharp repeat");
+        CHECK(hv_p2 == hv_p && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t116 presharp deterministic");
+        p_edge = post_edge_energy_x(pix_b) + post_edge_energy_y(pix_b);
+        CHECK(p_edge > base_edge,
+              "t116 presharp increases total edge energy");
+
+        /* PO combination contrast+presharp (1.5/1.0). */
+        vc.contrast_strength = 1.5f;
+        vc.presharp_strength = 1.0f;
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 set combo");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_cp),
+              "t116 combo render");
+        CHECK(hv_cp != hv_off && hv_cp != hv_c && hv_cp != hv_p,
+              "t116 combo differs from off/contrast/presharp");
+        CHECK(render_capture(&fd, pix_c, pix_cap, &hv_cp2),
+              "t116 combo repeat");
+        CHECK(hv_cp2 == hv_cp && memcmp(pix_b, pix_c, pix_cap) == 0,
+              "t116 combo deterministic");
+        cp_dev = post_luma_abs_dev(pix_b);
+        cp_edge = post_edge_energy_x(pix_b) + post_edge_energy_y(pix_b);
+        CHECK(cp_dev > base_dev && cp_edge > base_edge,
+              "t116 combo raises contrast spread and edge energy");
+
+        /* OSD burn-in + readable OSD + UI: drawn after prep, not touched.
+         * Dither disabled so grade is an exact copy and non-OSD/UI pixels are
+         * determined only by scene/prep. */
+        CHECK(post_pc_set(1u, (uint32_t)RR__POST_PASS_ALL,
+                          (uint32_t)(RR__POST_FX_ALL & ~RR__POST_FX_DITHER)),
+              "t116 set post without dither");
+        post_make_osd_font(t116_font);
+        CHECK((rr_status)rr_osd_set_font(t116_font,
+                                         (size_t)FC_OSD_FONT_BYTES) == RR_OK,
+              "t116 osd font");
+        CHECK((rr_status)rr_osd_set_mode(RR_OSD_SD) == RR_OK,
+              "t116 osd mode");
+        rr_osd_set_enabled(1u);
+        rr_osd_set_invert(0u);
+        rr_osd_set_palette(0xFFFAF5F2u, 0xE6140E0Bu, 0xB3BDA79Au);
+        rr_osd_set_layout(0.0f, 0.0f, 60.0f, 48.0f);
+        post_osd_frame_init(&t116_fr, 31u);
+        post_osd_put(&t116_fr, 4u, 5u, 2u, 0u); /* full white cell */
+        CHECK(rr_osd_upload(&t116_fr) == 31u, "t116 osd upload");
+
+        /* Burn-in OSD: visibility off vs combo. */
+        rr__core_visibility_controls_reset();
+        make_frame(&fd, &cam, id);
+        fd.osd = &t116_fr;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &hv_off),
+              "t116 osd burn-in off render");
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 osd combo set");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_vis),
+              "t116 osd burn-in combo render");
+        CHECK(hv_vis != hv_off, "t116 prep changes scene behind burn-in OSD");
+        n_off = post_fg_bbox(pix_a, 128, 72, 166, 108, 8, bb_off);
+        n_vis = post_fg_bbox(pix_b, 128, 72, 166, 108, 8, bb_vis);
+        CHECK(n_off > 0 && n_off == n_vis,
+              "t116 burn-in OSD foreground coverage unchanged by prep");
+        CHECK(bb_off[0] == bb_vis[0] && bb_off[1] == bb_vis[1] &&
+                  bb_off[2] == bb_vis[2] && bb_off[3] == bb_vis[3],
+              "t116 burn-in OSD bbox unchanged by prep");
+        {
+            int i = (90 * W + 146) * 4;
+            CHECK(memcmp(&pix_a[i], &pix_b[i], 3u) == 0,
+                  "t116 burn-in OSD cell pixels identical under prep");
+        }
+
+        /* Readable OSD: always drawn after post in the default framebuffer. */
+        rr__core_visibility_controls_reset();
+        make_frame(&fd, &cam, id);
+        fd.osd = &t116_fr;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_OSD | RR_FLAG_OSD_READABLE;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &hv_off),
+              "t116 osd readable off render");
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 readable combo set");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_vis),
+              "t116 osd readable combo render");
+        CHECK(post_pixel_near(pix_b, 146, 90, 0xF2, 0xF5, 0xFA, 1),
+              "t116 readable OSD stays sharp under prep");
+        {
+            int i = (90 * W + 146) * 4;
+            CHECK(memcmp(&pix_a[i], &pix_b[i], 3u) == 0,
+                  "t116 readable OSD pixel identical under prep");
+        }
+
+        /* UI quad: drawn after post; its pixels are identical under prep. */
+        {
+            rr_draw_list* dl = rr_draw_list_begin(RR_PASS_UI);
+            rr_draw_cmd ucmd;
+            CHECK(dl != NULL, "t116 ui begin");
+            if (dl) {
+                memset(&ucmd, 0, sizeof(ucmd));
+                ucmd.struct_size = (uint32_t)sizeof(ucmd);
+                ucmd.kind = (uint32_t)RR_CMD_QUAD;
+                ucmd.layer = 1u;
+                ucmd.rect[0] = 10.0f;
+                ucmd.rect[1] = 10.0f;
+                ucmd.rect[2] = 40.0f;
+                ucmd.rect[3] = 20.0f;
+                ucmd.color = 0xFF00FFFFu;
+                CHECK(rr_draw_list_push(dl, &ucmd) == (mt_status)RR_OK,
+                      "t116 ui push");
+                rr_draw_list_end(dl);
+            }
+        }
+        rr__core_visibility_controls_reset();
+        make_frame(&fd, &cam, id);
+        fd.osd = NULL;
+        fd.analog = NULL;
+        fd.flags = RR_FLAG_CAPTURE | RR_FLAG_UI;
+        CHECK(render_capture(&fd, pix_a, pix_cap, &hv_off),
+              "t116 ui off render");
+        CHECK(rr__core_visibility_controls_set(&vc) == RR_OK,
+              "t116 ui combo set");
+        CHECK(render_capture(&fd, pix_b, pix_cap, &hv_vis),
+              "t116 ui combo render");
+        CHECK(hv_vis != hv_off, "t116 prep changes scene behind UI");
+        /* Locate a pixel changed by the UI quad (combo+UI vs combo no-UI),
+         * then require that exact pixel to be identical with prep on/off. */
+        fd.flags = RR_FLAG_CAPTURE;
+        CHECK(render_capture(&fd, pix_c, pix_cap, &hv_c),
+              "t116 ui combo no-ui render");
+        post_first_diff_pixel(pix_b, pix_c, &ux, &uy);
+        CHECK(ux >= 0 && uy >= 0, "t116 ui quad changes pixels");
+        ok_px = 0;
+        if (ux >= 0 && uy >= 0) {
+            int i = (uy * W + ux) * 4;
+            ok_px = memcmp(&pix_a[i], &pix_b[i], 3u) == 0;
+        }
+        CHECK(ok_px, "t116 UI pixel identical under prep");
+
+        rr__core_visibility_controls_reset();
+        rr__core_post_controls_reset();
+        fd.osd = NULL;
+        fd.flags = RR_FLAG_CAPTURE;
     }
 
     mt_gl_swap(glctx);

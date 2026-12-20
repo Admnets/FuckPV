@@ -62,6 +62,9 @@ DEFINE_BITS = {
     "RR_POST_VTX_AGC": 1 << 15,
     "RR_GRADE_IDENTITY": 1 << 16,
     "RR_NO_DITHER": 1 << 17,
+    # T-116 visibility prep (source-resolution contrast / 5-tap presharp).
+    "RR_VIS_CONTRAST": 1 << 18,
+    "RR_VIS_PRESHARP": 1 << 19,
 }
 
 # Material flag bits shared with src/render/rr_shader.h / shaders/README.md §5.

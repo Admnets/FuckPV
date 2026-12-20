@@ -129,6 +129,13 @@ const char* rr__core_post_select_optics_variant(int quality_low,
                                                 int ca_flag, float ca_px,
                                                 int motion_active,
                                                 uint32_t effects);
+/* T-116: same selector with visibility prep bits (RR__VIS_FX_*) folded into
+ * the compile-time post_optics variant (no runtime branches in the shader). */
+const char* rr__core_post_select_optics_variant_vis(int quality_low,
+                                                    int ca_flag, float ca_px,
+                                                    int motion_active,
+                                                    uint32_t effects,
+                                                    uint32_t vis_fx);
 uint32_t    rr__core_post_effective_vtx_flags(uint32_t analog_flags,
                                               uint32_t effects);
 const char* rr__core_post_select_vtx_variant(uint32_t analog_flags,
@@ -136,6 +143,45 @@ const char* rr__core_post_select_vtx_variant(uint32_t analog_flags,
                                              uint32_t effects);
 const char* rr__core_post_select_grade_variant(int identity_params,
                                                int scanlines, int dither);
+
+/* T-116: internal visibility prep controls (not in include/mt_api/).
+ *
+ * Source-resolution contrast + 5-tap unsharp presharpen applied in post_optics
+ * at the internal RT resolution, before OSD burn-in and before the bilinear
+ * upscale in post_grade. Defaults are disabled and preserve the pre-T-116
+ * behaviour bit-for-bit (no new variant, no u_vis uniform call).
+ *
+ * Only active for downscaled internal targets: 25 <= internal_scale_pct < 100.
+ * At native/100% (and SSAA >100%) the prep is a no-op even when enabled so
+ * native output stays untouched. If post_optics is disabled there is no
+ * source-res pass before OSD burn-in, so the prep is inactive too.
+ *
+ * Validation: NULL / wrong struct_size / enabled > 1 / non-zero reserved /
+ * NaN or Inf strengths -> RR_ERR_INVALID with state unchanged. Finite
+ * strengths are clamped to [0, 2]. A zero strength disables that effect.
+ * Reset/defaults: enabled=0, contrast_strength=1.5, presharp_strength=1.0
+ * (the PO contrast+presharp combination after enabling). */
+#define RR__VIS_FX_CONTRAST (1u << 0)
+#define RR__VIS_FX_PRESHARP (1u << 1)
+#define RR__VIS_FX_ALL \
+    (RR__VIS_FX_CONTRAST | RR__VIS_FX_PRESHARP)
+#define RR__VIS_STRENGTH_MAX 2.0f
+#define RR__VIS_DEFAULT_CONTRAST 1.5f
+#define RR__VIS_DEFAULT_PRESHARP 1.0f
+
+typedef struct {
+    uint32_t struct_size;
+    uint8_t  enabled;            /* 0 = off (default) */
+    uint8_t  reserved[3];        /* must be zero */
+    float    contrast_strength;  /* 0..2, clamped */
+    float    presharp_strength;  /* 0..2, clamped */
+} rr__visibility_controls;
+
+rr_status rr__core_visibility_controls_set(const rr__visibility_controls* in);
+rr_status rr__core_visibility_controls_get(rr__visibility_controls* out);
+void      rr__core_visibility_controls_reset(void);
+/* Effective RR__VIS_FX_* bits for the current controls and internal scale. */
+uint32_t  rr__core_visibility_effective_fx(void);
 
 #ifdef __cplusplus
 }

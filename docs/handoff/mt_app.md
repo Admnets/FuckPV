@@ -557,3 +557,27 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   (проверены кодом и локальным запуском на одном мониторе 1920×1080).
   Headless принимает `--window-mode` как конфигурацию (валидация и сводка),
   окно в headless не создаётся.
+
+### T-116 (2026-12-20): visibility prep в CLI `mt_app`
+
+- Добавлены независимые от пресетов опции:
+  `--visibility off|contrast|presharp|contrast_presharp` (по умолчанию `off` — поведение не
+  меняется), `--visibility-strength <0..2>` (сила для выбранного режима; для combo задаёт обе
+  силы, дефолт combo contrast 1.5 / presharp 1.0), а также раздельные
+  `--visibility-contrast-strength <0..2>` и `--visibility-presharp-strength <0..2>`
+  (переопределяют `--visibility-strength`). Неверные значения/пропуск аргумента → exit 1
+  `MT-E-ARG`; `usage()`/`--help` обновлены.
+- Значения применяются через внутренний `rr__core_visibility_controls_set` после `rr_init`
+  (в `--headless` не применяются к GL, но валидируются и отражаются в сводке). Prep эффективен
+  только при `--internal-scale 25..99` и включённом `post_optics`; на 100%/SSAA — no-op.
+  Опции работают вместе с `--window-mode`/`--internal-scale` T-117.
+- Сводка `mt_app: OK`: `visibility=`, `visibility_strength=`,
+  `visibility_contrast_strength=`, `visibility_presharp_strength=`. В `mt_app: PROFILE` добавлены
+  `visibility=`, `visibility_strength=`, а также `median_ms=` и `p95_ms=` (перцентили интервалов
+  кадров по выборке до 8192 значений; используется T-122).
+- Тесты `tests/tooling/test_mt_app.py`: headless — дефолт off/0.000/1.500/1.000, combo с
+  `--window-mode borderless --internal-scale 30`, contrast с `--visibility-strength 1.2`,
+  presharp с раздельными силами, off, ошибки `MT-E-ARG` для неизвестного режима и сил
+  2.1/-0.1/abc/3/abc (итого **104** проверки PASS); GL — прогон borderless/25% с combo
+  (`visibility=contrast_presharp`, `visibility_strength=1.500`) PASS; e2e — **175** PASS.
+- Локальные замеры 9600 GT 1920×1080 и таблицы — `docs/perf/render_retro.md` §30.
