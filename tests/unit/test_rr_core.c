@@ -7826,6 +7826,25 @@ int main(void) {
     (void)mock_saw_lines_draw;
     (void)mock_saw_motion_shader;
     (void)mock_saw_roll_shader;
+    /* T-115 post-variant mock flags are read only by native-only tests; keep
+     * them used under Emscripten -Wunused-but-set-global. */
+    (void)mock_saw_optics_ca;
+    (void)mock_saw_optics_no_ca;
+    (void)mock_saw_optics_motion_ca;
+    (void)mock_saw_optics_motion_no_ca;
+    (void)mock_saw_vtx_base;
+    (void)mock_saw_vtx_clean;
+    (void)mock_saw_vtx_spec;
+    (void)mock_saw_vtx_spec_vignette;
+    (void)mock_saw_vtx_spec_interlace;
+    (void)mock_saw_vtx_spec_agc;
+    (void)mock_saw_grade_identity;
+    (void)mock_saw_grade_nonidentity;
+    (void)mock_saw_grade_scan;
+    (void)mock_saw_grade_dither;
+    (void)mock_last_optics_traits;
+    (void)mock_last_vtx_traits;
+    (void)mock_last_grade_traits;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }
