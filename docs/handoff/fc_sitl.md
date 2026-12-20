@@ -1973,15 +1973,26 @@ mtime `bf-src` неизменны, `up to date`), инвалидацию при 
 Ожидаемый `rcCommand[THROTTLE]` после маппинга Betaflight (mincheck=1050):
 `1000 + (us - 1050) * 1000 / 950` — `early_hover` 1202, `high_1800` 1789, `high_2000` 1998.
 
-**Golden-предупреждение (`hover_bf`):** после фикса golden `hover_bf` изменился — первый
-mismatch на тике 8100: want `0xc7a533daf98676c6`, got `0x48faf11e1450ec86`; финальный хеш:
-want `0x9de6277f64abd453`, got `0xa59d15027b25ce1e`. Два независимых прогона
-`mt_sim --headless --replay tests/replays/hover_bf.mtreplay --scenario hover_bf --out ...`
-дали бит-идентичные логи (SHA-256 обоих
-`9c05ed618a0e4d6b117f5aa929a73c807c6283042edbf471d195c1ed5502f49b`). Эталоны
-(`tests/replays/hover_bf.mtreplay`, `tests/determinism/golden/hover_bf.hashes`) **не
-перегенерированы** — требуется согласованное решение оркестратора; поэтому `det_hover_bf`
-локально FAIL, остальные тесты betaflight-сборки зелёные. `hover_fc`/cleanroom не затронуты.
+**Golden `hover_bf` (перегенерирован после одобрения оркестратора):** после фикса хеш
+изменился — первый mismatch на тике 8100 `0xc7a533daf98676c6` → `0x48faf11e1450ec86`,
+финальный `0x9de6277f64abd453` → **`0xa59d15027b25ce1e`** (4801 хеш). По процедуре
+`docs/perf/mt_sim.md` (§ `hover_bf`, перегенерация golden):
+- `mt_sim --headless --gen-replay tests/replays/hover_bf.mtreplay --scenario hover_bf
+  --ticks 480000 --hash-every 100` — две независимые генерации байт-в-байт;
+  `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `e59242a0c7e1417f2733f1faa99865fb239ae27ba60cdb3d6d859f6a851e02a0`.
+- `mt_sim --headless --replay tests/replays/hover_bf.mtreplay --out
+  tests/determinism/golden/hover_bf.hashes --platform windows-gcc-local --scenario
+  hover_bf` — golden 4809 строк (8 служебных + 4801 хеш), `platform=windows-gcc-local`,
+  `replay_crc32=0xf50f36fc`, SHA-256
+  `66b12b6b0ac1c769c1ee9475e4b3c7dca3dfb7e622f43cdbee1ea8273971d6aa`.
+- Три независимых replay-прогона (`--platform windows-gcc-local --scenario hover_bf`)
+  дали бит-идентичные логи: SHA-256 всех трёх `66b12b6b…`, совпадает с записанным golden.
+- `python scripts/run_determinism.py --sim build/t127-bf/mt_sim.exe --replay
+  tests/replays/hover_bf.mtreplay --golden tests/determinism/golden/hover_bf.hashes
+  --workdir <temp> --scenario hover_bf --platform windows-gcc-local` →
+  `determinism hover_bf: OK (4801 hashes)`, exit 0; ctest `det_hover_bf` PASS.
+Другие golden (`hover_fc` и 5 сценариев Stage 1) не перегенерировались и не изменились.
 
 **Открытый вопрос (вне T-127):** полный газ 2000 мкс даёт неустойчивость (пик ~2.03 рад/с,
 наклон ~10.3°) и при arm/throttle после 1 с (`late_2000`: 2.0451 рад/с, 10.30°) — это
@@ -1989,14 +2000,15 @@ want `0x9de6277f64abd453`, got `0xa59d15027b25ce1e`. Два независимы
 
 **Проверки (Windows, worktree `build/t127-bf` clang-cl 19.1.7 + lld-link 19.1.7, Release,
 `MT_FC_BACKEND=betaflight`):**
-- `ctest -LE 'slow|level' -j 4`: 62/63 PASS + 1 SKIP (`mt_app_gl_smoke`), единственный FAIL —
-  `det_hover_bf` (ожидаемое golden-расхождение выше); `fc_sitl_bf_rc_smoothing`,
-  `flight_control_e2e`, `fc_sitl_bf_smoke` PASS; `betaflight_prepare_idempotency_test` PASS.
+- `ctest -LE 'slow|level' -j 4`: **63/63 PASS** + 1 SKIP (`mt_app_gl_smoke`), включая
+  `det_hover_bf` (перегенерированный golden совпал); `fc_sitl_bf_rc_smoothing`,
+  `flight_control_e2e`, `fc_sitl_bf_smoke`, `betaflight_prepare_idempotency_test` PASS.
 - Cleanroom (GCC 16.2.0 MinGW, `build/t127-cr-gcc`): `ctest -LE 'slow|level' -j 4` — 53 PASS
   + 1 SKIP (`mt_app_gl_smoke`) из 54, регрессий нет.
 - Гейты: `check_deps` OK (14 модулей); `check_flags` OK (140 детерминированных файлов,
   `{'clang-cl': 140}`); `check_symbols --platform windows` OK (10 библиотек, 145 104
-  инструкции); `check_mojibake --root .` OK (668 файлов, 140 бинарных пропущено).
+  инструкции); `check_mojibake --root .` OK (670 файлов, 140 бинарных пропущено);
+  `git diff --check` → PASS.
 - Bench (`test_fc_sitl_bf_bench`, N=100000, checks=28/28): `bf_armed_pid` 0.720,
   `bf_msp_crsf_rpm` 1.130, `bf_osd_bb` 0.960, `bf_imu_noise` 2.120 мкс/тик; бюджет C4
   ≤60 мкс/тик соблюдён с большим запасом (см. `docs/perf/fc_sitl.md`).

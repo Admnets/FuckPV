@@ -286,6 +286,14 @@ OK (9/63143 и 10/144302 инстр.). `hover_fc`/`hover_bf` 60 с: финаль
 `rcCommand[THROTTLE]` до 0 на ~120–170 тиков при `millis()≈1000`; после фикса
 `early_hover`/`high_1800`/`high_2000` без провала (gate 1202/1789/1998, idle=0, min_motor
 0.257/0.803/0.990). Полный газ 2000 мкс остаётся нестабильным по угловой скорости
-(2.0272 рад/с, 10.25°) — отдельная проблема, не RC smoothing. `hover_bf` golden изменился
-(финальный хеш `0xa59d15027b25ce1e` при эталоне `0x9de6277f64abd453`), эталон не
-перегенерирован — решение за оркестратором (подробности — `docs/handoff/fc_sitl.md`, T-127).
+(2.0272 рад/с, 10.25°) — отдельная проблема, не RC smoothing. Golden `hover_bf`
+перегенерирован после одобрения оркестратора по процедуре `docs/perf/mt_sim.md`: финальный
+хеш `0xa59d15027b25ce1e` (было `0x9de6277f64abd453`); `tests/replays/hover_bf.mtreplay`
+38 528 Б, SHA-256 `e59242a0c7e1417f2733f1faa99865fb239ae27ba60cdb3d6d859f6a851e02a0`;
+`tests/determinism/golden/hover_bf.hashes` (4801 хеш), SHA-256
+`66b12b6b0ac1c769c1ee9475e4b3c7dca3dfb7e622f43cdbee1ea8273971d6aa`,
+`platform=windows-gcc-local`, `replay_crc32=0xf50f36fc`. Две независимые генерации
+байт-идентичны, три replay-прогона бит-идентичны, `run_determinism.py` → OK (4801 hashes),
+`det_hover_bf` PASS в полном betaflight `ctest` 63/63 PASS + 1 SKIP. Другие golden не
+изменены. Открытый вопрос про 2000 мкс сохраняется отдельно (подробности —
+`docs/handoff/fc_sitl.md`, T-127).
