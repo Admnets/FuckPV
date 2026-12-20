@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
-"""check_mojibake.py — гейт гигиены кодировки (T-079).
+"""check_mojibake.py — гейт гигиены кодировки и артефактов генерации (T-079, T-138).
 
-Ищет битую кодировку (mojibake) во всех текстовых файлах репозитория:
-  * UTF-8, прочитанный как Windows-1251: кириллические Р/С + символы cp1251 0x80..0xBF,
-    трёхсимвольные последовательности пунктуации, а также round-trip cp1251 -> UTF-8;
-  * UTF-8, прочитанный как Latin-1/Windows-1252: Ð/Ñ или Ã + продолжение байта,
-    последовательности пунктуации, BOM в середине файла, round-trip latin1/cp1252 -> UTF-8;
-  * U+FEFF не в начале файла, символ замены U+FFFD;
-  * файлы, которые не являются бинарными, но не декодируются как UTF-8.
+Ищет во всех текстовых файлах репозитория две группы проблем.
+
+1. Битая кодировка (mojibake):
+   * UTF-8, прочитанный как Windows-1251: кириллические Р/С + символы cp1251 0x80..0xBF,
+     трёхсимвольные последовательности пунктуации, а также round-trip cp1251 -> UTF-8;
+   * UTF-8, прочитанный как Latin-1/Windows-1252: Ð/Ñ или Ã + продолжение байта,
+     последовательности пунктуации, BOM в середине файла, round-trip latin1/cp1252 -> UTF-8;
+   * U+FEFF не в начале файла, символ замены U+FFFD;
+   * файлы, которые не являются бинарными, но не декодируются как UTF-8.
+
+2. Посторонние символы генерации LLM (T-138):
+   * llm-cjk — CJK-иероглифы, хирагана, катакана, хангыль, бопомофо и полноширинные
+     формы (диапазоны U+1100..U+11FF, U+3000..U+303F, U+3040..U+30FF, U+3100..U+318F,
+     U+3400..U+4DBF, U+4E00..U+9FFF, U+A960..U+A97F, U+AC00..U+D7FF,
+     U+F900..U+FAFF, U+FF00..U+FFEF);
+   * llm-mixed-script — слово, в котором одновременно есть кириллица и латиница;
+     греческие технические обозначения (Δ, Σ, μ, φ) в латинских терминах не считаются
+     смешением, потому что греческий алфавит не входит ни в кириллицу, ни в латиницу;
+   * llm-homoglyph — латинский гомоглиф (a/o/c/y/x/e/p/i/m/t/k/n/b/h/s в обоих
+     регистрах) внутри иначе кириллического слова;
+   * llm-zero-width — невидимые формат-символы U+200B/200C/200D/2060/00AD/200E/200F.
 
 Не трогает (исключения): research/ (архив), third_party/ (submodule), .git/, build/,
 output/, .multitool/, .gigatool/, а также бинарные расширения и файлы с NUL-байтом.
 Легитимная русская типографика («—», ««»», «°», «№», «ё», «µ», «±», «€») и обычная
 кириллица не считаются ошибкой.
 
-Исключение для документированного примера: в docs/STATUS.md строка задачи T-079
-намеренно цитирует образец mojibake (KNOWN_ALLOWED); проверка этой строки его пропускает.
+Узкие исключения KNOWN_ALLOWED: несколько уже существующих артефактов в файлах других
+зон (docs/, src/, tests/) задокументированы точными подстроками, чтобы гейт не падал на
+чужом коде/доках. Эти артефакты вынесены в отчёт T-138 как список на отдельную уборку
+владельцами зон; гейт сам чужие файлы не правит.
 
 Запуск:
-  python scripts/check_mojibake.py [--root <repo>]
+  python scripts/check_mojibake.py [--root <repo>] [--json-out <file>]
 Коды возврата: 0 — чисто, 1 — найдены нарушения, 2 — ошибка входа.
 Зависимости: только stdlib Python 3.11+.
 """
@@ -70,13 +86,101 @@ LATIN1_RE = re.compile(
 
 NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
 
+# --- T-138: детекторы артефактов генерации ---------------------------------
+# Классы символов CJK, каны, хангыля, бопомофо и полноширинных форм.
+_CJK_CLASS = (
+    "\u1100-\u11ff"   # Hangul Jamo
+    "\u3000-\u303f"   # CJK symbols and punctuation
+    "\u3040-\u30ff"   # Hiragana + Katakana
+    "\u3100-\u318f"   # Bopomofo + Hangul compatibility Jamo
+    "\u3400-\u4dbf"   # CJK Unified Ideographs Extension A
+    "\u4e00-\u9fff"   # CJK Unified Ideographs
+    "\ua960-\ua97f"   # Hangul Jamo Extended-A
+    "\uac00-\ud7af"   # Hangul Syllables
+    "\ud7b0-\ud7ff"   # Hangul Jamo Extended-B
+    "\uf900-\ufaff"   # CJK Compatibility Ideographs
+    "\uff00-\uffef"   # Halfwidth and Fullwidth Forms
+)
+
+# Невидимые формат-символы, которые не должны попадать в исходники/документацию.
+_ZERO_WIDTH_CHARS = frozenset("\u200b\u200c\u200d\u2060\u00ad\u200e\u200f")
+
+# Один проход по спецсимволам: BOM, символ замены, невидимые символы и CJK-серии.
+_SPECIAL_RE = re.compile(
+    "[\ufeff\ufffd\u200b\u200c\u200d\u2060\u00ad\u200e\u200f]"
+    "|[" + _CJK_CLASS + "]+"
+)
+
+_CYRILLIC_CLASS = "\u0400-\u04ff\u0500-\u052f"
+_LATIN_CLASS = "A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff"
+_CYRILLIC_RE = re.compile("[" + _CYRILLIC_CLASS + "]")
+_LATIN_RE = re.compile("[" + _LATIN_CLASS + "]")
+
+# Слово = только буквы (без цифр и подчёркиваний), содержащее и кириллицу, и латиницу.
+_MIXED_WORD_RE = re.compile(
+    "(?=[^\\W\\d_]*[" + _CYRILLIC_CLASS + "])"
+    "(?=[^\\W\\d_]*[" + _LATIN_CLASS + "])"
+    "[^\\W\\d_]+"
+)
+
+# Латинские буквы, визуально совпадающие с кириллическими (гомоглифы).
+_HOMOGLYPH_LATIN = frozenset("aAoOcCyYxXeEpPiImMtTkKnNbBhHsS")
+
+_MOJIBAKE_KINDS = frozenset({
+    "cp1251-as-utf8",
+    "latin1-as-utf8",
+    "cp1252-as-utf8",
+    "utf8-bom-midfile",
+    "replacement-char",
+})
+
 # Узкие задокументированные исключения: (относительный путь, подстрока-пример).
 _KNOWN_EXAMPLE = (
     "\u0420\u040e\u0420\u0455\u0420\u00b7\u0420\u0491\u0420\u00b0\u0421\u2018\u0421\u2026"
 )
 KNOWN_ALLOWED = {
-    # T-079 в docs/STATUS.md цитирует образец mojibake как пример задачи.
-    "docs/STATUS.md": (_KNOWN_EXAMPLE,),
+    # T-079: docs/STATUS.md цитирует образец mojibake как пример задачи.
+    # T-138: там же остался прежний смешанный артефакт — вынесен на уборку владельцу docs.
+    "docs/STATUS.md": (
+        _KNOWN_EXAMPLE,
+        "\u043c\u043e\u043a" + "a",
+    ),
+    # T-138: строка L-163 журнала цитирует baseline-артефакты. Журнал ведёт оркестратор,
+    # поэтому здесь только точные подстроки; уборка — отдельной задачей владельца docs.
+    "docs/ORCHESTRATOR_LOG.md": (
+        "\u043c\u043e\u043a" + "a",
+        "\u0431\u043b" + "obe",
+        "\u043e\u0434\u043d" + "o",
+        "\u043b\u043e\u0441\u0441" + "less",
+        "\u0422" + "ris",
+    ),
+    # T-138: прежний смешанный артефакт в отчёте аудитора; файл ведёт аудитор.
+    "docs/audit/AUDIT-007b-stage3-final.md": (
+        "\u0431\u043b" + "obe",
+    ),
+    # T-138: прежний смешанный артефакт в исследовательском отчёте (не архив research/).
+    "docs/current_research/02_level_race_ring/report.md": (
+        "\u0422" + "ris",
+    ),
+    "docs/current_research/08_flight_control_parity/report.md": (
+        "\u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f" + "production",
+    ),
+    "docs/current_research/09_9600gt_perf/frames_visibility/FRAMES.md": (
+        "\u043b\u043e\u0441\u0441" + "less",
+    ),
+    # T-138: прежние смешанные артефакты в handoff другого модуля (render_retro).
+    "docs/handoff/render_retro.md": (
+        "\u043e\u0434\u043d" + "o",
+        "\u043c\u043d\u043e\u0433" + "o",
+    ),
+    # T-138: смешанные артефакты в комментариях чужого кода (Dev-A/Dev-B зоны).
+    # Гейт их не правит; список передан оркестратору на отдельную уборку.
+    "src/core/body/cb_integrator.c": (
+        "dem" + "\u043f\u0444\u0435\u0440",
+    ),
+    "tests/unit/test_core_powertrain.c": (
+        "t" + "\u0440\u043e\u0442\u0442\u043b",
+    ),
 }
 
 
@@ -127,13 +231,15 @@ def _roundtrip(seg: str, encoding: str) -> str | None:
 
 
 def analyze_line(line: str, rel: str = "") -> list[dict]:
-    """Возвращает список находок mojibake в строке (пусто — чисто)."""
+    """Возвращает список находок в строке (пусто — чисто)."""
     masked = _mask_allowed(line, rel)
+    if masked.isascii():
+        return []
     findings: list[dict] = []
-    seen: set[tuple[int, int]] = set()
+    seen: set[tuple[int, int, str]] = set()
 
     def add(start: int, end: int, kind: str, decoded: str | None = None) -> None:
-        key = (start, end)
+        key = (start, end, kind)
         if key in seen:
             return
         seen.add(key)
@@ -188,13 +294,30 @@ def analyze_line(line: str, rel: str = "") -> list[dict]:
             if ok:
                 add(m.start(), m.end(), kind)
 
-    for idx, ch in enumerate(masked):
+    # Посимвольные проверки: BOM, символ замены, невидимые формат-символы, CJK-серии.
+    for match in _SPECIAL_RE.finditer(masked):
+        fragment = match.group(0)
+        ch = fragment[0]
         if ch == "\ufeff":
-            add(idx, idx + 1, "utf8-bom-midfile")
+            add(match.start(), match.end(), "utf8-bom-midfile")
         elif ch == "\ufffd":
-            add(idx, idx + 1, "replacement-char")
+            add(match.start(), match.end(), "replacement-char")
+        elif ch in _ZERO_WIDTH_CHARS:
+            add(match.start(), match.end(), "llm-zero-width")
+        else:
+            add(match.start(), match.end(), "llm-cjk")
 
-    findings.sort(key=lambda f: (f["start"], f["end"]))
+    # Словесные проверки: смешение кириллицы и латиницы, латинские гомоглифы.
+    for match in _MIXED_WORD_RE.finditer(masked):
+        word = match.group(0)
+        cyr_count = len(_CYRILLIC_RE.findall(word))
+        latin_chars = _LATIN_RE.findall(word)
+        add(match.start(), match.end(), "llm-mixed-script")
+        if (len(latin_chars) <= cyr_count
+                and all(ch in _HOMOGLYPH_LATIN for ch in latin_chars)):
+            add(match.start(), match.end(), "llm-homoglyph")
+
+    findings.sort(key=lambda f: (f["start"], f["end"], f["kind"]))
     return findings
 
 
@@ -220,36 +343,46 @@ def iter_repo_files(root: Path) -> list[str]:
     return names
 
 
-def scan_file(path: Path, rel: str) -> list[str]:
+def _scan_file_detailed(path: Path, rel: str) -> tuple[list[str], dict[str, int]]:
     if is_binary_ext(rel):
-        return []
+        return [], {}
     try:
         data = path.read_bytes()
     except OSError as exc:
-        return [f"{rel}: не читается: {exc}"]
+        return [f"{rel}: не читается: {exc}"], {}
     if b"\x00" in data:
-        return []
+        return [], {}
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        return [f"{rel}: невалидный UTF-8 (байт {exc.start})"]
+        return [f"{rel}: невалидный UTF-8 (байт {exc.start})"], {}
     if text.startswith("\ufeff"):
         text = text[1:]
     errors: list[str] = []
+    counts: dict[str, int] = {}
     for lineno, line in enumerate(text.splitlines(), 1):
         for f in analyze_line(line, rel):
-            msg = f"{rel}:{lineno}: mojibake [{f['kind']}] {f['fragment']!r}"
+            kind = f["kind"]
+            counts[kind] = counts.get(kind, 0) + 1
+            category = "mojibake" if kind in _MOJIBAKE_KINDS else "llm-artifact"
+            msg = f"{rel}:{lineno}: {category} [{kind}] {f['fragment']!r}"
             if f["decoded"] is not None:
                 msg += f" -> {f['decoded']!r}"
             errors.append(msg)
-    return errors
+    return errors, counts
 
 
-def scan_repo(root: Path) -> tuple[int, int, list[str]]:
-    """Возвращает (проверено файлов, пропущено бинарных, список ошибок)."""
+def scan_file(path: Path, rel: str) -> list[str]:
+    """Совместимый интерфейс: только список ошибок по файлу."""
+    return _scan_file_detailed(path, rel)[0]
+
+
+def scan_repo_detailed(root: Path) -> tuple[int, int, list[str], dict[str, int]]:
+    """Возвращает (проверено файлов, пропущено бинарных, ошибки, счётчики по видам)."""
     checked = 0
     skipped_binary = 0
     errors: list[str] = []
+    counts: dict[str, int] = {}
     for rel in iter_repo_files(root):
         if is_excluded_path(rel):
             continue
@@ -260,31 +393,47 @@ def scan_repo(root: Path) -> tuple[int, int, list[str]]:
         if not path.is_file():
             continue
         checked += 1
-        errors.extend(scan_file(path, rel))
+        file_errors, file_counts = _scan_file_detailed(path, rel)
+        errors.extend(file_errors)
+        for kind, count in file_counts.items():
+            counts[kind] = counts.get(kind, 0) + count
+    return checked, skipped_binary, errors, counts
+
+
+def scan_repo(root: Path) -> tuple[int, int, list[str]]:
+    """Совместимый интерфейс: (проверено, пропущено бинарных, ошибки)."""
+    checked, skipped_binary, errors, _counts = scan_repo_detailed(root)
     return checked, skipped_binary, errors
 
 
-def main() -> int:
+def build_report(checked: int, skipped_binary: int, errors: list[str],
+                 counts: dict[str, int]) -> dict:
+    """Собирает JSON-отчёт схемы version 2."""
+    return {
+        "tool": "check_mojibake",
+        "version": 2,
+        "checked": checked,
+        "skipped_binary": skipped_binary,
+        "ok": not errors,
+        "counts_by_kind": {kind: counts[kind] for kind in sorted(counts)},
+        "errors": list(errors),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
-    ap = argparse.ArgumentParser(description="Mojibake / UTF-8 encoding hygiene gate")
+    ap = argparse.ArgumentParser(description="Mojibake / LLM artifact hygiene gate")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     ap.add_argument("--json-out", type=Path, default=None)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     root = args.root.resolve()
     if not root.is_dir():
         print(f"ERROR: корень репозитория не найден: {root}", file=sys.stderr)
         return 2
 
-    checked, skipped_binary, errors = scan_repo(root)
-    report = {
-        "tool": "check_mojibake",
-        "version": 1,
-        "checked": checked,
-        "skipped_binary": skipped_binary,
-        "ok": not errors,
-        "errors": errors,
-    }
+    checked, skipped_binary, errors, counts = scan_repo_detailed(root)
+    report = build_report(checked, skipped_binary, errors, counts)
     if args.json_out:
         args.json_out.write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
