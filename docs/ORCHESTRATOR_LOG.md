@@ -1416,3 +1416,21 @@
 - decisions: Волны: CI не ждётся на каждом PR; после слияния волны в main один прогон CI; красный CI — fix-задача субагенту и следующий один прогон CI. Очередь 1: T-115 (compile-time шейдеры/переключатели постобработки, −11…−25 мс), T-117 (масштаб 25–100% + borderless/fullscreen, −9…−13 мс present), T-116 (visibility contrast+presharp, после T-115). Очередь 2: T-114, T-118, T-119, T-120, T-121, T-122, T-123. Зависимость T-115/T-117 от T-114 снята; T-114 зависит от T-115..T-117
 - next: Создать worktree и запустить волну 1: T-115 и T-117 параллельно
 - refs: RESEARCH-09; T-114…T-123; L-151
+
+## L-153 — 2026-12-20 — Приняты T-115/T-117/T-116 (волны 1–2 оптимизации графики); CI зелёный после wasm-фикса
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять PR #105 (T-115), #104 (T-117), #106 (T-116); по правилу §15.4 не ждать CI на каждом PR; один прогон CI после слияния волн, исправить красные гейты
+- files: shaders/src/post_optics.glsl; shaders/src/post_vtx.glsl; shaders/src/post_grade.glsl; shaders/variants.json; tools/shader_gen.py; src/render/rr_core.c; src/render/rr_core.h; src/render/rr_shader.c; src/render/rr_shader.h; src/app/mt_app.c; src/platform/mt_window_sdl.c; src/platform/mt_window_sdl.h; tests/**; docs/**
+- checks: T-115: shader_gen 1199, core 1745, shader 2342, post_gl 227, golden PASS; T-117: mt_app_smoke 80, gl_smoke 41, e2e 175, check_deps/flags/symbols/mojibake PASS; T-116: shader_gen 1493, core 1811, shader 2983, post_gl 286, mt_app smoke/GL/e2e PASS; CI волны 1: 50589375217 FAIL wasm-node (unused mock globals T-115) -> fix PR #107 43f546b -> 50591769651 ci PASS, 50591769621 betaflight PASS; CI волны 2: 50592286774/50592286810 PASS
+- decisions: T-115 done bb71acb; T-117 done cb15f0f; T-116 done 9b02e5e; T-116 prep реализован в post_optics (до OSD burn-in/апскейла), только при internal scale 25..99 и optics on; замеры: 25% borderless race_ring off 63.2–63.5 FPS, contrast 62.6–62.7, combo 60.4–60.9, bando <60, p95 >16.7; T-117 borderless/fullscreen на старом рендере ускорения не дали — перепроверка в T-122
+- next: Принять T-118 и T-120 (волна 3); затем T-114/T-119/T-121/T-122/T-123
+- refs: T-115; T-116; T-117; PR #104; PR #105; PR #106; PR #107; RESEARCH-09; L-152
+
+## L-154 — 2026-12-20 — Приняты T-118/T-120 (волна 3 оптимизации графики); CI зелёный после wasm-фикса
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять PR #108 (T-118 fused финальный 1080p-композит/blit) и PR #109 (T-120 sky/world/alpha shaders); синхронизировать T-120 с main после T-118; один прогон CI на main после слияния волны, исправить красные гейты
+- files: shaders/src/post_final.glsl; shaders/src/post_grade.glsl; shaders/src/sky.glsl; shaders/src/world_lightmap.glsl; shaders/src/alpha_test.glsl; shaders/variants.json; src/render/rr_core.c; src/render/rr_core.h; src/render/rr_gl.h; src/render/rr_gl_loader.c; src/render/rr_gl_loader.h; tests/**; docs/**
+- checks: T-118: shader_gen 1790, core 1873, shader 3625, post_gl 353, golden PASS; T-120 после merge main: shader_gen 1801, shader 3625, core 1873, post_gl PASS, mt_gl_smoke PASS, golden 569/569, check_deps/flags/symbols/mojibake PASS; CI волны 3: 50608418277 FAIL wasm-node (unused mock globals T-118) -> fix PR #110 c0e408d -> 50609311115 ci PASS, 50609311085 betaflight PASS
+- decisions: T-118 done c36718d + fix c0e408d; T-120 done 0ab8d0e (merged main c36718d, docs conflicts resolved); T-118 fused post_final только clean VTX+identity grade; glBlitFramebuffer fast-path при off scanlines/dither (WebGL1/GL2.1 fallback на shader); T-118 замеры 25% borderless race: 16.75–17.17->15.00–15.18 мс (58–59.4->65.6–66.4 FPS), stage4 19.75->17.02, bando 20.08->18.17, p95 >16.7; T-120 scene-only −0.42…−1.26 мс, полный кадр 100% −1.1 мс, 25% в шуме; golden/SSIM не ослаблялись
+- next: Ждать указаний PO; следующие задачи второй очереди: T-114, T-119, T-121, T-122, T-123
+- refs: T-118; T-120; PR #108; PR #109; PR #110; T-115; T-116; T-117; L-153
