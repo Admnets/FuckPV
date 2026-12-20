@@ -1326,3 +1326,12 @@
 - decisions: T-095 in_progress — завершение; субагент T-095 должен обновить ветку на main b9c5197, прогнать сборки/тесты с минимальными пересборками и замерить эффект от новых правил; после merge T-095 перейти к следующей волне ближайших задач (HR-002 T-094/T-096/T-097 и др. — по отдельному выбору оркестратора)
 - next: Получить завершённый PR #91 с зелёным CI; проверить/слить T-095; обновить STATUS/журнал; запустить следующую волну
 - refs: T-095; PR #91; aacc336; T-104…T-108; L-141
+
+## L-143 — 2026-12-20 — T-095 принята; запущена следующая волна T-094/T-096/T-097
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Принять и слить PR #91 T-095 (проверка новых правил сборки), зафиксировать ускорение; запустить следующую волну ближайших задач T-094 (коллизии/R), T-096 (SNR вариант C), T-097 (UI-вёрстка/интерактив) с изолированными worktree и минимальными сборками
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка fix/T-095-osd-render-levels (merge 80c6118); ветки T-094/T-096/T-097
+- checks: PR #91 CI: все job'ы pass, включая windows-clangcl-cleanroom, betaflight-windows; T-095 cleanroom 55/55, betaflight 61/61; ускорение новых правил: configure 63.9→14.8s, build wall 57.54→12.19s, CPU 227.5→156.16s, повторный configure betaflight 2.09s/no work
+- decisions: T-095 done (80c6118); новые правила сборки подтверждены на T-095: clang-cl 20.1.8, windows-clangcl-cleanroom/windows-clangcl, prepare stamp, чистые build-каталоги; следующая волна: T-094 (fix/T-094-collisions-restart-r), T-096 (task/T-096-signal-snr-variant-c), T-097 (fix/T-097-ui-layout-interaction); остальные planned не запускать; T-095 worktree можно не использовать
+- next: Получить PR/отчёты T-094/T-096/T-097; ревью и merge; затем следующие ближайшие задачи (T-098…T-102, T-089, Queue 2) по указанию PO
+- refs: T-095; PR #91; 80c6118; T-094; T-096; T-097; L-141; L-142
