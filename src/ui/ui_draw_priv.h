@@ -64,9 +64,7 @@ void ui_d_scrollbar(struct ui_ctx *ctx, float xv, float yv, float wv, float hv, 
 float ui_d_tip_icon(struct ui_ctx *ctx, float xv, float yv, int small, uint32_t color, int hovered);
 void ui_d_icon(struct ui_ctx *ctx, float xv, float yv, float size, int icon_index, uint32_t color,
                uint32_t layer);
-void ui_d_stickbox(struct ui_ctx *ctx, float xv, float yv, int armed, float dx, float dy,
-                   int is_throttle, const char *label, int label_right, const char *status1,
-                   const char *status2, int show_label);
+void ui_d_stickbox(struct ui_ctx *ctx, float xv, float yv, float dx, float dy, int is_throttle);
 ui_hit *ui_d_hit(struct ui_ctx *ctx, uint32_t id, uint16_t kind, uint16_t row, int16_t aux,
                  uint16_t focus_row, float xv, float yv, float wv, float h);
 void ui_d_hit_tip(ui_hit *hit, const char *text);

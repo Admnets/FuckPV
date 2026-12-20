@@ -353,6 +353,24 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - `camera`/`video_link`: multipath без временной фазы (geom-only), ghost offset ~3.46 px, порог motion blur 0.15 рад/с; `mtgen/meshbase.py`: вертикальные label-квады с v=0 на верхней кромке (BANDO/RING прямо), перегенерированы уровни/ассеты/эталоны.
 - Проверки clang-cl 20.1.8: cleanroom preset `windows-clangcl-cleanroom` `ctest -LE slow -j4` — 55/55 PASS; betaflight preset `windows-clangcl` `ctest -LE "slow|level" -j4` — 61/61 PASS (включая `mt_app_gl_smoke`, `mt_app_e2e`); гейты `check_deps/check_flags/check_symbols/check_mojibake` OK; замеры ускорения — `docs/perf/render_retro.md` §28. `include/mt_api/*` не менялись.
 
+### T-097 (2026-12-20): UI-ввод, курсор, двойной клик (HR-002-8h, PP2)
+
+- `src/platform/mt_window_sdl.c/.h`: `mt_app_window_set_cursor(win, pointer)` (SDL3
+  `SDL_SYSTEM_CURSOR_POINTER/DEFAULT`, ленивое создание/освобождение курсоров) — вызывается из
+  `mt_app` по `ui_state.hover_id != 0`; исправлен `mt_app_window_poll`: на
+  `SDL_EVENT_MOUSE_BUTTON_DOWN/UP` обновляется сохраняемая маска кнопок (`w->buttons`), на
+  motion — из `e.motion.state`; клик без движения мыши больше не теряет `buttons`.
+- `src/app/mt_app.c`: сценарий `--scenario dblclick` (клавиатурный вход MAIN→LEVELS + клики
+  мышью по карточке уровня 1: одиночный выбор, затем двойной клик через 100 кадров);
+  `app_apply_scenario_pointer` подаёт виртуальные координаты указателя; в оконном цикле —
+  обновление курсора после кадра.
+- `tests/tooling/test_mt_app.py`: e2e-блок `dblclick` (175 проверок в `mt_app_e2e` после
+  синхронизации с main/T-094/T-096) проверяет старт полёта двойным кликом именно выбранного
+  уровня 1 (`bando.mtlvl`), один `FLIGHT_START`, `ui_requests=1`.
+- Проверки T-097: headless-nosdl clang-cl 20.1.8 — `ui_layer_unit` 647 PASS, `mt_app_e2e`
+  175 PASS, `mt_app_smoke` PASS; SDL-ветка `mt_window_sdl.c` — синтаксическая компиляция
+  clang-cl PASS; полный CI — на PR. Подробности — `docs/handoff/ui_layer.md` §9.
+
 ### T-094 (2026-12-20): коллизии препятствий (HR-002-2e) и рестарт R (HR-002-2g)
 
 - **Корень 2e (подтверждено):** `mt_app` создавал `cp_world` только из `cp_desc` пресета —

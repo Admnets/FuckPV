@@ -10,6 +10,9 @@
 #include <stddef.h>
 
 #define UI_HIT_MAX 64u
+#define UI_SCROLL_COUNT 3u
+#define UI_DOUBLE_CLICK_TICKS (400u * MT_TICK_HZ / 1000u)
+#define UI_DOUBLE_CLICK_DIST_PX 8
 #define UI_TIP_TEXT_CAP 192u
 #define UI_FULL_TEXT_CAP 192u
 #define UI_BINDING_COUNT 8u
@@ -129,6 +132,18 @@ struct ui_ctx {
     uint32_t last_hover_id;
     float hid_ch[4];
     uint8_t hid_connected;
+
+    /* T-097: pointer double-click state (PP2) and scrollbar drag (8e). */
+    uint8_t ptr_click_valid;
+    uint32_t ptr_click_id;
+    mt_tick_t ptr_click_tick;
+    int32_t ptr_click_x, ptr_click_y;
+    uint8_t sb_drag_active;
+    uint8_t sb_drag_id;
+    float sb_drag_grab;
+    float sb_top[UI_SCROLL_COUNT];
+    float sb_track_h[UI_SCROLL_COUNT];
+    float sb_thumb_h[UI_SCROLL_COUNT];
 
     /* retained focus per screen */
     uint16_t focus_retained[UI_SCREEN_COUNT];
@@ -309,7 +324,8 @@ void ui_bindings_clear(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick);
 void ui_tip_hide(struct ui_ctx *ctx, uint8_t reason);
 void ui_tip_show(struct ui_ctx *ctx, const ui_hit *hit, uint8_t reason, mt_tick_t tick);
 void ui_tips_refresh_focus(struct ui_ctx *ctx, const ui_state *st, mt_tick_t tick);
-void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, mt_tick_t tick);
+void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, uint8_t double_click,
+                          mt_tick_t tick);
 
 /* drawing (ui_draw.c) */
 void ui_draw_frame(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in);
@@ -347,6 +363,7 @@ void ui_settings_apply_action(struct ui_ctx *ctx, ui_state *st, uint16_t row, mt
 void ui_wheel_scroll(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t tick);
 void ui_scroll_action(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int dir, int page,
                       uint8_t from_track, mt_tick_t tick);
+void ui_scroll_set(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int scroll, mt_tick_t tick);
 int ui_text_wrap_lines(const struct ui_ctx *ctx, const char *text, float maxwv, int small);
 
 #endif

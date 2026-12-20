@@ -272,3 +272,59 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   `check_mojibake` OK (640 файлов, 128 бинарных), `check_flags` OK (30 gcc / 140 clang-cl),
   `check_symbols --platform windows` OK (cleanroom 9 библиотек/63 228 инструкций; betaflight
   10/139 400), `git diff --check` чисто. A-002 (GFX UI-local) не затрагивался.
+
+## 9. T-097 — UI-вёрстка и интерактив HR-002 (2026-12-20)
+
+- **8b:** на `FLIGHT` убран тёмный прямоугольник-заглушка OSD (`UI_COL_OSD_FRAME` 896×540 и
+  его рамка); реальный OSD рисует проход FC.
+- **8c:** исправлена коллизия hit-id настроек: строки/стрелки/действия/тултипы вкладки
+  «Ввод» (`0x3300..`/`0x3400..`/`0x3600..`/`0x3800..`) совпадали с id вкладок и других
+  виджетов. Теперь id строк/стрелок/действий/тултипов — отдельные диапазоны
+  `0x100000/0x110000/0x120000/0x130000 + tab*0x1000 + row`; hover «Ввод» не подсвечивает
+  вкладки, остальные экраны проверены (id уникальны).
+- **8d:** длинные пояснения переведены с ellipsis на перенос (`ui_d_text_wrap`): футер
+  настроек (пример «Система»), заметки MAIN/LEVELS/RECORDS, подзаголовок PAUSE; пресеты
+  LEVELS переносят sub/meta без обрезки.
+- **8e:** скроллбар: отдельная hit-зона ползунка (`id_base+3`, `aux=2`), клик по треку
+  центрирует ползунок и начинает drag, удержание ЛКМ двигает ползунок по треку с точной
+  привязкой к scroll (абсолютная позиция, а не page-half); работает для SETTINGS и LICENSES;
+  геометрия трека сохраняется в `ui_ctx` при отрисовке.
+- **8f:** у строки, выделенной жёлтым, стрелки `←/→`, значение action-строки и иконка `?`
+  остаются тёмными при ховере; у невыделенных строк ховер по-прежнему amber.
+- **8g:** `КЛАВИАТУРА` (fallback без пульта) на MAIN и в строке устройства INPUT рисуется
+  disabled-цветом (`UI_COL_DIM`); `HID-ПУЛЬТ` — обычным `UI_COL_HI`.
+- **8h:** `ui_state.hover_id != 0` — сигнал pointer-курсора для всех кликабельных hit-зон
+  (строки, вкладки, стрелки, действия, кнопки, скроллбары, тултипы; вуаль модалки — нет).
+  `mt_window_sdl`: исправлена потеря маски кнопок мыши на SDL_EVENT_MOUSE_BUTTON_DOWN/UP
+  (клик без движения теперь доходит до UI), добавлен `mt_app_window_set_cursor()` (SDL3
+  system cursor POINTER/DEFAULT, ставится из `mt_app` по `ui_state.hover_id`).
+- **8k:** `ui_d_stickbox` упрощён: убраны 3 левые горизонтальные полосы, все подписи
+  сверху/снизу (L/R, Armed/Disarmed, THR%), статусы и смена цвета при arm/disarm; рамка
+  CYAN и точка AMBER фиксированы. Параметры `armed/label/status/show_label` удалены из
+  приватного API (`ui_draw_priv.h`), вызовы FLIGHT/CALIBRATION обновлены; отдельного
+  переключателя надписей в настройках не было (и не добавлен).
+- **PP1:** с карточек пресетов LEVELS убрана плашка «ВЫБРАНО/SELECTED»; высота карточки
+  вычисляется по перенесённому тексту (≤110 px вместо 122, шаг/заметка пересчитаны),
+  весь текст пресетов 3"/5"/7" виден.
+- **PP2:** двойной клик по карточке уровня (тот же hit `id`, ≤400 мс, смещение ≤8 px)
+  выбирает уровень и запускает полёт (`LOAD_LEVEL|START_FLIGHT`); одиночный/медленный
+  клик — только выбор; двойной клик по пресету — только выбор. В `mt_app` добавлен
+  headless-сценарий `dblclick` (клик мышью по уровню 1 bando) и e2e-проверки к нему.
+- **Тесты:** `tests/unit/test_ui_layer.c` — новый `test_t097_ui_layout_interaction`
+  (8b/8c/8d/8e/8f/8g/8h/8k/PP1/PP2, drag трека/ползунка, точность, цвета, double-click,
+  отсутствие подписей/полос, hit-зоны), обновлены golden-хеши (MAIN/SETTINGS_INPUT/FLIGHT/
+  CALIBRATION/MODAL/MAIN640; BINDINGS не менялся) и проверки старого HUD-теста;
+  `ui_layer_unit` — 647 проверок. `tests/tooling/test_mt_app.py` — e2e-блок `dblclick`
+  (`mt_app_e2e` — 175 проверок после синхронизации с main/T-094/T-096).
+- **Проверки (Windows x64, clang-cl 20.1.8 + lld-link, Release/Ninja, headless-nosdl
+  `MT_ENABLE_SDL=OFF`, `C:\Users\Kot\AppData\Local\Temp\gigatool\build-t097-nosdl`):**
+  configure PASS (1.3 с); build `test_ui_layer`/`mt_app` PASS; `ctest -R
+  "ui_layer_unit|mt_app_e2e|mt_app_smoke"` — **3/3 PASS** (`ui_layer_unit` 647, `mt_app_e2e`
+  175, `mt_app_smoke`); `check_deps` OK (14), `check_mojibake` OK (645 файлов, 128
+  бинарных), `check_flags` OK (30, clang-cl), `check_symbols --platform windows` OK (8
+  библиотек, 67 014 инструкций), `clang-format --dry-run --Werror` по изменённым файлам OK,
+  `git diff --check` чисто; SDL-ветка `mt_window_sdl.c` проверена синтаксической компиляцией
+  clang-cl с SDL3-заголовками (OK). Полный CI (cleanroom/betaflight) — на PR.
+- **Отклонения:** в headless-сборке курсор/окно не проверяются визуально (логика курсора —
+  в `mt_window_sdl.c` за `MT_WINDOW_SDL_HAVE_SDL`, проверена компиляцией; pointer-сигнал
+  `hover_id` покрыт unit). Реальный пульт/окно не запускались (вне headless-проверок).

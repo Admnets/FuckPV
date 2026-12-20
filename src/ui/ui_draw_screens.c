@@ -104,9 +104,9 @@ void ui_d_screen_main(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in 
         ui_d_hit(ctx, 0x0100u + i, UI_HIT_ROW, (uint16_t)i, 0, (uint16_t)i, 92.0f, y, 504.0f,
                  40.0f);
     }
-    ui_d_text(ctx, 92.0f, 500.0f, ui_tr(ctx, "menu.post_mvp_note"), 1, UI_COL_DIM, UI_LAYER_CONTENT,
-              0);
-    ui_d_text_wrap(ctx, 92.0f, 526.0f, 504.0f, ui_tr(ctx, "menu.note"), 1, UI_COL_DIM,
+    ui_d_text_wrap(ctx, 92.0f, 486.0f, 504.0f, ui_tr(ctx, "menu.post_mvp_note"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0);
+    ui_d_text_wrap(ctx, 92.0f, 522.0f, 504.0f, ui_tr(ctx, "menu.note"), 1, UI_COL_DIM,
                    UI_LAYER_CONTENT, 0);
 
     ui_d_panel(ctx, 656.0f, 104.0f, 560.0f, 496.0f);
@@ -129,7 +129,7 @@ void ui_d_screen_main(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in 
     ui_d_kv(ctx, 684.0f, 388.0f, 504.0f, ui_tr(ctx, "preset.input"),
             ui_tr(ctx, (st->flags & UI_STATE_FLAG_PAD_CONNECTED) ? "preset.input_hid"
                                                                  : "preset.input_keyboard"),
-            UI_COL_HI, 0);
+            (st->flags & UI_STATE_FLAG_PAD_CONNECTED) ? UI_COL_HI : UI_COL_DIM, 0);
     ui_d_kv(ctx, 684.0f, 424.0f, 504.0f, ui_tr(ctx, "preset.osd"),
             ui_tr(ctx, ctx->a11y_osd_readable ? "preset.osd_readable" : "set.osd_realistic"),
             UI_COL_OK, 0);
@@ -147,50 +147,56 @@ void ui_d_screen_levels(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
     static const char *labels[5] = {"hint.select", "hint.fly", "hint.preset", "hint.back",
                                     "hint.lang"};
     uint32_t i;
+    float card_h = 0.0f;
+    float step;
+    float note_y;
     ui_d_header(ctx, st, "levels.title", "levels.subtitle",
                 st->lang == UI_LANG_EN ? "MODE: FREE FLIGHT" : "РЕЖИМ: СВОБОДНЫЙ ПОЛЁТ");
     ui_d_panel(ctx, 64.0f, 98.0f, 380.0f, 520.0f);
     ui_d_text(ctx, 92.0f, 118.0f, ui_tr(ctx, "levels.preset"), 1, UI_COL_OK, UI_LAYER_CONTENT, 0);
     ui_d_text(ctx, 92.0f + ui_d_text_width_virtual(ctx, ui_tr(ctx, "levels.preset"), 1) + 8.0f,
               118.0f, "/ PRESET", 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
+    /* T-097 (PP1): no "SELECTED" plate; card height shrinks to wrapped text. */
     for (i = 0u; i < 3u; i++) {
-        float y = 150.0f + (float)i * 136.0f;
+        int ls = ui_text_wrap_lines(ctx, ui_tr(ctx, ui_preset_sub_key(i)), 304.0f, 1);
+        int lm = ui_text_wrap_lines(ctx, ui_tr(ctx, ui_preset_meta_key(i)), 304.0f, 1);
+        float h = 46.0f + (float)(ls + lm) * 18.0f;
+        if (h > card_h)
+            card_h = h;
+    }
+    if (card_h < 72.0f)
+        card_h = 72.0f;
+    if (card_h > 110.0f)
+        card_h = 110.0f;
+    step = card_h + 12.0f;
+    for (i = 0u; i < 3u; i++) {
+        float y = 150.0f + (float)i * step;
         int sel = ((uint32_t)st->preset_cursor == i);
         int hov = ui_hit_hovered(ctx, 0x1100u + i);
+        const char *subs = ui_tr(ctx, ui_preset_sub_key(i));
+        const char *meta = ui_tr(ctx, ui_preset_meta_key(i));
+        int lm = ui_text_wrap_lines(ctx, meta, 304.0f, 1);
+        float meta_y = y + card_h - 8.0f - (float)lm * 18.0f;
+        ui_hit *h;
         if (sel) {
-            ui_d_quad(ctx, 84.0f, y, 340.0f, 122.0f, UI_COL_PANEL2, UI_LAYER_CONTENT);
-            ui_d_outline(ctx, 84.0f, y, 340.0f, 122.0f, 2.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
+            ui_d_quad(ctx, 84.0f, y, 340.0f, card_h, UI_COL_PANEL2, UI_LAYER_CONTENT);
+            ui_d_outline(ctx, 84.0f, y, 340.0f, card_h, 2.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
         } else if (hov) {
-            ui_d_quad(ctx, 84.0f, y, 340.0f, 122.0f, UI_COL_BG2, UI_LAYER_CONTENT);
-            ui_d_outline(ctx, 84.0f, y, 340.0f, 122.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
+            ui_d_quad(ctx, 84.0f, y, 340.0f, card_h, UI_COL_BG2, UI_LAYER_CONTENT);
+            ui_d_outline(ctx, 84.0f, y, 340.0f, card_h, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT + 1u);
         } else {
-            ui_d_outline(ctx, 84.0f, y, 340.0f, 122.0f, 1.0f, UI_COL_LINE, UI_LAYER_CONTENT);
+            ui_d_outline(ctx, 84.0f, y, 340.0f, card_h, 1.0f, UI_COL_LINE, UI_LAYER_CONTENT);
         }
-        ui_d_text_clip(ctx, 100.0f, y + 12.0f, 304.0f, ui_tr(ctx, ui_preset_name_key(i)), 0,
+        ui_d_text_clip(ctx, 100.0f, y + 8.0f, 304.0f, ui_tr(ctx, ui_preset_name_key(i)), 0,
                        sel ? UI_COL_AMBER : UI_COL_HI, UI_LAYER_CONTENT + 1u, 1, 0u, NULL);
-        {
-            uint8_t tr_sub = 0u;
-            uint8_t tr_meta = 0u;
-            const char *subs = ui_tr(ctx, ui_preset_sub_key(i));
-            const char *meta = ui_tr(ctx, ui_preset_meta_key(i));
-            ui_hit *h;
-            ui_d_text_clip(ctx, 100.0f, y + 42.0f, 304.0f, subs, 1, UI_COL_HI,
-                           UI_LAYER_CONTENT + 1u, 0, 0u, &tr_sub);
-            ui_d_text_clip(ctx, 100.0f, y + 66.0f, 304.0f, meta, 1, UI_COL_DIM,
-                           UI_LAYER_CONTENT + 1u, 0, 0u, &tr_meta);
-            if (sel)
-                ui_d_tag(ctx, 300.0f, y + 96.0f, ui_tr(ctx, "preset.selected"), UI_COL_AMBER, 1, 0);
-            h = ui_d_hit(ctx, 0x1100u + i, UI_HIT_ROW, (uint16_t)i, 1, 0u, 84.0f, y, 340.0f,
-                         122.0f);
-            if (h) {
-                if (tr_sub)
-                    ui_d_hit_full(h, subs, 1);
-                else if (tr_meta)
-                    ui_d_hit_full(h, meta, 1);
-            }
-        }
+        ui_d_text_wrap(ctx, 100.0f, y + 34.0f, 304.0f, subs, 1, UI_COL_HI, UI_LAYER_CONTENT + 1u,
+                       0);
+        ui_d_text_wrap(ctx, 100.0f, meta_y, 304.0f, meta, 1, UI_COL_DIM, UI_LAYER_CONTENT + 1u, 0);
+        h = ui_d_hit(ctx, 0x1100u + i, UI_HIT_ROW, (uint16_t)i, 1, 0u, 84.0f, y, 340.0f, card_h);
+        (void)h;
     }
-    ui_d_text_wrap(ctx, 92.0f, 556.0f, 324.0f, ui_tr(ctx, "levels.preset_note"), 1, UI_COL_DIM,
+    note_y = 150.0f + 2.0f * step + card_h + 14.0f;
+    ui_d_text_wrap(ctx, 92.0f, note_y, 324.0f, ui_tr(ctx, "levels.preset_note"), 1, UI_COL_DIM,
                    UI_LAYER_CONTENT, 0);
 
     ui_d_panel(ctx, 460.0f, 98.0f, 756.0f, 520.0f);
@@ -239,8 +245,8 @@ void ui_d_screen_levels(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
                      180.0f, 26.0f);
         }
     }
-    ui_d_text_clip(ctx, 488.0f, 566.0f, 700.0f, ui_tr(ctx, "levels.note"), 1, UI_COL_DIM,
-                   UI_LAYER_CONTENT, 0, 0u, NULL);
+    ui_d_text_wrap(ctx, 488.0f, 560.0f, 700.0f, ui_tr(ctx, "levels.note"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0);
     ui_d_hintbar(ctx, st, in, keys, labels, 5);
 }
 
@@ -348,21 +354,16 @@ void ui_d_screen_garage(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
 
 /* ------------------------------------------------------------------ stickbox */
 
-void ui_d_stickbox(ui_ctx *ctx, float xv, float yv, int armed, float dx, float dy, int is_throttle,
-                   const char *label, int label_right, const char *status1, const char *status2,
-                   int show_label) {
+/* T-097 (8k): stick box has no captions/status, no left-side ticks and no
+ * arm/disarm colour change; the look is fixed. */
+void ui_d_stickbox(ui_ctx *ctx, float xv, float yv, float dx, float dy, int is_throttle) {
     float cx = xv + 42.0f;
     float cy = yv + 42.0f;
-    uint32_t border = armed ? UI_COL_CYAN : UI_COL_DIM;
     float dot_x, dot_y;
-    (void)label_right;
-    ui_d_outline(ctx, xv, yv, 84.0f, 84.0f, 2.0f, border, UI_LAYER_CONTENT);
+    ui_d_outline(ctx, xv, yv, 84.0f, 84.0f, 2.0f, UI_COL_CYAN, UI_LAYER_CONTENT);
     ui_d_hline(ctx, xv + 4.0f, cy - 1.0f, 76.0f, 2.0f, UI_COL_LINE, UI_LAYER_CONTENT);
     ui_d_vline(ctx, cx - 1.0f, yv + 4.0f, 76.0f, 2.0f, UI_COL_LINE, UI_LAYER_CONTENT);
     ui_d_outline(ctx, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 1.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
-    ui_d_hline(ctx, xv + 6.0f, yv + 10.0f, 10.0f, 2.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
-    ui_d_hline(ctx, xv + 6.0f, cy - 1.0f, 10.0f, 2.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
-    ui_d_hline(ctx, xv + 6.0f, yv + 72.0f, 10.0f, 2.0f, UI_COL_LINE2, UI_LAYER_CONTENT);
     dot_x = cx + dx * 30.0f;
     if (is_throttle)
         dot_y = yv + 72.0f - dy * 60.0f;
@@ -376,20 +377,7 @@ void ui_d_stickbox(ui_ctx *ctx, float xv, float yv, int armed, float dx, float d
         dot_y = yv + 6.0f;
     if (dot_y > yv + 78.0f)
         dot_y = yv + 78.0f;
-    ui_d_quad(ctx, dot_x - 4.0f, dot_y - 4.0f, 8.0f, 8.0f, armed ? UI_COL_AMBER : UI_COL_LINE2,
-              UI_LAYER_CONTENT + 1u);
-    if (label && show_label) {
-        ui_d_text_clip_align(ctx, xv, yv - 21.0f, 84.0f, 84.0f, label, 1, UI_COL_DIM,
-                             UI_LAYER_CONTENT, 0, 1, 0u, NULL);
-    }
-    if (status1) {
-        ui_d_text_clip_align(ctx, xv, yv + 88.0f, 84.0f, 84.0f, status1, 1,
-                             armed ? UI_COL_OK : UI_COL_DIM, UI_LAYER_CONTENT, 0, 1, 0u, NULL);
-    }
-    if (status2 && status2[0]) {
-        ui_d_text_clip_align(ctx, xv, yv + 104.0f, 84.0f, 84.0f, status2, 1, UI_COL_DIM,
-                             UI_LAYER_CONTENT, 0, 1, 0u, NULL);
-    }
+    ui_d_quad(ctx, dot_x - 4.0f, dot_y - 4.0f, 8.0f, 8.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
 }
 
 /* ------------------------------------------------------------------ FLIGHT */
@@ -399,11 +387,8 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
     static const char *labels[4] = {"flight.pause", "flight.restart", "flight.osd", "flight.stats"};
     char b1[96], b2[96], b3[64];
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
-    int armed = 0;
-    float thr_pct = 0.0f;
     int mode = st->stick_mode;
     int throttle_left = (mode == 0 || mode == 2) ? 1 : 0;
-    int show_label = (ctx->settings.show_hints != 0u) && !(ctx->cfg.flags & UI_CFG_COMPACT);
     uint32_t bar_bg = ui_d_col_alpha(UI_COL_HUDPLATE, 0x72);
     uint32_t bar_line = ui_d_col_alpha(UI_COL_LINE, 0x70);
     uint32_t bar_hi = ui_d_col_alpha(UI_COL_HI, 0xd8);
@@ -437,12 +422,9 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
         ui_d_text_clip_align(ctx, 32.0f, 17.0f, 1216.0f - 12.0f - fw - 14.0f, 180.0f, b2, 1,
                              bar_cyan, UI_LAYER_HEADER + 1u, 0, 2, 0u, NULL);
     }
-    /* OSD frame (kept subtle; buffer hint removed to reduce clutter). */
-    ui_d_quad(ctx, 192.0f, 90.0f, 896.0f, 540.0f, ui_d_col_alpha(UI_COL_OSD_FRAME, 0x30),
-              UI_LAYER_BG + 2u);
-    ui_d_outline(ctx, 192.0f, 90.0f, 896.0f, 540.0f, 1.0f, ui_d_col_alpha(UI_COL_LINE, 0x70),
-                 UI_LAYER_BG + 3u);
-    /* sticks */
+    /* T-097 (8b): the OSD placeholder rectangle was removed — real OSD is
+     * rendered by the FC pass; the UI no longer covers it. */
+    /* sticks (8k: crosses only, no captions, no arm/disarm colour change) */
     if (st->show_stick_indicators) {
         if (ctx->hid_connected) {
             if (mode == 0) {
@@ -466,37 +448,12 @@ void ui_d_screen_flight(struct ui_ctx *ctx, const ui_state *st, const ui_frame_i
                 rx = ctx->hid_ch[3];
                 ry = ctx->hid_ch[2];
             }
-            thr_pct = (ctx->hid_ch[2] * 0.5f + 0.5f) * 100.0f;
         }
-        if (in && in->drone) {
-            float m = (in->drone->motor_cmd_applied[0] + in->drone->motor_cmd_applied[1] +
-                       in->drone->motor_cmd_applied[2] + in->drone->motor_cmd_applied[3]) *
-                      0.25f;
-            armed = (m > 0.02f) ? 1 : 0;
-            if (armed)
-                thr_pct = m * 100.0f;
-        }
-        if (thr_pct < 0.0f)
-            thr_pct = 0.0f;
-        if (thr_pct > 100.0f)
-            thr_pct = 100.0f;
         {
-            char st_arm[32];
-            char st_thr[32];
             float ldy = throttle_left ? (ly * 0.5f + 0.5f) : ly;
             float rdy = throttle_left ? ry : (ry * 0.5f + 0.5f);
-            const char *lab_l = ui_tr(ctx, "flight.hud_left_short");
-            const char *lab_r = ui_tr(ctx, "flight.hud_right_short");
-            st_arm[0] = '\0';
-            ui_cat(st_arm, sizeof(st_arm), ui_tr(ctx, armed ? "flight.armed" : "flight.disarmed"));
-            st_thr[0] = '\0';
-            ui_cat(st_thr, sizeof(st_thr), "THR: ");
-            ui_cat_int(st_thr, sizeof(st_thr), (int32_t)(thr_pct + 0.5f));
-            ui_cat(st_thr, sizeof(st_thr), "%");
-            ui_d_stickbox(ctx, 160.0f, 520.0f, armed, lx, ldy, throttle_left, lab_l, 0, st_arm,
-                          st_thr, show_label);
-            ui_d_stickbox(ctx, 1036.0f, 520.0f, armed, rx, rdy, !throttle_left, lab_r, 1, st_arm,
-                          st_thr, show_label);
+            ui_d_stickbox(ctx, 160.0f, 520.0f, lx, ldy, throttle_left);
+            ui_d_stickbox(ctx, 1036.0f, 520.0f, rx, rdy, !throttle_left);
         }
     }
     ui_d_hintbar_flight(ctx, st, in, keys, labels, 4);
@@ -523,8 +480,7 @@ void ui_d_screen_pause(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in
         ui_cat(sub, sizeof(sub), ui_tr(ctx, ui_preset_name_key(st->drone_preset_id)));
         ui_cat(sub, sizeof(sub), " · ");
         ui_cat(sub, sizeof(sub), ui_tr(ctx, "app.mode_free"));
-        ui_d_text_clip(ctx, 418.0f, 178.0f, 444.0f, sub, 1, UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u,
-                       NULL);
+        ui_d_text_wrap(ctx, 418.0f, 178.0f, 444.0f, sub, 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
     }
     focus_row = 0;
     for (i = 0; i < 5; i++) {
@@ -893,6 +849,7 @@ void ui_d_screen_records(struct ui_ctx *ctx, const ui_state *st, const ui_frame_
         ui_d_text_align(ctx, 88.0f, 330.0f, 1104.0f, ui_tr(ctx, "rec.empty"), 1, UI_COL_DIM,
                         UI_LAYER_CONTENT, 0, 1);
     }
-    ui_d_text(ctx, 92.0f, 562.0f, ui_tr(ctx, "rec.note"), 1, UI_COL_DIM, UI_LAYER_CONTENT, 0);
+    ui_d_text_wrap(ctx, 92.0f, 552.0f, 1096.0f, ui_tr(ctx, "rec.note"), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0);
     ui_d_hintbar(ctx, st, in, keys, labels, 4);
 }

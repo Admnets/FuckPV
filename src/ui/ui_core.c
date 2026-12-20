@@ -864,6 +864,8 @@ void ui_input_reset(ui_ctx *ctx) {
     ctx->pointer_connected = 0u;
     ctx->hover_id = 0u;
     ctx->last_hover_id = 0u;
+    ctx->ptr_click_valid = 0u;
+    ctx->sb_drag_active = 0u;
     {
         int i;
         for (i = 0; i < 4; i++) {

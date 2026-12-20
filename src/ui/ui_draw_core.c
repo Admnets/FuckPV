@@ -738,12 +738,13 @@ float ui_d_note_box(ui_ctx *ctx, float xv, float yv, float wv, const char *title
 void ui_d_scrollbar(ui_ctx *ctx, float xv, float yv, float wv, float hv, uint16_t scroll,
                     uint16_t visible, uint16_t total, uint32_t id_base, uint8_t scroll_id) {
     float top, bottom, track_h, thumb_h, pos;
+    float thumb_y = 0.0f;
     int hover_up, hover_down, hover_track;
     if (!ctx || total <= visible || hv < 40.0f || wv < 12.0f)
         return;
     hover_up = ui_hit_hovered(ctx, id_base + 0u);
     hover_down = ui_hit_hovered(ctx, id_base + 1u);
-    hover_track = ui_hit_hovered(ctx, id_base + 2u);
+    hover_track = ui_hit_hovered(ctx, id_base + 2u) || ui_hit_hovered(ctx, id_base + 3u);
     ui_d_quad(ctx, xv, yv, wv, hv, UI_COL_BG2, UI_LAYER_CONTENT);
     ui_d_outline(ctx, xv, yv, wv, hv, 1.0f,
                  (hover_up || hover_down || hover_track) ? UI_COL_LINE2 : UI_COL_LINE,
@@ -777,8 +778,14 @@ void ui_d_scrollbar(ui_ctx *ctx, float xv, float yv, float wv, float hv, uint16_
             ty = top;
         if (ty + thumb_h > bottom)
             ty = bottom - thumb_h;
+        thumb_y = ty;
         ui_d_quad(ctx, xv + 3.0f, ty, wv - 6.0f, thumb_h, hover_track ? UI_COL_AMBER : UI_COL_OK,
                   UI_LAYER_CONTENT + 2u);
+    }
+    if (scroll_id < UI_SCROLL_COUNT) {
+        ctx->sb_top[scroll_id] = top;
+        ctx->sb_track_h[scroll_id] = track_h;
+        ctx->sb_thumb_h[scroll_id] = thumb_h;
     }
     if (id_base != 0u) {
         ui_hit *h;
@@ -790,6 +797,10 @@ void ui_d_scrollbar(ui_ctx *ctx, float xv, float yv, float wv, float hv, uint16_
         (void)h;
         h = ui_d_hit(ctx, id_base + 2u, UI_HIT_SCROLL, (uint16_t)scroll_id, 0, 0u, xv, top, wv,
                      track_h);
+        (void)h;
+        /* T-097 (8e): thumb is a separate hit so it can be grabbed and dragged. */
+        h = ui_d_hit(ctx, id_base + 3u, UI_HIT_SCROLL, (uint16_t)scroll_id, 2, 0u, xv, thumb_y, wv,
+                     thumb_h);
         (void)h;
     }
 }

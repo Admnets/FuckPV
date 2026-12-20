@@ -391,11 +391,13 @@ static void ui_draw_setting_row(struct ui_ctx *ctx, const ui_state *st, int tab,
     char tmp_full[UI_FULL_TEXT_CAP];
     ui_row_meta meta;
     int focused = (st->focus == row);
-    uint32_t id_row = 0x3100u + (uint32_t)tab * 0x100u + row;
-    uint32_t id_la = 0x3400u + (uint32_t)tab * 0x100u + row * 2u;
+    /* T-097 (8c): non-overlapping hit ids per tab/widget (previously rows of
+     * tab 2 collided with settings tabs 0x3300+i and other widgets). */
+    uint32_t id_row = 0x100000u + (uint32_t)tab * 0x1000u + row;
+    uint32_t id_la = 0x110000u + (uint32_t)tab * 0x1000u + row * 2u;
     uint32_t id_ra = id_la + 1u;
-    uint32_t id_act = 0x3600u + (uint32_t)tab * 0x100u + row;
-    uint32_t id_tip = 0x3800u + (uint32_t)tab * 0x100u + row;
+    uint32_t id_act = 0x120000u + (uint32_t)tab * 0x1000u + row;
+    uint32_t id_tip = 0x130000u + (uint32_t)tab * 0x1000u + row;
     int hover_row;
     int hover_la;
     int hover_ra;
@@ -448,25 +450,28 @@ static void ui_draw_setting_row(struct ui_ctx *ctx, const ui_state *st, int tab,
         tip_text = ui_tr(ctx, meta.tip_key);
         tip_x = x + 10.0f + kw + 6.0f;
         tip_y = y + 11.0f;
-        tip_sz = ui_d_tip_icon(ctx, tip_x, tip_y, 0, fg, hover_tip);
+        tip_sz = ui_d_tip_icon(ctx, tip_x, tip_y, 0, fg, hover_tip && !focused);
     }
     {
         float la_x = x + 290.0f;
         float ra_x = x + w - 32.0f;
+        uint32_t value_col = (meta.disabled && !focused) ? UI_COL_DIM : fg;
+        if (tab == 2 && row == 0 && !(st->flags & UI_STATE_FLAG_PAD_CONNECTED) && !focused)
+            value_col = UI_COL_DIM; /* HR-002-8g: KEYBOARD shown as disabled */
         if (meta.arrows) {
+            /* T-097 (8f): on the amber focused row arrows stay dark on hover. */
             ui_d_text_clip_align(ctx, la_x, y + 13.0f, 28.0f, 28.0f, "←", 1,
-                                 hover_la ? UI_COL_AMBER : dim, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
-                                 NULL);
+                                 focused ? fg : (hover_la ? UI_COL_AMBER : dim),
+                                 UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
             ui_d_text_clip_align(ctx, ra_x, y + 13.0f, 28.0f, 28.0f, "→", 1,
-                                 hover_ra ? UI_COL_AMBER : dim, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
-                                 NULL);
+                                 focused ? fg : (hover_ra ? UI_COL_AMBER : dim),
+                                 UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
             {
                 float vx = la_x + 32.0f;
                 float vw = ra_x - vx - 4.0f;
                 if (vw < 30.0f)
                     vw = 30.0f;
-                ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0,
-                                     meta.disabled && !focused ? UI_COL_DIM : fg,
+                ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0, value_col,
                                      UI_LAYER_CONTENT + 1u, 0, 1, dim, &tr_val);
             }
         } else if (meta.action) {
@@ -478,19 +483,18 @@ static void ui_draw_setting_row(struct ui_ctx *ctx, const ui_state *st, int tab,
                 ui_d_outline(ctx, x + w - 252.0f, y + 4.0f, 244.0f, h - 8.0f, 1.0f, UI_COL_AMBER,
                              UI_LAYER_CONTENT + 1u);
             ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0,
-                                 focused ? fg : (hover_act ? UI_COL_AMBER : fg),
+                                 focused ? fg : (hover_act ? UI_COL_AMBER : value_col),
                                  UI_LAYER_CONTENT + 1u, 0, 1, dim, &tr_val);
             ui_d_text_clip_align(ctx, ra_x, y + 13.0f, 28.0f, 28.0f, "→", 1,
-                                 hover_act ? UI_COL_AMBER : dim, UI_LAYER_CONTENT + 1u, 0, 1, 0u,
-                                 NULL);
+                                 focused ? fg : (hover_act ? UI_COL_AMBER : dim),
+                                 UI_LAYER_CONTENT + 1u, 0, 1, 0u, NULL);
         } else {
             float vx = x + 220.0f;
             float vw = x + w - 12.0f - vx;
             if (vw < 40.0f)
                 vw = 40.0f;
-            ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0,
-                                 meta.disabled && !focused ? UI_COL_DIM : fg, UI_LAYER_CONTENT + 1u,
-                                 0, 2, dim, &tr_val);
+            ui_d_text_clip_align(ctx, vx, y + 11.0f, vw, vw, val, 0, value_col,
+                                 UI_LAYER_CONTENT + 1u, 0, 2, dim, &tr_val);
         }
     }
     hit = ui_d_hit(ctx, id_row, UI_HIT_ROW, row, 0, row, x, y, w, h);
@@ -654,8 +658,9 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
         ui_d_note_box(ctx, 740.0f, 146.0f, 452.0f, ui_tr(ctx, note_titles[tab]),
                       ui_tr(ctx, note_bodies[tab]));
     }
-    ui_d_text_clip(ctx, 92.0f, 578.0f, 1096.0f, ui_tr(ctx, foot_keys[tab]), 1, UI_COL_DIM,
-                   UI_LAYER_CONTENT, 0, 0u, NULL);
+    /* T-097 (8d): footer wraps to multiple lines instead of ellipsis. */
+    ui_d_text_wrap(ctx, 92.0f, 572.0f, 1096.0f, ui_tr(ctx, foot_keys[tab]), 1, UI_COL_DIM,
+                   UI_LAYER_CONTENT, 0);
     ui_d_hintbar(ctx, st, in, keys, labels, 5);
 }
 
@@ -766,11 +771,8 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
         int throttle_left = (mode == 0 || mode == 2) ? 1 : 0;
         float ldy = throttle_left ? (ly * 0.5f + 0.5f) : ly;
         float rdy = throttle_left ? ry : (ry * 0.5f + 0.5f);
-        ui_d_stickbox(ctx, 460.0f, 238.0f, 1, lx, ldy, throttle_left, ui_tr(ctx, "flight.hud_left"),
-                      0, ui_tr(ctx, step == 2 ? "flight.edge" : "flight.armed"), NULL, 1);
-        ui_d_stickbox(ctx, 760.0f, 238.0f, 1, rx, rdy, !throttle_left,
-                      ui_tr(ctx, "flight.hud_right"), 1,
-                      ui_tr(ctx, step == 2 ? "flight.corner" : "flight.armed"), NULL, 1);
+        ui_d_stickbox(ctx, 460.0f, 238.0f, lx, ldy, throttle_left);
+        ui_d_stickbox(ctx, 760.0f, 238.0f, rx, rdy, !throttle_left);
     }
     {
         static const char *chnames[4] = {"ROLL", "PITCH", "YAW", "THR"};

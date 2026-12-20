@@ -86,6 +86,9 @@ void mt_app_window_drawable_size(const mt_app_window *w, int *out_w, int *out_h)
 /* Забрать накопленные события кадра. */
 void mt_app_window_poll(mt_app_window *w, mt_app_events *out);
 
+/* T-097 (8h): cursor pointer над кликабельными элементами UI (0 — обычный). */
+void mt_app_window_set_cursor(mt_app_window *w, int pointer);
+
 /* Создать GL-контекст требуемой версии (2.1 совместимый) и привязать
  * резолвер GL к mt_platform. vsync != 0 — попросить swap interval 1. */
 mt_status mt_app_gl_create(mt_app_window *w, int major, int minor, int vsync, mt_app_gl **out);

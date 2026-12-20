@@ -1434,10 +1434,10 @@ static void test_build_all_screens_and_golden(void) {
     }
     /* golden hashes (record mode if 0) */
     {
-        static const uint64_t g_main = 0xe17640913529ac6fULL, g_set_input = 0xe67c8ee8a2221396ULL,
-                              g_flight = 0x1d25d4c0d50f1666ULL, g_cal = 0xcb8a0f5b06aeb6ccULL,
-                              g_bind = 0x21bea4763e367259ULL, g_modal = 0xec333c00be938e80ULL,
-                              g_640 = 0x918158b8fbf098b5ULL;
+        static const uint64_t g_main = 0xae53aeae368ab21aULL, g_set_input = 0xf586677c41d8665fULL,
+                              g_flight = 0xad622f9b48b93bceULL, g_cal = 0x090e29af2ff4fe56ULL,
+                              g_bind = 0x21bea4763e367259ULL, g_modal = 0xd5ad499059fa2296ULL,
+                              g_640 = 0x66ebbbced466c6a9ULL;
         ui_state_init(ctx, &st);
         make_frame(&fi, 1000, 1280, 720);
         (void)ui_build(ctx, &st, &fi);
@@ -2272,12 +2272,12 @@ static void test_hr001_ui_fixes(void) {
     (void)rr_draw_list_begin(RR_PASS_UI);
     CHECK(ui_emit(ctx, &g_dl) == UI_OK, "emit FLIGHT HUD");
     rr_draw_list_end(&g_dl);
-    CHECK(strstr(g_dl.text_buf, "THR: ") != NULL, "flight HUD shows THR percent");
+    CHECK(strstr(g_dl.text_buf, "THR:") == NULL, "T-097 8k: flight HUD has no THR caption");
     CHECK(strstr(g_dl.text_buf, "OSD 30\xc3\x97"
                                 "16") == NULL,
           "flight OSD stub text removed");
-    CHECK(strstr(g_dl.text_buf, "DISARMED") != NULL || strstr(g_dl.text_buf, "ARMED") != NULL,
-          "flight HUD shows armed/disarmed text");
+    CHECK(strstr(g_dl.text_buf, "DISARMED") == NULL && strstr(g_dl.text_buf, "ARMED") == NULL,
+          "T-097 8k: flight HUD has no armed/disarmed caption");
 
     /* HR-001-04 (T-090 / AUDIT-009 A-001): pause modal buttons must be emitted
      * ABOVE the modal veil/panel (not on UI_LAYER_CONTENT under the panel), and
@@ -2454,6 +2454,558 @@ static void test_hr001_ui_fixes(void) {
 
 /* T-086 (HR-001-01): клик по карточке уровня/пресета и клавиатурное
  * перемещение только выбирают; старт полёта — отдельное явное действие. */
+/* T-097 test helpers: inspect emitted commands. */
+static int t097_text_is(const rr_draw_cmd *c, const char *s) {
+    size_t n = strlen(s);
+    if (c->kind != (uint32_t)RR_CMD_TEXT || (size_t)c->text_len != n)
+        return 0;
+    if (c->text_offset + c->text_len > RR_MAX_TEXT_BYTES)
+        return 0;
+    return memcmp(g_dl.raw_text + c->text_offset, s, n) == 0;
+}
+
+static int t097_text_color_at(const char *s, float y, uint32_t *out_color) {
+    uint32_t i;
+    int found = 0;
+    for (i = 0; i < g_dl.rec_count; i++) {
+        const rr_draw_cmd *c = &g_dl.rec[i];
+        if (t097_text_is(c, s) && (y < 0.0f || (c->rect[1] > y - 1.0f && c->rect[1] < y + 1.0f))) {
+            if (out_color)
+                *out_color = c->color;
+            found = 1;
+        }
+    }
+    return found;
+}
+
+static int t097_has_quad(float x, float y, float w, float h, uint32_t color) {
+    uint32_t i;
+    for (i = 0; i < g_dl.rec_count; i++) {
+        const rr_draw_cmd *c = &g_dl.rec[i];
+        if (c->kind != (uint32_t)RR_CMD_QUAD)
+            continue;
+        if (c->color != color)
+            continue;
+        if (c->rect[0] > x - 1.5f && c->rect[0] < x + 1.5f && c->rect[1] > y - 1.5f &&
+            c->rect[1] < y + 1.5f && c->rect[2] > w - 1.5f && c->rect[2] < w + 1.5f &&
+            c->rect[3] > h - 1.5f && c->rect[3] < h + 1.5f)
+            return 1;
+    }
+    return 0;
+}
+
+static int t097_has_quad_in_band(float y0, float y1, float h0, float h1, uint32_t color) {
+    uint32_t i;
+    for (i = 0; i < g_dl.rec_count; i++) {
+        const rr_draw_cmd *c = &g_dl.rec[i];
+        if (c->kind != (uint32_t)RR_CMD_QUAD || c->color != color)
+            continue;
+        if (c->rect[1] >= y0 && c->rect[1] <= y1 && c->rect[3] >= h0 && c->rect[3] <= h1)
+            return 1;
+    }
+    return 0;
+}
+
+static void test_t097_ui_layout_interaction(void) {
+    const uint32_t col_bg = 0xff0c0a05u;    /* UI_COL_BG */
+    const uint32_t col_hi = 0xffecf4d8u;    /* UI_COL_HI */
+    const uint32_t col_dim = 0xff949a6eu;   /* UI_COL_DIM */
+    const uint32_t col_amber = 0xff4dc2ffu; /* UI_COL_AMBER */
+    const uint32_t col_cyan = 0xffffe04bu;  /* UI_COL_CYAN */
+    const uint32_t col_bg2 = 0xff151208u;   /* UI_COL_BG2 */
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_frame_in fi;
+    ui_input_frame inp;
+    ui_build_stats s1, s2;
+    ui_event ev[128];
+    uint32_t n;
+    int i;
+
+    /* 8b: no opaque/dark OSD placeholder rectangle on FLIGHT. */
+    {
+        mt_input_sample hid;
+        memset(&hid, 0, sizeof(hid));
+        hid.connected = 1u;
+        (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 1000);
+        make_input(&inp, 1002);
+        inp.hid = &hid;
+        (void)ui_update(ctx, &st, &inp);
+        make_frame(&fi, 1004, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8b build FLIGHT");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8b emit FLIGHT");
+        rr_draw_list_end(&g_dl);
+        {
+            int osd_rect = 0;
+            uint32_t k;
+            for (k = 0; k < g_dl.rec_count; k++) {
+                const rr_draw_cmd *c = &g_dl.rec[k];
+                if (c->kind == (uint32_t)RR_CMD_QUAD && c->rect[2] > 800.0f &&
+                    c->rect[2] < 1000.0f && c->rect[3] > 500.0f && c->rect[3] < 600.0f)
+                    osd_rect = 1;
+            }
+            CHECK(!osd_rect, "T-097 8b: OSD placeholder rectangle removed");
+        }
+    }
+
+    /* 8k: stick crosses have no captions/THR/armed text, no left-side ticks and no
+     * arm/disarm colour change. */
+    {
+        mt_input_sample hid;
+        memset(&hid, 0, sizeof(hid));
+        hid.connected = 1u;
+        hid.ch[2] = 0.25f;
+        (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, 2000);
+        make_input(&inp, 2002);
+        inp.hid = &hid;
+        (void)ui_update(ctx, &st, &inp);
+        make_frame(&fi, 2004, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8k build FLIGHT");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8k emit FLIGHT");
+        rr_draw_list_end(&g_dl);
+        CHECK(strstr(g_dl.text_buf, "THR:") == NULL, "T-097 8k: no THR % caption");
+        CHECK(strstr(g_dl.text_buf, "ARMED") == NULL && strstr(g_dl.text_buf, "DISARMED") == NULL,
+              "T-097 8k: no ARMED/DISARMED captions");
+        CHECK(strstr(g_dl.text_buf, "ГАЗ") == NULL && strstr(g_dl.text_buf, "КРЕН") == NULL &&
+                  strstr(g_dl.text_buf, "THR/YAW") == NULL,
+              "T-097 8k: no L/R stick captions");
+        CHECK(!t097_has_quad(166.0f, 530.0f, 10.0f, 2.0f, 0xff6e6a2bu),
+              "T-097 8k: no upper left tick inside stick cross");
+        CHECK(!t097_has_quad(166.0f, 561.0f, 10.0f, 2.0f, 0xff6e6a2bu),
+              "T-097 8k: no middle left tick inside stick cross");
+        CHECK(!t097_has_quad(166.0f, 592.0f, 10.0f, 2.0f, 0xff6e6a2bu),
+              "T-097 8k: no lower left tick inside stick cross");
+        CHECK(t097_has_quad(160.0f, 520.0f, 84.0f, 2.0f, col_cyan),
+              "T-097 8k: stick cross border uses fixed colour");
+        ui_build_stats_get(ctx, &s1);
+        {
+            cp_state drone;
+            memset(&drone, 0, sizeof(drone));
+            drone.motor_cmd_applied[0] = 0.6f;
+            drone.motor_cmd_applied[1] = 0.6f;
+            drone.motor_cmd_applied[2] = 0.6f;
+            drone.motor_cmd_applied[3] = 0.6f;
+            make_frame(&fi, 2004, 1280, 720);
+            fi.drone = &drone;
+            CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8k build armed FLIGHT");
+            ui_build_stats_get(ctx, &s2);
+            CHECK(s1.hash == s2.hash, "T-097 8k: armed state does not change stick colour");
+        }
+    }
+
+    /* 8c: INPUT rows no longer leak hover to SETTINGS tabs (id collision fixed). */
+    {
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 3000);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 3002);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 3004);
+        make_frame(&fi, 3010, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8c build INPUT");
+        for (i = 0; i < 5; i++) {
+            int leaked = 0;
+            make_input(&inp, (mt_tick_t)(3020 + i * 4));
+            inp.pointer.connected = 1u;
+            inp.pointer.x_px = 200;
+            inp.pointer.y_px = 146 + i * 44 + 10;
+            (void)ui_update(ctx, &st, &inp);
+            CHECK(st.hover_id != 0u, "T-097 8c: INPUT row sets hover_id");
+            make_frame(&fi, (mt_tick_t)(3021 + i * 4), 1280, 720);
+            CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8c build INPUT hover");
+            (void)rr_draw_list_begin(RR_PASS_UI);
+            CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8c emit INPUT hover");
+            rr_draw_list_end(&g_dl);
+            if (t097_has_quad_in_band(44.0f, 44.0f, 28.0f, 28.0f, col_bg2))
+                leaked = 1;
+            CHECK(!leaked, "T-097 8c: INPUT row hover does not highlight tabs");
+        }
+        /* hovering a tab itself still highlights it */
+        make_input(&inp, 3060);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 260;
+        inp.pointer.y_px = 55;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id != 0u, "T-097 8c: tab hover sets hover_id");
+        make_frame(&fi, 3062, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8c build tab hover");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8c emit tab hover");
+        rr_draw_list_end(&g_dl);
+        CHECK(t097_has_quad_in_band(44.0f, 44.0f, 28.0f, 28.0f, col_bg2),
+              "T-097 8c: tab hover visuals still work");
+        /* moving just below the tabs clears hover (bounds check, 8h) */
+        make_input(&inp, 3064);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 260;
+        inp.pointer.y_px = 80;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id == 0u, "T-097 8h: tab hit zone ends below tab row");
+    }
+
+    /* 8d: settings footer is wrapped in full instead of clipped with ellipsis. */
+    {
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 3500);
+        for (i = 0; i < 5; i++)
+            tap_key(ctx, &st, UI_KEY_TAB_NEXT, (mt_tick_t)(3502 + i * 2));
+        CHECK(st.tab == 5u, "T-097 8d SYS tab selected");
+        make_frame(&fi, 3520, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8d build SYS");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8d emit SYS");
+        rr_draw_list_end(&g_dl);
+        CHECK(strstr(g_dl.text_buf, "Настройки сохраняются на выходе") != NULL,
+              "T-097 8d: footer start present");
+        CHECK(strstr(g_dl.text_buf, "OFL 1.1.") != NULL,
+              "T-097 8d: footer tail rendered (not clipped with ellipsis)");
+    }
+
+    /* 8e: scrollbar track click maps accurately and drags; thumb can be grabbed. */
+    {
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 4000);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 4002);
+        CHECK(st.tab == 1u, "T-097 8e GFX tab");
+        make_frame(&fi, 4004, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8e build GFX scrollbar");
+        /* track click near bottom: x=705, y=420 (below thumb at scroll 0, above arrow) */
+        make_input(&inp, 4010);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 420;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.scroll == 3u, "T-097 8e: track click jumps to max scroll");
+        CHECK(st.focus == 5u, "T-097 8e: scroll maps to visible focus");
+        /* drag upwards while held: y=300 -> scroll 2 */
+        make_input(&inp, 4011);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 300;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.scroll == 2u, "T-097 8e: drag moves scrollbar to middle");
+        /* y=258 -> scroll 0 */
+        make_input(&inp, 4012);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 258;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.scroll == 0u, "T-097 8e: drag moves scrollbar to top");
+        /* release */
+        make_input(&inp, 4013);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 258;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        /* rebuild and grab the thumb itself at the top, drag to bottom */
+        make_frame(&fi, 4014, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8e build after drag");
+        make_input(&inp, 4020);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 259; /* thumb centre at scroll 0 (162..355) */
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.scroll == 0u, "T-097 8e: thumb press keeps position");
+        make_input(&inp, 4021);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 341;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.scroll == 3u, "T-097 8e: thumb drag reaches bottom");
+        make_input(&inp, 4022);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 341;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        /* hover over scrollbar thumb sets hover_id (cursor pointer, 8h) */
+        make_frame(&fi, 4024, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8e build hover thumb");
+        make_input(&inp, 4026);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 705;
+        inp.pointer.y_px = 420;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id != 0u, "T-097 8e/8h: scrollbar thumb hover id");
+    }
+
+    /* 8f: focused amber row keeps dark arrows on hover; unfocused row hovers amber. */
+    {
+        ui_destroy(ctx);
+        ctx = new_ctx_with_defaults(&st);
+        (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 5000);
+        CHECK(st.focus == 0u, "T-097 8f: settings row 0 focused by default");
+        make_frame(&fi, 5002, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8f build UI tab");
+        /* hover right arrow of focused row 0 (x=660..688, y=146..190) */
+        make_input(&inp, 5004);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 674;
+        inp.pointer.y_px = 168;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id != 0u, "T-097 8f hover arrow hit");
+        make_frame(&fi, 5006, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8f build hover row0");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8f emit hover row0");
+        rr_draw_list_end(&g_dl);
+        {
+            uint32_t c = 0;
+            CHECK(t097_text_color_at("→", 146.0f + 13.0f, &c),
+                  "T-097 8f: focused right arrow emitted");
+            CHECK(c == col_bg, "T-097 8f: focused arrow stays dark on hover");
+        }
+        /* unfocused row 1 arrow hovers amber */
+        make_input(&inp, 5010);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 674;
+        inp.pointer.y_px = 146 + 44 + 22;
+        (void)ui_update(ctx, &st, &inp);
+        make_frame(&fi, 5012, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8f build hover row1");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8f emit hover row1");
+        rr_draw_list_end(&g_dl);
+        {
+            uint32_t c = 0;
+            CHECK(t097_text_color_at("→", 146.0f + 44.0f + 13.0f, &c),
+                  "T-097 8f: unfocused right arrow emitted");
+            CHECK(c == col_amber, "T-097 8f: unfocused arrow hover stays amber");
+        }
+    }
+
+    /* 8g: keyboard fallback shown in disabled (dim) colour; HID pad in normal HI. */
+    {
+        ui_state_init(ctx, &st);
+        make_frame(&fi, 6000, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8g build MAIN");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8g emit MAIN");
+        rr_draw_list_end(&g_dl);
+        {
+            uint32_t c = 0;
+            CHECK(t097_text_color_at("КЛАВИАТУРА", -1.0f, &c), "T-097 8g: keyboard label emitted");
+            CHECK(c == col_dim, "T-097 8g: keyboard label uses disabled colour");
+        }
+        st.flags |= UI_STATE_FLAG_PAD_CONNECTED;
+        make_frame(&fi, 6002, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8g build MAIN pad");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8g emit MAIN pad");
+        rr_draw_list_end(&g_dl);
+        {
+            uint32_t c = 0;
+            CHECK(t097_text_color_at("HID-ПУЛЬТ", -1.0f, &c), "T-097 8g: HID label emitted");
+            CHECK(c == col_hi, "T-097 8g: HID label uses normal colour");
+        }
+        /* settings INPUT device row also dims for keyboard when not focused */
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, 6010);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 6012);
+        tap_key(ctx, &st, UI_KEY_TAB_NEXT, 6014);
+        tap_key(ctx, &st, UI_KEY_DOWN, 6016);
+        make_frame(&fi, 6018, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8g build INPUT");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 8g emit INPUT");
+        rr_draw_list_end(&g_dl);
+        {
+            uint32_t c = 0;
+            CHECK(t097_text_color_at("КЛАВИАТУРА", -1.0f, &c),
+                  "T-097 8g: settings keyboard label emitted");
+            CHECK(c == col_dim, "T-097 8g: settings keyboard label dimmed");
+        }
+    }
+
+    /* 8h: pointer cursor signal (hover_id) covers clickable hits and modal bounds. */
+    {
+        ui_state_init(ctx, &st);
+        make_frame(&fi, 6500, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8h build MAIN");
+        make_input(&inp, 6502);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 200;
+        inp.pointer.y_px = 220;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id != 0u, "T-097 8h: MAIN clickable row has pointer cursor id");
+        make_input(&inp, 6504);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 1200;
+        inp.pointer.y_px = 700;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id == 0u, "T-097 8h: non-clickable area resets pointer cursor");
+        /* modal: veil is not clickable, button is */
+        (void)ui_open_modal(ctx, &st, UI_MODAL_CONFIRM_QUIT_APP, 6510);
+        make_frame(&fi, 6512, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 8h build modal");
+        make_input(&inp, 6514);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 100;
+        inp.pointer.y_px = 100;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.hover_id == 0u, "T-097 8h: modal veil has no pointer cursor");
+        /* modal buttons: find via emitted hit geometry from code: w=560, h>=160 centred */
+        {
+            float bx = (1280.0f - 560.0f) * 0.5f + 18.0f + 100.0f;
+            float by = (720.0f - 160.0f) * 0.5f + 160.0f - 16.0f - 42.0f + 20.0f;
+            make_input(&inp, 6516);
+            inp.pointer.connected = 1u;
+            inp.pointer.x_px = (int32_t)bx;
+            inp.pointer.y_px = (int32_t)by;
+            (void)ui_update(ctx, &st, &inp);
+            CHECK(st.hover_id != 0u, "T-097 8h: modal button has pointer cursor id");
+        }
+        (void)ui_close_modal(ctx, &st, 0u, 6520);
+    }
+
+    /* PP1: no "SELECTED" plate, wrapped preset text, reduced card height. */
+    {
+        ui_state_init(ctx, &st);
+        (void)ui_go(ctx, &st, UI_SCREEN_LEVELS, 7000);
+        make_frame(&fi, 7002, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 PP1 build LEVELS");
+        (void)rr_draw_list_begin(RR_PASS_UI);
+        CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-097 PP1 emit LEVELS");
+        rr_draw_list_end(&g_dl);
+        CHECK(strstr(g_dl.text_buf, "ВЫБРАНО") == NULL && strstr(g_dl.text_buf, "SELECTED") == NULL,
+              "T-097 PP1: selected preset plate removed");
+        CHECK(strstr(g_dl.text_buf, "\xE2\x80\xA6") == NULL, "T-097 PP1/8d: no ellipsis on LEVELS");
+        CHECK(strstr(g_dl.text_buf, "2807 1300KV") != NULL &&
+                  strstr(g_dl.text_buf, "P45B") != NULL &&
+                  strstr(g_dl.text_buf, "7\xC3\x97"
+                                        "4\xC3\x97"
+                                        "3") != NULL,
+              "T-097 PP1: full 7\" preset spec is visible");
+        CHECK(strstr(g_dl.text_buf, "\xE2\x89\x88"
+                                    "5.2") != NULL &&
+                  strstr(g_dl.text_buf, "30 \xD0\xB4\xD0\x91\xD0\xBC") != NULL,
+              "T-097 PP1: full 7\" preset meta is visible");
+        {
+            int card_h_found = 0;
+            float card_h = 0.0f;
+            uint32_t k;
+            for (k = 0; k < g_dl.rec_count; k++) {
+                const rr_draw_cmd *c = &g_dl.rec[k];
+                if (c->kind != (uint32_t)RR_CMD_QUAD)
+                    continue;
+                if (c->rect[0] > 83.0f && c->rect[0] < 85.0f && c->rect[1] > 149.0f &&
+                    c->rect[1] < 151.0f && c->rect[2] > 0.5f && c->rect[2] < 3.5f &&
+                    c->rect[3] > 60.0f && c->rect[3] < 125.0f) {
+                    card_h = c->rect[3];
+                    card_h_found = 1;
+                    break;
+                }
+            }
+            CHECK(card_h_found && card_h < 122.0f, "T-097 PP1: preset card height reduced");
+        }
+    }
+
+    /* PP2: single click selects level, double click starts flight. */
+    {
+        ui_state_init(ctx, &st);
+        tap_key(ctx, &st, UI_KEY_CONFIRM, 8000); /* MAIN -> LEVELS */
+        make_frame(&fi, 8002, 1280, 720);
+        CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-097 PP2 build LEVELS");
+        (void)poll_events(ctx, ev, 128);
+        st.pending_request = 0u;
+        /* first click selects level 1 only */
+        make_input(&inp, 8010);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.focus == 1u, "T-097 PP2: single click selects level");
+        CHECK(st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+              "T-097 PP2: single click does not start flight");
+        make_input(&inp, 8011);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        /* slow second click (> 400 ms) is not a double click */
+        make_input(&inp, 12000);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
+              "T-097 PP2: slow second click does not start flight");
+        make_input(&inp, 12001);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        /* double-click on preset card only selects it */
+        make_input(&inp, 12500);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 200;
+        inp.pointer.y_px = 320;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        make_input(&inp, 12501);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 200;
+        inp.pointer.y_px = 320;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        make_input(&inp, 12550);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 200;
+        inp.pointer.y_px = 320;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        make_input(&inp, 12551);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 200;
+        inp.pointer.y_px = 320;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.screen == UI_SCREEN_LEVELS && st.preset_cursor == 1u,
+              "T-097 PP2: double-click preset selects only");
+        /* double-click on level 1 starts flight with that level */
+        make_input(&inp, 13000);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        make_input(&inp, 13001);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 0u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.screen == UI_SCREEN_LEVELS, "T-097 PP2: first click of pair selects");
+        make_input(&inp, 13100);
+        inp.pointer.connected = 1u;
+        inp.pointer.x_px = 700;
+        inp.pointer.y_px = 400;
+        inp.pointer.buttons = 1u;
+        (void)ui_update(ctx, &st, &inp);
+        CHECK(st.screen == UI_SCREEN_FLIGHT, "T-097 PP2: double click starts flight");
+        CHECK((st.pending_request & (UI_REQ_LOAD_LEVEL | UI_REQ_START_FLIGHT)) ==
+                  (UI_REQ_LOAD_LEVEL | UI_REQ_START_FLIGHT),
+              "T-097 PP2: double click emits LOAD_LEVEL|START_FLIGHT");
+        CHECK(st.level_id == 1u && st.drone_preset_id == 1u,
+              "T-097 PP2: double click uses selected level/preset");
+        n = poll_events(ctx, ev, 128);
+        CHECK(events_contains_ab(ev, n, UI_EVT_START_FLIGHT, 1u, 1u),
+              "T-097 PP2: START_FLIGHT event emitted");
+    }
+    (void)col_dim;
+    ui_destroy(ctx);
+}
+
 static void test_hr001_levels_selection(void) {
     ui_state st;
     ui_ctx *ctx = new_ctx_with_defaults(&st);
@@ -2526,7 +3078,7 @@ static void test_hr001_levels_selection(void) {
     make_input(&inp, 150);
     inp.pointer.connected = 1u;
     inp.pointer.x_px = 200;
-    inp.pointer.y_px = 460;
+    inp.pointer.y_px = 400;
     inp.pointer.buttons = 1u;
     (void)ui_update(ctx, &st, &inp);
     CHECK(st.preset_cursor == 2u && st.screen == UI_SCREEN_LEVELS && st.pending_request == 0u,
@@ -2534,7 +3086,7 @@ static void test_hr001_levels_selection(void) {
     make_input(&inp, 151);
     inp.pointer.connected = 1u;
     inp.pointer.x_px = 200;
-    inp.pointer.y_px = 460;
+    inp.pointer.y_px = 400;
     inp.pointer.buttons = 0u;
     (void)ui_update(ctx, &st, &inp);
 
@@ -2599,6 +3151,7 @@ int main(void) {
     test_formatting_and_tr();
     test_state_settings();
     test_navigation_and_modals();
+    test_t097_ui_layout_interaction();
     test_hr001_levels_selection();
     test_settings_navigation();
     test_device_name_display();

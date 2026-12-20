@@ -91,7 +91,8 @@ typedef enum {
     SCEN_QUIT,
     SCEN_SELECT,
     SCEN_SNR, /* T-096: полёт + ручное изменение SNR (вариант C) */
-    SCEN_RESTART
+    SCEN_RESTART,
+    SCEN_DBLCLICK
 } app_scenario;
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
@@ -394,21 +395,36 @@ static const scen_key g_keys_select[] = {
     {34, MT_APP_KEY_TAB_NEXT, 1}, {35, MT_APP_KEY_TAB_NEXT, 0},     {50, MT_APP_KEY_CONFIRM, 1},
     {51, MT_APP_KEY_CONFIRM, 0}};
 
+/* T-097 (PP2): двойной клик по карточке уровня запускает полёт; одиночный — только выбор. */
+typedef struct {
+    int16_t frame;
+    int32_t x, y;
+    uint8_t buttons;
+    uint8_t connected;
+} scen_ptr;
+
+static const scen_key g_keys_dblclick[] = {{10, MT_APP_KEY_CONFIRM, 1},
+                                           {11, MT_APP_KEY_CONFIRM, 0}};
+
+static const scen_ptr g_ptr_dblclick[] = {{20, 700, 400, 1, 1},  {21, 700, 400, 0, 1},
+                                          {120, 700, 400, 1, 1}, {121, 700, 400, 0, 1},
+                                          {125, 700, 400, 1, 1}, {126, 700, 400, 0, 1}};
+
 /* T-094 (HR-002-2g): R в полёте после 3 с (раньше UI молча не открывал модалку
  * над FLIGHT) и R в паузе (раньше UI игнорировал R в PAUSE). Оба должны
  * перезапускать полёт (RESTART quick=1; из PAUSE — возврат во FLIGHT). */
 static const scen_key g_keys_restart[] = {
-    {5, MT_APP_KEY_CONFIRM, 1},   {6, MT_APP_KEY_CONFIRM, 0},   {10, MT_APP_KEY_CONFIRM, 1},
-    {11, MT_APP_KEY_CONFIRM, 0},  {205, MT_APP_KEY_RESTART, 1}, {206, MT_APP_KEY_RESTART, 0},
-    {212, MT_APP_KEY_PAUSE, 1},   {213, MT_APP_KEY_PAUSE, 0},   {216, MT_APP_KEY_RESTART, 1},
+    {5, MT_APP_KEY_CONFIRM, 1},  {6, MT_APP_KEY_CONFIRM, 0},   {10, MT_APP_KEY_CONFIRM, 1},
+    {11, MT_APP_KEY_CONFIRM, 0}, {205, MT_APP_KEY_RESTART, 1}, {206, MT_APP_KEY_RESTART, 0},
+    {212, MT_APP_KEY_PAUSE, 1},  {213, MT_APP_KEY_PAUSE, 0},   {216, MT_APP_KEY_RESTART, 1},
     {217, MT_APP_KEY_RESTART, 0}};
 
 /* T-096: полёт как stage4 (CONFIRM 10, RIGHT 16, LEFT 20, CONFIRM 32), затем
  * ручное SNR прямо в полёте: -1 дБ (50), -1 дБ (54), +1 дБ (70) => 40→38→39. */
 static const scen_key g_keys_snr[] = {
-    {10, MT_APP_KEY_CONFIRM, 1},  {11, MT_APP_KEY_CONFIRM, 0}, {16, MT_APP_KEY_RIGHT, 1},
-    {17, MT_APP_KEY_RIGHT, 0},    {20, MT_APP_KEY_LEFT, 1},    {21, MT_APP_KEY_LEFT, 0},
-    {32, MT_APP_KEY_CONFIRM, 1},  {33, MT_APP_KEY_CONFIRM, 0}, {50, MT_APP_KEY_SNR_DOWN, 1},
+    {10, MT_APP_KEY_CONFIRM, 1},  {11, MT_APP_KEY_CONFIRM, 0},  {16, MT_APP_KEY_RIGHT, 1},
+    {17, MT_APP_KEY_RIGHT, 0},    {20, MT_APP_KEY_LEFT, 1},     {21, MT_APP_KEY_LEFT, 0},
+    {32, MT_APP_KEY_CONFIRM, 1},  {33, MT_APP_KEY_CONFIRM, 0},  {50, MT_APP_KEY_SNR_DOWN, 1},
     {51, MT_APP_KEY_SNR_DOWN, 0}, {54, MT_APP_KEY_SNR_DOWN, 1}, {55, MT_APP_KEY_SNR_DOWN, 0},
     {70, MT_APP_KEY_SNR_UP, 1},   {71, MT_APP_KEY_SNR_UP, 0}};
 
@@ -479,6 +495,8 @@ static const char *scenario_name(app_scenario s) {
         return "snr";
     case SCEN_RESTART:
         return "restart";
+    case SCEN_DBLCLICK:
+        return "dblclick";
     default:
         return "none";
     }
@@ -504,6 +522,8 @@ static int scenario_default_frames(app_scenario s) {
         return 100;
     case SCEN_RESTART:
         return 230;
+    case SCEN_DBLCLICK:
+        return 160;
     default:
         return 60;
     }
@@ -1811,12 +1831,31 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
         keys = g_keys_restart;
         n = sizeof(g_keys_restart) / sizeof(g_keys_restart[0]);
         break;
+    case SCEN_DBLCLICK:
+        keys = g_keys_dblclick;
+        n = sizeof(g_keys_dblclick) / sizeof(g_keys_dblclick[0]);
+        break;
     default:
         break;
     }
     for (i = 0u; i < n; i++) {
         if ((int)keys[i].frame == frame_no)
             app_push_key(ctx, keys[i].code, keys[i].pressed, 0);
+    }
+}
+
+/* T-097 (PP2): сценарий указателя для e2e двойного клика (координаты виртуального холста). */
+static void app_apply_scenario_pointer(app_ctx *ctx, int frame_no) {
+    size_t i;
+    if (ctx->opt.scenario != SCEN_DBLCLICK)
+        return;
+    for (i = 0u; i < sizeof(g_ptr_dblclick) / sizeof(g_ptr_dblclick[0]); i++) {
+        if ((int)g_ptr_dblclick[i].frame == frame_no) {
+            ctx->ptr_connected = g_ptr_dblclick[i].connected;
+            ctx->ptr_x = g_ptr_dblclick[i].x;
+            ctx->ptr_y = g_ptr_dblclick[i].y;
+            ctx->ptr_buttons = g_ptr_dblclick[i].buttons;
+        }
     }
 }
 
@@ -1879,6 +1918,7 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
 
     if (ctx->opt.scenario != SCEN_NONE)
         app_apply_scenario_keys(ctx, frame_no);
+    app_apply_scenario_pointer(ctx, frame_no);
     app_poll_ui_events(ctx);
     app_process_requests(ctx, gl_ready);
     app_poll_ui_events(ctx);
@@ -1937,23 +1977,22 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
 /* -------------------------------------------------------------- CLI/help */
 
 static void usage(FILE *out) {
-    fprintf(out,
-            "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
-            "              [--width W] [--height H] [--frames N]\n"
-            "              [--headless | --smoke]\n"
-            "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|"
-            "select|snr|restart]\n"
-            "              [--settings <file>] [--no-save] [--snr <dB>]\n"
-            "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
-            "              [--input auto|synthetic|keyboard]\n"
-            "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
-            "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
-            "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
-            "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
-            "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
-            "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
-            "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
-            "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
+    fprintf(out, "usage: mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]\n"
+                 "              [--width W] [--height H] [--frames N]\n"
+                 "              [--headless | --smoke]\n"
+                 "              [--scenario none|stage4|stage4-bando|settings|calib|input|quit|"
+                 "select|snr|restart|dblclick]\n"
+                 "              [--settings <file>] [--no-save] [--snr <dB>]\n"
+                 "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
+                 "              [--input auto|synthetic|keyboard]\n"
+                 "              [--screenshot <out.png> [--force]] [--vsync 0|1]\n"
+                 "              [--osd-readable] [--throttle-us N] [--profile] [--help]\n"
+                 "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
+                 "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
+                 "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
+                 "  --snr: постоянный SNR видеотракта, дБ (-10..60, по умолчанию 40);\n"
+                 "         в полёте менять клавишами [ / ] или - / = (шаг 1 дБ)\n"
+                 "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
 }
 
 static int resolve_preset_path(app_options *o) {
@@ -1996,6 +2035,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_SNR;
     else if (strcmp(s, "restart") == 0)
         *out = SCEN_RESTART;
+    else if (strcmp(s, "dblclick") == 0)
+        *out = SCEN_DBLCLICK;
     else
         return 0;
     return 1;
@@ -2628,6 +2669,8 @@ int main(int argc, char **argv) {
                 rc = 1;
                 goto done;
             }
+            if (ctx.ui)
+                mt_app_window_set_cursor(win, ctx.uist.hover_id != 0u ? 1 : 0);
             if (ctx.quit_requested)
                 break;
             st = rr_render_frame(&fd);

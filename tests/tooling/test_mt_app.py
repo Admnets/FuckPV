@@ -517,6 +517,26 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"e2e select-start: vel_y={vel_y} non-finite")
     chk.check("COLLIDERS count=204" in out, "e2e select-start: bando colliders not in physics")
 
+    # 1d) T-097 (PP2): одиночный клик по уровню выбирает, двойной — запускает полёт.
+    #     Сценарий двойного клика кликает уровень 1 (bando) мышью: если бы одиночный
+    #     клик стартовал полёт, загрузился бы уровень 0 (race_ring), а не bando.
+    r = run([app, "--headless", "--scenario", "dblclick", "--frames", "160",
+             "--width", "1280", "--height", "720", "--no-save"], work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e dblclick rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("mt_app: OK" in out, "e2e dblclick: missing OK")
+    chk.check("SCENARIO name=dblclick" in out, "e2e dblclick: no scenario log")
+    chk.check("SCREEN from=main to=levels" in out, "e2e dblclick: main->levels")
+    chk.check(out.count("SCREEN from=levels to=flight") == 1,
+              "e2e dblclick: levels->flight count != 1")
+    chk.check(out.count("FLIGHT_START") == 1, "e2e dblclick: FLIGHT_START count != 1")
+    chk.check("FLIGHT_START" in out and "bando.mtlvl" in out,
+              "e2e dblclick: double click did not start the selected level 1")
+    chk.check("ui_screen=flight" in out, "e2e dblclick: not in FLIGHT")
+    chk.check(_num(out, "flight_starts") == 1, "e2e dblclick: flight_starts != 1")
+    chk.check(_num(out, "ui_requests") == 1, "e2e dblclick: ui_requests != 1")
+    chk.check("nan=0" in out, "e2e dblclick: nan != 0")
+
     # 2) stage4-bando: выбор пресета 3" и уровня bando через UI; запуск БЕЗ
     #    --frames проверяет дефолтную длину сценария (T-090 / A-005: 140
     #    кадров, чтобы пройти паузу/модалку и вернуться в MAIN).

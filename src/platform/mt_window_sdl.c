@@ -48,6 +48,10 @@ const char *mt_app_window_error(void) {
 
 struct mt_app_window {
     SDL_Window *win;
+    uint8_t buttons; /* T-097: persistent SDL button mask for click events */
+    int cursor_pointer;
+    SDL_Cursor *cursor_default;
+    SDL_Cursor *cursor_hand;
 };
 
 struct mt_app_gl {
@@ -135,9 +139,33 @@ mt_status mt_app_window_create(const char *title, int width, int height, mt_app_
 void mt_app_window_destroy(mt_app_window *w) {
     if (!w)
         return;
+    if (w->cursor_default)
+        SDL_DestroyCursor(w->cursor_default);
+    if (w->cursor_hand)
+        SDL_DestroyCursor(w->cursor_hand);
     if (w->win)
         SDL_DestroyWindow(w->win);
     free(w);
+}
+
+void mt_app_window_set_cursor(mt_app_window *w, int pointer) {
+    if (!w || !w->win)
+        return;
+    pointer = pointer ? 1 : 0;
+    if (pointer == w->cursor_pointer)
+        return;
+    if (pointer) {
+        if (!w->cursor_hand)
+            w->cursor_hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+        if (w->cursor_hand)
+            SDL_SetCursor(w->cursor_hand);
+    } else {
+        if (!w->cursor_default)
+            w->cursor_default = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+        if (w->cursor_default)
+            SDL_SetCursor(w->cursor_default);
+    }
+    w->cursor_pointer = pointer;
 }
 
 void mt_app_window_drawable_size(const mt_app_window *w, int *out_w, int *out_h) {
@@ -336,15 +364,29 @@ void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
             out->pointer_moved = 1u;
             out->pointer_x = (int32_t)e.motion.x;
             out->pointer_y = (int32_t)e.motion.y;
-            out->pointer_buttons = map_buttons(e.motion.state);
+            w->buttons = map_buttons(e.motion.state);
+            out->pointer_buttons = w->buttons;
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        case SDL_EVENT_MOUSE_BUTTON_UP:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            uint8_t bit = 0u;
+            if (e.button.button == SDL_BUTTON_LEFT)
+                bit = 1u;
+            else if (e.button.button == SDL_BUTTON_RIGHT)
+                bit = 2u;
+            else if (e.button.button == SDL_BUTTON_MIDDLE)
+                bit = 4u;
+            if (e.button.down)
+                w->buttons |= bit;
+            else
+                w->buttons &= (uint8_t)~bit;
             out->pointer_connected = 1u;
             out->pointer_x = (int32_t)e.button.x;
             out->pointer_y = (int32_t)e.button.y;
+            out->pointer_buttons = w->buttons;
             out->pointer_moved = 1u;
             break;
+        }
         case SDL_EVENT_MOUSE_WHEEL:
             if (e.wheel.y > 0.0f)
                 out->pointer_wheel = 1;
@@ -364,7 +406,8 @@ void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
         float sx;
         float sy;
         out->pointer_connected = 1u;
-        out->pointer_buttons = map_buttons(mask);
+        w->buttons = map_buttons(mask);
+        out->pointer_buttons = w->buttons;
         out->pointer_x = (int32_t)mx;
         out->pointer_y = (int32_t)my;
         if (SDL_GetWindowSize(w->win, &ww, &wh) && ww > 0 && wh > 0) {
@@ -539,6 +582,11 @@ void mt_app_window_poll(mt_app_window *w, mt_app_events *out) {
     (void)w;
     if (out)
         memset(out, 0, sizeof(*out));
+}
+
+void mt_app_window_set_cursor(mt_app_window *w, int pointer) {
+    (void)w;
+    (void)pointer;
 }
 
 mt_status mt_app_gl_create(mt_app_window *w, int major, int minor, int vsync, mt_app_gl **out) {

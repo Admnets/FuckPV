@@ -127,6 +127,54 @@ void ui_scroll_action(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int d
     }
 }
 
+/* T-097 (8e): absolute scroll position for scrollbar track click/drag. */
+void ui_scroll_set(struct ui_ctx *ctx, ui_state *st, uint8_t scroll_id, int scroll,
+                   mt_tick_t tick) {
+    if (!ctx || !st)
+        return;
+    if (scroll_id == UI_SCROLL_LICENSES) {
+        int ns = scroll;
+        if (ns < 0)
+            ns = 0;
+        if (ns > 2)
+            ns = 2;
+        if (ns != (int)ctx->licenses_scroll) {
+            ctx->licenses_scroll = (uint8_t)ns;
+            st->state_rev++;
+            ui_emit_event(ctx, UI_EVT_VALUE_CHANGED, 0x1504u, (uint32_t)ns, tick);
+        }
+        return;
+    }
+    if (scroll_id == UI_SCROLL_SETTINGS) {
+        int total = ui_settings_row_count((int)st->tab);
+        int vis = (int)st->visible_rows;
+        int max_scroll = (total > vis) ? (total - vis) : 0;
+        int s = scroll;
+        int target_focus;
+        int changed = 0;
+        if (total <= 0)
+            return;
+        if (s < 0)
+            s = 0;
+        if (s > max_scroll)
+            s = max_scroll;
+        if (s != (int)st->scroll)
+            changed = 1;
+        if (s <= 0)
+            target_focus = 0;
+        else
+            target_focus = s + 2;
+        if (target_focus >= total)
+            target_focus = total - 1;
+        if (st->focus != (uint16_t)target_focus)
+            ui_focus_set(ctx, st, (uint16_t)target_focus, tick);
+        st->scroll = (uint16_t)s;
+        ui_state_sync_meta(ctx, st);
+        if (changed)
+            st->state_rev++;
+    }
+}
+
 void ui_wheel_step(struct ui_ctx *ctx, ui_state *st, int dir, mt_tick_t tick) {
     if (!ctx || !st || dir == 0)
         return;
@@ -370,6 +418,7 @@ ui_result ui_go(ui_ctx *ctx, ui_state *st, ui_screen screen, mt_tick_t tick) {
     if (screen == UI_SCREEN_FLIGHT)
         ctx->flight_start_tick = tick;
     ui_state_sync_meta(ctx, st);
+    st->hover_id = 0u;
     ctx->tip_suppressed = 0u;
     ui_tip_hide(ctx, 0u);
     ui_input_reset(ctx);
@@ -480,7 +529,8 @@ static const ui_hit *ui_hit_at(const ui_ctx *ctx, float x, float y) {
     return NULL;
 }
 
-void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, mt_tick_t tick) {
+void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, uint8_t double_click,
+                          mt_tick_t tick) {
     if (!ctx || !st || !hit)
         return;
     if (st->modal != (uint8_t)UI_MODAL_NONE && st->modal != (uint8_t)UI_MODAL_ERROR_BANNER) {
@@ -554,6 +604,10 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, m
                 }
             } else if (hit->focus_row < st->focus_count) {
                 ui_focus_set(ctx, st, hit->focus_row, tick);
+                /* T-097 (PP2 / Q8): double-click on a level card starts the flight;
+                 * single click only selects it. */
+                if (double_click)
+                    (void)ui_handle_key_press(ctx, st, UI_KEY_CONFIRM, 0u, UI_SRC_POINTER, tick);
             }
             return;
         }
@@ -578,6 +632,83 @@ void ui_pointer_click_hit(struct ui_ctx *ctx, ui_state *st, const ui_hit *hit, m
     }
 }
 
+static int ui_scroll_max_for(const ui_ctx *ctx, const ui_state *st, uint8_t scroll_id) {
+    if (scroll_id == UI_SCROLL_LICENSES)
+        return 2;
+    if (scroll_id == UI_SCROLL_SETTINGS) {
+        int total = ui_settings_row_count((int)st->tab);
+        int max_scroll = total - (int)st->visible_rows;
+        return max_scroll > 0 ? max_scroll : 0;
+    }
+    (void)ctx;
+    return 0;
+}
+
+static int ui_scroll_current_for(const ui_ctx *ctx, const ui_state *st, uint8_t scroll_id) {
+    if (scroll_id == UI_SCROLL_LICENSES)
+        return (int)ctx->licenses_scroll;
+    if (scroll_id == UI_SCROLL_SETTINGS)
+        return (int)st->scroll;
+    return 0;
+}
+
+static void ui_sb_drag_apply(ui_ctx *ctx, ui_state *st, float y, mt_tick_t tick) {
+    uint8_t id = ctx->sb_drag_id;
+    float track;
+    float pos;
+    int max_scroll;
+    int s;
+    if (id >= UI_SCROLL_COUNT) {
+        ctx->sb_drag_active = 0u;
+        return;
+    }
+    max_scroll = ui_scroll_max_for(ctx, st, id);
+    if (max_scroll <= 0)
+        return;
+    track = ctx->sb_track_h[id] - ctx->sb_thumb_h[id];
+    if (track <= 0.5f)
+        return;
+    pos = (y - ctx->sb_top[id] - ctx->sb_drag_grab) / track;
+    if (pos < 0.0f)
+        pos = 0.0f;
+    if (pos > 1.0f)
+        pos = 1.0f;
+    s = (int)(pos * (float)max_scroll + 0.5f);
+    ui_scroll_set(ctx, st, id, s, tick);
+}
+
+static void ui_sb_drag_start(ui_ctx *ctx, ui_state *st, const ui_hit *hit, const ui_pointer *p,
+                             mt_tick_t tick) {
+    uint8_t id = (uint8_t)hit->row;
+    float top, track, thumb, pos;
+    int max_scroll;
+    if (id >= UI_SCROLL_COUNT)
+        return;
+    max_scroll = ui_scroll_max_for(ctx, st, id);
+    if (max_scroll <= 0)
+        return;
+    top = ctx->sb_top[id];
+    track = ctx->sb_track_h[id];
+    thumb = ctx->sb_thumb_h[id];
+    if (track - thumb <= 0.5f)
+        return;
+    ctx->sb_drag_active = 1u;
+    ctx->sb_drag_id = id;
+    if (hit->aux == 2) {
+        int cur = ui_scroll_current_for(ctx, st, id);
+        pos = (float)cur / (float)max_scroll;
+        ctx->sb_drag_grab = (float)p->y_px - (top + (track - thumb) * pos);
+        if (ctx->sb_drag_grab < 0.0f)
+            ctx->sb_drag_grab = 0.0f;
+        if (ctx->sb_drag_grab > thumb)
+            ctx->sb_drag_grab = thumb;
+    } else {
+        /* track click: centre the thumb under the pointer */
+        ctx->sb_drag_grab = thumb * 0.5f;
+    }
+    ui_sb_drag_apply(ctx, st, (float)p->y_px, tick);
+}
+
 static void ui_pointer_process(ui_ctx *ctx, ui_state *st, const ui_pointer *p, mt_tick_t tick) {
     const ui_hit *hit = NULL;
     uint8_t left_rise, right_rise, left_fall;
@@ -587,6 +718,8 @@ static void ui_pointer_process(ui_ctx *ctx, ui_state *st, const ui_pointer *p, m
         ctx->pointer_connected = 0u;
         ctx->hover_id = 0u;
         ctx->last_hover_id = 0u;
+        ctx->sb_drag_active = 0u;
+        ctx->ptr_click_valid = 0u;
         if (ctx->tip_visible && ctx->tip_reason == 0u)
             ui_tip_hide(ctx, 0u);
         st->hover_id = 0u;
@@ -627,13 +760,42 @@ static void ui_pointer_process(ui_ctx *ctx, ui_state *st, const ui_pointer *p, m
     left_rise = (uint8_t)((p->buttons & 1u) && !(ctx->prev_buttons & 1u));
     right_rise = (uint8_t)((p->buttons & 2u) && !(ctx->prev_buttons & 2u));
     left_fall = (uint8_t)(!(p->buttons & 1u) && (ctx->prev_buttons & 1u));
-    if (left_rise && hit)
-        ui_pointer_click_hit(ctx, st, hit, tick);
+    if (left_fall)
+        ctx->sb_drag_active = 0u;
+    if (left_rise && hit) {
+        if (hit->kind == UI_HIT_SCROLL && (hit->aux == 0 || hit->aux == 2)) {
+            /* T-097 (8e): click on track jumps and starts drag; thumb drags. */
+            ctx->ptr_click_valid = 0u;
+            ui_sb_drag_start(ctx, st, hit, p, tick);
+        } else {
+            uint8_t double_click = 0u;
+            if (ctx->ptr_click_valid && ctx->ptr_click_id == hit->id &&
+                tick >= ctx->ptr_click_tick &&
+                (tick - ctx->ptr_click_tick) <= (mt_tick_t)UI_DOUBLE_CLICK_TICKS &&
+                (int)p->x_px - ctx->ptr_click_x <= UI_DOUBLE_CLICK_DIST_PX &&
+                ctx->ptr_click_x - (int)p->x_px <= UI_DOUBLE_CLICK_DIST_PX &&
+                (int)p->y_px - ctx->ptr_click_y <= UI_DOUBLE_CLICK_DIST_PX &&
+                ctx->ptr_click_y - (int)p->y_px <= UI_DOUBLE_CLICK_DIST_PX) {
+                double_click = 1u;
+                ctx->ptr_click_valid = 0u;
+            } else {
+                ctx->ptr_click_valid = 1u;
+                ctx->ptr_click_id = hit->id;
+                ctx->ptr_click_tick = tick;
+                ctx->ptr_click_x = p->x_px;
+                ctx->ptr_click_y = p->y_px;
+            }
+            ui_pointer_click_hit(ctx, st, hit, double_click, tick);
+        }
+    } else if (left_rise) {
+        ctx->ptr_click_valid = 0u;
+    }
+    if (!left_rise && ctx->sb_drag_active && (p->buttons & 1u))
+        ui_sb_drag_apply(ctx, st, (float)p->y_px, tick);
     if (right_rise)
         (void)ui_handle_key_press(ctx, st, UI_KEY_BACK, 0u, UI_SRC_POINTER, tick);
     if (p->wheel != 0)
         ui_wheel_step(ctx, st, p->wheel > 0 ? -1 : 1, tick);
-    (void)left_fall;
     ctx->prev_buttons = p->buttons;
 }
 
