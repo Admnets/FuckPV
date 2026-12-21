@@ -37,7 +37,7 @@
 
 ---
 
-## T-001-hy4-p0-parity (2026-12-21): Best-of-3 в ground_support perf-gate
+## T-140 (2026-12-21; ранее локальный `T-001-hy4-p0-parity`): Best-of-3 в ground_support perf-gate
 
 Повторный `betaflight-desktop` run `50659563316` после слияния T-130/T-130-ci-fix был зелёным на
 Windows и красным на Linux: `ground_support_test` (ctest #34), `cp_step contact (powertrain, 5in)`
