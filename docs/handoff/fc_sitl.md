@@ -2292,3 +2292,47 @@ mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с 
   не в репозитории); явные чтения для `fc_host.c` добавлены в патч 0031.
 - T-132 (yaw limit) и T-133 (e2e CR↔BF) — следующие шаги; полный CR↔BF
   компаратор проверит Level A допуски на общем профиле.
+
+## T-132 — общий предел yaw и e2e высокого yaw (2026-12-21)
+
+**Решение (PO, ADR-040 «Общий предел yaw»):** общий предел паритета —
+**2.8 рад/с (160.43 dps)**, верхняя граница наблюдаемого насыщения BF 4.5.1.
+Паритет Level A по yaw требуется только ниже предела; выше сравниваются знак,
+ограниченность и отсутствие раскачки. Потолки сборок не выравниваются.
+
+**Причина насыщения BF (не шум/знак):** `pidSumLimitYaw=400` (yaw-микш ≤0.4),
+`itermLimit=400` при yaw I x2.5, idle-пол 0.070 при висении ~0.25 (нижняя пара
+моторов в idle уменьшает реальный дифференциал) и момент сопротивления винтов
+`M = -8*ratio*I*omega` (T-092/ADR-039). Замеры research/08 §4.4/§4.5/§12:
+BF при командных 4.50/7.68/11.69 рад/с даёт 2.768/2.311/2.311 (rms≈0.000).
+
+**Изменения:**
+- `src/fc_sitl/fc_parity.h`: `FC_PARITY_YAW_LIMIT_RPS 2.8f`,
+  `FC_PARITY_YAW_LIMIT_DPS 160.42818f` + обоснование (публичный API не менялся).
+- `tests/unit/test_flight_control_e2e.c`: `run_case_ex(..., int mode)`; `mode 1`
+  для высокого yaw — знак, `|mean| <= 6.0` рад/с, `rms <= 0.25*|mean|+0.05`,
+  `|early| <= 6.5`, pre/post; ниже предела — прежние Level A проверки. Кейсы
+  ±0.6/±0.8/±1.0 (6 шт.) и self-check согласованности RPS/DPS.
+- `CMakeLists.txt`: `src/fc_sitl` в include-dir `test_flight_control_e2e`
+  (нужен `fc_parity.h`).
+
+**Результаты cleanroom (GCC 16.2.0, Release, Ninja, SDL off):**
+`test_flight_control_e2e` — **174 проверки, 0 fails**; высокий yaw: mean
+±4.091 рад/с (плато для 0.6/0.8/1.0), rms 0.0336–0.0337, post 0.101–0.104,
+early 2.27–2.28, cross 0.000. `ctest -LE "slow|level" -j4` — **58/58 PASS**
+(1 SKIP GL), включая `fc_parity_unit`, `fc_sitl_unit`, `flight_control_e2e`,
+`rc_center_throttle`, `det_hover_fc`; `check_deps OK (14)`, `check_flags OK (32)`,
+`check_symbols OK (9 библиотек, 69104 инструкции)`, `git diff --check` чист.
+
+**Golden:** не перегенерировались — производственный контур не менялся (только
+константы профиля, тест и include-dir), `hover_fc`/`hover_bf` используют
+нейтральный yaw 1500. `det_hover_fc` PASS на прежних хешах (финаль
+`0xfc2df44a768b0d4e`, replay SHA-256 `e712c632…`, hashes SHA-256 `878a1a39…`).
+`hover_bf` локально не пересобран: submodules `third_party/betaflight`/`SDL`
+не инициализированы (`git submodule status` — `-`); BF-данные взяты из
+research/08. Кросс-проверку BF — за CI `betaflight-desktop`.
+
+**clang-format:** локально только LLVM 23.1.3 (CI — 20.1.8); на 23.1.3
+`--dry-run --Werror` ругается на пре-существующие блоки (`CHECK`-макрос,
+однострочные `if`, пробелы в braced-init), которые также форматируются
+иначе; добавленные строки соответствуют стилю файла (100 колонок, 4 пробела).
