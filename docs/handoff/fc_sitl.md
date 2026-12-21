@@ -2202,3 +2202,93 @@ mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с 
 **Открытые вопросы:** T-131/BF host-HAL ещё не пишет тот же профиль в PG Betaflight;
 полный CR↔BF компаратор (T-133) и обновление приложения (T-134) — отдельные задачи.
 Генерация replay/golden выполнена локально на Windows; финальная платформа golden — CI Linux.
+
+---
+
+## T-131 — Betaflight host-HAL применяет профиль ADR-040 (2026-12-21)
+
+**Одна цель:** приватный профиль v1 пишется в реальные PG Betaflight 4.5.1,
+моторный выход получает точное float-представление, ARM/газ и readback
+«профиль → PG» покрыты тестами. Публичный `include/mt_api/*` и `fc_config` не
+меняются; пользовательский тюнинг профиля остаётся пост-MVP (отдельный ADR).
+
+**Файлы:**
+- `src/fc_sitl/bf_host/bf_host.h` — плоская POD-копия профиля
+  `bf_host_parity_cfg`, поле `bf_host_init_cfg.parity`, API
+  `bf_host_parity_apply/readback`, `bf_host_motor_float_get`, флаги
+  `BF_PARITY_FLAG_*` (0=дефолт, 1=вкл, 2=выкл). POD вместо включения
+  `fc_parity.h` принят, чтобы `fc_host.c` в bf-src не нарушал `check_deps`.
+- `src/fc_sitl/bf_host/fc_parity_bf_defaults.h` — `bf_host_parity_default()`:
+  дефолты ADR-040 без линковки `fc_parity.c` (в BF-сборке её нет).
+- `src/fc_sitl/fc_betaflight.c` — `hc.parity = bf_host_parity_default()`.
+- `src/fc_sitl/patches/0031-fc-parity-profile-pg.patch` — append-only патч:
+  запись в `controlRateProfile`/`pidProfile`/`gyroConfig`/`rxConfig`
+  (в BF 4.5.1 это «rcConfig»)/`motorConfig`/`mixerConfig`; trim+deadband в
+  CRSF-кадре; точный float мотора + целочисленный PWM; применение после
+  `readEEPROM()/activateConfig()`, до `mixerInit/pidInit/gyroInitFilters`.
+- `tests/unit/test_fc_sitl_bf_smoke.c` — readback дефолтов и кастомного
+  профиля (полный round-trip), ARM-порядок (BF отказывает ARM при газе
+  >mincheck), таблица газ→мотор для 9 значений 1000..2000 мкс.
+- `tests/fixtures/bf_configurator_e2e_transcript.hex`,
+  `tests/replays/hover_bf.mtreplay`, `tests/determinism/golden/hover_bf.hashes`
+  — перегенерированы: поведение BF изменилось по ADR-040.
+
+**Карта единиц/перечислений (важно для T-133):**
+- `rates_type=0` → `RATES_TYPE_ACTUAL`; `rcRates/rates/rcExpo` — напрямую
+  BF-значения (7/67/0); `rate_limit` ограничен BF CLI-максимумом 1998 dps
+  вместо 2000 (отклонение 0.1%).
+- PID P/I/D/F и `d_min` пишутся без масштабирования; `pid_i[1]=80` (ADR-040)
+  отличается от BF-дефолта 84 — это и есть страховка паритета с T-130.
+- Перечисления ADR-040 ≠ BF: `iterm_relax` 2/3 → BF 3/2 (RP_INC/RPY);
+  `iterm_relax_type` 0/1 → BF 1/0 (SETPOINT/GYRO); `tpa_mode` 0/1 → BF 1/0
+  (D/PD). Readback выполняет обратное преобразование.
+- `airmode_off_mix_scaling` не имеет отдельного PG: BF 4.5.1 LINEAR/LEGACY-
+  микшер уже масштабирует 0.5..1.0 при газе <0.5; `mixer_type` оставлен
+  BF-дефолтом.
+- Газ: `midrc=1500`, `mincheck=1050`, `minthrottle=1070`, `maxthrottle=2000`,
+  `mincommand=1000`; `motor_idle/range` = 0.070/0.930. BF считает газ
+  целочисленно `(us-1050)*1000/950` — до 1 мкс ошибки карты.
+- `rc_deadband_us=2`, `rc_trim_us[3]` применяются в виртуальном CRSF RX до
+  кодирования 11-битного канала; центр snap к `midrc`.
+
+**Моторный вывод:** `host_motor_float[]` хранит точное значение
+`PWM - idlePulse` (порядок BF RR,FR,RL,FL); `host_motor_pwm[]` остаётся
+`int16_t` с усечением — зафиксированный допуск **1 мкс**. Фасад по-прежнему
+даёт `motor_cmd = pwm/1000`, `dshot = round(motor_cmd*2047)` (контракт не
+меняется); readback-тест проверяет оба представления и таблицу газ→мотор.
+
+**Golden `hover_bf` перегенерирован по `docs/perf/mt_sim.md`:**
+- финальный хеш `0x3f88c1548340c81e` → **`0x3211afd6813a79c3`**;
+- `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `16dc7e47b819ae55a70d74e5308f5ef2fa736459c97c3140962189e0d980a4dd`;
+- `tests/determinism/golden/hover_bf.hashes` 4801 хеш, SHA-256
+  `c692c5f3f3cd27fce5d81b54d2a9d98e7037b264dfea27c90181b182efec22c6`,
+  `platform=windows-gcc-local`;
+- две генерации байт-в-байт (SHA-256 совпали), три replay байт-в-байт,
+  `scripts/run_determinism.py --scenario hover_bf` → `OK (4801 hashes)`,
+  `ctest -R '^det_hover_bf$'` PASS. Кросс-компиляторная проверка (Linux GCC)
+  — за CI `betaflight-desktop`: локально нет установленного Linux/WSL-дистрибутива.
+- `tests/fixtures/bf_configurator_e2e_transcript.hex`: `diff all` 1313→1346 Б,
+  транскрипт 2363→2396 Б, SHA-256
+  `4e0a734d98064ed9f6a444f8ac69c608bc7a2993d135d91b1c7a7f16f81d09f4`
+  (единственное новое отличие — `set i_pitch = 80` в profile 0).
+
+**Проверки (Windows clang-cl 23.1.3 local fallback, lld-link):**
+`cmake --build` PASS; betaflight `ctest -LE "slow|level" -j4` — **67/67 PASS**
+(1 SKIP GL); `fc_sitl_bf_smoke` 205/0; `test_fc_sitl_bf_bench` 28/0
+(`fc_step` armed 8k 1.010–2.840 мкс/тик ≤60); `check_deps OK (14)`,
+`check_flags OK (141)`, `check_symbols OK (10 библиотек)`, `check_mojibake OK`,
+`git diff --check` чист, `clang-format --dry-run --Werror` PASS (LLVM 23.1.3,
+100 колонок), `betaflight_prepare_idempotency_test` PASS (патч 0031 входит в
+ключ stamp prepare).
+
+**Отклонения/открытые вопросы:**
+- `rate_limit` 2000→1998 dps (BF CLI cap); `pitch I` 84→80 (ADR-040);
+  газ BF целочисленный ≤1 мкс + PWM-усечение ≤1 мкс → суммарный допуск 2 мкс
+  в тесте. Все три зафиксированы здесь, а не «подогнаны под зелёный».
+- Локальный clang-cl 23.1.3 выдаёт `-Wunused-but-set-global` на легаси-глобалы
+  `fc_host.c`/`test_fc_sitl_bf_msp.c`; CI закреплён на 20.1.8. Для локальной
+  сборки применён `/clang:-Wno-unused-but-set-variable` (только в build-каталоге,
+  не в репозитории); явные чтения для `fc_host.c` добавлены в патч 0031.
+- T-132 (yaw limit) и T-133 (e2e CR↔BF) — следующие шаги; полный CR↔BF
+  компаратор проверит Level A допуски на общем профиле.

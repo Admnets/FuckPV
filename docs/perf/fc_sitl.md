@@ -370,3 +370,47 @@ cleanroom и betaflight (`MT_FC_BACKEND=betaflight`) в отдельных build
 `flight_control_e2e` 131/0 (step 0.2/0.4/0.8/1.0 при 1253/1285 мкс), cleanroom
 `ctest -LE "slow|level" -j4` 58/58 PASS, 1 SKIP (GL); check_deps/flags/symbols/mojibake
 и `git diff --check` PASS. `hover_bf` не менялся (T-131 — отдельная задача BF host-HAL).
+
+---
+
+## T-131 — профиль ADR-040 в Betaflight host-HAL (2026-12-21)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 23.1.3 + lld-link (локальный
+fallback; CI закреплён на 20.1.8), headless без SDL; `build-T131-bf`,
+база `hy4-p0-parity` @ `1bd1e85`.
+
+| Контур (betaflight) | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| `fc_step` armed 8k, PID+фильтры+микшер (`bf_armed_pid`) | 1.010 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_msp_crsf_rpm` | 1.620 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_osd_bb` | 1.440 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_imu_noise` | 2.840 мкс/тик | ≤60 мкс/тик | PASS |
+
+`test_fc_sitl_bf_bench`: 28 проверок, 0 падений. Разбор таблицы моторного выхода
+и допусков — `docs/handoff/fc_sitl.md`, раздел T-131.
+
+**Golden `hover_bf` перегенерирован по `docs/perf/mt_sim.md` (две генерации
+байт-в-байт, три replay байт-в-байт, `run_determinism OK`):**
+- финальный хеш `0x3f88c1548340c81e` → **`0x3211afd6813a79c3`**;
+- `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `16dc7e47b819ae55a70d74e5308f5ef2fa736459c97c3140962189e0d980a4dd`;
+- `tests/determinism/golden/hover_bf.hashes` 4801 хеш, SHA-256
+  `c692c5f3f3cd27fce5d81b54d2a9d98e7037b264dfea27c90181b182efec22c6`,
+  `platform=windows-gcc-local`;
+- `tests/fixtures/bf_configurator_e2e_transcript.hex` перегенерирован:
+  `diff all` 1313→1346 Б, транскрипт 2363→2396 Б, SHA-256
+  `4e0a734d98064ed9f6a444f8ac69c608bc7a2993d135d91b1c7a7f16f81d09f4`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_bf.mtreplay
+  --scenario hover_bf --ticks 480000 --hash-every 100` (×2), затем
+  `mt_sim --headless --replay tests/replays/hover_bf.mtreplay --out
+  tests/determinism/golden/hover_bf.hashes --platform windows-gcc-local
+  --scenario hover_bf` (×3, сравнение SHA-256), затем
+  `python scripts/run_determinism.py --sim <mt_sim> --replay <replay>
+  --golden <golden> --workdir <repo> --platform windows-gcc-local
+  --scenario hover_bf` → `determinism hover_bf: OK (4801 hashes)`.
+  Кросс-компиляторная проверка на GCC (Linux `betaflight-desktop`) — за CI.
+
+**Тесты/гейты:** betaflight `ctest -LE "slow|level" -j4` 67/67 PASS (1 SKIP GL),
+включая `det_hover_bf`, `fc_sitl_bf_smoke` 205/0, `betaflight_prepare_idempotency_test`;
+`check_deps OK (14)`, `check_flags OK (141)`, `check_symbols OK (10 библиотек)`,
+`check_mojibake OK`, `git diff --check` чист, `clang-format --dry-run --Werror` PASS.
