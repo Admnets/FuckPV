@@ -1623,3 +1623,12 @@
 - decisions: T-131 зависит от принятых ADR-040 и T-130/T-127; зона Dev-C/Dev-A (src/fc_sitl/); включать MT_FC_BACKEND=betaflight; golden hover_bf при изменении поведения перегенерируется владельцем с доказательствами кросс-компиляторного детерминизма; main и hy4-p0-parity не трогать; PR только в hy4-p0-parity
 - next: дождаться PR T-131-hy4-p0-parity, код-ревью, локальные гейты, слияние и один CI; затем T-132-hy4-p0-parity (yaw limit)
 - refs: T-131-hy4-p0-parity; ADR-040; T-130-hy4-p0-parity; L-006-hy4-p0-parity
+
+## L-008-hy4-p0-parity — 2026-12-21 — T-131-hy4-p0-parity принята; CI запущен
+- actor: orchestrator (hy4-flash-free/high)
+- task: Завершить реализацию T-131 после лимита субагента, принять PR #138, устранить находку гейта и запустить CI после волны
+- files: src/fc_sitl/bf_host/bf_host.h; src/fc_sitl/bf_host/fc_parity_bf_defaults.h; src/fc_sitl/fc_betaflight.c; src/fc_sitl/patches/0031-fc-parity-profile-pg.patch; tests/unit/test_fc_sitl_bf_smoke.c; tests/replays/hover_bf.mtreplay; tests/determinism/golden/hover_bf.hashes; tests/fixtures/bf_configurator_e2e_transcript.hex; docs/handoff/fc_sitl.md; docs/perf/fc_sitl.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: betaflight ctest -LE "slow|level" -j4 — 67/67 PASS (1 GL skipped); det_hover_bf PASS, golden final 0x3211afd6813a79c3 (две генерации, три replay, run_determinism OK); check_deps OK (14), check_flags OK (141 clang-cl), check_symbols OK (10 библиотек), git diff --check PASS, clang-format PASS; check_mojibake после фикса homoglyph OK (685 файлов); CI запущены: ci run 50718134098, betaflight-desktop run 50718138043
+- decisions: PR #138 закрыт со squash-слитием только в hy4-p0-parity; коммит cffbeec исправил 'motоров' на 'моторов' в комментарии патча; include/mt_api не менялся; rate_limit(pi 1998 вместо 2000) и 1 мкс PWM-допуск задокументированы как отклонения; кросс-компиляторная проверка golden на Linux — за CI; main не трогался
+- next: дождаться зелёного CI; затем T-132-hy4-p0-parity (yaw limit) по указанию PO
+- refs: T-131-hy4-p0-parity; ADR-040; PR #138; f8f4490; cffbeec; L-007-hy4-p0-parity
