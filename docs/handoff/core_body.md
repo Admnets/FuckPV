@@ -65,3 +65,33 @@ dt 1/4000 → `0xBA893F477E7CBEAB`); `check_deps/flags/symbols` OK; WASM ctest P
   `cb_step` пустой мир 0.68–0.74 мкс/тик (100k, QPC); контактный `cb_step` 4+4 сфер (5", покой)
   9.49–9.63 мкс/тик (100k, `clock()`); контактный `cp_step` 10.68–11.14 мкс/тик — в бюджете ≤25 мкс/тик;
   подробности — `docs/perf/core_body.md`, `docs/perf/core_physics.md`.
+
+
+
+**T-121 (2026-12-21): broadphase OBB по world-AABB (bando CPU).**
+
+- **Изменение.** В приватном `cb_obb` (`cb_internal.h`) добавлены `aabb_mn[3]`/`aabb_mx[3]`
+  (консервативный world-AABB, **не** входят в сериализацию/`cb_hash`); новая
+  `cb_obb_update_bounds()` вычисляет полуразмеры по повёрнутым осям с запасом
+  `1.0001× + 1e-4 м` и вызывается в `cb_world_add_obb()` и `cb_world_move_obb()` (для
+  кинематических OBB AABB обновляется при каждом перемещении). В `cb_collide.c`
+  добавлен `point_aabb_dist2()` и дешёвый отсев OBB в `cb_collect_contacts()` (перед
+  `sphere_obb`: пропуск при `dist2 >= r2`), `cb_world_distance()` (пропуск при
+  `dist2 >= best_d²`) и `cb_overlap_sphere()` (пропуск при `dist2 > r2`, чтобы сохранить
+  семантику `radius=0`/центра внутри OBB). Математика `sphere_obb`, порядок контактов,
+  солвер, `cb_step` и публичный ABI не менялись; отсеиваются только заведомо
+  непересекающиеся OBB.
+- **Детерминизм.** Хеши/сериализация не изменились: `cb_state`/`cb_hash` (452 Б) и
+  `cp_state_hash` совпадают до/после; `det_free_fall/hover/step/terminal/crash/hover_fc`
+  (cleanroom) и `det_hover_bf` (Betaflight) PASS без перегенерации golden; `core_body_unit`
+  89, `core_physics_unit` 89, `core_physics_refs` 52, `ground_support_test` 187,
+  `level_colliders_test` 29 PASS.
+- **Производительность bando (204 OBB, clang-cl 20.1.8).** `cp_step` (сценарий
+  `stage4-bando`, медиана 3 повторов): cleanroom 4,969 → 1,375 мс/кадр (headless 600),
+  Betaflight 8,561 → 1,350 мс/кадр; полётный 90-кадровый участок 4,697 → 1,589 и
+  4,909 → 1,768 мс/кадр; среднее ~10,4–10,6 мкс/тик (было ~38–66) — в бюджете ≤25 мкс/тик.
+  Подробности — `docs/perf/core_physics.md` (T-121), `docs/perf/mt_app.md` §9.
+- **Ограничения/открытые вопросы.** Для `bando` AABB пересчитывается в `add_obb`/`move_obb`;
+  если в будущем появится прямая мутация `cb_obb` вне этих функций, потребуется вызов
+  `cb_obb_update_bounds()`. Кинематические OBB в уровнях MVP не используются; проверено
+  только статическое `COLL`-геометрией уровней.

@@ -46,6 +46,9 @@ typedef struct {
     uint16_t flags;
     float mass_kg;
     uint32_t pad_;
+    /* T-121: консервативный world-AABB для broadphase (не хешируется). */
+    float aabb_mn[3];
+    float aabb_mx[3];
 } cb_obb;
 
 typedef struct {
@@ -205,6 +208,7 @@ void cb_aero_vax_at(const cb_world* w, const mt_vec3* v_rel_body,
                     float v_ax[CB_MAX_MOTORS], mt_vec3 inplane[CB_MAX_MOTORS]);
 
 /* --- collisions / BVH / triggers (cb_collide.c) --- */
+void cb_obb_update_bounds(cb_obb* o);
 void cb_geom_recompute_aabb(const cb_world* w, uint32_t obb_index,
                             float mn[3], float mx[3]);
 void cb_collect_contacts(const cb_world* w, mt_vec3 pos, mt_quat rot,

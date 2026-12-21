@@ -832,3 +832,31 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `COLLIDERS count=43` (`race_ring`) / `204` (`bando`), `respawns=0`, `crashes=0`, `nan=0`.
   CLI/сценарии/настройки и публичный ABI не менялись; golden `crash` перегенерирован (см.
   `docs/handoff/core_body.md`), остальные `det_*` без изменений.
+
+
+
+### T-121 (2026-12-21): CPU-профиль кадра bando (`--profile-cpu`)
+
+- **CLI/диагностика.** Добавлен флаг `--profile-cpu` (`app_options.profile_cpu`), строка
+  `mt_app: PROFILE_CPU frames=.. ticks=.. tick_ms=.. hid_ms=.. fc_set_rc_ms=.. cp_step_ms=..
+  sensors_ms=.. fc_step_ms=.. tick_other_ms=.. pre_ms=.. post_ticks_ms=.. ui_update_ms=..
+  ui_build_ms=.. build_frame_ms=.. render_ms=.. swap_ms=.. frame_total_ms=..` (средние на
+  кадр по QPC). Флаг только диагностический; без него поведение, симуляция, UI, рендер и
+  вывод `--profile` не меняются. `frame_total_ms` — `app_process_frame` без
+  `rr_render_frame`/`swap`; `render_ms`/`swap_ms` печатаются отдельно (в окне `render_ms`
+  включает ожидание GL-драйвера/GPU). `usage()` обновлён.
+- **Замеры.** До/после оптимизации `core_body` (OBB broadphase) для `stage4-bando`:
+  headless 600 кадров cleanroom 5,142 → 1,558 мс/кадр (tick 5,053 → 1,463; `cp_step`
+  4,969 → 1,375; `fc_step` 0,059 → 0,060), Betaflight 8,863 → 1,593 мс/кадр (tick
+  8,741 → 1,500; `cp_step` 8,561 → 1,350; `fc_step` 0,151 → 0,126); полётный 90-кадровый
+  участок 4,884 → 1,767 (cleanroom) и 5,207 → 2,072 (BF); окно 1280×720/1920×1080 vsync 0 —
+  `frame_total_ms` 4,893/4,953 → 2,044/2,109 (cleanroom) и 5,744/5,316 → 2,190/2,229 (BF).
+  Цель ≤3–4 мс CPU/кадр выполнена; хеши траектории/FC не изменились. Подробно —
+  `docs/perf/mt_app.md` §9, `docs/perf/core_physics.md` (T-121).
+- **Проверки.** Cleanroom `ctest -LE slow -j4` — 59/59 PASS; Betaflight
+  `ctest -LE "slow|level" -j4` — 65/65 PASS (`mt_app_smoke`/`gl_smoke`/`e2e`,
+  `render_*`, все `det_*`); `check_deps`/`check_flags`/`check_symbols`/`check_mojibake`
+  PASS (clean и BF); `git diff --check` чисто; `clang-format --dry-run --Werror`
+  `mt_app.c` OK (в `core_body` — исторический стиль указателей файла, добавленные строки
+  в стиле файла). `include/mt_api/*`, `src/fc_sitl/*`, `research/`, `docs/STATUS.md`,
+  `docs/ORCHESTRATOR_LOG.md` не менялись.

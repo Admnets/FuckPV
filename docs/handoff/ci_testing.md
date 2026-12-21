@@ -432,3 +432,262 @@ ctest --test-dir <build> -R '^encoding_hygiene_test$'
 5. Прогнать `python scripts/check_mojibake.py` (OK) и
    `python tests/tooling/test_encoding_hygiene.py --script scripts/check_mojibake.py --root .`
    (ALL TESTS PASSED) перед коммитом.
+- **Проверки:** python scripts/check_mojibake.py → OK (532 текстовых файла, 82 бинарных
+  пропущено); ctest -LE slow -j 4 → 45/45 PASS; check_deps.py/check_flags.py/
+  check_symbols.py → OK.
+
+## 12. T-111: опциональный кэш submodule Betaflight 4.5.1 в `betaflight.yml`
+
+**Дата:** 2026-12-21. **Задача:** T-111 (P3 из `docs/current_research/07_build_speedup/report.md`
+§3.2/§10.1). **Зона:** `.github/workflows/betaflight.yml`, `docs/handoff/ci_testing.md`.
+
+### 11.1 Устройство
+
+- В оба job'а (`betaflight-desktop` Linux, `betaflight-windows` Windows) добавлены
+  `actions/cache/restore` и `actions/cache/save` (commit SHA
+  `0057852bfaa89a56745cba8c7296529d2fc39830`, v4.3.0) перед шагом инициализации submodule.
+- Кэшируется содержимое `third_party/betaflight` (публичные исходники Betaflight 4.5.1) и
+  минимальный gitdir: только `.git/modules/third_party/betaflight/HEAD` и
+  `.git/modules/third_party/betaflight/config` (без `.git/objects`/`refs`; версия раскладки v2;
+  в v1 `7fd145d` кэшировался gitdir целиком с исключением `objects`, ключ был `-v1`).
+- Ключ: `${{ runner.os }}-betaflight-4.5.1-77d01ba3b76a22909d5f09cb0628820141f95eaa-v2` — ОС,
+  версия Betaflight, pinned SHA, версия раскладки; без `restore-keys` и изменчивых ref.
+- Шаг Init: если `third_party/betaflight/.git` есть — создаются пустые
+  `.git/modules/third_party/betaflight/{objects,refs}`, читается `rev-parse HEAD`; при совпадении
+  с `expected = 77d01ba3…` срабатывает попадание кэша; иначе (промах/повреждение) — прежний
+  `git submodule update --init --depth 1` с `--init`-fallback. **Финальная жёсткая проверка SHA
+  выполняется всегда** (`::error::… SHA mismatch` + `exit 1` при несовпадении).
+- `Save` выполняется только при `steps.bf-cache.outputs.cache-hit != 'true'` и не для fork PR
+  (`github.event_name != 'pull_request' || head.repo.full_name == github.repository`); секреты не
+  используются (`permissions: contents: read`).
+
+### 11.2 Фактические прогоны и замеры (GitHub Actions, 2026-12-21)
+
+Базовое значение до T-111 (research 07 §4.2, run 50527928371/50527928385): шаг инициализации
+submodule — 5 с (Linux), 7 с (Windows).
+
+| Коммит | Прогон | Событие | Поведение кэша | Job | Restore | Init | Save | Итог job |
+|---|---|---|---|---|---|---|---:|---|
+| `7fd145d` (v1) | 50702540370 | workflow_dispatch | cold miss | Linux | ~1 с | 4,69 с | ~1,1 с | success |
+| `7fd145d` (v1) | 50702540370 | workflow_dispatch | cold miss | Windows | ~1 с | 8,65 с | ~3,3 с | success |
+| `7fd145d` (v1) | 50702616469 | workflow_dispatch | warm hit | Linux | 3 с | 0,01 с | skipped | success |
+| `7fd145d` (v1) | 50702616469 | workflow_dispatch | warm hit | Windows | 2 с | 0,27 с | skipped | success |
+| `7fd145d` (v1) | 50701626957 | pull_request | cold miss | Linux | <1 с | 4,82 с | ~1,6 с | failure (тесты, см. 11.3) |
+| `7fd145d` (v1) | 50701626957 | pull_request | cold miss | Windows | 1 с | 6,68 с | ~2,7 с | success |
+| `f46b8c5` (v2) | 50702951707 | pull_request | cold miss | Linux | <1 с | 5,80 с | ~1,0 с | success |
+| `f46b8c5` (v2) | 50702951707 | pull_request | cold miss | Windows | 1 с | 7,10 с | ~2,6 с | success |
+| `f46b8c5` (v2) | 50703218242 | workflow_dispatch | cold miss | Linux | <1 с | 5,16 с | ~1,8 с | success |
+| `f46b8c5` (v2) | 50703218242 | workflow_dispatch | cold miss | Windows | <1 с | 6,59 с | ~2,0 с | success |
+| `f46b8c5` (v2) | 50703265078 | workflow_dispatch | warm hit | Linux | 1 с | 0,014 с | skipped | success |
+| `f46b8c5` (v2) | 50703265078 | workflow_dispatch | warm hit | Windows | 3 с | 0,305 с | skipped | success |
+
+Как считалось: по шагам job'ов (`gh run view <id> --json jobs`) и строкам логов
+(`betaflight submodule …`, `Cache saved/restored …`). В warm hit Init не запускает `git submodule
+update` и логирует `betaflight submodule restored from cache at pinned commit
+(77d01ba3b76a22909d5f09cb0628820141f95eaa)`; в cold miss — `cache miss/invalid (got 'none'); using
+git submodule update` и тот же SHA после клона. Во всех перечисленных прогонах в логах
+`betaflight submodule SHA: 77d01ba3b76a22909d5f09cb0628820141f95eaa` (SHA-контроль подтверждён).
+
+Вывод по замерам:
+- warm hit убирает клонирование submodule целиком: Init 0,01–0,3 с вместо 5–8 с, но Restore занимает
+  1–3 с; чистый выигрыш по шагам кэша ≈ 2–4 с на job (небольшой на фоне тестов и прочих шагов —
+  соответствует ожиданию research 07: приоритет 3);
+- cold miss добавляет шаг Save (~1–3 с) — разовая цена на область видимости кэша;
+- v2 (минимальный gitdir без objects) работает: warm hit подтверждён, SHA-контроль проходит,
+  fallback на `git submodule update` в прогонах не потребовался (промах — только на пустом кэше);
+- **область видимости кэша GitHub Actions:** кэш, сохранённый в PR-прогоне (`pull_request`),
+  не виден запускам `workflow_dispatch` на ветке (после сохранения в 50702951707 прогон
+  50703218242 на той же ветке получил cold miss); в пределах одного ref кэш переиспользуется
+  (50703265078 — warm hit после 50703218242). Для main это означает: первый push-прогон после
+  слияния сохранит кэш, последующие push/PR этого репозитория будут попадать (с учётом политики
+  fork PR).
+
+### 11.3 Проверки PR #132
+
+- PR-прогон `betaflight-desktop` 50702951707 (`f46b8c5`): **success**, оба job'а
+  (`betaflight-desktop` Linux 56 с, `betaflight-windows` Windows 119 с).
+- PR-прогон `ci` 50702951708 (`f46b8c5`): **success**; `linux-x64`, `linux-arm64` (QEMU, 7 м 14 с),
+  `wasm-node`, `windows-msvc`, `windows-clangcl-cleanroom`, `llvmpipe-smoke` — success,
+  `linux-x64 slow` — skipped (не запускается на PR по регламенту).
+- Промежуточный PR-прогон 50701626957 (`7fd145d`, v1): `betaflight-windows` success,
+  `betaflight-desktop` Linux — **failure** не из-за кэша: `ground_support_test`, `FAIL: perf:
+  cp_step contact <= 25 us/tick` (25,382 мкс/тик при пороге 25; wall-perf флейк на runner'е,
+  зона T-125, не затрагивалась). Повторный PR-прогон на `f46b8c5` (50702951707) — зелёный.
+- Локальные проверки: `python -c "import yaml; yaml.safe_load(open('.github/workflows/betaflight.yml'))"`
+  → PASS; `bash -n` init-скрипта → PASS; `git diff --check` → PASS.
+## 13. T-109: пилот внешнего кэша компиляции (sccache)
+
+**Дата:** 2026-12-21. **Задача:** T-109 (Queue 2 ускорения сборки). **Зона:** `CMakeLists.txt`,
+`CMakePresets.json`, `.github/workflows/{ci,betaflight}.yml`, `docs/DEV_SETUP.md`,
+`docs/handoff/ci_testing.md`; ADR-041 — зона оркестратора.
+
+### 12.1. Выбор инструмента (факты)
+
+- Замеры локально (Windows, Ryzen 5 3600, `-j6`, cleanroom `MT_ENABLE_SDL=OFF`, 113
+  компиляций C): **sccache v0.22.0** — GCC: тёплый build 6,4–7,2 с против 13,9–15,1 с без
+  кэша, 107/113 попаданий (94,7 %), 6 промахов, 0 ошибок; clang-cl 20.1.8: тёплый
+  5,6–7,2 с против 16,2 с (configure+build), через пресет
+  `windows-clangcl-cleanroom-cache` configure+build 10,2 с (107/113 попаданий, 0 ошибок).
+- **ccache 4.14.4** — GCC работает (107/113 попаданий, 6,4 с), но clang-cl 20.1.8 даёт
+  **113/113 uncacheable**: ccache считает `/clang:-ffp-contract=off` и остальные
+  strict-FP `/clang:`-флаги `unsupported_compiler_option` и компилирует мимо кэша
+  (тёплый build 12,1 с). Обход через `ignore_options` исключил бы флаги из ключа (риск
+  ложных хитов) — отклонён.
+- Ключи: sccache хеширует компилятор/версию, флаги и препроцессированный вход; проверено:
+  новый `-D...` → miss, повтор → hit, исходные флаги → hit; смена компилятора (GCC →
+  clang-cl в том же `SCCACHE_DIR`) → miss, повтор → hit. `SCCACHE_BASEDIRS` снимает
+  различия абсолютных путей (worktree/каталоги).
+- `CMAKE_C_COMPILER_LAUNCHER` не попадает в `compile_commands.json`; при
+  `MT_COMPILER_CACHE=OFF` launcher отсутствует и в `build.ninja`; `check_flags` на
+  кэшированной сборке — OK (30 gcc). Пресет `windows-clangcl-cleanroom-cache`
+  (наследует `windows-clangcl-cleanroom`).
+
+### 12.2. Интеграция в CMake и CI
+
+- CMake: `MT_COMPILER_CACHE` (OFF по умолчанию), `MT_COMPILER_CACHE_TOOL=auto|sccache|ccache`,
+  `MT_COMPILER_CACHE_PROGRAM`; при ON и отсутствии инструмента — warning и сборка без
+  кэша (проверено). ON/OFF обратимы в одном каталоге (launcher исчезает из `build.ninja`).
+- CI (`ci.yml`: `linux-x64`, `windows-clangcl-cleanroom`; `betaflight.yml`:
+  `betaflight-desktop`, `betaflight-windows`): `mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba`
+  (v0.0.11), `version: v0.22.0`, GHA cache backend (`SCCACHE_GHA_ENABLED=true`),
+  `SCCACHE_BASEDIRS=${github.workspace}`, configure с `-DMT_COMPILER_CACHE=ON`,
+  информативный шаг `sccache --show-stats` после Build, env `SCCACHE_GHA_VERSION` на job
+  (ОС/архитектура/компилятор 20.1.8/флаги strict-FP).
+- **Политика fork PR:** `SCCACHE_GHA_RW_MODE` = `READ_ONLY` на `pull_request` и
+  `READ_WRITE` на `push main`/`schedule`/`workflow_dispatch`; на PR из форков
+  `SCCACHE_GHA_ENABLED=false` и `SCCACHE_GHA_VERSION` пуст (sccache включает GHA-бэкенд
+  по непустому `SCCACHE_GHA_VERSION` даже при `ENABLED=false`, поэтому версия тоже
+  условная; GHA-кэш отключён, sccache работает с локальным диском: у форков нет
+  токенов/записи; проверено локально: при GHA без токенов sccache падает на старте,
+  без GHA — компилирует нормально). Секреты не используются.
+- **Наблюдения CI (main, 2026-12-21, run `50705395064`/`50705395066`):** `betaflight-windows`
+  — 148 hits / 100 misses / 0 ошибок (тёплый кэш работает); при одновременном всплеске
+  прогонов GitHub Actions cache ответил `429 Too Many Requests`, sccache деградировал без
+  падения сборки (ошибки read/write в статистике, effective mode мог показываться
+  `ReadOnly`); это внешний rate limit, не ошибка конфигурации.
+- **Откат:** убрать шаг action/env и `-DMT_COMPILER_CACHE=ON` (локально
+  `-DMT_COMPILER_CACHE=OFF`); сброс GHA-кэша — увеличить суффикс `SCCACHE_GHA_VERSION`.
+  Сборка без инструмента/опции работает как раньше.
+- **Проверки T-109:** GCC cleanroom headless: без кэша configure 1,25 с / build 15,10 с,
+  с sccache configure 1,26 с / build 7,17 с (107/113 hits); `ctest -LE slow -j4` 58/58
+  PASS (1 SKIP `mt_app_gl_smoke` без GL); `check_deps` OK (14), `check_flags` OK (30 gcc),
+  `check_mojibake` OK (673); YAML workflow валиден; `git diff --check` чисто. Полный
+  GL/golden/SSIM локально не гонялся (нет GL-контекста; покрытие — CI `llvmpipe-smoke`);
+  детерминизм не затронут: кэш не меняет флаги и код.
+- **Ограничения:** clang-cl 20.1.8 проверен локально на cleanroom (не betaflight —
+  submodule не инициализирован в worktree); MSVC cl не включался в пилот (не замерялся);
+  реальный эффект и hit/miss в CI подтвердит один прогон на main (шаг Build 13–20 с,
+  доминируют тесты).
+
+## 14. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
+
+**Дата:** 2026-12-21. **Задача:** T-110. **Зона:** `CMakeLists.txt`, `docs/DEV_SETUP.md`,
+`docs/handoff/ci_testing.md`. Цель — отключить неиспользуемые проектом подсистемы SDL3 без
+изменения поведения/ABI и проверить выигрыш замерами.
+
+**Что изменено.** В блоке подключения `third_party/SDL` (`CMakeLists.txt`, ветка
+`MT_ENABLE_SDL` + submodule) выставлены `SDL_AUDIO`, `SDL_GPU`, `SDL_RENDER`, `SDL_CAMERA`,
+`SDL_HAPTIC`, `SDL_DIALOG`, `SDL_POWER`, `SDL_SENSOR`, `SDL_TRAY` = `OFF`. Проверка по коду
+(`src/`, `tools/`, `tests/`): используются только `SDL_INIT_VIDEO` (окно/GL/дисплеи/курсоры),
+`SDL_INIT_JOYSTICK` + `SDL_Joystick*`, `SDL_INIT_EVENTS` + `SDL_PollEvent`, `SDL_hid_*`
+(встроенный HIDAPI), потоки/мьютексы/атомики (`SDL_CreateThread`, `SDL_Mutex`, `SDL_AtomicInt`),
+таймер (`SDL_GetTicks*`, `SDL_Delay`); вызовов Audio/GPU/Render/Camera/Haptic/Dialog/Power/Sensor/
+Tray нет. `SDL_HIDAPI=ON`, `SDL_HIDAPI_LIBUSB=OFF`, `SDL_VIDEO/JOYSTICK/EVENTS` сохранены.
+Важно: для будущего `platform_audio`/`audio_synth` (post-MVP) `SDL_AUDIO` нужно вернуть в `ON`.
+
+**Замеры (свежие build-каталоги вне репо, Release/Ninja, `MT_FC_BACKEND=cleanroom`,
+`--parallel 8`, SDL3 submodule 4efb4a0):**
+
+| Тулчейн | Метрика | До (base) | После (trim) | Δ |
+|---|---|---:|---:|---:|
+| GCC 16.2.0 | configure | 69,90 с | 65,56 с | −4,34 с (−6 %) |
+| GCC 16.2.0 | build wall (прогон 1 / 2 после `clean`) | 36,15 / 33,86 с | 35,31 / 28,76 с | −0,84 / −5,10 с |
+| GCC 16.2.0 | задачи ninja | 439 | 430 | −9 |
+| GCC 16.2.0 | CPU-сумма `.ninja_log` (прогон 1 / 2) | 274,6 / 257,3 с | 264,5 / 216,5 с | −10,1 / −40,8 с |
+| GCC 16.2.0 | SDL3 CPU-сумма (прогон 1 / 2) | 191,8 / 180,3 с | 170,8 / 139,6 с | −21,0 / −40,7 с |
+| clang-cl 23.1.3 | configure | 16,69 с | 15,88 с | −0,81 с (−5 %) |
+| clang-cl 23.1.3 | build wall (прогон 1 / 2) | 18,18 / 15,76 с | 13,75 / 13,73 с | −4,43 / −2,03 с |
+| clang-cl 23.1.3 | CPU-сумма (прогон 1 / 2) | 133,3 / 115,8 с | 99,0 / 100,1 с | −34,3 / −15,7 с |
+| clang-cl 23.1.3 | SDL3 CPU-сумма (прогон 1 / 2) | 84,5 / 72,4 с | 57,3 / 57,2 с | −27,2 / −15,2 с |
+| clang-cl 23.1.3 | `mt_app.exe` | 3 930 624 Б | 3 047 424 Б | −883 200 Б |
+| GCC 16.2.0 | `mt_app.exe` | 6 500 774 Б | 5 293 510 Б | −1 207 264 Б |
+
+Прогоны 1/2 — две последовательные чистые сборки каждого каталога; разброс между прогонами
+объясняется фоновой нагрузкой машины (параллельно работают другие задачи), устойчивее всего
+дельта SDL3 CPU-суммы (−15…−41 с, −11…−32 %). Выигрыш умеренный (масштаб ~5–25 % сборки в
+зависимости от тулчейна и загрузки), поэтому обрезка оставлена как безопасное улучшение;
+предсобранный SDL не внедрялся (потребовал бы хранения/поставки бинарников и не дал бы
+принципиально большего эффекта при уже подтверждённой обрезке).
+
+**Проверки (trim):**
+- GCC 16.2.0: `ctest --test-dir build-T110-meas-trim --output-on-failure -LE slow -j 4` →
+  **59/59 PASS** (70,9 с), включая `platform_hid_smoke` (58 checks, реально перечислено 16 HID-
+  устройств), `mt_app_gl_smoke` (Passed), `mt_app_e2e` (Passed), `render_golden_test`,
+  `mt_gl_smoke_test`, `render_stress_scene_test`, `det_*` (`det_hover/det_step/det_terminal/
+  det_crash/det_hover_fc`, `determinism_free_fall`).
+- clang-cl 23.1.3: тот же ctest → **59/59 PASS** (70,9 с), те же ключевые smoke/golden/det тесты.
+- `check_deps.py` → OK (14 модулей); `check_flags.py` → OK (30 файлов: gcc и clang-cl);
+  `check_symbols.py --platform windows` → OK (9 библиотек, 65 078 инструкций gcc / 73 977 clang-cl);
+  `check_mojibake.py` → OK (673 файла, 140 бинарных пропущено); `git diff --check` → чисто.
+- Примечание: локально установлен clang-cl 23.1.3 (C:\Program Files\LLVM\bin); закреплённый
+  в проекте 20.1.8 в этой среде отсутствовал, поэтому clang-проверка выполнена на 23.1.3
+  (T-105 pragma делает сборку `rr_core.c` безопасной); GCC 16.2.0 — основной тулчейн замеров.
+
+## 15. T-112: job `linux-x64-sdl` — SDL3 desktop (nightly/manual)
+
+**Дата:** 2026-12-21. **Задача:** T-112 (покрытие CI, Queue 2, P3). **Зона:** `.github/workflows/ci.yml`
+(новый job-блок), `docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`.
+
+- **Назначение:** покрытие реального desktop-бэкенда, которого нет в быстрых job'ах:
+  `MT_ENABLE_SDL=ON`, SDL3 3.4.22 (`third_party/SDL`, pinned commit
+  `4efb4a0d95e8187a77f2574d197e6843e483c5bf`), `platform_hid` desktop (SDL3 HIDAPI) и
+  `mt_window_sdl`, окно/GL и e2e. Существующие job'ы (`linux-x64`, `linux-arm64`,
+  `wasm-node`, `windows-msvc`, `windows-clangcl-cleanroom`, `linux-x64-slow`,
+  `llvmpipe-smoke`) и их триггеры не изменены: SDL-субмодуль они не инициализируют
+  (`platform_hid` остаётся виртуальным). Стоимость SDL3 ~61–166 с CPU
+  (`docs/current_research/07_build_speedup/report.md` §3.2), поэтому job не в PR-пайплайне.
+- **Триггер:** только `schedule` (ночной `0 3 * * *`) и `workflow_dispatch`;
+  `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'` —
+  на `pull_request`/`push` job пропускается (skipped). В обязательные PR-проверки не входит
+  (перевод — отдельное решение PO). `timeout-minutes: 45`; actions закреплены на commit SHA
+  как в остальных job'ах.
+- **Окружение:** `ubuntu-latest`, GCC, Python 3.12; apt: `ninja-build cmake gcc binutils
+  pkg-config`, X11 dev (`libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev
+  libxrandr-dev libxrender-dev libxss-dev libxtst-dev`), `libudev-dev`, OpenGL/GLX dev
+  (`libgl-dev libglx-dev libopengl-dev`), Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0
+  libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`). Без `libgl-dev/libglx-dev/libopengl-dev`
+  SDL3 собирается с `SDL_OPENGL OFF`/`SDL_VIDEO_OPENGL_GLX` не определён, и
+  `SDL_CreateWindow` с OpenGL падает (`SDL not configured with OpenGL/GLX support`).
+- **Шаги:** init `third_party/SDL` с проверкой SHA; configure `-DMT_ENABLE_SDL=ON
+  -DMT_FC_BACKEND=cleanroom`; verify: `MT_ENABLE_SDL=ON`, `SDL_HIDAPI=ON`, `SDL_STATIC=ON`,
+  `platform_hid_backend_desktop.c` в `compile_commands.json`, в `SDL_build_config.h` определены
+  `SDL_VIDEO_DRIVER_X11`, `SDL_VIDEO_OPENGL`, `SDL_VIDEO_OPENGL_GLX`; полная сборка; ctest
+  целевого набора из 8 тестов под `xvfb-run -a -s "-screen 0 1280x720x24"` с
+  `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe
+  MT_APP_REQUIRE_GL=1`, `--no-tests=error`, затем grep-проверка, что каждый из 8 тестов
+  `Passed` (не SKIP) и `100% tests passed ... out of 8`; артефакт `sdl-desktop-logs`
+  (`sdl_desktop_ctest.log`, retention 14 дней, выгружается и при падении).
+- **Целевой набор (8):** `platform_hid_smoke`, `platform_hid_bench`, `mt_app_smoke`,
+  `mt_app_gl_smoke`, `mt_app_e2e`, `mt_gl_smoke_test`, `render_golden_test`,
+  `render_stress_scene_test`.
+- **Факт (workflow_dispatch):** run `50702552144`, job `156454552277` — **success**, 2м20с
+  (00:42:03–00:44:23 UTC): deps 35 с, configure 32 с, verify <1 с, build 38 с, test 26 с.
+  ctest 8/8 PASS за 24,59 с: `render_golden_test` 12,74 с, `mt_app_e2e` 5,29 с,
+  `mt_app_gl_smoke` 2,06 с, `mt_app_smoke` 2,30 с, `mt_gl_smoke_test` 0,65 с,
+  `render_stress_scene_test` 1,36 с, `platform_hid_smoke` <0,01 с, `platform_hid_bench` 0,14 с.
+- **Локальная проверка (Windows, GCC 16.2.0, SDL submodule инициализирован, отдельный
+  build-каталог вне репо):** configure `-DMT_ENABLE_SDL=ON -DMT_FC_BACKEND=cleanroom` → build
+  433 задач → `ctest -LE slow -j 4` — **59/59 PASS** (включая все 8 SDL-тестов на аппаратном GL:
+  `platform_hid_smoke`, `platform_hid_bench`, `mt_app_smoke`, `mt_app_gl_smoke`, `mt_app_e2e`,
+  `mt_gl_smoke_test`, `render_golden_test`, `render_stress_scene_test`).
+- **Отклонения:**
+  - `mt_test_frames_test` в job не входит: известное ограничение T-072 — capture-after-post
+    только Windows/реальный GL; в Linux headless EGL pbuffer 1×1 даёт чёрный кадр (32 FAIL),
+    к SDL отношения не имеет. Тест остаётся в Windows-покрытии/локально; в `linux-x64` он SKIP.
+  - Первый прогон `50701545239` (job `156451351115`) — red: не были установлены
+    OpenGL/GLX dev-пакеты (`SDL_OPENGL OFF`) и полный default-набор включал
+    `mt_test_frames_test`; исправлено в `a923e82` (пакеты `libgl-dev libglx-dev libopengl-dev`,
+    целевой набор `-R`).
+  - В run `50701545239` job `linux-x64` дал flaky `ground_support_test` (perf-бюджет
+    `cp_step contact <= 25 us/tick`: 25,083 мкс/тик под параллельной нагрузкой на runner'е);
+    к T-112 не относится, в run `50702552144` `linux-x64` зелёный.

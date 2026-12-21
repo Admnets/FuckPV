@@ -168,6 +168,15 @@ clang-cl 23.1.3 на `rr_core.c` решается закреплением 20.1.
    `ctest` конкурируют за CPU; для параллельных задач используй изолированные build-каталоги и
    минимальные цели, а полную сборку SDL/Betaflight и полный `ctest` оставляй CI или
    последовательному прогону.
+7. **Обрезка SDL3 (T-110).** При сборке SDL3 из `third_party/SDL` отключены неиспользуемые проектом
+   подсистемы: `SDL_AUDIO`, `SDL_GPU`, `SDL_RENDER`, `SDL_CAMERA`, `SDL_HAPTIC`, `SDL_DIALOG`,
+   `SDL_POWER`, `SDL_SENSOR`, `SDL_TRAY` = `OFF`; сохранены `SDL_VIDEO`, `SDL_JOYSTICK`, `SDL_HIDAPI`
+   (встроенный HIDAPI), события/таймер/потоки (базовое ядро SDL3). Проверено (GCC 16.2.0 и
+   clang-cl 23.1.3, полный `ctest -LE slow -j 4` — 59/59, включая `platform_hid_smoke` с реальным
+   перечислением HID-устройств, `mt_app_gl_smoke`, `mt_app_e2e`, `render_golden_test`, `det_*`):
+   SDL-сборка дешевле на ~15–41 с CPU (GCC) и ~15–27 с CPU (clang-cl), configure — на ~4 с (GCC),
+   `mt_app.exe` меньше на ~0.9–1.2 МБ. Если в post-MVP понадобится `platform_audio`/`audio_synth`,
+   `SDL_AUDIO` нужно вернуть в `ON` (аналогично для остальных подсистем).
 
 ### 3.3. Windows cleanroom на clang-cl 20.1.8 (T-108, рекомендуется)
 
@@ -202,6 +211,55 @@ GL-контекста; среди пройденных — CPU-golden `mt_ref_re
 Для быстрой headless-итерации без SDL/окна используй `windows-headless-nosdl` (§3.2), для
 релизной desktop-сборки с Betaflight — `windows-clangcl` (§3.1), для контрольной MSVC-сборки —
 `windows-msvc`/CI job `windows-msvc`.
+
+### 3.4. Внешний кэш компиляции (T-109, опционально)
+
+Инструмент выбран по замерам: **sccache v0.22.0** (GCC и clang-cl 20.1.8).
+`ccache 4.14.4` для GCC работает (107/113 попаданий на тёплом кэше), но для **clang-cl
+исключает все TU** с флагами strict-FP `/clang:-...` как `unsupported_compiler_option`
+(113/113 uncacheable), поэтому для Windows clang-cl не подходит. Внешний инструмент
+**не обязателен**: по умолчанию `MT_COMPILER_CACHE=OFF`, без него сборка идёт как раньше;
+`compile_commands.json` от launcher-а не меняется (флаги/гейты проверяются по-прежнему).
+
+- CMake: `-DMT_COMPILER_CACHE=ON` (поиск `sccache`, затем `ccache` в PATH),
+  `-DMT_COMPILER_CACHE_TOOL=auto|sccache|ccache`, `-DMT_COMPILER_CACHE_PROGRAM=<путь>`.
+  Если инструмент не найден — предупреждение и сборка без кэша. Пресет:
+  `windows-clangcl-cleanroom-cache` (наследует `windows-clangcl-cleanroom`, `MT_COMPILER_CACHE=ON`).
+- Локально (PowerShell, sccache в PATH или через `MT_COMPILER_CACHE_PROGRAM`):
+  ```powershell
+  $env:SCCACHE_DIR = "C:\dev\sccache"                    # каталог кэша (вне репозитория)
+  $env:SCCACHE_BASEDIRS = (Resolve-Path .).Path          # попадания между worktree/каталогами
+  cmake --preset windows-clangcl-cleanroom-cache
+  cmake --build --preset windows-clangcl-cleanroom-cache
+  sccache --show-stats
+  ```
+  Для GCC/headless: `cmake -S . -B build/... -DMT_ENABLE_SDL=OFF -DMT_COMPILER_CACHE=ON ...`.
+  `SCCACHE_BASEDIRS` задавай одинаково на холодном и тёплом прогонах (иначе ключи
+  не совпадут); `SCCACHE_DIR` вне репозитория и не коммитится.
+- Замеры T-109 (Ryzen 5 3600, `-j6`; GCC cleanroom `MT_ENABLE_SDL=OFF`, 113 компиляций;
+  clang-cl 20.1.8 cleanroom `MT_ENABLE_SDL=OFF`, 113 компиляций):
+  - GCC без кэша: configure 1,2 с, build 13,9–15,1 с; sccache холодный 15,4/16,7 с (1–15
+    попаданий на дубли внутри сборки), тёплый 6,4–7,2 с, **107/113 попаданий (94,7 %)**,
+    6 промахов, 0 ошибок кэша;
+  - clang-cl 20.1.8 без кэша: configure+build 16,2 с; ccache холодный/тёплый 12,2/12,1 с,
+    **0 попаданий, 113/113 uncacheable**; sccache холодный 11,1 с, тёплый 5,6 с,
+    **107/113 попаданий (94,7 %)**, 6 промахов, 0 ошибок;
+  - смена флага (`-D...`) или компилятора (GCC → clang-cl в том же `SCCACHE_DIR`) даёт
+    промах, повтор с тем же ключом — попадание; `ctest -LE slow -j4` на кэшированной
+    сборке GCC: 58/58 (1 SKIP `mt_app_gl_smoke` без GL), `check_deps`/`check_flags`/
+    `check_mojibake` — OK.
+- CI: sccache включается в `linux-x64`, `windows-clangcl-cleanroom` (`ci.yml`) и
+  `betaflight-desktop`, `betaflight-windows` (`betaflight.yml`) через
+  `mozilla-actions/sccache-action` (SHA-pin, версия `v0.22.0`) и GHA cache backend
+  (`SCCACHE_GHA_ENABLED=true`). `SCCACHE_GHA_VERSION` включает ОС/архитектуру/компилятор
+  (clang-cl 20.1.8)/флаги strict-FP; в `SCCACHE_BASEDIRS` передаётся `github.workspace`.
+  На `pull_request` из того же репозитория — `SCCACHE_GHA_RW_MODE=READ_ONLY` (только
+  чтение базового кэша, без записи из PR); запись — на
+  `push main`/`schedule`/`workflow_dispatch`. На PR из форков GHA-бэкенд отключён
+  (`SCCACHE_GHA_ENABLED=false`: у форков нет токенов/записи в кэш) — sccache работает с
+  локальным диском. Секреты не нужны (`github.token`/встроенные `ACTIONS_*` от action).
+  Откат: убрать шаг action/env и `-DMT_COMPILER_CACHE=ON` (или локально
+  `-DMT_COMPILER_CACHE=OFF`); для сброса GHA-кэша — увеличить суффикс `SCCACHE_GHA_VERSION`.
 
 ## 4. Гейты (обязательны перед PR)
 
@@ -309,15 +367,16 @@ Golden: `tests/determinism/golden/*.hashes`.
   менялся. См. `docs/handoff/fc_sitl.md`.
 - CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
   (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`,
-  `windows-clangcl-cleanroom` (T-108, clang-cl 20.1.8); desktop-путь —
-  `.github/workflows/betaflight.yml` (`push` в `main` + `pull_request`, SHA submodule
-  проверяется жёстко); см. §10.
+  `windows-clangcl-cleanroom` (T-108, clang-cl 20.1.8), `linux-x64-sdl` (T-112, только
+  schedule/workflow_dispatch); desktop-путь — `.github/workflows/betaflight.yml` (`push` в
+  `main` + `pull_request`, SHA submodule проверяется жёстко); см. §10.
 
 ## 10. CI (`.github/workflows/ci.yml`)
 
 Триггеры: `push` в `main`, `pull_request`, `workflow_dispatch`, ночной `schedule` (T-046, для
 полного `slow`-job'а); права `contents: read`; concurrency по `github.ref` (новый push отменяет
-предыдущий прогон).
+предыдущий прогон). Job `linux-x64-sdl` (T-112) исполняется только на `schedule` и
+`workflow_dispatch` (на PR/push пропускается `if:`, в обязательные PR-проверки не входит).
 
 | Джоб | Окружение | Что проверяет |
 |---|---|---|
@@ -328,6 +387,7 @@ Golden: `tests/determinism/golden/*.hashes`.
 | `windows-clangcl-cleanroom` (T-108) | windows-latest, `ilammy/msvc-dev-cmd` (pin SHA), LLVM/clang-cl **20.1.8** + `lld-link` 20.1.8 (`llvm-nm`/`llvm-objdump`; проверка версий, при несовпадении — официальный релиз `llvmorg-20.1.8`, T-104) | configure через preset `windows-clangcl-cleanroom` (cleanroom, без betaflight) → build → `ctest -LE slow -j 4` (54 теста: 48 passed, 6 GL-зависимых skipped как в `windows-msvc`; CPU-golden и `det_*` проходят) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform windows`; build CPU sum 75,46–89,84 с / 150 задач; ~2× меньше CPU на полной сборке с SDL, чем MinGW GCC (T-103) |
 | `linux-x64-slow` (T-046) | ubuntu-latest, GCC, Python 3.12; `if:` push `main` / `schedule` / `workflow_dispatch` (НЕ на PR) | configure default cleanroom → build → `ctest -L slow -j 2` (полный double-run детерминизма: `level_race_ring_test_slow`, `level_bando_test` после T-041; timeout 30 мин) → артефакт hash-логов |
 | `llvmpipe-smoke` (T-047) | ubuntu-latest, GCC, Python 3.12, Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`) | configure default cleanroom → build `mt_gl_smoke`/`mt_ref_render` → probe EGL surfaceless без X (`GL_RENDERER=.*llvmpipe`) → `xvfb-run -a ctest -R '^(mt_gl_smoke_test\|render_golden_test)$' -V` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe` (SKIP 77/не-llvmpipe = fail) → bench synthetic + `race_ring`/`bando` → артефакт `llvmpipe-smoke-logs` |
+| `linux-x64-sdl` (T-112) | ubuntu-latest, GCC, Python 3.12, X11/GLX/udev dev (`libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev libudev-dev libgl-dev libglx-dev libopengl-dev`) + Mesa llvmpipe/EGL/GLX/Xvfb; `if:` только `schedule` / `workflow_dispatch` (на PR/push — skipped), timeout 45 мин | init `third_party/SDL` с проверкой SHA `4efb4a0…` → configure `-DMT_ENABLE_SDL=ON -DMT_FC_BACKEND=cleanroom` → verify `platform_hid_backend_desktop.c` и `SDL_VIDEO_OPENGL_GLX`/`SDL_VIDEO_DRIVER_X11` → полная сборка → `xvfb-run -a` ctest 8 целевых тестов (`platform_hid_smoke`, `platform_hid_bench`, `mt_app_smoke`, `mt_app_gl_smoke`, `mt_app_e2e`, `mt_gl_smoke_test`, `render_golden_test`, `render_stress_scene_test`) с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe MT_APP_REQUIRE_GL=1`, SKIP = fail → артефакт `sdl-desktop-logs`; run `50702552144` success (2м20с, 8/8 PASS) |
 
 Метки CTest (T-046): `level` — все level-тесты (fast и slow; исключаются в QEMU ARM64 и
 betaflight-job'ах), `slow` — только полный double-run (`ctest -L slow`). Default-набор —
@@ -338,6 +398,14 @@ betaflight-job'ах), `slow` — только полный double-run (`ctest -L
 артефактом `hashes-<job>`. Локальный аналог — команды из §3–§6; для ARM64 дополнительно
 `qemu-aarch64` и `binutils-aarch64-linux-gnu`. Замеры/профилирование T-046 и бюджеты —
 `docs/handoff/ci_testing.md`.
+
+Локальный аналог `linux-x64-sdl` (T-112): инициализировать `git submodule update --init --depth 1
+third_party/SDL` (pinned `4efb4a0…`), затем `cmake -S . -B build/linux-sdl -G Ninja
+-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DMT_ENABLE_SDL=ON -DMT_FC_BACKEND=cleanroom
+-DPython3_EXECUTABLE="$(which python3)"`, `cmake --build build/linux-sdl` и ctest целевого набора
+под `xvfb-run -a` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe
+MT_APP_REQUIRE_GL=1` (подробно — `docs/handoff/ci_testing.md` §11; на Windows с GCC 16.2.0 и SDL
+`ctest -LE slow -j 4` — 59/59 PASS).
 
 Примечание (T-007/T-010): `scripts/check_symbols.py` исправлен — парсер `wasm-objdump -d`
 разбирает фактический формат строк (`<addr>: <bytes> | <mnemonic>`), с T-010 (A-001) считает

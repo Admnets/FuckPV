@@ -1764,3 +1764,89 @@ synthetic, OSD SD, SNR 40 дБ, visibility off.
 - `render_retro_post_gl_test` (реальный GL): PASS; `mt_gl_smoke_test`: PASS.
 - `check_deps` OK (14 модулей), `check_flags` OK (30 файлов, clang-cl), `check_symbols` OK
   (9 библиотек, 73 804 инструкции, windows), `check_mojibake` OK (664 файла), `git diff --check` OK.
+
+## 33. T-119: батчинг UI и меню — DC ≤250, пиксельная идентичность (9600 GT)
+
+**Статус:** T-119 (2026-12-21), ветка `task/T-119-ui-batching` (от `deepseek`).
+**Зона:** `src/render/rr_core.c`, `tests/unit/test_rr_core.c`, `tests/unit/test_rr_post_gl.c`,
+`docs/perf/render_retro.md`, `docs/handoff/render_retro.md`. `include/mt_api/*`, `src/ui/*`,
+`shaders/*`, `src/app/*` не менялись; новых зависимостей/бинарников нет.
+
+### 33.1 Что сделано
+
+- `frame_emit_ui` (`rr_core.c`) больше не делает `glDrawArrays` на каждый `RR_CMD_QUAD`.
+  Статический staging-поток (2048 квадов / 8192 вершин, interleaved 9 float: x,y,z,u,v,r,g,b,a;
+  BSS, без heap) собирает вершины кадра, дескрипторы батчей (до 4096) фиксируют state-run:
+  program `ui_quad` (`solid`/`textured`), разрешённая GL-текстура и примитив (`triangles`/`lines`).
+  На поток — один `glBufferData(ARRAY_BUFFER, DYNAMIC_DRAW)` и один статический индексный буфер
+  (паттерн `0,1,2,0,2,3` на квад, uint16, абсолютные индексы вершин); батч — `glDrawElements` с
+  offset в IBO (треугольники) или `glDrawArrays(GL_LINES, first, count)` (линии). При переполнении
+  буфера/батчей или перед OSD-путём (`RR_CMD_GLYPH`/текст через OSD-атлас, клиентские массивы)
+  поток сбрасывается и переоткрывается; painter order сохраняется. VBO/IBO создаются лениво,
+  сбрасываются в `rr_init` и удаляются в `rr_shutdown`; `draw_calls` = число state-run батчей,
+  `triangles`/`batches`/`state_changes` учитываются как раньше.
+- Вершины квада пишутся в прежнем порядке углов `(x0,y0),(x1,y0),(x1,y1),(x0,y1)` с индексами
+  `0,1,2,0,2,3` и прежними значениями (z=0, uv/color); текст страйков шрифта — те же glyph-квады;
+  линии — те же 2 вершины; OSD-атласный путь не менялся.
+- Тесты: `tests/unit/test_rr_core.c` — `test_ui_batching` (mock GL: слияние state-run, разделение
+  по текстуре/примитиву/программе, точный layout вершин и индексов, порядок painter'а, переполнение
+  2048→1, батчинг текстовых страйков по текстуре, освобождение буферов) + обновлены ожидания
+  существующего UI-теста. `tests/unit/test_rr_post_gl.c` — real-GL блок T-119 (66 solid-квадов →
+  1 draw call, порядок перекрытия, пиксели, детерминизм).
+
+### 33.2 Пиксельная идентичность (реальный GL, GeForce 9600 GT, 1280×720)
+
+PNG до/после на дефолтном пресете `performance` (25 % internal, visibility contrast_presharp),
+окно, `--vsync 0 --no-save`, курсор мыши вне окна (hover-подсветка LEVELS зависит от реального
+указателя: без парковки курсора отличаются 302 px одного hover-текста — не батчинг):
+
+| Экран (сценарий, кадр) | SHA-256 PNG до = после |
+|---|---|
+| MAIN (меню, 5 кадров) | `8fbee5303aba0693c31a0faa06145414f3b2b1690f9bdc3f1928be6d725d7fc7` |
+| LEVELS (`select`, 40) | `ced4170388ae17668f7be73f6ea195c9fb0ac446e2f23addcb25e504b3041a4f` |
+| SETTINGS (`settings`, 40) | `069b71e007f99584f553f68e5323fc3b077a9748e38f6ed2929d17dd3a0b9b48` |
+| FLIGHT (`stage4`, 100, OSD readable) | `0aa1213c16d068f66c800c419a3b14ca71127c72b3ef00733877fa779d47fe63` |
+
+### 33.3 Draw calls (`mt_app: OK`, 1280×720, окно, vsync 0, `race_ring`, preset 5)
+
+| Экран | UI-команд (quad/text/line) | DC до | DC после |
+|---|---:|---:|---:|
+| MAIN (меню) | 482 (434/48/0) | 508 | **66** |
+| LEVELS (`select`, 40) | 133 | 159 | **54** |
+| SETTINGS (`settings`, 40) | 637 | 665 | **54** |
+| FLIGHT (`stage4`, 100) | 73 | 98 | **29** |
+| `stage4` 140 кадров (последний — MAIN) | 482 | 506 | **64** |
+
+В меню без UI (skip-UI A/B) — 26 DC, т.е. UI даёт 40 батчей вместо ~482 draw calls; бюджет
+≤250 DC выполнен на всех экранах (меню — 7,7× снижение).
+
+### 33.4 Время (9600 GT; честно с шумом стенда)
+
+- **CPU `frame_emit_ui`** (временная QPC-инструментация, 60 кадров меню, в коммит не входит):
+  mean 66,3 мкс, median 46,5 мкс, p95 77 мкс, max 1134 мкс (первый кадр — компиляция shader'ов);
+  сборка вершин и отправка GL на CPU — <0,1 мс.
+- **Парный A/B меню** (60 кадров, `--profile`, 3 пары before/after exe, курсор вне окна):
+  before median 18,33 / 22,48 / 21,06 мс, after — 18,81 / 20,15 / 20,93 мс; mean before
+  20,88 / 24,30 / 28,48, after — 20,50 / 21,46 / 22,24 (сессия шумная: 9600 GT/фон/DWM; T-089
+  фиксировал ±10–20 % дрейф; в отдельной серии after median 17,02–17,13 мс). p95 after обычно ниже
+  (22,3–28,6 против 29,5–67,9 у before). Устойчивого прироста FPS на 9600 GT этот замер не
+  доказывает; детерминированный выигрыш — DC и CPU-время UI.
+- **A/B вклад UI-прохода** (after exe против временного `T119_SKIP_UI`, 60 кадров): 1280×720 — UI
+  median 22,29–22,40 против 14,49–17,17 мс (Δ ~5–8 мс); 640×360 — 7,37–8,30 против 4,20–6,24 мс
+  (Δ ~2–4 мс). Остаток — fill-rate полноэкранного alpha-оверлея в native 1280×720 (пиксели
+  сохранены), а не draw-call/CPU: цель <2–3 мс выполнена по CPU и на 640×360, но не строго на
+  1280×720 на 9600 GT (потребует изменения оверлея/визуала вне зоны T-119).
+- **stage4 140 кадров** (полный цикл), пара: before mean 17,89 / median 15,50 / p95 31,93,
+  after — 21,72 / 18,95 / 40,22 (шум сессии); DC 506→64 детерминированно; отдельный прогон after —
+  mean 16,02 / median 13,99 / p95 22,34.
+
+### 33.5 Тесты и гейты (локально: GCC 16.2.0 MinGW + SDL3 3.4.22, Release/Ninja)
+
+- `render_retro_core_unit` — **4001/0** (mock GL, включая новый `test_ui_batching`);
+  `render_retro_post_gl_test` — **429/0** (реальный GL 9600 GT);
+  `render_retro_shader_unit` — **3625/0**; `ui_layer_unit` — **938/0**;
+  `render_golden_test` — **569/569** (пороги SSIM/outlier не менялись);
+  `mt_app_smoke`/`mt_app_gl_smoke`/`mt_app_e2e` — PASS; `ctest -LE slow -j4` — **59/59 PASS**.
+- `check_deps: OK (14 модулей)`, `check_flags: OK (30, gcc)`,
+  `check_symbols: OK (9 библиотек, 64 793 инструкции, windows)`,
+  `check_mojibake: OK (673 файла, бинарных 140)`, `git diff --check` чисто.

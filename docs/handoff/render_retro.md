@@ -3542,3 +3542,44 @@ T-120 не менял пост-шейдеры/`rr_core.c` (изменения `p
   сам `base`-вариант сохранён и компилируется, его визуал не менялся.
 - Микрооптимизации пост-шейдеров/композита и внутренний масштаб — зоны T-115/T-116/T-118/T-123;
   T-120 даёт резерв сцены для 40–50 %/native, но не решает 60 FPS на 9600 GT сам по себе.
+
+## T-119: батчинг UI и меню ≤250 DC (Dev-D/Dev-E)
+
+**Статус:** T-119 (2026-12-21), ветка `task/T-119-ui-batching` (от `deepseek`).
+**Зона:** `src/render/rr_core.c`, `tests/unit/test_rr_core.c`, `tests/unit/test_rr_post_gl.c`,
+`docs/perf/render_retro.md`, `docs/handoff/render_retro.md`. `include/mt_api/*`, `src/ui/*`,
+`shaders/*`, `src/app/*`, `research/` не менялись; новых зависимостей/бинарников нет.
+
+### Реализация
+
+- `frame_emit_ui` (`rr_core.c`): UI draw-list рисуется через общий статический staging-поток
+  (2048 квадов / 8192 вершин, interleaved 9 float x,y,z,u,v,r,g,b,a; ~424 КиБ BSS, без heap) +
+  один статический uint16 IBO (паттерн `0,1,2,0,2,3` на квад, абсолютные индексы). Один
+  `glBufferData(DYNAMIC_DRAW)` на поток; state-run батчи (`ui_quad` solid/textured + GL-текстура +
+  примитив triangles/lines) выводятся `glDrawElements` с offset в IBO или `glDrawArrays(GL_LINES,
+  first, count)`. Painter order сохраняется; OSD-путь (`RR_CMD_GLYPH`/OSD-атлас) по-прежнему
+  сбрасывает поток и работает с клиентскими массивами. VBO/IBO ленивые, удаляются в
+  `rr_shutdown`, сбрасываются в `rr_init`. `include/mt_api/render_retro.h` не менялся.
+- Пиксельная идентичность: PNG до/после на 9600 GT (1280×720, performance, курсор вне окна)
+  побайтово совпали для MAIN/LEVELS/SETTINGS/FLIGHT (SHA-256 в `docs/perf/render_retro.md` §33.2);
+  hover-подсветка LEVELS зависит от реального курсора мыши (302 px) — не батчинг.
+- Замеры (9600 GT, 1280×720, окно, vsync 0, race_ring preset 5): DC меню **508→66**, LEVELS
+  159→54, SETTINGS 665→54, FLIGHT 98→29, `stage4` 506→64; UI-батчей меню 40 (было ~482 draw).
+  CPU `frame_emit_ui` median 46,5 мкс / p95 77 мкс (QPC temp). A/B вклад UI-прохода: 1280×720
+  Δ ~5–8 мс, 640×360 Δ ~2–4 мс — остаток fill-rate полноэкранного alpha-оверлея (пиксели
+  сохранены); цель <2–3 мс выполнена по CPU/на 640×360, на 1280×720 на 9600 GT — нет.
+- Тесты/гейты: `render_retro_core_unit` 4001/0 (новый `test_ui_batching` на mock GL: state-run,
+  layout вершин/индексов, painter order, переполнение 2048→1, шрифтовые страйки, cleanup);
+  `render_retro_post_gl_test` 429/0 (real GL: 66 квадов → 1 draw call, порядок перекрытия,
+  пиксели, детерминизм); `render_retro_shader_unit` 3625/0; `ui_layer_unit` 938/0;
+  `render_golden_test` 569/569; `mt_app_smoke`/`mt_app_gl_smoke`/`mt_app_e2e` PASS;
+  `ctest -LE slow -j4` 59/59; `check_deps` OK (14), `check_flags` OK (30, gcc),
+  `check_symbols` OK (9, 64 793, windows), `check_mojibake` OK (673).
+
+### Ограничения/открытые вопросы
+
+- Меню ≤250 DC достигнуто с большим запасом; время меню на 9600 GT в парных прогонах шумное
+  (дрейф стенда), строгое <2–3 мс для UI-прохода в 1280×720 не доказано из-за полноэкранного
+  alpha-оверлея при сохранении пиксельной идентичности (нужна отдельная задача по оверлею/UI).
+- Поток ограничен 2048 квадами/4096 батчами; при превышении — автоматический сброс и повторный
+  upload (меню/настройки укладываются в один upload).
