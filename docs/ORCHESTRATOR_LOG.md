@@ -1830,3 +1830,12 @@
 - decisions: T-137 done; PR #140 squash 58693ae; бенчмарк работает локально, офлайн, без ИИ-агентов — только запуск программы и логи; timestamp с точностью до мс в каждой записи; готовый комплект в output/t137-benchmark (инструмент, README, план, mt_app.exe, data/levels|presets|assets/ui, MANIFEST); порядок T-137 -> T-122 (приёмка использует логи бенчмарка) сохранён; T-122/T-124 не запускались
 - next: Дождаться CI на main после слияния T-137; затем по указанию PO — T-122 (приёмка с использованием бенчмарка) либо прогон бенчмарка PO на разных ПК
 - refs: T-137; T-122; T-124; PR #140; 58693ae; 3b788d0; ec580c0; f3e512f; 726403a; output/t137-benchmark; L-174
+
+## L-176 — 2026-12-21 — CI на main после T-137 зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Дождаться и зафиксировать CI-прогон на main после слияния T-137 (бенчмарк графики)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50735612898 — success (7/7 job; linux-x64-sdl skipped as designed); betaflight-desktop run 50735612805 — success (2/2); sccache betaflight-windows 254 hits / 0 misses / 0 errors
+- decisions: T-137 принята окончательно; CI на main зелёный; bенчмарк готов в output/t137-benchmark; T-122 следующая (использует бенчмарк), другие задачи не начинались
+- next: Ждать указаний PO: запуск бенчмарка на разных ПК / T-122 приёмка с использованием бенчмарка
+- refs: T-137; T-122; CI 50735612898; CI 50735612805; 58693ae; 20f20f0; L-175
