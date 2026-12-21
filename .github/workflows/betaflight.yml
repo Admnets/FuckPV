@@ -28,18 +28,58 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Init Betaflight 4.5.1 submodule (pinned commit)
+      # T-111: опциональный кэш содержимого submodule Betaflight (только публичные
+      # исходники 4.5.1 + минимальный gitdir HEAD/config без .git/objects). Ключ
+      # привязан к ОС, pinned SHA, версии Betaflight и версии раскладки кэша.
+      # Промах/повреждение кэша — обычный `git submodule update --init` ниже.
+      - name: Restore Betaflight 4.5.1 submodule cache
+        id: bf-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            third_party/betaflight
+            .git/modules/third_party/betaflight/HEAD
+            .git/modules/third_party/betaflight/config
+          key: ${{ runner.os }}-betaflight-4.5.1-77d01ba3b76a22909d5f09cb0628820141f95eaa-v2
+
+      - name: Init Betaflight 4.5.1 submodule (pinned commit, cache fallback)
         run: |
           expected="77d01ba3b76a22909d5f09cb0628820141f95eaa"
-          git submodule update --init --depth 1 third_party/betaflight \
-            || git submodule update --init third_party/betaflight
-          actual="$(git -C third_party/betaflight rev-parse HEAD)"
+          actual=""
+          if [ -e third_party/betaflight/.git ]; then
+            mkdir -p .git/modules/third_party/betaflight/objects .git/modules/third_party/betaflight/refs
+            actual="$(git -C third_party/betaflight rev-parse HEAD 2>/dev/null || true)"
+          fi
+          if [ "$actual" = "$expected" ]; then
+            echo "betaflight submodule restored from cache at pinned commit ($actual)"
+          else
+            echo "betaflight submodule cache miss/invalid (got '${actual:-none}'); using git submodule update"
+            rm -rf third_party/betaflight .git/modules/third_party/betaflight
+            git submodule update --init --depth 1 third_party/betaflight \
+              || git submodule update --init third_party/betaflight
+            actual="$(git -C third_party/betaflight rev-parse HEAD)"
+          fi
           echo "betaflight submodule SHA: $actual"
           if [ "$actual" != "$expected" ]; then
             echo "::error::betaflight submodule SHA mismatch: expected $expected, got $actual"
             exit 1
           fi
           echo "betaflight submodule pinned at $expected (tag 4.5.1; shallow clone has no tags — git describe is not used, D-06)"
+
+      # Кэш сохраняется только при промахе и только для веток этого репозитория:
+      # fork PR не пишут кэш (политика GitHub Actions cache); секретов в кэше нет.
+      - name: Save Betaflight 4.5.1 submodule cache
+        if: >-
+          steps.bf-cache.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            third_party/betaflight
+            .git/modules/third_party/betaflight/HEAD
+            .git/modules/third_party/betaflight/config
+          key: ${{ runner.os }}-betaflight-4.5.1-77d01ba3b76a22909d5f09cb0628820141f95eaa-v2
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -133,19 +173,59 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Init Betaflight 4.5.1 submodule (pinned commit)
+      # T-111: опциональный кэш содержимого submodule Betaflight (только публичные
+      # исходники 4.5.1 + минимальный gitdir HEAD/config без .git/objects). Ключ
+      # привязан к ОС, pinned SHA, версии Betaflight и версии раскладки кэша.
+      # Промах/повреждение кэша — обычный `git submodule update --init` ниже.
+      - name: Restore Betaflight 4.5.1 submodule cache
+        id: bf-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            third_party/betaflight
+            .git/modules/third_party/betaflight/HEAD
+            .git/modules/third_party/betaflight/config
+          key: ${{ runner.os }}-betaflight-4.5.1-77d01ba3b76a22909d5f09cb0628820141f95eaa-v2
+
+      - name: Init Betaflight 4.5.1 submodule (pinned commit, cache fallback)
         shell: bash
         run: |
           expected="77d01ba3b76a22909d5f09cb0628820141f95eaa"
-          git -c core.autocrlf=false submodule update --init --depth 1 third_party/betaflight \
-            || git -c core.autocrlf=false submodule update --init third_party/betaflight
-          actual="$(git -C third_party/betaflight rev-parse HEAD)"
+          actual=""
+          if [ -e third_party/betaflight/.git ]; then
+            mkdir -p .git/modules/third_party/betaflight/objects .git/modules/third_party/betaflight/refs
+            actual="$(git -C third_party/betaflight rev-parse HEAD 2>/dev/null || true)"
+          fi
+          if [ "$actual" = "$expected" ]; then
+            echo "betaflight submodule restored from cache at pinned commit ($actual)"
+          else
+            echo "betaflight submodule cache miss/invalid (got '${actual:-none}'); using git submodule update"
+            rm -rf third_party/betaflight .git/modules/third_party/betaflight
+            git -c core.autocrlf=false submodule update --init --depth 1 third_party/betaflight \
+              || git -c core.autocrlf=false submodule update --init third_party/betaflight
+            actual="$(git -C third_party/betaflight rev-parse HEAD)"
+          fi
           echo "betaflight submodule SHA: $actual"
           if [ "$actual" != "$expected" ]; then
             echo "::error::betaflight submodule SHA mismatch: expected $expected, got $actual"
             exit 1
           fi
           echo "betaflight submodule pinned at $expected (tag 4.5.1; shallow clone has no tags — git describe is not used, D-06)"
+
+      # Кэш сохраняется только при промахе и только для веток этого репозитория:
+      # fork PR не пишут кэш (политика GitHub Actions cache); секретов в кэше нет.
+      - name: Save Betaflight 4.5.1 submodule cache
+        if: >-
+          steps.bf-cache.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            third_party/betaflight
+            .git/modules/third_party/betaflight/HEAD
+            .git/modules/third_party/betaflight/config
+          key: ${{ runner.os }}-betaflight-4.5.1-77d01ba3b76a22909d5f09cb0628820141f95eaa-v2
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:

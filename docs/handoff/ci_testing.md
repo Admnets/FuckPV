@@ -348,13 +348,92 @@ esearch/; архив не
   пропущено); ctest -LE slow -j 4 → 45/45 PASS; check_deps.py/check_flags.py/
   check_symbols.py → OK.
 
-## 11. T-109: пилот внешнего кэша компиляции (sccache)
+## 11. T-111: опциональный кэш submodule Betaflight 4.5.1 в `betaflight.yml`
+
+**Дата:** 2026-12-21. **Задача:** T-111 (P3 из `docs/current_research/07_build_speedup/report.md`
+§3.2/§10.1). **Зона:** `.github/workflows/betaflight.yml`, `docs/handoff/ci_testing.md`.
+
+### 11.1 Устройство
+
+- В оба job'а (`betaflight-desktop` Linux, `betaflight-windows` Windows) добавлены
+  `actions/cache/restore` и `actions/cache/save` (commit SHA
+  `0057852bfaa89a56745cba8c7296529d2fc39830`, v4.3.0) перед шагом инициализации submodule.
+- Кэшируется содержимое `third_party/betaflight` (публичные исходники Betaflight 4.5.1) и
+  минимальный gitdir: только `.git/modules/third_party/betaflight/HEAD` и
+  `.git/modules/third_party/betaflight/config` (без `.git/objects`/`refs`; версия раскладки v2;
+  в v1 `7fd145d` кэшировался gitdir целиком с исключением `objects`, ключ был `-v1`).
+- Ключ: `${{ runner.os }}-betaflight-4.5.1-77d01ba3b76a22909d5f09cb0628820141f95eaa-v2` — ОС,
+  версия Betaflight, pinned SHA, версия раскладки; без `restore-keys` и изменчивых ref.
+- Шаг Init: если `third_party/betaflight/.git` есть — создаются пустые
+  `.git/modules/third_party/betaflight/{objects,refs}`, читается `rev-parse HEAD`; при совпадении
+  с `expected = 77d01ba3…` срабатывает попадание кэша; иначе (промах/повреждение) — прежний
+  `git submodule update --init --depth 1` с `--init`-fallback. **Финальная жёсткая проверка SHA
+  выполняется всегда** (`::error::… SHA mismatch` + `exit 1` при несовпадении).
+- `Save` выполняется только при `steps.bf-cache.outputs.cache-hit != 'true'` и не для fork PR
+  (`github.event_name != 'pull_request' || head.repo.full_name == github.repository`); секреты не
+  используются (`permissions: contents: read`).
+
+### 11.2 Фактические прогоны и замеры (GitHub Actions, 2026-12-21)
+
+Базовое значение до T-111 (research 07 §4.2, run 50527928371/50527928385): шаг инициализации
+submodule — 5 с (Linux), 7 с (Windows).
+
+| Коммит | Прогон | Событие | Поведение кэша | Job | Restore | Init | Save | Итог job |
+|---|---|---|---|---|---|---|---:|---|
+| `7fd145d` (v1) | 50702540370 | workflow_dispatch | cold miss | Linux | ~1 с | 4,69 с | ~1,1 с | success |
+| `7fd145d` (v1) | 50702540370 | workflow_dispatch | cold miss | Windows | ~1 с | 8,65 с | ~3,3 с | success |
+| `7fd145d` (v1) | 50702616469 | workflow_dispatch | warm hit | Linux | 3 с | 0,01 с | skipped | success |
+| `7fd145d` (v1) | 50702616469 | workflow_dispatch | warm hit | Windows | 2 с | 0,27 с | skipped | success |
+| `7fd145d` (v1) | 50701626957 | pull_request | cold miss | Linux | <1 с | 4,82 с | ~1,6 с | failure (тесты, см. 11.3) |
+| `7fd145d` (v1) | 50701626957 | pull_request | cold miss | Windows | 1 с | 6,68 с | ~2,7 с | success |
+| `f46b8c5` (v2) | 50702951707 | pull_request | cold miss | Linux | <1 с | 5,80 с | ~1,0 с | success |
+| `f46b8c5` (v2) | 50702951707 | pull_request | cold miss | Windows | 1 с | 7,10 с | ~2,6 с | success |
+| `f46b8c5` (v2) | 50703218242 | workflow_dispatch | cold miss | Linux | <1 с | 5,16 с | ~1,8 с | success |
+| `f46b8c5` (v2) | 50703218242 | workflow_dispatch | cold miss | Windows | <1 с | 6,59 с | ~2,0 с | success |
+| `f46b8c5` (v2) | 50703265078 | workflow_dispatch | warm hit | Linux | 1 с | 0,014 с | skipped | success |
+| `f46b8c5` (v2) | 50703265078 | workflow_dispatch | warm hit | Windows | 3 с | 0,305 с | skipped | success |
+
+Как считалось: по шагам job'ов (`gh run view <id> --json jobs`) и строкам логов
+(`betaflight submodule …`, `Cache saved/restored …`). В warm hit Init не запускает `git submodule
+update` и логирует `betaflight submodule restored from cache at pinned commit
+(77d01ba3b76a22909d5f09cb0628820141f95eaa)`; в cold miss — `cache miss/invalid (got 'none'); using
+git submodule update` и тот же SHA после клона. Во всех перечисленных прогонах в логах
+`betaflight submodule SHA: 77d01ba3b76a22909d5f09cb0628820141f95eaa` (SHA-контроль подтверждён).
+
+Вывод по замерам:
+- warm hit убирает клонирование submodule целиком: Init 0,01–0,3 с вместо 5–8 с, но Restore занимает
+  1–3 с; чистый выигрыш по шагам кэша ≈ 2–4 с на job (небольшой на фоне тестов и прочих шагов —
+  соответствует ожиданию research 07: приоритет 3);
+- cold miss добавляет шаг Save (~1–3 с) — разовая цена на область видимости кэша;
+- v2 (минимальный gitdir без objects) работает: warm hit подтверждён, SHA-контроль проходит,
+  fallback на `git submodule update` в прогонах не потребовался (промах — только на пустом кэше);
+- **область видимости кэша GitHub Actions:** кэш, сохранённый в PR-прогоне (`pull_request`),
+  не виден запускам `workflow_dispatch` на ветке (после сохранения в 50702951707 прогон
+  50703218242 на той же ветке получил cold miss); в пределах одного ref кэш переиспользуется
+  (50703265078 — warm hit после 50703218242). Для main это означает: первый push-прогон после
+  слияния сохранит кэш, последующие push/PR этого репозитория будут попадать (с учётом политики
+  fork PR).
+
+### 11.3 Проверки PR #132
+
+- PR-прогон `betaflight-desktop` 50702951707 (`f46b8c5`): **success**, оба job'а
+  (`betaflight-desktop` Linux 56 с, `betaflight-windows` Windows 119 с).
+- PR-прогон `ci` 50702951708 (`f46b8c5`): **success**; `linux-x64`, `linux-arm64` (QEMU, 7 м 14 с),
+  `wasm-node`, `windows-msvc`, `windows-clangcl-cleanroom`, `llvmpipe-smoke` — success,
+  `linux-x64 slow` — skipped (не запускается на PR по регламенту).
+- Промежуточный PR-прогон 50701626957 (`7fd145d`, v1): `betaflight-windows` success,
+  `betaflight-desktop` Linux — **failure** не из-за кэша: `ground_support_test`, `FAIL: perf:
+  cp_step contact <= 25 us/tick` (25,382 мкс/тик при пороге 25; wall-perf флейк на runner'е,
+  зона T-125, не затрагивалась). Повторный PR-прогон на `f46b8c5` (50702951707) — зелёный.
+- Локальные проверки: `python -c "import yaml; yaml.safe_load(open('.github/workflows/betaflight.yml'))"`
+  → PASS; `bash -n` init-скрипта → PASS; `git diff --check` → PASS.
+## 12. T-109: пилот внешнего кэша компиляции (sccache)
 
 **Дата:** 2026-12-21. **Задача:** T-109 (Queue 2 ускорения сборки). **Зона:** `CMakeLists.txt`,
 `CMakePresets.json`, `.github/workflows/{ci,betaflight}.yml`, `docs/DEV_SETUP.md`,
 `docs/handoff/ci_testing.md`; ADR-041 — зона оркестратора.
 
-### 11.1. Выбор инструмента (факты)
+### 12.1. Выбор инструмента (факты)
 
 - Замеры локально (Windows, Ryzen 5 3600, `-j6`, cleanroom `MT_ENABLE_SDL=OFF`, 113
   компиляций C): **sccache v0.22.0** — GCC: тёплый build 6,4–7,2 с против 13,9–15,1 с без
@@ -375,7 +454,7 @@ esearch/; архив не
   кэшированной сборке — OK (30 gcc). Пресет `windows-clangcl-cleanroom-cache`
   (наследует `windows-clangcl-cleanroom`).
 
-### 11.2. Интеграция в CMake и CI
+### 12.2. Интеграция в CMake и CI
 
 - CMake: `MT_COMPILER_CACHE` (OFF по умолчанию), `MT_COMPILER_CACHE_TOOL=auto|sccache|ccache`,
   `MT_COMPILER_CACHE_PROGRAM`; при ON и отсутствии инструмента — warning и сборка без
@@ -404,7 +483,7 @@ esearch/; архив не
   submodule не инициализирован в worktree); MSVC cl не включался в пилот (не замерялся);
   реальный эффект и hit/miss в CI подтвердит один прогон на main (шаг Build 13–20 с,
   доминируют тесты).
-## 12. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
+## 13. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
 
 **Дата:** 2026-12-21. **Задача:** T-110. **Зона:** `CMakeLists.txt`, `docs/DEV_SETUP.md`,
 `docs/handoff/ci_testing.md`. Цель — отключить неиспользуемые проектом подсистемы SDL3 без
