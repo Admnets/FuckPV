@@ -1794,3 +1794,12 @@
 - decisions: T-142 — research/audit (инструменты: clang-tidy, Clang Static Analyzer/scan-build, GCC -fanalyzer, cppcheck, PVS-Studio/CodeQL/semgrep, AST clang-query/libclang/Clang Plugin/tree-sitter/ast-grep, IWYU, nm/objdump/dumpbin/, ld --print-gc-sections, wasm-objdump, gcov/llvm-cov, jscpd, lizard/radon, ruff/pyflakes/vulture/mypy/bandit, ASan/UBSan/MSan, valgrind/Dr.Memory, perf/ETW/PGO, фаззинг парсеров; инструменты разрешены любые; новые зависимости/конфиги в репо/CI — через ADR; include/mt_api заморожен, research/ и third_party/ вне ревизии); T-143 — рефакторинг по отчёту T-142 волнами/PR по зонам; оба статуса planned, post-Stage-4/P2 (техдолг), старт после Stage 4/AUDIT-010
 - next: После закрытия Stage 4 запустить T-142 (Deep Researcher/независимый аудитор); сейчас дождаться CI на main
 - refs: T-142; T-143; L-170; AGENTS.md §14; include/mt_api; docs/current_research/10_anti_bloatware
+
+## L-172 — 2026-12-21 — CI на main после слияния hy4-p0-parity зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Дождаться и зафиксировать один CI-прогон на main после слияния ветки hy4-p0-parity (T-126…T-131, T-138) по §15.4
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50726176862 — success (7/7 job; linux-x64-sdl skipped as designed); betaflight-desktop run 50726176931 — success (2/2); sccache: betaflight-windows 228 hits/26 misses/0 errors; локальные гейты hy4 до слияния: ctest 60/60 PASS, check_deps/flags/symbols/mojibake OK
+- decisions: Ветка hy4-p0-parity принята в main окончательно; CI на main зелёный; T-126…T-131 и T-138 — done; T-001-hy4-p0-parity закрыт как дубль T-140; T-142/T-143 (anti-bloatware) запланированы post-Stage-4
+- next: Ждать указаний PO: T-122/T-123/T-132…T-137 и AUDIT-010 остаются planned; T-142/T-143 — после закрытия Stage 4
+- refs: T-126; T-127; T-128; T-129; T-130; T-131; T-138; T-140; T-142; T-143; CI 50726176862; CI 50726176931; 56f54ce; 45cbabd; L-170; L-171
