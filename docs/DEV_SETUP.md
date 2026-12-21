@@ -367,15 +367,16 @@ Golden: `tests/determinism/golden/*.hashes`.
   менялся. См. `docs/handoff/fc_sitl.md`.
 - CI-матрица активирована в `.github/workflows/ci.yml` (T-007): `linux-x64`, `linux-arm64`
   (QEMU), `wasm-node` (Emscripten 7.0.5 + Node 24 + wabt), `windows-msvc`,
-  `windows-clangcl-cleanroom` (T-108, clang-cl 20.1.8); desktop-путь —
-  `.github/workflows/betaflight.yml` (`push` в `main` + `pull_request`, SHA submodule
-  проверяется жёстко); см. §10.
+  `windows-clangcl-cleanroom` (T-108, clang-cl 20.1.8), `linux-x64-sdl` (T-112, только
+  schedule/workflow_dispatch); desktop-путь — `.github/workflows/betaflight.yml` (`push` в
+  `main` + `pull_request`, SHA submodule проверяется жёстко); см. §10.
 
 ## 10. CI (`.github/workflows/ci.yml`)
 
 Триггеры: `push` в `main`, `pull_request`, `workflow_dispatch`, ночной `schedule` (T-046, для
 полного `slow`-job'а); права `contents: read`; concurrency по `github.ref` (новый push отменяет
-предыдущий прогон).
+предыдущий прогон). Job `linux-x64-sdl` (T-112) исполняется только на `schedule` и
+`workflow_dispatch` (на PR/push пропускается `if:`, в обязательные PR-проверки не входит).
 
 | Джоб | Окружение | Что проверяет |
 |---|---|---|
@@ -386,6 +387,7 @@ Golden: `tests/determinism/golden/*.hashes`.
 | `windows-clangcl-cleanroom` (T-108) | windows-latest, `ilammy/msvc-dev-cmd` (pin SHA), LLVM/clang-cl **20.1.8** + `lld-link` 20.1.8 (`llvm-nm`/`llvm-objdump`; проверка версий, при несовпадении — официальный релиз `llvmorg-20.1.8`, T-104) | configure через preset `windows-clangcl-cleanroom` (cleanroom, без betaflight) → build → `ctest -LE slow -j 4` (54 теста: 48 passed, 6 GL-зависимых skipped как в `windows-msvc`; CPU-golden и `det_*` проходят) → `check_deps`, `check_flags --compile-commands`, `check_symbols --platform windows`; build CPU sum 75,46–89,84 с / 150 задач; ~2× меньше CPU на полной сборке с SDL, чем MinGW GCC (T-103) |
 | `linux-x64-slow` (T-046) | ubuntu-latest, GCC, Python 3.12; `if:` push `main` / `schedule` / `workflow_dispatch` (НЕ на PR) | configure default cleanroom → build → `ctest -L slow -j 2` (полный double-run детерминизма: `level_race_ring_test_slow`, `level_bando_test` после T-041; timeout 30 мин) → артефакт hash-логов |
 | `llvmpipe-smoke` (T-047) | ubuntu-latest, GCC, Python 3.12, Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`) | configure default cleanroom → build `mt_gl_smoke`/`mt_ref_render` → probe EGL surfaceless без X (`GL_RENDERER=.*llvmpipe`) → `xvfb-run -a ctest -R '^(mt_gl_smoke_test\|render_golden_test)$' -V` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe` (SKIP 77/не-llvmpipe = fail) → bench synthetic + `race_ring`/`bando` → артефакт `llvmpipe-smoke-logs` |
+| `linux-x64-sdl` (T-112) | ubuntu-latest, GCC, Python 3.12, X11/GLX/udev dev (`libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev libudev-dev libgl-dev libglx-dev libopengl-dev`) + Mesa llvmpipe/EGL/GLX/Xvfb; `if:` только `schedule` / `workflow_dispatch` (на PR/push — skipped), timeout 45 мин | init `third_party/SDL` с проверкой SHA `4efb4a0…` → configure `-DMT_ENABLE_SDL=ON -DMT_FC_BACKEND=cleanroom` → verify `platform_hid_backend_desktop.c` и `SDL_VIDEO_OPENGL_GLX`/`SDL_VIDEO_DRIVER_X11` → полная сборка → `xvfb-run -a` ctest 8 целевых тестов (`platform_hid_smoke`, `platform_hid_bench`, `mt_app_smoke`, `mt_app_gl_smoke`, `mt_app_e2e`, `mt_gl_smoke_test`, `render_golden_test`, `render_stress_scene_test`) с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe MT_APP_REQUIRE_GL=1`, SKIP = fail → артефакт `sdl-desktop-logs`; run `50702552144` success (2м20с, 8/8 PASS) |
 
 Метки CTest (T-046): `level` — все level-тесты (fast и slow; исключаются в QEMU ARM64 и
 betaflight-job'ах), `slow` — только полный double-run (`ctest -L slow`). Default-набор —
@@ -396,6 +398,14 @@ betaflight-job'ах), `slow` — только полный double-run (`ctest -L
 артефактом `hashes-<job>`. Локальный аналог — команды из §3–§6; для ARM64 дополнительно
 `qemu-aarch64` и `binutils-aarch64-linux-gnu`. Замеры/профилирование T-046 и бюджеты —
 `docs/handoff/ci_testing.md`.
+
+Локальный аналог `linux-x64-sdl` (T-112): инициализировать `git submodule update --init --depth 1
+third_party/SDL` (pinned `4efb4a0…`), затем `cmake -S . -B build/linux-sdl -G Ninja
+-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DMT_ENABLE_SDL=ON -DMT_FC_BACKEND=cleanroom
+-DPython3_EXECUTABLE="$(which python3)"`, `cmake --build build/linux-sdl` и ctest целевого набора
+под `xvfb-run -a` с `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe
+MT_APP_REQUIRE_GL=1` (подробно — `docs/handoff/ci_testing.md` §11; на Windows с GCC 16.2.0 и SDL
+`ctest -LE slow -j 4` — 59/59 PASS).
 
 Примечание (T-007/T-010): `scripts/check_symbols.py` исправлен — парсер `wasm-objdump -d`
 разбирает фактический формат строк (`<addr>: <bytes> | <mnemonic>`), с T-010 (A-001) считает

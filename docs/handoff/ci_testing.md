@@ -536,3 +536,62 @@ Tray нет. `SDL_HIDAPI=ON`, `SDL_HIDAPI_LIBUSB=OFF`, `SDL_VIDEO/JOYSTICK/EVENT
 - Примечание: локально установлен clang-cl 23.1.3 (C:\Program Files\LLVM\bin); закреплённый
   в проекте 20.1.8 в этой среде отсутствовал, поэтому clang-проверка выполнена на 23.1.3
   (T-105 pragma делает сборку `rr_core.c` безопасной); GCC 16.2.0 — основной тулчейн замеров.
+
+## 14. T-112: job `linux-x64-sdl` — SDL3 desktop (nightly/manual)
+
+**Дата:** 2026-12-21. **Задача:** T-112 (покрытие CI, Queue 2, P3). **Зона:** `.github/workflows/ci.yml`
+(новый job-блок), `docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`.
+
+- **Назначение:** покрытие реального desktop-бэкенда, которого нет в быстрых job'ах:
+  `MT_ENABLE_SDL=ON`, SDL3 3.4.22 (`third_party/SDL`, pinned commit
+  `4efb4a0d95e8187a77f2574d197e6843e483c5bf`), `platform_hid` desktop (SDL3 HIDAPI) и
+  `mt_window_sdl`, окно/GL и e2e. Существующие job'ы (`linux-x64`, `linux-arm64`,
+  `wasm-node`, `windows-msvc`, `windows-clangcl-cleanroom`, `linux-x64-slow`,
+  `llvmpipe-smoke`) и их триггеры не изменены: SDL-субмодуль они не инициализируют
+  (`platform_hid` остаётся виртуальным). Стоимость SDL3 ~61–166 с CPU
+  (`docs/current_research/07_build_speedup/report.md` §3.2), поэтому job не в PR-пайплайне.
+- **Триггер:** только `schedule` (ночной `0 3 * * *`) и `workflow_dispatch`;
+  `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'` —
+  на `pull_request`/`push` job пропускается (skipped). В обязательные PR-проверки не входит
+  (перевод — отдельное решение PO). `timeout-minutes: 45`; actions закреплены на commit SHA
+  как в остальных job'ах.
+- **Окружение:** `ubuntu-latest`, GCC, Python 3.12; apt: `ninja-build cmake gcc binutils
+  pkg-config`, X11 dev (`libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev
+  libxrandr-dev libxrender-dev libxss-dev libxtst-dev`), `libudev-dev`, OpenGL/GLX dev
+  (`libgl-dev libglx-dev libopengl-dev`), Mesa llvmpipe/EGL/GLX/Xvfb (`libegl1 libegl-mesa0
+  libgl1 libgl1-mesa-dri libglx-mesa0 mesa-utils xvfb`). Без `libgl-dev/libglx-dev/libopengl-dev`
+  SDL3 собирается с `SDL_OPENGL OFF`/`SDL_VIDEO_OPENGL_GLX` не определён, и
+  `SDL_CreateWindow` с OpenGL падает (`SDL not configured with OpenGL/GLX support`).
+- **Шаги:** init `third_party/SDL` с проверкой SHA; configure `-DMT_ENABLE_SDL=ON
+  -DMT_FC_BACKEND=cleanroom`; verify: `MT_ENABLE_SDL=ON`, `SDL_HIDAPI=ON`, `SDL_STATIC=ON`,
+  `platform_hid_backend_desktop.c` в `compile_commands.json`, в `SDL_build_config.h` определены
+  `SDL_VIDEO_DRIVER_X11`, `SDL_VIDEO_OPENGL`, `SDL_VIDEO_OPENGL_GLX`; полная сборка; ctest
+  целевого набора из 8 тестов под `xvfb-run -a -s "-screen 0 1280x720x24"` с
+  `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MT_GL_REQUIRE_RENDERER=llvmpipe
+  MT_APP_REQUIRE_GL=1`, `--no-tests=error`, затем grep-проверка, что каждый из 8 тестов
+  `Passed` (не SKIP) и `100% tests passed ... out of 8`; артефакт `sdl-desktop-logs`
+  (`sdl_desktop_ctest.log`, retention 14 дней, выгружается и при падении).
+- **Целевой набор (8):** `platform_hid_smoke`, `platform_hid_bench`, `mt_app_smoke`,
+  `mt_app_gl_smoke`, `mt_app_e2e`, `mt_gl_smoke_test`, `render_golden_test`,
+  `render_stress_scene_test`.
+- **Факт (workflow_dispatch):** run `50702552144`, job `156454552277` — **success**, 2м20с
+  (00:42:03–00:44:23 UTC): deps 35 с, configure 32 с, verify <1 с, build 38 с, test 26 с.
+  ctest 8/8 PASS за 24,59 с: `render_golden_test` 12,74 с, `mt_app_e2e` 5,29 с,
+  `mt_app_gl_smoke` 2,06 с, `mt_app_smoke` 2,30 с, `mt_gl_smoke_test` 0,65 с,
+  `render_stress_scene_test` 1,36 с, `platform_hid_smoke` <0,01 с, `platform_hid_bench` 0,14 с.
+- **Локальная проверка (Windows, GCC 16.2.0, SDL submodule инициализирован, отдельный
+  build-каталог вне репо):** configure `-DMT_ENABLE_SDL=ON -DMT_FC_BACKEND=cleanroom` → build
+  433 задач → `ctest -LE slow -j 4` — **59/59 PASS** (включая все 8 SDL-тестов на аппаратном GL:
+  `platform_hid_smoke`, `platform_hid_bench`, `mt_app_smoke`, `mt_app_gl_smoke`, `mt_app_e2e`,
+  `mt_gl_smoke_test`, `render_golden_test`, `render_stress_scene_test`).
+- **Отклонения:**
+  - `mt_test_frames_test` в job не входит: известное ограничение T-072 — capture-after-post
+    только Windows/реальный GL; в Linux headless EGL pbuffer 1×1 даёт чёрный кадр (32 FAIL),
+    к SDL отношения не имеет. Тест остаётся в Windows-покрытии/локально; в `linux-x64` он SKIP.
+  - Первый прогон `50701545239` (job `156451351115`) — red: не были установлены
+    OpenGL/GLX dev-пакеты (`SDL_OPENGL OFF`) и полный default-набор включал
+    `mt_test_frames_test`; исправлено в `a923e82` (пакеты `libgl-dev libglx-dev libopengl-dev`,
+    целевой набор `-R`).
+  - В run `50701545239` job `linux-x64` дал flaky `ground_support_test` (perf-бюджет
+    `cp_step contact <= 25 us/tick`: 25,083 мкс/тик под параллельной нагрузкой на runner'е);
+    к T-112 не относится, в run `50702552144` `linux-x64` зелёный.
