@@ -323,6 +323,30 @@ void cb_reset(cb_world* w, const cb_desc* desc, const mt_pose* spawn, uint64_t s
 
 /* ---------- geometry ---------- */
 
+void cb_obb_update_bounds(cb_obb* o) {
+    if (!o) return;
+    mt_vec3 ex = cb_v3(1.0f, 0.0f, 0.0f);
+    mt_vec3 ey = cb_v3(0.0f, 1.0f, 0.0f);
+    mt_vec3 ez = cb_v3(0.0f, 0.0f, 1.0f);
+    mt_vec3 wx, wy, wz;
+    mt_quat_rotate_vec3(&wx, o->rot, ex);
+    mt_quat_rotate_vec3(&wy, o->rot, ey);
+    mt_quat_rotate_vec3(&wz, o->rot, ez);
+    float hx = o->half.x, hy = o->half.y, hz = o->half.z;
+    float exx = (mt_fabsf(wx.x) * hx + mt_fabsf(wy.x) * hy + mt_fabsf(wz.x) * hz);
+    float exy = (mt_fabsf(wx.y) * hx + mt_fabsf(wy.y) * hy + mt_fabsf(wz.y) * hz);
+    float exz = (mt_fabsf(wx.z) * hx + mt_fabsf(wy.z) * hy + mt_fabsf(wz.z) * hz);
+    exx = exx * 1.0001f + 1.0e-4f;
+    exy = exy * 1.0001f + 1.0e-4f;
+    exz = exz * 1.0001f + 1.0e-4f;
+    o->aabb_mn[0] = o->center.x - exx;
+    o->aabb_mn[1] = o->center.y - exy;
+    o->aabb_mn[2] = o->center.z - exz;
+    o->aabb_mx[0] = o->center.x + exx;
+    o->aabb_mx[1] = o->center.y + exy;
+    o->aabb_mx[2] = o->center.z + exz;
+}
+
 mt_status cb_world_set_materials(cb_world* w, const cb_material* mats, uint32_t count) {
     if (!w || !mats) return MT_ERR_INVALID;
     if (w->finalized) return MT_ERR_CONFIG;
@@ -428,6 +452,7 @@ mt_status cb_world_add_obb(cb_world* w, const cb_obb_desc* obb, uint32_t* out_in
     o->material = obb->material_id;
     o->flags = obb->flags;
     o->mass_kg = obb->mass_kg;
+    cb_obb_update_bounds(o);
     if (out_index) *out_index = w->obb_count;
     w->obb_count++;
     return MT_OK;
@@ -490,6 +515,7 @@ mt_status cb_world_move_obb(cb_world* w, uint32_t index, mt_vec3 center, mt_quat
     o->vel = cb_v3(delta.x / dt, delta.y / dt, delta.z / dt);
     o->center = center;
     o->rot = rot;
+    cb_obb_update_bounds(o);
     return MT_OK;
 }
 

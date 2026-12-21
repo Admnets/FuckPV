@@ -252,3 +252,90 @@ T-116/T-118 в ней отсутствуют: шейдеры/пост-цепоч
   SKIP 77; `check_deps` OK (14), `check_flags` OK (30, gcc), `check_symbols`
   OK (9 библиотек, 63 368 инструкций), `check_mojibake` OK (659 файлов,
   140 бинарных), `git diff --check` чисто, clang-cl `/Zs /W4 /WX` PASS.
+
+
+
+## 9. T-121 (2026-12-21): CPU-стоимость кадра bando (cleanroom и Betaflight)
+
+**Стенд:** Windows 10 x64, AMD Ryzen 5 3600, GPU NVIDIA GeForce 9600 GT (драйвер
+21.21.13.4201, GL 3.3.0), clang-cl 20.1.8 + lld-link 20.1.8, Release/Ninja, SDL3 3.4.22;
+сборки `C:\Temp\fpv-wt-T121-clean` (cleanroom) и `C:\Temp\fpv-wt-T121-bf` (betaflight,
+bf-src 4.5.1 + патчи 0001–0023). Настройки графики по умолчанию (пресет `performance`,
+`internal_scale=25`, окно `window`), `--no-save`.
+
+**Команды (каждый пункт — 3 последовательных повтора, ниже медианы):**
+
+```text
+mt_app --headless --scenario stage4-bando --frames 600 --width 1280 --height 720 \
+       --no-save --profile --profile-cpu
+mt_app --scenario stage4-bando --frames 140 --width 1280 --height 720 --vsync 0 \
+       --no-save --profile --profile-cpu
+mt_app --scenario stage4-bando --frames 140 --width 1920 --height 1080 --vsync 0 \
+       --no-save --profile --profile-cpu
+```
+
+Новый диагностический флаг `--profile-cpu` (T-121) печатает строку `mt_app: PROFILE_CPU`
+со средним CPU-разложением кадра по `mt_app_now_ns()` (QPC): `tick_ms` (сумма
+`sim_step_tick`), `hid_ms` (`hid_tick_begin` → `hid_to_rc` → `rc_frame_to_fc`),
+`fc_set_rc_ms`, `cp_step_ms`, `sensors_ms` (`mt_sim_fc_fill_sensors`), `fc_step_ms`,
+`tick_other_ms`, `pre_ms` (опрос/запросы перед тиками + `app_inject_frame_hid`),
+`ui_update_ms`, `ui_build_ms` (`app_build_ui_frame`), `build_frame_ms`, `render_ms`
+(`rr_render_frame`), `swap_ms` (`mt_app_gl_swap`), `frame_total_ms` (`app_process_frame`).
+Без `--profile-cpu` поведение, вывод и `--profile` не меняются. `frame_total_ms` не
+включает `render_ms`/`swap_ms`; `render_ms` в окне — время главного потока внутри
+`rr_render_frame` и включает ожидание/блокировку GL-драйвера 9600 GT (GPU-bound), а не
+CPU-цепочку физики/FC.
+
+### 9.1 Headless, `stage4-bando`, 600 кадров (медиана 3 повторов, мс/кадр)
+
+| Метрика | cleanroom до | cleanroom после | Betaflight до | Betaflight после |
+|---|---:|---:|---:|---:|
+| `PROFILE` mean (интервал кадра) | 5,142 | **1,558** | 8,863 | **1,593** |
+| `tick_ms` (`sim_step_tick`) | 5,053 | **1,463** | 8,741 | **1,500** |
+| `hid_ms` (HID → `rc_frame_to_fc`) | 0,015 | 0,015 | 0,018 | 0,015 |
+| `fc_set_rc_ms` | 0,005 | 0,005 | 0,005 | 0,005 |
+| `cp_step_ms` | 4,969 | **1,375** | 8,561 | **1,350** |
+| `sensors_ms` (`mt_sim_fc_fill_sensors`) | 0,005 | 0,005 | 0,006 | 0,005 |
+| `fc_step_ms` | 0,059 | 0,060 | 0,151 | 0,126 |
+| `pre_ms` (poll/requests/inject HID) | 0,008 | 0,008 | 0,011 | 0,010 |
+| `ui_build_ms` (`ui_build` + `ui_emit`) | 0,076 | 0,080 | 0,095 | 0,076 |
+| `frame_total_ms` (`app_process_frame`) | 5,142 | **1,558** | 8,857 | **1,592** |
+
+p95 интервала кадра (`PROFILE`) — cleanroom 5,843 → 1,996 мс; Betaflight 13,113 → 2,083 мс.
+В T-121 изменён только `core_body`: OBB-broadphase по консервативному world-AABB
+(см. `docs/perf/core_physics.md`); `fc_sitl`, `mt_sim_fc`, `sim_step_tick` и UI не
+менялись. В полёте (сценарий `stage4-bando`, 90 кадров, преимущественно полёт, headless):
+cleanroom 4,884 → 1,767 мс/кадр (`cp_step` 4,697 → 1,589, `fc_step` 0,051 → 0,049);
+Betaflight 5,207 → 2,072 мс/кадр (`cp_step` 4,909 → 1,768, `fc_step` 0,141 → 0,134).
+Цель T-121 — CPU-цепочка кадра bando ≤3–4 мс — выполнена с запасом: 1,56–1,59 мс
+(весь `app_process_frame` в headless) и 1,77–2,07 мс в полётном участке.
+
+### 9.2 Окно GL, `stage4-bando`, 140 кадров, vsync 0 (медиана 3 повторов)
+
+| Разрешение | Бэкенд | `tick_ms` до → после | `cp_step_ms` до → после | `frame_total_ms` до → после | `PROFILE` mean (GPU-bound), мс до → после |
+|---|---|---:|---:|---:|---:|
+| 1280×720 | cleanroom | 4,182 → 1,314 | 4,112 → 1,245 | 4,893 → 2,044 | 19,847 → 18,083 |
+| 1280×720 | Betaflight | 4,449 → 1,451 | 4,273 → 1,302 | 5,744 → 2,190 | 25,430 → 16,957 |
+| 1920×1080 | cleanroom | 4,132 → 1,310 | 4,063 → 1,242 | 4,953 → 2,109 | 29,408 → 29,350 |
+| 1920×1080 | Betaflight | 4,408 → 1,429 | 4,233 → 1,289 | 5,316 → 2,229 | 34,366 → 28,571 |
+
+В оконном GL-прогоне `frame_total_ms` включает `pre_ms` (в окне ~0,6–0,7 мс: hot-plug/
+события/HID-опрос), `ui_build_ms` (~0,06–0,07 мс) и тики; `render_ms` (14–27 мс) —
+ожидание GL-драйвера/GPU на 9600 GT и в цель CPU-цепочки не входит. После оптимизации
+CPU-цепочка приложения в полёте/меню — 1,6–2,2 мс/кадр; суммарный кадр 1080p остаётся
+GPU/present-bound (см. RESEARCH-09, T-115…T-120/T-122).
+
+### 9.3 Детерминизм и проверки T-121
+
+- Хеши до/после совпадают байт-в-байт: cleanroom headless600 `cp_hash=0x4502bc443fe4444e`,
+  `fc_hash=0xf2f0dc5740f0b3a7`; cleanroom GL140 `cp_hash=0xf2c750f5697c5951`,
+  `fc_hash=0xa0457522ed44b275`; Betaflight headless600 `cp_hash=0x4cc5fe6c2e203283`,
+  `fc_hash=0xf7ef3f549c96ea33`; Betaflight GL140 `cp_hash=0xc41e7e91c678f7e1`,
+  `fc_hash=0x2e9d523736a4e57b`.
+- `ctest -LE slow -j4` (cleanroom): 59/59 PASS; `ctest -LE "slow|level" -j4`
+  (Betaflight): 65/65 PASS (включая `det_hover_fc`, `det_hover_bf`, `core_body_unit`,
+  `core_physics_unit`, `core_physics_refs`, `fc_sitl_unit`, `flight_control_e2e`,
+  `render_retro_core_unit`, `render_golden_test`, `mt_app_smoke`, `mt_app_gl_smoke`,
+  `mt_app_e2e`); `check_deps` OK (14), `check_flags` OK (30 clean / 140 BF),
+  `check_symbols` OK (9 библиотек / 74 144 инстр. clean, 10 / 144 847 BF),
+  `check_mojibake` OK (673 файла, 140 бинарных), `git diff --check` чисто.

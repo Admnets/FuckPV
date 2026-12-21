@@ -44,3 +44,43 @@
 следует. Изменение контактной геометрии изменило только `det_crash` (новый финал
 `0x5e795a66d27d90e8`); остальные `det_*` без изменений.
 
+
+
+
+## T-121 (2026-12-21): broadphase OBB по AABB для bando (204 OBB)
+
+**Окружение:** Windows x64, clang-cl 20.1.8 + lld-link, Release `/O2`, SDL3 3.4.22;
+`C:\Temp\fpv-wt-T121-clean` (cleanroom) и `C:\Temp\fpv-wt-T121-bf` (betaflight);
+сценарий `mt_app --headless --scenario stage4-bando --frames 600 --width 1280 --height 720
+--no-save --profile --profile-cpu`, 3 повтора, медианы.
+
+**Причина:** `cb_collect_contacts` проверял все OBB мира для каждого из 8 примитивов
+тела (4 опорные + 4 винтовые сферы) на каждом тике 8 кГц. В `bando` 204 OBB →
+1632 вызова `sphere_obb` (кватернионные повороты/`sqrtf`) на тик даже вдали от
+препятствий; `cp_step` в bando выходил за бюджет ≤25 мкс/тик в среднем.
+
+**Изменение (`core_body`, приватные `cb_internal.h`/`cb_collide.c`/`cb_world.c`):**
+в `cb_obb` добавлен консервативный world-AABB (`aabb_mn/mx`, не хешируется и не
+сериализуется), `cb_obb_update_bounds()` вызывается в `cb_world_add_obb`/`cb_world_move_obb`
+(полуразмеры по повёрнутым осям + запас `1.0001× + 1e-4 м`). В `cb_collect_contacts`,
+`cb_world_distance` и `cb_overlap_sphere` добавлен дешёвый отсев по расстоянию до AABB
+(`point_aabb_dist2`); математика `sphere_obb`, порядок контактов и солвера не менялись,
+отсеиваются только заведомо непересекающиеся OBB (для `radius=0` в `overlap_sphere`
+граничное условие `>` сохранено). `cb_hash`/`cp_state_hash`, `include/mt_api/*` не менялись.
+
+**Замеры (`cp_step_ms` на кадр bando, медиана 3 повторов):**
+
+| Сцена | cleanroom до | cleanroom после | Betaflight до | Betaflight после |
+|---|---:|---:|---:|---:|
+| headless 600 кадров (ср. 129 тиков/кадр) | 4,969 | **1,375** | 8,561 | **1,350** |
+| то же, мкс/тик (среднее) | ~38,4 | **~10,6** | ~66,2 | **~10,4** |
+| headless 90 кадров (полёт, 133.3 тика/кадр) | 4,697 | **1,589** | 4,909 | **1,768** |
+| окно 1280×720, 140 кадров | 4,112 | **1,245** | 4,273 | **1,302** |
+| окно 1920×1080, 140 кадров | 4,063 | **1,242** | 4,233 | **1,289** |
+
+Полный CPU-кадр bando (cleanroom 1,558 мс, Betaflight 1,593 мс headless; 1,767/2,072 мс
+в полётном 90-кадровом участке) — в цели T-121 ≤3–4 мс; бюджеты тика `cp_step` ≤25 мкс,
+`fc_step` ≤60 мкс соблюдены. Детерминизм: все `det_*` (вкл. `det_hover_fc`, `det_hover_bf`),
+`core_body_unit` (89), `core_physics_unit` (89), `core_physics_refs` (52), `ground_support_test`
+(187), `level_colliders_test` (29) PASS; хеши bando до/после совпадают. Подробности и
+команды — `docs/perf/mt_app.md` §9, `docs/handoff/core_body.md`.

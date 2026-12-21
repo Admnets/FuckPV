@@ -12,6 +12,7 @@
 #include "rr_draw.h"
 #include "rr_hash.h"
 #include "rr_shader.h"
+#include "rr_ui_font.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -177,6 +178,15 @@ typedef struct {
     int size;
     int data_nonnull;
 } mock_buf;
+
+/* T-119: capture the last UI/buffer payloads uploaded per target so the
+ * batching test can verify vertex/index layouts byte for byte. */
+#define MOCK_MAX_ARRAY_CAPTURE 327680
+#define MOCK_MAX_INDEX_CAPTURE 32768
+static unsigned char mock_cap_array[MOCK_MAX_ARRAY_CAPTURE];
+static int mock_cap_array_size;
+static unsigned char mock_cap_index[MOCK_MAX_INDEX_CAPTURE];
+static int mock_cap_index_size;
 
 #define MOCK_TRAIT_OPTICS          (1u << 0)
 #define MOCK_TRAIT_OPTICS_CA       (1u << 1)
@@ -440,6 +450,8 @@ static void reset_mock(void) {
     mock_fail_gen_tex = 0;
     mock_fail_gen_fbo = 0;
     mock_fail_gen_buf = 0;
+    mock_cap_array_size = 0;
+    mock_cap_index_size = 0;
     mock_override_count = 0;
     mock_num_override_pname = 0;
     mock_num_override_value = 0;
@@ -1344,6 +1356,18 @@ static void mock_buffer_data(rr_gl_enum target, rr_gl_sizeiptr size,
     mock_buffers[bound - 1].target = (int)target;
     mock_buffers[bound - 1].size = (int)size;
     mock_buffers[bound - 1].data_nonnull = (data != NULL);
+    if (target == RR_GL_ARRAY_BUFFER) {
+        mock_cap_array_size = 0;
+        if (data && size > 0 && size <= MOCK_MAX_ARRAY_CAPTURE) {
+            memcpy(mock_cap_array, data, (size_t)size);
+            mock_cap_array_size = (int)size;
+        }
+    } else {
+        if (data && size > 0 && size <= MOCK_MAX_INDEX_CAPTURE) {
+            memcpy(mock_cap_index, data, (size_t)size);
+            mock_cap_index_size = (int)size;
+        }
+    }
 }
 
 static void mock_delete_buffers(rr_gl_sizei n, const rr_gl_uint* buffers) {
@@ -1667,6 +1691,8 @@ static void reset_event_log(void) {
     mock_event_count = 0;
     memset(mock_draws, 0, sizeof(mock_draws));
     mock_draw_count = 0;
+    mock_cap_array_size = 0;
+    mock_cap_index_size = 0;
     mock_read_pixels_calls = 0;
     mock_read_pixels_last_x = 0;
     mock_read_pixels_last_y = 0;
@@ -5261,8 +5287,10 @@ static void test_frame_post_analog_ui(void) {
     reset_event_log();
     CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "post + UI frame");
     fetch_stats(&st);
-    CHECK(st.draw_calls == 10u && st.triangles == 40u && st.batches == 10u,
-          "UI pass counted in draw_calls/triangles/batches");
+    /* T-119: sorted list = line (layer 0), textured quad (1), solid quad (2)
+     * + solid fallback text (3) share one solid triangle batch. */
+    CHECK(st.draw_calls == 9u && st.triangles == 40u && st.batches == 9u,
+          "UI pass batched into 3 draws with same triangles");
     CHECK(st.state_changes == 14u, "UI texture bind counted in state_changes");
     CHECK(mock_saw_lines_draw == 1, "UI LINE draws GL_LINES");
     CHECK(mock_live_programs == 10 && mock_live_tex == 11,
@@ -8500,6 +8528,324 @@ static void test_final_composite_t118(void) {
     rr_level_free(lvl);
 }
 
+/* T-119: UI draw-list batching (mock GL). Verifies that consecutive commands
+ * with the same state collapse into one indexed draw, that state/primitive
+ * switches split batches without reordering, that the vertex/index layouts
+ * match the legacy per-quad corner order, that batches split at the fixed
+ * capacity boundary and that font-strike text glyphs batch by texture. */
+static void ui_batch_push_quad(rr_draw_list* dl, uint32_t layer, mt_id_t mat,
+                               float x, float y, float w, float h,
+                               float u0, float v0, float u1, float v1,
+                               uint32_t color) {
+    rr_draw_cmd c;
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.kind = (uint32_t)RR_CMD_QUAD;
+    c.layer = layer;
+    c.material = mat;
+    c.rect[0] = x;
+    c.rect[1] = y;
+    c.rect[2] = w;
+    c.rect[3] = h;
+    c.uv[0] = u0;
+    c.uv[1] = v0;
+    c.uv[2] = u1;
+    c.uv[3] = v1;
+    c.color = color;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "ui batch push quad");
+}
+
+static float ui_cap_f32(size_t index) {
+    float v = 0.0f;
+    memcpy(&v, &mock_cap_array[index * sizeof(float)], sizeof(float));
+    return v;
+}
+
+static uint16_t ui_cap_idx(size_t index) {
+    uint16_t v = 0u;
+    memcpy(&v, &mock_cap_index[index * sizeof(uint16_t)], sizeof(uint16_t));
+    return v;
+}
+
+static void test_ui_batching(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_level_gpu* lvl;
+    uint32_t id;
+    rr_stats st;
+    unsigned char texpx[16];
+    rr_texture_desc td;
+    mt_id_t tex_a = 0u;
+    mt_id_t tex_b = 0u;
+    rr_draw_list* dl;
+    rr_draw_cmd c;
+    uint32_t i;
+
+    static const uint32_t charset_a[1] = { 0x41u };
+    static const uint8_t advance_a[1] = { 8u };
+    static const uint8_t col_a[1] = { 0u };
+    static const uint8_t row_a[1] = { 0u };
+    rr_ui_font_strike strikes[2];
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "ui batch bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "ui batch init");
+    lvl = test_load_level("tests/fixtures/rr_ref/synthetic_assets.mtlvl");
+    CHECK(lvl != NULL, "ui batch synthetic loaded");
+    if (!lvl) return;
+    CHECK(rr_upload_level(lvl) == (mt_status)RR_OK, "ui batch upload");
+    id = rr_level_id();
+
+    memset(texpx, 0x80, sizeof(texpx));
+    make_tex_desc(&td, 2, 2, (uint32_t)RR_TEX_RGBA8, texpx, sizeof(texpx),
+                  RR_TEX_FILTER_NEAREST | RR_TEX_WRAP_CLAMP, 1u);
+    CHECK(rr_upload_texture(&td, &tex_a) == (mt_status)RR_OK,
+          "ui batch upload tex_a");
+    CHECK(rr_upload_texture(&td, &tex_b) == (mt_status)RR_OK,
+          "ui batch upload tex_b");
+    CHECK(tex_a != 0u && tex_b != 0u && tex_a != tex_b,
+          "ui batch texture ids");
+
+    /* 1. State runs: 3 solid, 2 tex_a, 1 tex_b, 1 solid, 2 lines, 1 solid. */
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "ui batch list 1 begin");
+    for (i = 0u; i < 3u; i++)
+        ui_batch_push_quad(dl, 10u, 0u, 10.0f + 10.0f * (float)i, 10.0f,
+                           4.0f, 4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    for (i = 0u; i < 2u; i++)
+        ui_batch_push_quad(dl, 10u, tex_a, 40.0f + 10.0f * (float)i, 10.0f,
+                           4.0f, 4.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    ui_batch_push_quad(dl, 10u, tex_b, 60.0f, 10.0f, 4.0f, 4.0f, 0.0f, 0.0f,
+                       1.0f, 1.0f, 0xFFFFFFFFu);
+    ui_batch_push_quad(dl, 10u, 0u, 70.0f, 10.0f, 4.0f, 4.0f, 0.0f, 0.0f,
+                       1.0f, 1.0f, 0xFFFFFFFFu);
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.kind = (uint32_t)RR_CMD_LINE;
+    c.layer = 10u;
+    c.rect[0] = 2.0f;
+    c.rect[1] = 2.0f;
+    c.rect[2] = 30.0f;
+    c.rect[3] = 30.0f;
+    c.color = 0xFF00FF00u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "ui batch push line 1");
+    c.rect[2] = 32.0f;
+    c.rect[3] = 30.0f;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "ui batch push line 2");
+    ui_batch_push_quad(dl, 10u, 0u, 80.0f, 10.0f, 4.0f, 4.0f, 0.0f, 0.0f,
+                       1.0f, 1.0f, 0xFFFFFFFFu);
+    rr_draw_list_end(dl);
+
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0,
+                    RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "ui batch frame 1");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 9u && st.triangles == 42u && st.batches == 9u,
+          "ui batch state runs collapse into 6 UI draws");
+    CHECK(mock_draw_count == 9, "ui batch draw records");
+    if (mock_draw_count == 9) {
+        CHECK(mock_draws[3].kind == 0 && mock_draws[3].count == 18,
+              "ui batch 3 solid quads one indexed draw");
+        CHECK(mock_draws[4].kind == 0 && mock_draws[4].count == 12 &&
+                  mock_draws[4].program != mock_draws[3].program,
+              "ui batch tex_a split switches to textured program");
+        CHECK(mock_draws[5].kind == 0 && mock_draws[5].count == 6 &&
+                  mock_draws[5].program == mock_draws[4].program &&
+                  mock_draws[5].vbo == mock_draws[4].vbo,
+              "ui batch tex_b separate batch same program/VBO");
+        CHECK(mock_draws[6].kind == 0 && mock_draws[6].count == 6 &&
+                  mock_draws[6].program == mock_draws[3].program,
+              "ui batch solid after textures");
+        CHECK(mock_draws[7].kind == 2 && mock_draws[7].count == 4 &&
+                  mock_draws[7].program == mock_draws[3].program,
+              "ui batch two lines one GL_LINES draw");
+        CHECK(mock_draws[8].kind == 0 && mock_draws[8].count == 6 &&
+                  mock_draws[8].program == mock_draws[3].program,
+              "ui batch trailing solid");
+        CHECK(mock_draws[3].vbo != 0 && mock_draws[3].ibo != 0 &&
+                  mock_draws[4].vbo == mock_draws[3].vbo &&
+                  mock_draws[5].ibo == mock_draws[3].ibo &&
+                  mock_draws[7].vbo == mock_draws[3].vbo,
+              "ui batch reuses one VBO/IBO across batches");
+    }
+    CHECK(mock_cap_index_size == 2048 * 6 * 2, "ui batch IBO static pattern size");
+    if (mock_cap_index_size == 2048 * 6 * 2) {
+        CHECK(ui_cap_idx(0u) == 0u && ui_cap_idx(1u) == 1u &&
+                  ui_cap_idx(2u) == 2u && ui_cap_idx(3u) == 0u &&
+                  ui_cap_idx(4u) == 2u && ui_cap_idx(5u) == 3u,
+              "ui batch quad 0 indices 0,1,2,0,2,3");
+        CHECK(ui_cap_idx(6u) == 4u && ui_cap_idx(7u) == 5u &&
+                  ui_cap_idx(8u) == 6u && ui_cap_idx(9u) == 4u &&
+                  ui_cap_idx(10u) == 6u && ui_cap_idx(11u) == 7u,
+              "ui batch quad 1 indices 4,5,6,4,6,7");
+        CHECK(ui_cap_idx(2047u * 6u + 0u) == 8188u &&
+                  ui_cap_idx(2047u * 6u + 2u) == 8190u &&
+                  ui_cap_idx(2047u * 6u + 5u) == 8191u,
+              "ui batch last index pattern");
+    }
+    CHECK(mock_protocol_errors == 0, "ui batch protocol errors 1");
+
+    /* 2. Vertex layout: 3 solid quads -> one 12-vertex upload, legacy corner
+     * order and exact values. */
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "ui batch list 2 begin");
+    ui_batch_push_quad(dl, 10u, 0u, 10.0f, 20.0f, 30.0f, 40.0f, 0.25f, 0.5f,
+                       0.75f, 1.0f, 0x80402010u);
+    ui_batch_push_quad(dl, 10u, 0u, 100.0f, 110.0f, 20.0f, 30.0f, 0.0f, 0.0f,
+                       1.0f, 1.0f, 0xFFFFFFFFu);
+    ui_batch_push_quad(dl, 10u, 0u, 200.0f, 210.0f, 5.0f, 6.0f, 0.0f, 0.0f,
+                       1.0f, 1.0f, 0xFFFFFFFFu);
+    rr_draw_list_end(dl);
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0,
+                    RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "ui batch frame 2");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 4u && st.triangles == 32u && st.batches == 4u,
+          "ui batch 3 quads one draw");
+    CHECK(mock_cap_array_size == 12 * 9 * (int)sizeof(float),
+          "ui batch VBO upload 12 vertices x 9 floats");
+    if (mock_cap_array_size == 12 * 9 * (int)sizeof(float)) {
+        CHECK(test_near_f(ui_cap_f32(0u), 10.0f) &&
+                  test_near_f(ui_cap_f32(1u), 20.0f) &&
+                  test_near_f(ui_cap_f32(2u), 0.0f) &&
+                  test_near_f(ui_cap_f32(3u), 0.25f) &&
+                  test_near_f(ui_cap_f32(4u), 0.5f),
+              "ui batch vertex 0 pos/uv");
+        CHECK(test_near_f(ui_cap_f32(5u), 16.0f / 255.0f) &&
+                  test_near_f(ui_cap_f32(6u), 32.0f / 255.0f) &&
+                  test_near_f(ui_cap_f32(7u), 64.0f / 255.0f) &&
+                  test_near_f(ui_cap_f32(8u), 128.0f / 255.0f),
+              "ui batch vertex 0 rgba");
+        CHECK(test_near_f(ui_cap_f32(1u * 9u + 0u), 40.0f) &&
+                  test_near_f(ui_cap_f32(1u * 9u + 1u), 20.0f) &&
+                  test_near_f(ui_cap_f32(1u * 9u + 3u), 0.75f) &&
+                  test_near_f(ui_cap_f32(1u * 9u + 4u), 0.5f),
+              "ui batch vertex 1 top-right uv");
+        CHECK(test_near_f(ui_cap_f32(2u * 9u + 0u), 40.0f) &&
+                  test_near_f(ui_cap_f32(2u * 9u + 1u), 60.0f) &&
+                  test_near_f(ui_cap_f32(2u * 9u + 3u), 0.75f) &&
+                  test_near_f(ui_cap_f32(2u * 9u + 4u), 1.0f),
+              "ui batch vertex 2 bottom-right uv");
+        CHECK(test_near_f(ui_cap_f32(3u * 9u + 0u), 10.0f) &&
+                  test_near_f(ui_cap_f32(3u * 9u + 1u), 60.0f) &&
+                  test_near_f(ui_cap_f32(3u * 9u + 3u), 0.25f) &&
+                  test_near_f(ui_cap_f32(3u * 9u + 4u), 1.0f),
+              "ui batch vertex 3 bottom-left uv");
+        CHECK(test_near_f(ui_cap_f32(4u * 9u + 0u), 100.0f) &&
+                  test_near_f(ui_cap_f32(4u * 9u + 1u), 110.0f) &&
+                  test_near_f(ui_cap_f32(4u * 9u + 5u), 1.0f),
+              "ui batch second quad starts at vertex 4");
+    }
+    CHECK(mock_protocol_errors == 0, "ui batch protocol errors 2");
+
+    /* 3. Capacity split: 2049 solid quads -> 2048-quad batch + 1-quad batch. */
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "ui batch list 3 begin");
+    for (i = 0u; i < 2049u; i++)
+        ui_batch_push_quad(dl, 10u, 0u, 1.0f, 1.0f, 2.0f, 2.0f, 0.0f, 0.0f,
+                           1.0f, 1.0f, 0xFFFFFFFFu);
+    rr_draw_list_end(dl);
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0,
+                    RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "ui batch frame 3");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 5u && st.triangles == 26u + 4098u,
+          "ui batch capacity split two draws, all triangles");
+    CHECK(mock_draw_count == 5 && mock_draws[3].kind == 0 &&
+              mock_draws[3].count == 2048 * 6 &&
+              mock_draws[4].kind == 0 && mock_draws[4].count == 6,
+          "ui batch split sizes 2048/1 quads");
+    CHECK(mock_protocol_errors == 0, "ui batch protocol errors 3");
+
+    /* 4. Font-strike text glyphs batch by strike texture. */
+    memset(strikes, 0, sizeof(strikes));
+    for (i = 0u; i < 2u; i++) {
+        strikes[i].texture = (i == 0u) ? tex_a : tex_b;
+        strikes[i].atlas_w = 16;
+        strikes[i].atlas_h = 8;
+        strikes[i].cell_w = 8;
+        strikes[i].cell_h = 8;
+        strikes[i].origin_x = 0;
+        strikes[i].origin_y = 0;
+        strikes[i].line_height = 8;
+        strikes[i].letter_spacing_px = 0;
+        strikes[i].charset = charset_a;
+        strikes[i].charset_count = 1u;
+        strikes[i].advance = advance_a;
+        strikes[i].col = col_a;
+        strikes[i].row = row_a;
+    }
+    CHECK(rr__ui_font_register(strikes, 2) == 0, "ui batch font register");
+
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "ui batch list 4 begin");
+    ui_batch_push_quad(dl, 10u, 0u, 4.0f, 4.0f, 2.0f, 2.0f, 0.0f, 0.0f, 1.0f,
+                       1.0f, 0xFFFFFFFFu);
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.kind = (uint32_t)RR_CMD_TEXT;
+    c.layer = 11u;
+    c.material = tex_a;
+    c.rect[0] = 10.0f;
+    c.rect[1] = 10.0f;
+    c.rect[2] = 100.0f;
+    c.rect[3] = 8.0f;
+    c.color = 0xFFFFFFFFu;
+    c.text_offset = rr_draw_list_text(dl, "AA", 2u);
+    c.text_len = 2u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "ui batch push text 1");
+    c.text_offset = rr_draw_list_text(dl, "A", 1u);
+    c.text_len = 1u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "ui batch push text 2");
+    c.material = tex_b;
+    c.text_offset = rr_draw_list_text(dl, "A", 1u);
+    c.text_len = 1u;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "ui batch push text 3");
+    rr_draw_list_end(dl);
+
+    test_make_frame(&fd, id, 0.0f, 1.5f, 7.0f, 0,
+                    RR_FLAG_CAPTURE | RR_FLAG_NO_POST | RR_FLAG_UI);
+    reset_event_log();
+    CHECK(rr_render_frame(&fd) == (mt_status)RR_OK, "ui batch frame 4");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 6u && st.triangles == 36u,
+          "ui batch solid + 3 tex_a glyphs + 1 tex_b glyph = 3 UI draws");
+    CHECK(mock_draw_count == 6 && mock_draws[3].kind == 0 &&
+              mock_draws[3].count == 6 && mock_draws[4].kind == 0 &&
+              mock_draws[4].count == 18 && mock_draws[5].kind == 0 &&
+              mock_draws[5].count == 6,
+          "ui batch glyph draw counts 1/3/1 quads");
+    CHECK(mock_draw_count == 6 &&
+              mock_draws[4].program != mock_draws[3].program &&
+              mock_draws[5].program == mock_draws[4].program,
+          "ui batch glyph draws share textured program");
+    CHECK(mock_cap_array_size == 20 * 9 * (int)sizeof(float),
+          "ui batch stream upload includes solid quad and 4 glyph quads");
+    if (mock_cap_array_size == 20 * 9 * (int)sizeof(float)) {
+        CHECK(test_near_f(ui_cap_f32(0u), 4.0f) &&
+                  test_near_f(ui_cap_f32(1u), 4.0f),
+              "ui batch stream starts with solid quad");
+        CHECK(test_near_f(ui_cap_f32(16u * 9u + 0u), 10.0f) &&
+                  test_near_f(ui_cap_f32(16u * 9u + 1u), 10.0f) &&
+                  test_near_f(ui_cap_f32(16u * 9u + 3u), 0.0f) &&
+                  test_near_f(ui_cap_f32(16u * 9u + 4u), 0.0f),
+              "ui batch last glyph vertex layout");
+    }
+    CHECK(mock_protocol_errors == 0, "ui batch protocol errors 4");
+
+    rr_shutdown();
+    CHECK(mock_live_buf == 0, "ui batch shutdown frees UI VBO/IBO");
+    CHECK(rr__core_unbind_gl() == RR_OK, "ui batch unbind");
+    rr_level_free(lvl);
+}
+
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -8536,6 +8882,7 @@ int main(void) {
     test_post_controls_and_variants();
     test_visibility_controls_and_prep();
     test_final_composite_t118();
+    test_ui_batching();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif
@@ -8573,6 +8920,10 @@ int main(void) {
     (void)mock_last_final_traits;
     (void)mock_read_fbo;
     (void)mock_draw_fbo;
+    /* T-119 UI batch capture sizes are read only by the native-only batching
+     * test; keep them used under Emscripten -Wunused-but-set-global. */
+    (void)mock_cap_array_size;
+    (void)mock_cap_index_size;
     printf("checks=%d fails=%d\n", checks, fails);
     return fails == 0 ? 0 : 1;
 }

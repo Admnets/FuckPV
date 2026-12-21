@@ -111,6 +111,17 @@ static int sphere_triangle(mt_vec3 center, float radius, mt_vec3 a, mt_vec3 b, m
     return 1;
 }
 
+static float point_aabb_dist2(const cb_obb* o, mt_vec3 p) {
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+    if (p.x < o->aabb_mn[0]) dx = o->aabb_mn[0] - p.x;
+    else if (p.x > o->aabb_mx[0]) dx = p.x - o->aabb_mx[0];
+    if (p.y < o->aabb_mn[1]) dy = o->aabb_mn[1] - p.y;
+    else if (p.y > o->aabb_mx[1]) dy = p.y - o->aabb_mx[1];
+    if (p.z < o->aabb_mn[2]) dz = o->aabb_mn[2] - p.z;
+    else if (p.z > o->aabb_mx[2]) dz = p.z - o->aabb_mx[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
 static int sphere_obb(mt_vec3 center, float radius, const cb_obb* o,
                       mt_vec3* out_n, mt_vec3* out_point, float* out_pen) {
     mt_vec3 rel = cb_v3_sub(center, o->center);
@@ -343,8 +354,10 @@ void cb_collect_contacts(const cb_world *w, mt_vec3 pos, mt_quat rot, cb_contact
         }
 
         if (mask & CB_COL_OBB) {
+            float r2 = radius * radius;
             for (uint32_t oi = 0; oi < w->obb_count; oi++) {
                 const cb_obb* o = &w->obbs[oi];
+                if (!(point_aabb_dist2(o, center) < r2)) continue;
                 mt_vec3 nrm, pt;
                 float pen;
                 if (!sphere_obb(center, radius, o, &nrm, &pt, &pen)) continue;
@@ -470,6 +483,10 @@ void cb_world_distance(const cb_world* w, mt_vec3 p, uint32_t mask, float* out_d
             mt_vec3 n;
             uint16_t mat;
             uint32_t kind, idx;
+            if (best_d < CB_BIG_F) {
+                float bd2 = point_aabb_dist2(&w->obbs[i], p);
+                if (bd2 >= best_d * best_d) { obb_idx++; continue; }
+            }
             box_closest(&w->obbs[i], p, &d, &n, &mat, &kind, &idx);
             if (mt_is_finite(d) && d < best_d) {
                 best_d = d;
@@ -1277,6 +1294,7 @@ int cb_overlap_sphere(const cb_world* w, mt_vec3 center, float radius) {
     float r2 = radius * radius;
     for (uint32_t i = 0; i < w->obb_count; i++) {
         const cb_obb* o = &w->obbs[i];
+        if (point_aabb_dist2(o, center) > r2) continue;
         mt_vec3 rel = cb_v3_sub(center, o->center);
         mt_vec3 pl;
         mt_quat_unrotate_vec3(&pl, o->rot, rel);

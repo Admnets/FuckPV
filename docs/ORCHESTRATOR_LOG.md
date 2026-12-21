@@ -1515,3 +1515,66 @@
 - decisions: Добавлен §0 ORCHESTRATOR.md: по умолчанию main, одной фразы с именем ветки достаточно; в не-main ветке она родительская, дочерние PR сливаются в неё, main не изменяется (можно читать/fetch/merge main в свою ветку), один CI на родительской ветке; модели: giga — GigaChat 4 Reasoning, hy4 — Hy4 Flash, иначе DeepSeek v4.1 Flash, при недоступности спросить; все новые локальные ID (T/RESEARCH/AUDIT/ADR/HR/L/SPIKE и т.п.) с суффиксом -<BRANCH_NAME> (полное имя ветки), глобальные номера присваивает main-оркестратор при слиянии; §13 и §15 дополнены областью действия, AGENTS.md п.8/10/15 обновлены
 - next: Не-main оркестраторы руководствуются §0; новые ветки называют модель в имени (giga/hy4), локальные ID — с суффиксом -<BRANCH_NAME>
 - refs: docs/ORCHESTRATOR.md §0; §13; §15; AGENTS.md; L-162
+
+## L-001-deepseek — 2026-12-21 — Запущена T-119 (батчинг UI и меню ≤250 DC)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO начать T-119 (P1 графика: батчинг UI/меню ≤250 DC) в ветке `deepseek`; после приёмки перейти к T-121 (CPU bando/Betaflight)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `task/T-119-ui-batching` (worktree `wt_T-119`) от `deepseek`
+- checks: docs-only регистрация старта; check_mojibake и git diff --check перед коммитом; сборки/тесты выполняет субагент в своём worktree
+- decisions: T-119 in_progress (Dev-D/Dev-E, зона `src/render/rr_core.c`, `src/ui/`, тесты, handoff/perf); PR субагента направляется в `deepseek` (base = `deepseek`); `main` не изменяется; после приёмки T-119 — слияние squash-merge в `deepseek`, затем запуск T-121
+- next: дождаться PR/отчёта T-119; код-ревью, локальные гейты, слияние в `deepseek`; затем T-121
+- refs: T-119; T-121; L-163
+
+## L-002-deepseek — 2026-12-21 — T-119 принята: батчинг UI и меню ≤250 DC
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести код-ревью и приёмку PR #127 (T-119, ветка `task/T-119-ui-batching`), слить squash-merge в `deepseek`, обновить STATUS/журнал
+- files: src/render/rr_core.c; tests/unit/test_rr_core.c; tests/unit/test_rr_post_gl.c; docs/perf/render_retro.md; docs/handoff/render_retro.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ревью диффа (5 файлов, только зона T-119; `include/mt_api/*`, `src/ui/*`, `shaders/*`, `src/app/*` не изменены); локально `ctest -R render_retro_core_unit` PASS, `ctest -R render_retro_post_gl_test` PASS (8,82 с); `git diff --check` чисто; `check_mojibake` OK (673 файла); gates субагента: `render_retro_core_unit` 4001/0, `post_gl` 429/0, `render_retro_shader_unit` 3625/0, `ui_layer_unit` 938/0, `render_golden_test` 569/569, `mt_app_smoke/gl_smoke/e2e` PASS, ctest 59/59, check_deps/flags/symbols/mojibake PASS; PR #127 merged в `deepseek` (`5ab40fa`); worktree/branch убраны
+- decisions: T-119 done; D-40 принято (бюджет DC ≤250 выполнен: 66/54/54/29, CPU-эмиссия <0,1 мс, пиксельная идентичность подтверждена; UI-проход 1280×720 ~5–8 мс — fill-rate оверлея вне зоны T-119, итоговая приёмка 9600GT 1080p — T-122); ветка `task/T-119-ui-batching` удалена локально и на remote; `main` не изменялся
+- next: запустить T-121 (CPU bando/Betaflight, P1 графика) от `deepseek`; CI-прогон на `deepseek` — по §15.4 после волны/серии задач
+- refs: T-119; PR #127; 5ab40fa; D-40; L-001-deepseek
+
+## L-003-deepseek — 2026-12-21 — Запущена T-121 (CPU bando/Betaflight ≤3–4 мс)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO после приёмки T-119 начать T-121 (P1 графика: профилирование и снижение CPU-стоимости кадра bando/Betaflight)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `task/T-121-cpu-bando` (worktree `wt_T-121`) от `deepseek`
+- checks: docs-only регистрация старта; check_mojibake и git diff --check перед коммитом; сборки/замеры/тесты выполняет субагент в своём worktree
+- decisions: T-121 in_progress (Dev-I/Dev-C/Dev-A; зона `src/app/`, `src/fc_sitl/`, `src/core/` по профилю, тесты, docs/perf, handoff); цель ≤3–4 мс CPU на кадр bando (исходно ~5–5,5 мс BF); PR субагента направляется в `deepseek` (base = `deepseek`); `main` не изменяется; сохранять детерминизм/goldens и не менять функциональность кроме производительности
+- next: дождаться PR/отчёта T-121; код-ревью, локальные замеры/гейты, слияние в `deepseek`; затем один CI-прогон на `deepseek` по §15.4
+- refs: T-121; T-119; RESEARCH-09 §4.5/§7.3; L-001-deepseek; L-002-deepseek
+
+## L-004-deepseek — 2026-12-21 — T-121 принята: CPU bando ≤3–4 мс (OBB AABB broadphase)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести код-ревью и приёмку PR #130 (T-121, `task/T-121-cpu-bando`), слить squash-merge в `deepseek`, обновить STATUS/журнал
+- files: src/core/body/cb_internal.h; src/core/body/cb_world.c; src/core/body/cb_collide.c; src/app/mt_app.c; docs/perf/{mt_app,fc_sitl,core_physics}.md; docs/handoff/{mt_app,core_body}.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ревью диффа (9 файлов, +389/-3, только зона T-121; `include/mt_api/*`, `src/fc_sitl/*`, `research/`, STATUS/журнал не менялись); локально `ctest -R "^(core_body_unit|core_physics_unit|core_powertrain_unit|mt_app_e2e)$"` 4/4 PASS; `git diff --check` чисто; gates субагента: cleanroom ctest 59/59, Betaflight ctest 65/65, check_deps/flags/symbols/mojibake PASS, хеши/золотые байт-в-байт; PR #130 merged в `deepseek` (`7793a3a`); ветка/worktree убраны
+- decisions: T-121 done; цель ≤3–4 мс CPU/кадр bando выполнена: headless 600 кадров cleanroom 5,142→1,558 мс, Betaflight 8,863→1,593 мс (полётный 90-кадровый участок 4,884→1,767 / 5,207→2,072); причина — `cb_collect_contacts` без broadphase, добавлен консервативный world-AABB OBB (`aabb_mn/mx`, не хешируется) и отсев в `cb_collect_contacts`/`cb_world_distance`/`cb_overlap_sphere`; добавлен диагностический `--profile-cpu`; модели/порядок контактов/детерминизм сохранены; `main` не изменялся; GPU/present 1080p — T-122
+- next: один CI-прогон на родительской ветке `deepseek` (workflow `ci` и `betaflight-desktop`, workflow_dispatch) по §15.4 и фиксация идентификаторов; далее ждать указаний PO (T-122 и следующие)
+- refs: T-121; T-119; PR #130; 7793a3a; RESEARCH-09 §4.5/§7.3; L-003-deepseek
+
+## L-005-deepseek — 2026-12-21 — Красный CI на deepseek после волны T-119+T-121; заведена fix-задача T-001-deepseek
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Запустить один CI-прогон на deepseek после слияния волны T-119+T-121 (§15.4), разобрать падения и завести fix-задачу владельцам зон
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `fix/T-001-deepseek-ci-green` (worktree `wt_T-001-deepseek`) от `deepseek`
+- checks: `ci` run 50661707586 — FAIL: wasm-node (`tests/unit/test_rr_core.c`: `mock_cap_array_size`/`mock_cap_index_size` set but not used, `-Werror,-Wunused-but-set-global`), linux-x64/linux-arm64/windows-msvc (`src/app/mt_app.c:1445`: `ta` may be used uninitialized, `-Werror=maybe-uninitialized`/C2220); llvmpipe-smoke PASS, windows-clangcl-cleanroom PASS; `betaflight-desktop` run 50661710500 — FAIL из-за того же `mt_app.c:1445`; локальные гейты T-119/T-121 были зелёными, но не поймали чужие компиляторы
+- decisions: красный CI не маскируется; создана fix-задача `T-001-deepseek` (Dev-G/Dev-D/Dev-I): минимальные правки в `tests/unit/test_rr_core.c` и `src/app/mt_app.c`, воспроизведение предупреждений под строгими флагами; PR в `deepseek`, `main` не изменяется
+- next: запустить субагента `fix/T-001-deepseek-ci-green`; принять PR и слить в `deepseek`; выполнить следующий один CI-прогон на `deepseek` (`ci` + `betaflight-desktop`)
+- refs: T-001-deepseek; T-119; T-121; CI 50661707586; CI 50661710500; L-002-deepseek; L-004-deepseek
+
+## L-006-deepseek — 2026-12-21 — T-001-deepseek принята: фикс сборки CI после T-119+T-121
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью и приёмку PR #131 (T-001-deepseek, `fix/T-001-deepseek-ci-green`), слить squash-merge в `deepseek`, обновить STATUS/журнал, повторить один CI-прогон на `deepseek`
+- files: src/app/mt_app.c; tests/unit/test_rr_core.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: дифф PR #131 (+6/-2, 2 файла, только зона fix: `ta`/`tb = 0u` в `sim_step_tick`, `(void)mock_cap_array_size`/`(void)mock_cap_index_size` в `test_rr_core.c`); субагент воспроизвёл GCC `-Wmaybe-uninitialized` и Emscripten `-Wunused-but-set-global` до правок; после: GCC cleanroom build + ctest 58/58 PASS, clang-cl build `mt_app`/`test_rr_core` + 2/2 PASS, Emscripten 7.0.5 build + ctest 42/42 PASS, `check_mojibake`/`git diff --check`/`check_deps`/`check_flags` PASS; PR #131 merged в `deepseek` (`47ae4e3`); ветка/worktree убраны
+- decisions: T-001-deepseek done; без подавлений предупреждений и без изменения функциональности; `main` не изменялся; запускается следующий один CI-прогон на `deepseek` (`ci` + `betaflight-desktop`) по §15.4
+- next: дождаться зелёного CI на `deepseek`; зафиксировать run-id/результат в `L-007-deepseek`; далее ждать указаний PO
+- refs: T-001-deepseek; PR #131; 47ae4e3; CI 50661707586; CI 50661710500; L-005-deepseek
+
+## L-007-deepseek — 2026-12-21 — CI на deepseek зелёный после fix T-001-deepseek
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Зафиксировать результат повторного одного CI-прогона на `deepseek` (`ci` + `betaflight-desktop`) после слияния fix-задачи T-001-deepseek
+- files: docs/ORCHESTRATOR_LOG.md
+- checks: `ci` run 50662736532 — success, 7/7 job (linux-x64, linux-arm64, linux-x64 slow, wasm-node, windows-msvc, windows-clangcl-cleanroom, llvmpipe-smoke); `betaflight-desktop` run 50662740027 — success, 2/2 job (betaflight-desktop Linux x86_64, betaflight-windows Windows x86_64 clang-cl); предыдущие красные прогоны 50661707586/50661710500 заменены
+- decisions: волна T-119+T-121 принята на `deepseek` по зелёному CI (§15.4); `main` не изменялся; T-119, T-121 и T-001-deepseek — done
+- next: ждать указаний PO; ближайшая по графике — T-122 (приёмка 9600 GT 1920×1080, чистый стенд), затем T-123/T-137/T-124; parity T-126…T-135 остаются planned
+- refs: T-119; T-121; T-001-deepseek; CI 50662736532; CI 50662740027; L-006-deepseek
