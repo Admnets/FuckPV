@@ -1578,3 +1578,12 @@
 - decisions: волна T-119+T-121 принята на `deepseek` по зелёному CI (§15.4); `main` не изменялся; T-119, T-121 и T-001-deepseek — done
 - next: ждать указаний PO; ближайшая по графике — T-122 (приёмка 9600 GT 1920×1080, чистый стенд), затем T-123/T-137/T-124; parity T-126…T-135 остаются planned
 - refs: T-119; T-121; T-001-deepseek; CI 50662736532; CI 50662740027; L-006-deepseek
+
+## L-164 — 2026-12-21 — Ветка deepseek принята и слита в main: T-119, T-121, T-139 (бывш. T-001-deepseek)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью ветки оркестратора deepseek (main-оркестратор), прогнать локальные гейты, слить ветку в main (merge --no-ff), присвоить глобальные номера локальным ID и зафиксировать соответствие
+- files: src/render/rr_core.c; src/core/body/cb_internal.h; src/core/body/cb_world.c; src/core/body/cb_collide.c; src/app/mt_app.c; tests/unit/test_rr_core.c; tests/unit/test_rr_post_gl.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; docs/handoff/{core_body,mt_app,render_retro}.md; docs/perf/{core_physics,fc_sitl,mt_app,render_retro}.md
+- checks: ревью диффа main...deepseek (16 файлов, +1325/-191; зоны T-119/T-121/T-139, include/mt_api и research не изменены); свежая GCC 16.2.0 Release/Ninja сборка (MT_WERROR=ON) PASS; ctest -LE slow -j4 59/59 PASS; check_deps OK (14); check_flags OK (30 gcc); check_symbols OK (9 библиотек, 65078 инструкций, windows); check_mojibake OK (673, бинарных 140); git diff --check чисто; CI на deepseek: ci 50662736532 success 7/7, betaflight-desktop 50662740027 success 2/2; merge 7e42eba (--no-ff)
+- decisions: Маппинг локальных ID: T-001-deepseek -> T-139 (T-138 занят веткой hy4-p0-parity fix/T-138-llm-artifact-gate), T-119 и T-121 сохраняют глобальные номера; ветка deepseek слита в main merge-коммитом 7e42eba; в STATUS строка T-001-deepseek переименована в T-139; следующий шаг — один CI на main после слияния
+- next: Дождаться CI на main после push (ci и betaflight-desktop) и зафиксировать run-id в следующей записи; далее по указанию PO
+- refs: T-119; T-121; T-139; T-001-deepseek; PR #127; PR #130; PR #131; 5ab40fa; 7793a3a; 47ae4e3; 6d1867f; 7e42eba; CI 50662736532; CI 50662740027; L-163; L-007-deepseek
