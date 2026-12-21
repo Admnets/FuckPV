@@ -1911,3 +1911,12 @@
 - decisions: Ветка hy4-parity принята и слита в main merge-коммитом 65ba19b (ветка 3d2eb4c); соответствие локальных ID: T-132-hy4-parity -> T-132, T-133-hy4-parity -> T-133; T-134/T-135 остаются planned; golden hover_fc перегенерирован по ADR-040 подтверждён det_hover_fc, hover_bf не изменился и подтверждён det_hover_bf; PR #141 был MERGED в hy4-parity, PR #139 закрыт без merge-коммита при наличии ce38c36 в ветке; конфликты docs разрешены вручную; T-137 изменения из main сохранены
 - next: Запустить CI на main после слияния, дождаться зелёного ci и betaflight-desktop, зафиксировать run-id в L-182; далее по указанию PO — T-134-hy4-parity или T-122
 - refs: hy4-parity; T-132-hy4-parity; T-133-hy4-parity; T-132; T-133; PR #139; PR #141; ADR-040; 65ba19b; 3d2eb4c; L-003-hy4-parity; L-180
+
+## L-182 — 2026-12-21 — CI на main после слияния hy4-parity зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Дождаться и зафиксировать CI-прогон на main после слияния ветки hy4-parity (T-132/T-133)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50799401291 — success (8 job: 7 success, 1 skipped linux-x64-sdl as designed); betaflight-desktop run 50799401364 — success (2/2); оба прогона на commit 14053e6 (merge 65ba19b + docs L-181)
+- decisions: Ветка hy4-parity принята окончательно: T-132/T-133 done в main; CI на main зелёный; T-134/T-135 остаются planned; T-137 изменения сохранены и зелёные
+- next: Далее по указанию PO — T-134-hy4-parity (интеграция приложения/калибровка/подсказки) или T-122; ветку review/hy4-parity/worktree можно удалить
+- refs: hy4-parity; T-132; T-133; PR #141; CI 50799401291; CI 50799401364; 65ba19b; 14053e6; L-181
