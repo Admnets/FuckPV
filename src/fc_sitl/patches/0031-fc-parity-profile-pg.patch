@@ -168,7 +168,7 @@ index f948722..1e25d74 100644
 +
 +    /* Микшер: LINEAR + стандартный airmode-off scaling 0.5..1.0 в BF уже
 +     * реализован в applyMixerAdjustmentLinear(); флаг профиля только
-+     * фиксирует намерение (инверсия motоров не меняется). */
++     * фиксирует намерение (инверсия моторов не меняется). */
 +    /* mixer_type/yaw_motors_reversed остаются BF-дефолтами (LEGACY/false):
 +     * airmode-off масштабирование 0.5..1.0 есть и в applyMixerAdjustment. */
 +    mixerConfigMutable()->mixerMode = MIXER_QUADX;
