@@ -423,6 +423,9 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
 
     cases = [
         ("unknown arg", [app, "--headless", "--bogus"], 1),
+        ("throttle-us out of range", [app, "--headless", "--frames", "1",
+                                      "--throttle-us", "999",
+                                      "--level", level, "--preset", preset5], 1),
         ("missing level", [app, "--headless", "--level", str(missing)], 3),
         ("bad level", [app, "--headless", "--level", str(bad_level)], 1),
         ("missing preset", [app, "--headless", "--level", level,
@@ -620,6 +623,19 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(extract_field(rf.stdout, "osd") == "1", "gl stage4: osd flag != 1")
     chk.check(_num(rf.stdout, "flight_starts") == 1, "gl stage4: flight_starts != 1")
     chk.check(_num(rf.stdout, "respawns") == 0, "gl stage4: respawn in flight")
+    chk.check(extract_field(rf.stdout, "rc_roll_us") == "1500" and
+              extract_field(rf.stdout, "rc_pitch_us") == "1500" and
+              extract_field(rf.stdout, "rc_yaw_us") == "1500" and
+              extract_field(rf.stdout, "demo_sticks") == "0",
+              "gl stage4: demo sticks present in verification scenario")
+    chk.check(extract_field(rf.stdout, "rc_thr_us") == "1242",
+              f"gl stage4: rc_thr_us={extract_field(rf.stdout, 'rc_thr_us')} "
+              "(want unified hover 1242)")
+    chk.check(extract_field(rf.stdout, "fc_gyro_model") == "1" and
+              extract_field(rf.stdout, "fc_imu_mode") == "1" and
+              extract_field(rf.stdout, "fc_loop_hz") == "8000" and
+              extract_field(rf.stdout, "fc_tune_zero") == "1",
+              "gl stage4: FC parity defaults wrong")
     okf, wf, hf, sf = check_png(flight_png)
     chk.check(okf, f"gl stage4: invalid PNG {flight_png}")
     chk.check(okf and wf == 640 and hf == 360, f"gl stage4: PNG size {wf}x{hf}")
@@ -917,6 +933,57 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"snr_manual={extract_field(out, 'snr_manual')} (want 40.00/1/0)")
     chk.check("SPAWN " in out and "grounded=1" in out, "e2e stage4: no grounded SPAWN log")
     chk.check("COLLIDERS count=43" in out, "e2e stage4: race_ring colliders not in physics")
+    # T-134: единый профиль ADR-040 (FC/RC/IMU/tune=0) и проверочные сценарии
+    # без демо-стиков.
+    chk.check(extract_field(out, "fc_gyro_model") == "1" and
+              extract_field(out, "fc_imu_mode") == "1" and
+              extract_field(out, "fc_loop_hz") == "8000" and
+              extract_field(out, "fc_tune_zero") == "1",
+              "e2e stage4: FC parity defaults wrong "
+              f"(gyro={extract_field(out, 'fc_gyro_model')} "
+              f"imu={extract_field(out, 'fc_imu_mode')} "
+              f"loop={extract_field(out, 'fc_loop_hz')} "
+              f"tune_zero={extract_field(out, 'fc_tune_zero')})")
+    chk.check(extract_field(out, "demo_sticks") == "0",
+              "e2e stage4: demo_sticks marker != 0")
+
+    # 1a2) T-134: проверочный сценарий в полёте (кадр 100) — стики по центру,
+    #      газ висения единый (1234 мкс), без демо-стиков; --demo-sticks явно
+    #      помечает демо-режим.
+    r = run([app, "--headless", "--scenario", "stage4", "--frames", "100",
+             "--width", "1280", "--height", "720", "--no-save"], work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e stage4-flight rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("ui_screen=flight" in out, "e2e stage4-flight: not in FLIGHT at frame 100")
+    chk.check(_num(out, "fc_armed") == 1, "e2e stage4-flight: FC not armed")
+    chk.check(extract_field(out, "rc_roll_us") == "1500" and
+              extract_field(out, "rc_pitch_us") == "1500" and
+              extract_field(out, "rc_yaw_us") == "1500",
+              f"e2e stage4-flight: demo sticks present "
+              f"(roll={extract_field(out, 'rc_roll_us')} "
+              f"pitch={extract_field(out, 'rc_pitch_us')} "
+              f"yaw={extract_field(out, 'rc_yaw_us')})")
+    chk.check(extract_field(out, "demo_sticks") == "0",
+              "e2e stage4-flight: demo_sticks != 0")
+    chk.check(extract_field(out, "rc_thr_us") == "1242",
+              f"e2e stage4-flight: rc_thr_us={extract_field(out, 'rc_thr_us')} "
+              "(want unified hover 1242)")
+    chk.check(extract_field(out, "fc_gyro_model") == "1" and
+              extract_field(out, "fc_imu_mode") == "1" and
+              extract_field(out, "fc_loop_hz") == "8000" and
+              extract_field(out, "fc_tune_zero") == "1",
+              "e2e stage4-flight: FC parity defaults wrong")
+    rd = run([app, "--headless", "--scenario", "stage4", "--frames", "100",
+              "--width", "1280", "--height", "720", "--no-save", "--demo-sticks"],
+             work, timeout=120)
+    outd = rd.stdout
+    chk.check(rd.returncode == 0, f"e2e stage4-demo rc={rd.returncode}: {rd.stderr.strip()}")
+    chk.check(extract_field(outd, "demo_sticks") == "1",
+              "e2e stage4-demo: demo_sticks != 1")
+    chk.check(extract_field(outd, "rc_roll_us") != "1500" or
+              extract_field(outd, "rc_pitch_us") != "1500" or
+              extract_field(outd, "rc_yaw_us") != "1500",
+              "e2e stage4-demo: --demo-sticks did not apply demo sticks")
 
     # 1b) T-086 (HR-001-01): выбор пресета/уровня клавиатурой без старта полёта.
     r = run([app, "--headless", "--scenario", "select", "--frames", "40",
@@ -1011,6 +1078,12 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               extract_field(out, "snr_fixed") == "1",
               f"e2e bando: snr_db={extract_field(out, 'snr_db')} "
               f"snr_fixed={extract_field(out, 'snr_fixed')} (want constant 40.00)")
+    chk.check(extract_field(out, "demo_sticks") == "0" and
+              extract_field(out, "fc_gyro_model") == "1" and
+              extract_field(out, "fc_imu_mode") == "1" and
+              extract_field(out, "fc_loop_hz") == "8000" and
+              extract_field(out, "fc_tune_zero") == "1",
+              "e2e bando: parity defaults/demo marker wrong")
 
     # 2b) T-096 (HR-002-2c, Q3): вариант C — постоянный SNR и ручное изменение
     #     прямо в полёте: сценарий snr жмёт -1 дБ (50), -1 дБ (54), +1 дБ (70).

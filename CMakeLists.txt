@@ -812,6 +812,29 @@ if(MT_BUILD_TESTS)
     add_test(NAME rc_center_throttle COMMAND test_rc_center_throttle)
   endif()
 
+  # T-134: единый профиль ADR-040 и согласованные дефолты приложения
+  # (FC/RC/IMU/газ/висение/таймлайн) для cleanroom и Betaflight (вкл. WASM).
+  if(NOT MT_FC_BACKEND STREQUAL "stub")
+    add_executable(test_app_fc_defaults
+      tests/unit/test_app_fc_defaults.c
+      src/app/mt_sim_fc.c
+      src/app/mt_default_desc.c)
+    target_include_directories(test_app_fc_defaults PRIVATE src/app src/core/math)
+    target_link_libraries(test_app_fc_defaults PRIVATE fc_sitl core_powertrain core_math mt_api)
+    set_target_properties(test_app_fc_defaults PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_app_fc_defaults PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    if(MT_FC_BACKEND STREQUAL "cleanroom")
+      target_compile_definitions(test_app_fc_defaults PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+    elseif(MT_FC_BACKEND STREQUAL "betaflight")
+      target_compile_definitions(test_app_fc_defaults PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+    endif()
+    add_test(NAME app_fc_defaults COMMAND test_app_fc_defaults)
+  endif()
+
   # T-092 / HR-002-PP4: e2e-проверка управления полётом (стики -> рейты/наклон)
   # для обеих сборок: детерминированный прогон cp_step + fc_step с идеальным IMU.
   add_executable(test_flight_control_e2e

@@ -2019,7 +2019,7 @@ mtime `bf-src` неизменны, `up to date`), инвалидацию при 
 ## T-128 (2026-12-20): единый RC-центр и карта газ→мотор (P0 паритета)
 
 **Решение PO:** 1500 мкс = ровно нулевой `rc_command` у обеих сборок; общий профиль RC/газа —
-дефолты Betaflight 4.5.1; ненулевой центр должен подсвечиваться на уровне приложения (T-134).
+дефолты Betaflight 4.5.1; ненулевой центр должен подсвечиваться на уровне приложения (T-144; выделено из T-134).
 `include/mt_api/fc_sitl.h` не менялся (ABI v3 / MT_API_VERSION 1.1): новый контракт — только
 через ADR-040/T-129. Ветка перебазирована на `origin/hy4-p0-parity` (`e04f8af`, включает T-138
 и T-127 с seed pt3-фильтров и перегенерированным `hover_bf`)
@@ -2084,7 +2084,7 @@ cleanroom `ctest -LE "slow|level" -j4` **55/55 PASS** (включая `det_hover
 
 **Отклонения/открытые вопросы:**
 - Индикация/предупреждение о ненулевом центре в UI не реализована: `src/app/mt_app.c` и
-  `src/ui/*` вне зоны T-128; запланировано T-134. Примитив `fc_parity_center_nonzero()`
+  `src/ui/*` вне зоны T-128; перенесено в T-144 (выделено из T-134). Примитив `fc_parity_center_nonzero()`
   уже есть в общем профиле.
 - Полный ADR-040-профиль (рейты/PID/фильтры/тримы) не вводился: требуется ADR и T-129…T-131;
   после внедрения профиля T-129 возможна согласованная перегенерация `hover_fc`/`hover_bf`.
@@ -2623,8 +2623,10 @@ Level A fails=6, Level B fails=0** (до: 113 PASS, 10/0). `--strict-b`
   необходимое следствие desktop-дефолта anti-taz OFF (T-016 `fc_sitl_bf_msp`);
   проверено, что отличие транскрипта только в строке
   `set runaway_takeoff_prevention = OFF` в `diff all` (2363→2401 байт).
-- **T-134**: приложение/UI и калибровка подсказок — следующий шаг; там же
-  решить, нужен ли air mode off по умолчанию в продукте или переключатель.
+- **T-134**: приложение/UI и калибровка подсказок — следующий шаг (актуализировано:
+  интеграция профиля в приложение/сценарии — T-134; калибровка/подсказки и
+  предупреждение о ненулевом центре/триме — T-144; Angle/Horizon/air mode — T-136);
+  там же решить, нужен ли air mode off по умолчанию в продукте или переключатель.
 
 ### Решение PO: yaw-limit 3.6 и anti-taz off в desktop/host-профиле (T-133)
 
@@ -2843,3 +2845,80 @@ rms 0.006/0.018/0.065, settle 394/482/825 мс. e2e: CR 215/0, BF 215/0;
   `hover_fc` `0x56cdab8550ae8c52` (первое расхождение — тик 2700),
   `hover_bf` `0x1de1f2f6b52d129d`. `det_hover`/`det_step`/`det_hover_fc`/
   `det_hover_bf` PASS.
+
+---
+
+## T-134 — интеграция профиля ADR-040 в приложение и сценарии (2026-12-21)
+
+**Одна цель:** приложение (desktop cleanroom, desktop betaflight, web/WASM через
+общий `mt_sim_fc`/cleanroom FC) использует единый профиль паритета ADR-040 и
+согласованные дефолты; проверочные сценарии не искажаются демо-стиками; golden
+обновлён штатно. Публичный контракт `include/mt_api/*` (ABI v3/`MT_API_VERSION 1.1`)
+не менялся, `research/` не редактировался, новый ADR не потребовался.
+
+**Единый профиль и дефолты:**
+- cleanroom: `fc_build_parity_profile` (`src/fc_sitl/fc_cleanroom.c`) берёт
+  `fc_parity_default()` (ADR-040) и накладывает только legacy `cfg.tune`
+  (относительные множители; при `tune=0` — канонический профиль);
+  betaflight: `hc.parity = bf_host_parity_default()` (`fc_parity_bf_defaults.h`,
+  синхронный с `fc_parity.c`), `bf_host_parity_apply` пишет PG BF.
+- приложение не обходит профиль: `scene_rebind` (`src/app/mt_app.c`) после
+  `mt_sim_fc_default_config` явно обнуляет `fcfg.tune`; backend-зависимых
+  переопределений FC/RC/IMU/газа в `mt_app`/`mt_sim` нет.
+- `mt_sim_fc_default_config`: одинаковый конфиг для CR и BF — High 8k/8k,
+  `FC_GYRO_ICM42688P` + `FC_IMU_INTERNAL` (T-126; убрана избыточная
+  `MT_FC_BACKEND_BETAFLIGHT`-ветка `gyro_model` в `mt_sim_main.c`), CRSF
+  250 Гц/16 каналов, OSD/BB off, `sensor_rot`=I, `sensor_sign_gyro={+1,-1,-1}`,
+  `sensor_sign_acc={+1,-1,+1}`, `tune=0`.
+- `src/app/mt_sim_fc.h`: `MT_SIM_FC_HOVER_THROTTLE_US = 1242` (единый газ висения/
+  демо 5" пресета: hover-hold `test_flight_control_parity` даёт 1234/1235 мкс,
+  |CR−BF|=1≤3; 1242 — рабочая точка 60-с сценариев при реалистичном IMU и
+  просадке батареи: CR y∈[-23.2; 9.2], BF y∈[-24.0; 4.9] м, крашей/respawn/NaN
+  нет); единый таймлайн `MT_SIM_FC_SCEN_ARM_TICKS=5200`,
+  `MT_SIM_FC_SCEN_THROTTLE_TICKS=5800` (алиасы BF boot/arm/throttle). Удалены
+  divergent `mt_sim_fc_fill_rc`/`MT_SIM_FC_ARM_DELAY_TICKS=2600`; `mt_app`,
+  `mt_sim_main` (hover_fc/hover_bf) и `fc_msp_bridge` используют одну функцию
+  `mt_sim_fc_fill_rc_bf` и одну константу газа.
+- `tests/unit/test_app_fc_defaults.c` (ctest `app_fc_defaults`, 32 проверки,
+  cleanroom/betaflight/WASM) фиксирует конфиг, `tune=0`, знаки/rot, валидацию
+  `fc_validate_config`/`fc_create` и таймлайн. `test_flight_control_e2e.c`
+  использует общий `MT_SIM_FC_HOVER_THROTTLE_US` (215/0 в обеих сборках).
+
+**Golden (процедура `docs/perf/mt_sim.md`: двойная генерация + 3 replay, байт-в-байт):**
+- `hover_fc`: первый дифф — тик 100 (новый ARM/газ-таймлайн 5200/5800 и газ 1242
+  вместо 1256), финал **`0x3aa251d1f7b2bc05`** (было `0x56cdab8550ae8c52`);
+  replay 38 528 Б, SHA-256
+  `B5F87A34E5F5B2152CD255C8B24064D1ECA40CC7B9B4BF910B3FF91F43C2E41C`,
+  `replay_crc32=0xb38c449d`; golden 4801 хеш, SHA-256
+  `701F4DA843C45C8B525373A7C46904898F9EE79D8E82E5D50E7DF27246355A58`;
+  `run_determinism.py --scenario hover_fc` → OK (4801 hashes), `det_hover_fc` PASS
+  (также WASM Node).
+- `hover_bf`: перегенерирован штатно и бит-в-бит совпал с T-146
+  (`0x1de1f2f6b52d129d`, replay SHA-256
+  `22EE2AA12B506C8A018C488BD09CEFA9554EFF772C8FE112FA00C1061CE05D4C`,
+  golden SHA-256
+  `2B934F57B7A990FF1C7A70D294B1E7BF0214715C2041302C9EE57CAF65E55F96`);
+  `det_hover_bf` PASS. `hover`/`step`/`free_fall`/`terminal`/`crash` не менялись.
+
+**Проверки T-134 (локально, Windows clang-cl 23.1.3 + lld-link, headless):**
+cleanroom `ctest -LE slow -j4` — **64/64 PASS** (2 skipped по дизайну);
+betaflight — целевые ctest (app/smoke/e2e/e2e-control/parity_fast/det_*) PASS +
+unit-тесты BF PASS (smoke 205, vspi 136, osd_bb 236, imu_noise 109, rc_smoothing 23,
+bench 28, osd_upload 308, fc_sitl 4, fc_parity 128051, rc_center 123); компаратор
+CR↔BF fast 16/133 0/0, full 58/560 0/0; `check_deps` OK (14), `check_flags` OK
+(cleanroom 32 / BF 141), `check_symbols` OK (9/77415 и 10/145924), `check_mojibake`
+OK (704), `git diff --check` чисто. WASM (Emscripten 7.0.5, cleanroom по
+умолчанию): собраны `mt_sim`/`test_app_fc_defaults`/`test_flight_control_e2e`/
+`test_flight_control_parity`; `app_fc_defaults` 32/0, e2e 215/0, parity fast 0/0,
+`det_hover_fc` OK (4801 хеш); полный WASM-ctest — CI `wasm-node`.
+**Ограничение локальной BF-сборки:** clang-cl 23.1.3 выдаёт
+`-Werror=unused-but-set-global` на существующем `test_fc_sitl_bf_msp.c`
+(закреплён CI 20.1.8/Linux GCC); полный BF-ctest локально не прогонялся.
+
+**Границы задач:** Acro остаётся основным; Angle/Horizon и air mode как продуктовая
+опция — **T-136** (не реализовано). HID-калибровка по устройствам, запрет
+неоткалиброванного пульта, подсказки и предупреждение о ненулевом центре/триме —
+**T-144** (выделено из T-134; не реализовано, примитив `fc_parity_center_nonzero()`
+и тесты ±2/5/10 мкс сохранены). HID hot plug — T-145. Финальная фиксация
+golden/fixtures/документации — T-135. Handoff-ссылки T-128/T-133, ранее
+указывавшие на T-134 для центра/подсказок, актуализированы на T-144.

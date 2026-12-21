@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FC_BRIDGE_HOVER_THROTTLE_US 1242u /* как SCEN_HOVER_BF_THROTTLE_US */
+#define FC_BRIDGE_HOVER_THROTTLE_US MT_SIM_FC_HOVER_THROTTLE_US /* T-134: единый hover */
 #define FC_BRIDGE_BB_SAMPLE_DIV     4u
 #define FC_BRIDGE_FLASH_KB          16384u
 #define FC_BRIDGE_MSP_TX_RING       32768u

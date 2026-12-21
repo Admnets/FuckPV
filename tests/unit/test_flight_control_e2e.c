@@ -135,12 +135,9 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
         return 0;
     }
 
-    const uint16_t hover_us = hover_override ? hover_override :
-#if defined(MT_FC_BACKEND_BETAFLIGHT)
-                              1256u;
-#else
-                              1285u;
-#endif
+    /* T-134: единый hover 5" пресета для обоих бэкендов (ADR-040; 1242 мкс). */
+    const uint16_t hover_us = hover_override ? hover_override
+                                             : (uint16_t)MT_SIM_FC_HOVER_THROTTLE_US;
     const int t_arm = 6200;
     const int t_thr = 7000;
     const int t_stick = 12000;
@@ -393,7 +390,8 @@ int main(void) {
         if (!run_case(&cases[i])) g_fails++;
     }
 
-    /* T-130/ADR-040: запас устойчивости на рабочих точках висения. Импульс
+    /* T-130/ADR-040: запас устойчивости на расширенных точках газа вокруг
+     * висения (канонический hover — MT_SIM_FC_HOVER_THROTTLE_US). Импульс
      * 1.0 с; угол не проверяется (для s>=0.8 он превышает 60°). */
     const float mags[4] = { 0.2f, 0.4f, 0.8f, 1.0f };
     const uint16_t hovers[2] = { 1253u, 1285u };

@@ -25,12 +25,11 @@ void mt_sim_fc_default_config(const cp_desc* desc, uint64_t master_seed, fc_conf
     out->abi_version = FC_SITL_ABI_VERSION;
     out->master_seed = master_seed;
     out->profile = (uint8_t)FC_PROFILE_HIGH;
-    /* T-126: единый реалистичный IMU-профиль для обеих сборок (CR и BF):
-     * ICM42688P + INTERNAL => детерминированный шум из master_seed и
-     * калибровка нуля гироскопа на ARM (~500 мс). Раньше здесь было
-     * FC_GYRO_IDEAL + INTERNAL: cleanroom всё равно шумел (игнорировал
-     * gyro_model), а Betaflight — нет; hidden-непаритет устранён.
-     * Тесты задают чистый сенсор явно (FC_IMU_EXTERNAL / FC_GYRO_IDEAL). */
+    /* T-126/T-134: единый реалистичный IMU-профиль для обеих сборок (CR и BF):
+     * ICM42688P + FC_IMU_INTERNAL => детерминированный шум из master_seed и
+     * калибровка нуля гироскопа на ARM (~500 мс). Приложение и сценарии не
+     * переопределяют этот профиль по бэкенду. Тесты задают чистый сенсор явно
+     * (FC_IMU_EXTERNAL / FC_GYRO_IDEAL). */
     out->gyro_model = (uint8_t)FC_GYRO_ICM42688P;
     out->imu_mode = (uint8_t)FC_IMU_INTERNAL;
     out->loop_rate_hz = (uint16_t)FC_LOOP_8K;
@@ -111,27 +110,15 @@ void mt_sim_fc_default_config(const cp_desc* desc, uint64_t master_seed, fc_conf
     memset(&out->tune, 0, sizeof(out->tune));
 }
 
-void mt_sim_fc_fill_rc(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out) {
-    if (!out) return;
-    memset(out, 0, sizeof(*out));
-    for (int i = 0; i < 16; i++) out->rc_us[i] = 1500u;
-    out->rc_us[0] = 1500u; /* roll */
-    out->rc_us[1] = 1500u; /* pitch */
-    out->rc_us[2] = throttle_us; /* throttle */
-    out->rc_us[3] = 1500u; /* yaw */
-    out->rc_us[4] = (fc_tick < MT_SIM_FC_ARM_DELAY_TICKS) ? 1000u : 2000u; /* AUX1 */
-    out->channel_count = 16u;
-}
-
 void mt_sim_fc_fill_rc_bf(uint64_t fc_tick, uint16_t throttle_us, fc_rc_input* out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     for (int i = 0; i < 16; i++) out->rc_us[i] = 1500u;
     out->rc_us[0] = 1500u; /* roll */
     out->rc_us[1] = 1500u; /* pitch */
-    out->rc_us[2] = (fc_tick < MT_SIM_FC_BF_THROTTLE_TICK) ? 1000u : throttle_us;
+    out->rc_us[2] = (fc_tick < MT_SIM_FC_SCEN_THROTTLE_TICKS) ? 1000u : throttle_us;
     out->rc_us[3] = 1500u; /* yaw */
-    out->rc_us[4] = (fc_tick < MT_SIM_FC_BF_BOOT_TICKS) ? 1000u : 2000u; /* AUX1 */
+    out->rc_us[4] = (fc_tick < MT_SIM_FC_SCEN_ARM_TICKS) ? 1000u : 2000u; /* AUX1 */
     out->channel_count = 16u;
 }
 

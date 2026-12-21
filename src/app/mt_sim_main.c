@@ -33,12 +33,11 @@
 #define SCEN_KI_STEP    0.010f  /* шаг интегратора по -vy */
 #define SCEN_GAS_LO     48.0f
 #define SCEN_GAS_HI     2047.0f
-#define SCEN_HOVER_FC_THROTTLE_US 1256u  /* RC газ висения/компенсации просадки (T-004) */
-/* T-014: RC газ сценария hover_bf (desktop Betaflight 4.5.1, 5" пресет). Подобран
- * по 60-с прогону с реальным FC (ICM42688P, FC_IMU_INTERNAL): 1242 мкс держат
- * высоту около стартовой (y ∈ [-26; +14] м, финал +12 м), без крашей/респавнов;
- * компенсирует просадку батареи. */
-#define SCEN_HOVER_BF_THROTTLE_US 1242u
+/* T-134: RC газ висения общий для hover_fc и hover_bf — канонический
+ * MT_SIM_FC_HOVER_THROTTLE_US (1242 мкс для 5" пресета в профиле ADR-040;
+ * hover-hold test_flight_control_parity даёт ~1232–1234 у CR и BF, а 1242
+ * держит 60-с траекторию около стартовой высоты). */
+#define SCEN_HOVER_THROTTLE_US MT_SIM_FC_HOVER_THROTTLE_US
 
 typedef enum {
     SC_FREE_FALL,
@@ -209,15 +208,10 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
     fc_ctx* fc = NULL;
     if (use_fc) {
         fc_config fcfg;
+        /* T-134: оба сценария (hover_fc/hover_bf) используют один config:
+         * ICM42688P + FC_IMU_INTERNAL (реалистичный IMU-путь T-015), tune=0,
+         * одинаковые RC/профиль ADR-040. */
         mt_sim_fc_default_config(&desc, desc.master_seed, &fcfg);
-#ifdef MT_FC_BACKEND_BETAFLIGHT
-        if (kind == SC_HOVER_BF) {
-            /* T-014: реалистичный IMU-путь — реальный чип ICM-42688P и полная
-             * детерминированная модель шума/вибраций (FC_IMU_INTERNAL, T-015).
-             * FC_GYRO_IDEAL отключил бы шум даже при INTERNAL. */
-            fcfg.gyro_model = (uint8_t)FC_GYRO_ICM42688P;
-        }
-#endif
         char ferr[128];
         if (fc_validate_config(&fcfg, ferr, sizeof(ferr)) != 0) {
             fprintf(stderr, "fc config error: %s\n", ferr);
@@ -276,11 +270,7 @@ static int run_sim(uint8_t kind, const mt_replay_t* rep, uint64_t tick_count,
         if (use_fc) {
             /* Порядок тика MT (ADR-023, MASTER §5.1–5.2):
              * RC-ZOH -> cp_step(ESC от FC(T-1)) -> сенсоры -> fc_step -> хеш. */
-            if (kind == SC_HOVER_BF) {
-                mt_sim_fc_fill_rc_bf(fc_tick, (uint16_t)SCEN_HOVER_BF_THROTTLE_US, &rc);
-            } else {
-                mt_sim_fc_fill_rc(fc_tick, (uint16_t)SCEN_HOVER_FC_THROTTLE_US, &rc);
-            }
+            mt_sim_fc_fill_rc_bf(fc_tick, (uint16_t)SCEN_HOVER_THROTTLE_US, &rc);
             fc_set_rc(fc, &rc);
             memset(&in, 0, sizeof(in));
             if (fc_have_out) {

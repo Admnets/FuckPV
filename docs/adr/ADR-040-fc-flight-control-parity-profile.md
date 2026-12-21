@@ -163,3 +163,25 @@ relative/Level B и остальные абсолютные проверки н�
 - **Golden:** перегенерированы `hover`, `step`, `hover_fc`, `hover_bf` по процедуре
   `docs/perf/mt_sim.md` (двойная генерация + 3 replay); причина — изменение физики yaw-демпфирования
   и yaw I профиля. Хеши/SHA-256 — `docs/perf/mt_sim.md` (T-146).
+
+## T-134 — интеграция профиля в приложение и сценарии (2026-12-21)
+
+- Приложение (desktop cleanroom/betaflight и web/WASM через общий `mt_sim_fc`/
+  cleanroom FC) использует единый профиль ADR-040 без обхода: `scene_rebind`
+  явно обнуляет `cfg.tune` (cleanroom — `fc_parity_default`, BF —
+  `bf_host_parity_default`); backend-зависимых переопределений FC/RC/IMU/газа нет.
+- Дефолты согласованы: `MT_SIM_FC_HOVER_THROTTLE_US=1242` (единый газ 5" для
+  `hover_fc`/`hover_bf`, `mt_app --throttle-us`, MSP-моста; hover-hold parity
+  1234/1235 мкс, |Δ|=1≤3), единый таймлайн сценариев ARM 5200 / газ 5800,
+  IMU `FC_GYRO_ICM42688P` + `FC_IMU_INTERNAL`, CRSF 250 Гц/16, `tune=0` — для
+  обоих бэкендов (T-126/T-130/T-131/T-146). Публичный `include/mt_api/*` не
+  менялся, новый ADR не требовался.
+- Проверочные сценарии `stage4`/`stage4-bando`/`input` держат стики в центре;
+  прежние ненулевые демо-стики — только явный `--demo-sticks` (маркер
+  `demo_sticks=1`). Golden `hover_fc` перегенерирован (`0x3aa251d1f7b2bc05`),
+  `hover_bf` бит-в-бит совпал с T-146 (`0x1de1f2f6b52d129d`);
+  подробности — `docs/handoff/mt_app.md`, `docs/handoff/fc_sitl.md`,
+  `docs/perf/mt_sim.md` (T-134).
+- Границы: Acro — основной; Angle/Horizon/air mode — T-136; калибровка/подсказки
+  и предупреждение о ненулевом центре/триме — T-144; HID hot plug — T-145;
+  финальная фиксация golden/fixtures/документации — T-135.

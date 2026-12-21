@@ -27,7 +27,7 @@ typedef struct fc_msp_bridge fc_msp_bridge;
 
 typedef struct {
     uint64_t master_seed;       /* сид RNG/физики, 0 => 1                    */
-    uint8_t  arm_sim;           /* 1: RC-сценарий hover_bf (ARM, газ 1242);
+    uint8_t  arm_sim;           /* 1: RC-сценарий hover (ARM, газ MT_SIM_FC_HOVER_THROTTLE_US);
                                  * 0: disarmed bench (throttle/AUX=1000)     */
     uint8_t  enable_blackbox;   /* Blackbox на W25Q128/flashfs               */
     uint8_t  enable_osd;        /* MAX7456 OSD (FC_OSD_MODE_MAX7456)         */

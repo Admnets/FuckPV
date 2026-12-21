@@ -225,3 +225,24 @@ replay-прогона байт-идентичны; `run_determinism.py --scenari
 (4801 hashes); `det_hover_fc` PASS. `hover_bf` не трогали: `det_hover_bf` PASS.
 Локально BF проверен на clang-cl 23.1.3 (не закреплённый 20.1.8) с
 `-Wno-error=unused-but-set-global` — финальная приёмка CI.
+
+---
+
+## T-134 (2026-12-21): единые дефолты/таймлайн сценариев hover и golden `hover_fc`
+
+- `src/app/mt_sim_fc.h/.c`: `MT_SIM_FC_HOVER_THROTTLE_US=1242` (единый газ
+  hover_fc/hover_bf, hover-hold parity ~1234/1235 мкс, |Δ|=1≤3; 1242 держит
+  60-с высоту около стартовой при реалистичном IMU/просадке: CR y∈[-23.2; 9.2],
+  BF y∈[-24.0; 4.9] м, без крашей/respawn/NaN); таймлайн сценариев единый
+  `MT_SIM_FC_SCEN_ARM_TICKS=5200`, `MT_SIM_FC_SCEN_THROTTLE_TICKS=5800`
+  (`fill_rc_bf`); `mt_sim_fc_fill_rc`/`ARM_DELAY_TICKS=2600` удалены.
+  `mt_sim_main.c`: hover_fc и hover_bf используют один `mt_sim_fc_default_config`
+  (ICM42688P+INTERNAL, tune=0; backend-ветка `gyro_model` удалена), один
+  RC-таймлайн и один газ; `fc_msp_bridge.c` — тот же hover.
+- Golden по процедуре `docs/perf/mt_sim.md` (двойная генерация + 3 replay):
+  `hover_fc` — первый дифф тик 100, финал **`0x3aa251d1f7b2bc05`**, replay SHA-256
+  `B5F87A34E5F5B2152CD255C8B24064D1ECA40CC7B9B4BF910B3FF91F43C2E41C`,
+  `replay_crc32=0xb38c449d`, hashes SHA-256
+  `701F4DA843C45C8B525373A7C46904898F9EE79D8E82E5D50E7DF27246355A58`;
+  `hover_bf` бит-в-бит совпал с T-146 (`0x1de1f2f6b52d129d`).
+  `det_hover_fc`/`det_hover_bf` PASS; WASM `det_hover_fc` OK (4801 хеш).

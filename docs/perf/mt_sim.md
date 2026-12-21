@@ -184,3 +184,33 @@ ADR-040 (80 → 20, `fc_parity.c`/`fc_parity_bf_defaults.h`). Это меняе�
   финальный хеш **`0x1de1f2f6b52d129d`** (прежний `0x3f88c1548340c81e`).
 - Проверка: `det_hover`/`det_step`/`det_hover_fc` (cleanroom) и `det_hover_bf`
   (betaflight) PASS; `free_fall`/`terminal`/`crash` PASS на прежних golden.
+
+## T-134 (2026-12-21): единый газ/таймлайн hover, перегенерация `hover_fc`
+
+Причина: приложение/сценарии переведены на единые дефолты ADR-040 для CR и BF —
+`MT_SIM_FC_HOVER_THROTTLE_US=1242` (вместо 1256 для `hover_fc` и 1242 для
+`hover_bf`) и единый RC-таймлайн `MT_SIM_FC_SCEN_ARM_TICKS=5200` /
+`MT_SIM_FC_SCEN_THROTTLE_TICKS=5800` (для `hover_fc` было 2600 и газ без
+boot-фазы). 1242 выбран по 60-с прогону при реалистичном IMU/просадке: CR/BF
+держат высоту около стартовой (y∈[-23.2; 9.2] / [-24.0; 4.9] м), без
+крашей/respawn/NaN; hover-hold parity (чистый сенсор, 10 м) даёт 1234/1235 мкс
+(предусловие |Δ|≤3 мкс). Процедура — двойная генерация (байт-в-байт) + 3 replay
+(байт-в-байт), платформа `windows-gcc-local`:
+
+- `hover_fc` (480 000 тиков, `--hash-every 100`): двойная генерация совпала,
+  SHA-256 реплея `B5F87A34E5F5B2152CD255C8B24064D1ECA40CC7B9B4BF910B3FF91F43C2E41C`,
+  `replay_crc32=0xb38c449d`, 4801 хеш; 3 replay совпали, SHA-256 hashes
+  `701F4DA843C45C8B525373A7C46904898F9EE79D8E82E5D50E7DF27246355A58`,
+  финальный хеш **`0x3aa251d1f7b2bc05`** (прежний `0x56cdab8550ae8c52`;
+  первое расхождение — тик 100).
+- `hover_bf` (480 000 тиков, betaflight-сборка): штатно перегенерирован и
+  бит-в-бит совпал с T-146 — финальный хеш `0x1de1f2f6b52d129d`, SHA-256 реплея
+  `22EE2AA12B506C8A018C488BD09CEFA9554EFF772C8FE112FA00C1061CE05D4C`,
+  hashes `2B934F57B7A990FF1C7A70D294B1E7BF0214715C2041302C9EE57CAF65E55F96`.
+- Проверка: `det_hover_fc` (cleanroom, также WASM Node) и `det_hover_bf`
+  (betaflight) PASS; `hover`/`step`/`free_fall`/`terminal`/`crash` не менялись.
+- 60-с метрики T-134 (одна и та же пара `mt_sim_fc`+RC для CR/BF, ICM42688P +
+  `FC_IMU_INTERNAL`, 1242 мкс): `hover_fc` финал y=-2.86 м, vy=-0.86 м/с,
+  y∈[-23.20; 9.20], vy∈[-7.14; 1.51], motor_cmd∈[0; 0.2622], nan=0, respawn=0;
+  `hover_bf` финал y=-7.84 м, vy=-0.82 м/с, y∈[-24.0; 4.86], vy∈[-7.12; 1.39],
+  motor_cmd∈[0; 0.3249], nan=0, respawn=0.

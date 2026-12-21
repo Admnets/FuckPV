@@ -67,15 +67,12 @@
 #define MT_DEFAULT_HID_PROFILE_OUT "input_profile_custom.json"
 #endif
 
-#ifdef MT_FC_BACKEND_BETAFLIGHT
-#define MT_APP_DEFAULT_THROTTLE_US 1242
-#define MT_APP_SCEN_ARM_TICKS MT_SIM_FC_BF_BOOT_TICKS
-#define MT_APP_SCEN_THROTTLE_TICKS MT_SIM_FC_BF_THROTTLE_TICK
-#else
-#define MT_APP_DEFAULT_THROTTLE_US 1256
-#define MT_APP_SCEN_ARM_TICKS 3200u
-#define MT_APP_SCEN_THROTTLE_TICKS 3800u
-#endif
+/* T-134: единые дефолты приложения для cleanroom и Betaflight (ADR-040):
+ * газ висения 5" и сценарный таймлайн ARM/газ — из mt_sim_fc.h, без
+ * backend-зависимых веток. */
+#define MT_APP_DEFAULT_THROTTLE_US MT_SIM_FC_HOVER_THROTTLE_US
+#define MT_APP_SCEN_ARM_TICKS MT_SIM_FC_SCEN_ARM_TICKS
+#define MT_APP_SCEN_THROTTLE_TICKS MT_SIM_FC_SCEN_THROTTLE_TICKS
 
 #define APP_MAX_DIM 4096
 #define APP_MAX_PIXELS (4096u * 2048u)
@@ -145,6 +142,7 @@ typedef struct {
     uint8_t quality_current; /* T-098: применённый rr_quality */
     int osd_readable;
     int throttle_us;
+    int demo_sticks; /* T-134: явные демо-стики только по --demo-sticks */
     int no_save;
     int settings_explicit;
     int profile;
@@ -1777,6 +1775,10 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
         desc = desc_sp;
     }
     mt_sim_fc_default_config(&desc, desc.master_seed, &fcfg);
+    /* T-134: приложение не обходит parity-профиль ADR-040: tune всегда ноль
+     * (для cleanroom — канонический профиль, для Betaflight — bf_host_parity_default
+     * внутри fc_betaflight), IMU-профиль/RC одинаковы для обоих бэкендов. */
+    memset(&fcfg.tune, 0, sizeof(fcfg.tune));
     fcfg.osd.mode = (uint8_t)FC_OSD_MODE_MAX7456;
     fcfg.osd.cols = (uint8_t)FC_OSD_COLS;
     fcfg.osd.rows = (uint8_t)FC_OSD_ROWS;
@@ -2515,14 +2517,18 @@ static void app_inject_frame_hid(app_ctx *ctx, int frame_no) {
             uint64_t ft = ctx->sim.fc_tick;
             uint16_t tus =
                 (ft < MT_APP_SCEN_THROTTLE_TICKS) ? 1000u : (uint16_t)ctx->opt.throttle_us;
-            if (ft < MT_APP_SCEN_THROTTLE_TICKS) {
-                a[0] = 1024;
-                a[1] = 1024;
-                a[3] = 1024;
-            } else {
+            /* T-134: проверочные сценарии (stage4/stage4-bando/input) держат
+             * roll/pitch/yaw по центру, чтобы проверки паритета/приёмки не
+             * искажались демо-стиками. Ненулевые стики — только явный демо-режим
+             * --demo-sticks (маркер demo_sticks=1 в сводке). */
+            if (ft >= MT_APP_SCEN_THROTTLE_TICKS && ctx->opt.demo_sticks) {
                 a[0] = 1177;
                 a[1] = 1126;
                 a[3] = 973;
+            } else {
+                a[0] = 1024;
+                a[1] = 1024;
+                a[3] = 1024;
             }
             a[2] = us_to_raw(tus);
             a[4] = (ft < MT_APP_SCEN_ARM_TICKS) ? 0 : 2047;
@@ -3278,10 +3284,14 @@ static void usage(FILE *out) {
             "              [--visibility-strength <0..2>]\n"
             "              [--visibility-contrast-strength <0..2>]\n"
             "              [--visibility-presharp-strength <0..2>]\n"
-            "              [--osd-readable] [--throttle-us N] [--profile] [--profile-cpu]\n"
+            "              [--osd-readable] [--throttle-us N] [--demo-sticks]\n"
+            "              [--profile] [--profile-cpu]\n"
             "              [--bf-bridge-port <0..65535>] [--help]\n"
             "  --headless/--smoke: без окна и GL (smoke-проверка сборки кадра)\n"
-            "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD)\n"
+            "  --scenario: детерминированный сценарий Stage 4 (UI/HID/OSD);\n"
+            "         проверочные сценарии держат стики в центре\n"
+            "  --throttle-us: газ сценариев 1000..2000 (по умолчанию %u — висение 5\")\n"
+            "  --demo-sticks: явные демо-стики roll/pitch/yaw в проверочных сценариях\n"
             "  --bf-bridge-port: TCP-порт горячего моста Betaflight Configurator\n"
             "         (по умолчанию 5761; 0 — эфемерный; только betaflight-сборка)\n"
             "  --settings: settings_ui.json (по умолчанию settings_ui.json)\n"
@@ -3300,7 +3310,8 @@ static void usage(FILE *out) {
             "         contrast 1.5 / presharp 1.0; задаёт обе силы, если не переопределены)\n"
             "  --visibility-contrast-strength/--visibility-presharp-strength: раздельные\n"
             "         силы contrast/presharp 0..2 (переопределяют --visibility-strength)\n"
-            "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n");
+            "  --frames 0 (по умолчанию в окне без сценария): до закрытия окна\n",
+            (unsigned)MT_APP_DEFAULT_THROTTLE_US);
 }
 
 static int resolve_preset_path(app_options *o) {
@@ -3605,6 +3616,15 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
     }
     {
         const fc_osd_frame *ofr = ctx->sim.fc ? fc_osd_get(ctx->sim.fc) : NULL;
+        uint8_t tune_zero = 1u;
+        const uint8_t *tp = (const uint8_t *)&ctx->fcfg.tune;
+        size_t ti;
+        for (ti = 0u; ti < sizeof(ctx->fcfg.tune); ti++) {
+            if (tp[ti] != 0u) {
+                tune_zero = 0u;
+                break;
+            }
+        }
         printf("mt_app: OK mode=%s window_mode=%s internal_scale_pct=%d visibility=%s "
                "visibility_strength=%.3f visibility_contrast_strength=%.3f "
                "visibility_presharp_strength=%.3f level=%s preset=%s "
@@ -3613,7 +3633,9 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
                "snr_set_db=%.2f snr_manual=%u osd_font_rev=%u "
                "osd_font_loads=%u osd=%d osd_cells=%u osd_hash=0x%016llx osd_seq=%u osd_frames=%u "
                "spawn_y=%.4f pos_x=%.4f pos_y=%.4f pos_z=%.4f vel_y=%.4f flight_starts=%u "
-               "respawns=%u crashes=%u nan=%u ",
+               "respawns=%u crashes=%u nan=%u "
+               "fc_gyro_model=%u fc_imu_mode=%u fc_loop_hz=%u fc_tune_zero=%u "
+               "rc_roll_us=%u rc_pitch_us=%u rc_yaw_us=%u demo_sticks=%d ",
                mode, mt_app_window_mode_name(ctx->opt.window_mode), ctx->opt.internal_scale_pct,
                visibility_mode_name(ctx->opt.visibility_mode),
                visibility_reported_strength(&ctx->opt), ctx->opt.visibility_contrast_strength,
@@ -3631,7 +3653,10 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
                (double)ctx->sim.st.pose.pos.y, (double)ctx->sim.st.pose.pos.z,
                (double)ctx->sim.st.pose.vel.y, (unsigned)ctx->flight_starts,
                (unsigned)ctx->respawn_count, (unsigned)ctx->crash_count,
-               (unsigned)ctx->sim.nan_count);
+               (unsigned)ctx->sim.nan_count, (unsigned)ctx->fcfg.gyro_model,
+               (unsigned)ctx->fcfg.imu_mode, (unsigned)ctx->fcfg.loop_rate_hz, (unsigned)tune_zero,
+               (unsigned)ctx->sim.rc.rc_us[0], (unsigned)ctx->sim.rc.rc_us[1],
+               (unsigned)ctx->sim.rc.rc_us[3], ctx->opt.demo_sticks);
     }
     if (strcmp(mode, "window") == 0) {
         int vs = ctx->gl ? ctx->vsync_eff : vsync_eff;
@@ -3746,6 +3771,7 @@ int main(int argc, char **argv) {
     o->vsync = 1;
     o->osd_readable = 0;
     o->throttle_us = MT_APP_DEFAULT_THROTTLE_US;
+    o->demo_sticks = 0;
     o->window_mode = MT_APP_WINDOW_WINDOW;
     o->internal_scale_pct = 100;
     o->bf_bridge_port = (int)APP_BF_BRIDGE_DEFAULT_PORT;
@@ -3842,6 +3868,8 @@ int main(int argc, char **argv) {
                 err_msg("MT-E-ARG", "--throttle-us expects 1000..2000");
                 return 1;
             }
+        } else if (strcmp(a, "--demo-sticks") == 0) {
+            o->demo_sticks = 1;
         } else if (strcmp(a, "--scenario") == 0 && i + 1 < argc) {
             if (!parse_scenario(argv[++i], &o->scenario)) {
                 err_msg("MT-E-ARG", "unknown --scenario: %s", argv[i]);
