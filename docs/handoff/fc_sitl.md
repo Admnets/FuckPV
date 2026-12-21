@@ -2181,11 +2181,11 @@ T-127), лимиты `pidSum`/`iterm`, газ `0.070+0.930*...`. Legacy `cfg.tun
 **Golden `hover_fc` перегенерирован (процедура `docs/perf/mt_sim.md`, clang-cl 23.1.3,
 `build/windows-headless-nosdl`):**
 - tick 0: `0x7db9abfcfc628333` → `0x0dfe08e426930b0f`; финальный хеш
-  `0x1eef63128801fe52` → **`0x178bb4a0ef24bd8d`**.
+  `0x1eef63128801fe52` → **`0xfc2df44a768b0d4e`** (после исправления AUDIT-001 A-001).
 - `tests/replays/hover_fc.mtreplay`: 38 528 Б, SHA-256
   `e712c632d0d94a8b38e1e56031a6f36b18fb6d68bda540b1198c3ce4d1bc1ce8`.
 - `tests/determinism/golden/hover_fc.hashes`: 4801 хеш, SHA-256
-  `5628f0898d06a5909b0d80890a8e3551007a990fde620351c6bb24937795aefe`,
+  `878a1a390134fcb3b3156750266a9b649bab9e158b9c718663423084e907db08`,
   `platform=windows-gcc-local`, `replay_crc32=0xd59f2a9e`.
 - Две независимые генерации реплея байт-идентичны (SHA-256 совпали), три replay-прогона
   бит-идентичны, `scripts/run_determinism.py --scenario hover_fc` →
@@ -2237,8 +2237,8 @@ mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с 
 - `rates_type=0` → `RATES_TYPE_ACTUAL`; `rcRates/rates/rcExpo` — напрямую
   BF-значения (7/67/0); `rate_limit` ограничен BF CLI-максимумом 1998 dps
   вместо 2000 (отклонение 0.1%).
-- PID P/I/D/F и `d_min` пишутся без масштабирования; `pid_i[1]=80` (ADR-040)
-  отличается от BF-дефолта 84 — это и есть страховка паритета с T-130.
+- PID P/I/D/F и `d_min` пишутся без масштабирования; `pid_i[1]=84` (BF 4.5.1
+  `PID_PITCH_DEFAULT.I`, восстановлено по AUDIT-001 A-001) совпадает с дефолтом BF.
 - Перечисления ADR-040 ≠ BF: `iterm_relax` 2/3 → BF 3/2 (RP_INC/RPY);
   `iterm_relax_type` 0/1 → BF 1/0 (SETPOINT/GYRO); `tpa_mode` 0/1 → BF 1/0
   (D/PD). Readback выполняет обратное преобразование.
@@ -2258,20 +2258,20 @@ mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с 
 меняется); readback-тест проверяет оба представления и таблицу газ→мотор.
 
 **Golden `hover_bf` перегенерирован по `docs/perf/mt_sim.md`:**
-- финальный хеш `0x3f88c1548340c81e` → **`0x3211afd6813a79c3`**;
+- финальный хеш `0x3211afd6813a79c3` → **`0x3f88c1548340c81e`** (после A-001 совпал с каноном T-128);
 - `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
   `16dc7e47b819ae55a70d74e5308f5ef2fa736459c97c3140962189e0d980a4dd`;
 - `tests/determinism/golden/hover_bf.hashes` 4801 хеш, SHA-256
-  `c692c5f3f3cd27fce5d81b54d2a9d98e7037b264dfea27c90181b182efec22c6`,
+  `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
   `platform=windows-gcc-local`;
 - две генерации байт-в-байт (SHA-256 совпали), три replay байт-в-байт,
   `scripts/run_determinism.py --scenario hover_bf` → `OK (4801 hashes)`,
   `ctest -R '^det_hover_bf$'` PASS. Кросс-компиляторная проверка (Linux GCC)
   — за CI `betaflight-desktop`: локально нет установленного Linux/WSL-дистрибутива.
-- `tests/fixtures/bf_configurator_e2e_transcript.hex`: `diff all` 1313→1346 Б,
-  транскрипт 2363→2396 Б, SHA-256
-  `4e0a734d98064ed9f6a444f8ac69c608bc7a2993d135d91b1c7a7f16f81d09f4`
-  (единственное новое отличие — `set i_pitch = 80` в profile 0).
+- `tests/fixtures/bf_configurator_e2e_transcript.hex`: `diff all` 1313 Б,
+  транскрипт 2363 Б, SHA-256
+  `a44411fb10c76c44cea6923f2aabb9162ab4112f23ba4f13def3a32871fd3269`
+  (после A-001 профиль совпадает с BF-дефолтом, отдельного `set i_pitch` нет).
 
 **Проверки (Windows clang-cl 23.1.3 local fallback, lld-link):**
 `cmake --build` PASS; betaflight `ctest -LE "slow|level" -j4` — **67/67 PASS**
@@ -2283,7 +2283,7 @@ mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с 
 ключ stamp prepare).
 
 **Отклонения/открытые вопросы:**
-- `rate_limit` 2000→1998 dps (BF CLI cap); `pitch I` 84→80 (ADR-040);
+- `rate_limit` 2000→1998 dps (BF CLI cap, санкционировано ADR-040); `pitch I` 84 (BF-дефолт, A-001 исправлен);
   газ BF целочисленный ≤1 мкс + PWM-усечение ≤1 мкс → суммарный допуск 2 мкс
   в тесте. Все три зафиксированы здесь, а не «подогнаны под зелёный».
 - Локальный clang-cl 23.1.3 выдаёт `-Wunused-but-set-global` на легаси-глобалы

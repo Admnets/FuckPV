@@ -27,9 +27,17 @@ static void test_defaults(void) {
     CHECK(p.version == FC_PARITY_PROFILE_VERSION, "default version");
     CHECK(p.rates_type == 0u, "rates ACTUAL");
     CHECK(p.rc_rate[0] == 7.0f && p.rate[0] == 67.0f, "rate defaults");
-    CHECK(p.pid_p[0] == 45.0f && p.pid_p[1] == 47.0f, "pid P defaults");
-    CHECK(p.pid_i[2] == 80.0f && p.pid_d[1] == 46.0f, "pid I/D defaults");
-    CHECK(p.pid_ff[0] == 120.0f && p.d_min[1] == 34.0f, "pid F/Dmin defaults");
+    /* BF 4.5.1 pid.h: ROLL 45/80/40/120, PITCH 47/84/46/125, YAW 45/80/0/120. */
+    CHECK(p.pid_p[0] == 45.0f && p.pid_p[1] == 47.0f && p.pid_p[2] == 45.0f,
+          "pid P defaults all axes");
+    CHECK(p.pid_i[0] == 80.0f && p.pid_i[1] == 84.0f && p.pid_i[2] == 80.0f,
+          "pid I defaults all axes (pitch 84)");
+    CHECK(p.pid_d[0] == 40.0f && p.pid_d[1] == 46.0f && p.pid_d[2] == 0.0f,
+          "pid D defaults all axes");
+    CHECK(p.pid_ff[0] == 120.0f && p.pid_ff[1] == 125.0f && p.pid_ff[2] == 120.0f,
+          "pid FF defaults all axes");
+    CHECK(p.d_min[0] == 30.0f && p.d_min[1] == 34.0f && p.d_min[2] == 0.0f,
+          "D_MIN defaults all axes");
     CHECK(p.gyro_lpf_min_hz == 250.0f && p.gyro_lpf_max_hz == 500.0f, "gyro dyn LPF");
     CHECK(p.dterm_lpf_min_hz == 75.0f && p.dterm_lpf2_hz == 150.0f, "dterm LPF");
     CHECK(p.pid_sum_limit == 500.0f && p.pid_sum_limit_yaw == 400.0f, "pidSum limits");

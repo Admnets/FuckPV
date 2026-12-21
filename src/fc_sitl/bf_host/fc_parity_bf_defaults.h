@@ -33,7 +33,7 @@ static inline bf_host_parity_cfg bf_host_parity_default(void) {
     p.pid_p[1] = 47.0f;
     p.pid_p[2] = 45.0f;
     p.pid_i[0] = 80.0f;
-    p.pid_i[1] = 80.0f;
+    p.pid_i[1] = 84.0f; /* BF 4.5.1 PID_PITCH_DEFAULT.I */
     p.pid_i[2] = 80.0f;
     p.pid_d[0] = 40.0f;
     p.pid_d[1] = 46.0f;

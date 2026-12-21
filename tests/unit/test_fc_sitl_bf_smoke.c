@@ -566,8 +566,8 @@ int main(void) {
               "PG rate_limit capped at BF max 1998");
         CHECK(got.pid_p[0] == 45.0f && got.pid_p[1] == 47.0f && got.pid_p[2] == 45.0f,
               "PG PID P defaults 45/47/45");
-        CHECK(got.pid_i[0] == 80.0f && got.pid_i[1] == 80.0f && got.pid_i[2] == 80.0f,
-              "PG PID I defaults 80");
+        CHECK(got.pid_i[0] == 80.0f && got.pid_i[1] == 84.0f && got.pid_i[2] == 80.0f,
+              "PG PID I defaults 80/84/80 (BF 4.5.1)");
         CHECK(got.pid_d[0] == 40.0f && got.pid_d[1] == 46.0f && got.pid_d[2] == 0.0f,
               "PG PID D defaults 40/46/0");
         CHECK(got.pid_ff[0] == 120.0f && got.pid_ff[1] == 125.0f && got.pid_ff[2] == 120.0f,

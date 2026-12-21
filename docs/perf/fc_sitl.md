@@ -352,12 +352,12 @@ cleanroom и betaflight (`MT_FC_BACKEND=betaflight`) в отдельных build
 
 **Golden `hover_fc` перегенерирован после одобрения ADR-040 (процедура `docs/perf/mt_sim.md`,
 две генерации + три replay-прогона):**
-- финальный хеш `0x1eef63128801fe52` → **`0x178bb4a0ef24bd8d`** (tick 0
+- финальный хеш `0x1eef63128801fe52` → **`0xfc2df44a768b0d4e`** (после AUDIT-001 A-001) (tick 0
   `0x7db9abfcfc628333` → `0x0dfe08e426930b0f`).
 - реплей 38 528 Б, SHA-256
   `e712c632d0d94a8b38e1e56031a6f36b18fb6d68bda540b1198c3ce4d1bc1ce8`;
   golden 4801 хеш, SHA-256
-  `5628f0898d06a5909b0d80890a8e3551007a990fde620351c6bb24937795aefe`,
+  `878a1a390134fcb3b3156750266a9b649bab9e158b9c718663423084e907db08`,
   `platform=windows-gcc-local`, `replay_crc32=0xd59f2a9e`.
 - Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
   hover_fc --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
@@ -391,15 +391,15 @@ fallback; CI закреплён на 20.1.8), headless без SDL; `build-T131-b
 
 **Golden `hover_bf` перегенерирован по `docs/perf/mt_sim.md` (две генерации
 байт-в-байт, три replay байт-в-байт, `run_determinism OK`):**
-- финальный хеш `0x3f88c1548340c81e` → **`0x3211afd6813a79c3`**;
+- финальный хеш `0x3211afd6813a79c3` → **`0x3f88c1548340c81e`** (после A-001);
 - `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
   `16dc7e47b819ae55a70d74e5308f5ef2fa736459c97c3140962189e0d980a4dd`;
 - `tests/determinism/golden/hover_bf.hashes` 4801 хеш, SHA-256
-  `c692c5f3f3cd27fce5d81b54d2a9d98e7037b264dfea27c90181b182efec22c6`,
+  `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
   `platform=windows-gcc-local`;
 - `tests/fixtures/bf_configurator_e2e_transcript.hex` перегенерирован:
-  `diff all` 1313→1346 Б, транскрипт 2363→2396 Б, SHA-256
-  `4e0a734d98064ed9f6a444f8ac69c608bc7a2993d135d91b1c7a7f16f81d09f4`.
+  `diff all` 1313 Б, транскрипт 2363 Б, SHA-256
+  `a44411fb10c76c44cea6923f2aabb9162ab4112f23ba4f13def3a32871fd3269`.
 - Команды: `mt_sim --headless --gen-replay tests/replays/hover_bf.mtreplay
   --scenario hover_bf --ticks 480000 --hash-every 100` (×2), затем
   `mt_sim --headless --replay tests/replays/hover_bf.mtreplay --out

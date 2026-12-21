@@ -40,7 +40,7 @@ typedef struct {
 
     /* PID и D_MIN (значения до масштабирования PTERM_SCALE и т.д.). */
     float pid_p[3];  /* 45 / 47 / 45 */
-    float pid_i[3];  /* 80 / 80 / 80 (yaw *2.5) */
+    float pid_i[3];  /* 80 / 84 / 80 (yaw *2.5) */
     float pid_d[3];  /* 40 / 46 / 0 */
     float pid_ff[3]; /* 120 / 125 / 120 (*0.01) */
     float d_min[3];  /* 30 / 34 / 0 */

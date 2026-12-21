@@ -1507,7 +1507,7 @@
 - next: Дождаться PR/отчётов T-126/T-127/T-128; код-ревью, локальные гейты, слияние волны в hy4-p0-parity, один CI; затем P1/P2 паритета по указанию PO
 - refs: T-126; T-127; T-128; T-113; RESEARCH-08; L-161
 
-## L-163 — 2026-12-20 — Запланирована и запущена T-138: расширение check_mojibake на артефакты LLM
+## L-163-hy4-p0-parity — 2026-12-20 — Запланирована и запущена T-138: расширение check_mojibake на артефакты LLM
 - actor: orchestrator (hy4-flash-free/high)
 - task: По запросу PO запланировать и сразу запустить задачу: в существующий гейт `scripts/check_mojibake.py` добавить обнаружение посторонних символов LLM-генерации (CJK, смешение кириллицы/латиницы, гомоглифы, невидимые формат-символы) с быстрыми детерминированными тестами без ИИ; работу вести в ветке hy4-p0-parity
 - files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка `fix/T-138-llm-artifact-gate` от hy4-p0-parity @ 3d87b5e (worktree wt_T-138)
@@ -1516,14 +1516,14 @@
 - next: Получить PR/отчёт T-138; код-ревью, быстрые гейты, слияние в hy4-p0-parity, один CI; отдельным вопросом — уборка задокументированных артефактов в чужих доках
 - refs: T-079; T-138; L-162
 
-## L-164 — 2026-12-20 — Волна hy4 принята: T-138/T-127/T-128/T-126; правило локальной нумерации задач
+## L-164-hy4-p0-parity — 2026-12-20 — Волна hy4 принята: T-138/T-127/T-128/T-126; правило локальной нумерации задач
 - actor: orchestrator (hy4-flash-free/high)
 - task: Принять PR #119 (T-138), #118 (T-127), #120 (T-128), #121 (T-126) и слить их squash-коммитами только в `hy4-p0-parity`; запустить один CI после слияния волны; зафиксировать правило `T-NNN-<model>` для модельных веток; обновить STATUS/журнал/ORCHESTRATOR/AGENTS
 - files: AGENTS.md; docs/ORCHESTRATOR.md (`§15.5`); docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; squash-коммиты `2462d53`, `e04f8af`, `a04f9ff`, `2a3f5eb` в `hy4-p0-parity`
 - checks: T-138 — check_mojibake OK (668 файлов), encoding_hygiene_test 71/0, бенчмарк 10k строк 0,57 с; T-127 — betaflight ctest 63/63 + 1 SKIP, det_hover_bf PASS, golden `0xa59d15027b25ce1e`; T-128 — cleanroom 55/55, betaflight 64/64, goldens `0x2460f92da3643505`/`0x3f88c1548340c81e`; T-126 — cleanroom 55/55, betaflight 64/64, golden hover_fc `0x1eef63128801fe52`; все check_deps/flags/symbols/mojibake PASS; CI после волны: `ci` run 50640629674, `betaflight-desktop` run 50640632899 (запущены на hy4-p0-parity)
 - decisions: все четыре PR приняты, URL PR закрыты с пометкой, что слияние сделано только в hy4-p0-parity; main не трогался этой волной (параллельная сессия giga изменила main до `741d627` — это внешнее изменение, мы в нём не участвовали); правило §15.5: новые задачи модельных веток именуются `T-NNN-<model>`, глобальные номера присваиваются при слиянии в main с записью соответствия; задачи T-126/T-127/T-128/T-138 сохраняют глобальные номера как заведённые до правила; открытые вопросы — уборка артефактов из KNOWN_ALLOWED (отдельная задача), полный газ 2000 мкс, clang-cl 20.1.8 локально
 - next: Дождаться зелёного CI run 50640629674/50640632899; затем по указанию PO — либо дальше P1/P2 паритета в hy4-p0-parity, либо слияние ветки в main с глобальной перенумерацией
-- refs: T-138; T-127; T-128; T-126; PR #118-#121; §15.5; L-163
+- refs: T-138; T-127; T-128; T-126; PR #118-#121; §15.5; L-163-hy4-p0-parity
 
 ## L-162 — 2026-12-20 — Принята волна T-114 + T-125; CI на main зелёный
 - actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
@@ -1534,32 +1534,32 @@
 - next: Продолжать по указанию PO; T-114 разблокирует T-137/T-122 (в части настроек); T-125 — P0-очередь паритета; следующий CI-прогон — после следующей волны
 - refs: T-114; T-125; PR #116; PR #117; f8aefea; 7b971f0; 98bbeff; L-161; AUDIT-010
 
-## L-165 — 2026-12-20 — main влит в hy4-p0-parity; разрешены конфликты и дубли ID журнала
+## L-165-hy4-p0-parity — 2026-12-20 — main влит в hy4-p0-parity; разрешены конфликты и дубли ID журнала
 - actor: orchestrator (hy4-flash-free/high)
 - task: По указанию PO влить main (741d627: T-125/T-114) в hy4-p0-parity, сохранить обе линии истории, перегенерировать затронутые golden и починить CI
 - files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; docs/handoff/mt_app.md; golden hover_fc/hover_bf (после проверки)
 - checks: `git merge main` — конфликты только в STATUS, журнале и handoff/mt_app; код слился чисто; further gates — по результату после разрешения
 - decisions: запись hy4 `L-162` переименована в `L-162-hy4` во избежание конфликта ID с записью main `L-162`; обе записи сохранены неизменными по содержанию; T-125 помечен done (из main), T-126/T-127/T-128 — done (из hy4), T-138 — done; в handoff/mt_app сохранены разделы T-114, T-125, T-128
 - next: после разрешения конфликтов — перегенерация goldens, полные гейты и один CI-прогон на hy4-p0-parity
-- refs: T-114; T-125; T-126; T-127; T-128; T-138; L-162; L-162-hy4; L-164
+- refs: T-114; T-125; T-126; T-127; T-128; T-138; L-162; L-162-hy4; L-164-hy4-p0-parity
 
-## L-166 — 2026-12-20 — CI после merge main в hy4 зелёный; исправлена линковка libm
+## L-166-hy4-p0-parity — 2026-12-20 — CI после merge main в hy4 зелёный; исправлена линковка libm
 - actor: orchestrator (hy4-flash-free/high)
 - task: Принять слияние main в hy4-p0-parity, устранить красный CI linux-x64 betaflight-desktop, перепроверить оба workflow и обновить артефакты output/last-build
 - files: CMakeLists.txt; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/last-build/** (не коммитится)
 - checks: локально cleanroom ctest -LE "slow|level" -j4 — 58/58 PASS; betaflight — 67/67 PASS; check_deps/flags/symbols/mojibake и encoding_hygiene_test — PASS; первый betaflight-desktop run 50645292208 — FAIL: undefined reference to acosf при линковке test_fc_sitl_bf_rc_smoothing на linux-x64; после фикса 7bda4ef повторный run 50645678607 — success (Linux + Windows); ci run 50645288970 — success (7/7 job, включая linux-arm64 QEMU)
 - decisions: в CMakeLists для test_fc_sitl_bf_rc_smoothing добавлен if(NOT MSVC) target_link_libraries(... PRIVATE m) endif() — по образцу test_flight_control_e2e; на Windows clang-cl/MSVC libm не линкуется; golden hover_fc/hover_bf после merge не менялись, перегенерация не потребовалась; артефакты output/last-build обновлены со слитого кода; main не изменялся
 - next: ждать указаний PO — либо продолжить P1/P2 паритета в hy4-p0-parity, либо слить ветку в main с глобальной перенумерацией по §15.5
-- refs: T-127; L-165; CI 50645288970; CI 50645292208; CI 50645678607; 7bda4ef
+- refs: T-127; L-165-hy4-p0-parity; CI 50645288970; CI 50645292208; CI 50645678607; 7bda4ef
 
-## L-167 — 2026-12-20 — T-129 принята (ADR-040), запущена T-130 (cleanroom-паритет)
+## L-167-hy4-p0-parity — 2026-12-20 — T-129 принята (ADR-040), запущена T-130 (cleanroom-паритет)
 - actor: orchestrator (hy4-flash-free/high)
 - task: По указанию PO начать T-129 и T-130: зафиксировать единый профиль управления полётом и запустить реализацию его в cleanroom-бэкенде; работу вести в hy4-p0-parity
 - files: docs/adr/ADR-040-fc-flight-control-parity-profile.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка task/T-130-cleanroom-parity-profile (worktree wt_T-130)
 - checks: docs-only запланирование и старт; check_mojibake и git diff --check — перед коммитом; код/тесты T-130 выполняет субагент в своей ветке
 - decisions: ADR-040 принят без изменения include/mt_api: приватный fc_parity_profile со struct_size/version, дефолты BF 4.5.1, Level A/B допуски из RESEARCH-08 §5.3, zero => default; публичное расширение профиля — отдельный ADR после v0.1; T-130 зависит от ADR-040 и запускается после его принятия; T-131/T-132/T-133/T-134/T-135 остаются planned; golden hover_fc перегенерируется владельцем T-130 по процедуре docs/perf/mt_sim.md
 - next: дождаться PR/отчёта T-130, код-ревью и локальные гейты, слияние в hy4-p0-parity; затем T-131 (BF host-HAL) и T-132
-- refs: T-129; T-130; ADR-040; RESEARCH-08; L-166
+- refs: T-129; T-130; ADR-040; RESEARCH-08; L-166-hy4-p0-parity
 
 ## L-001-hy4-p0-parity — 2026-12-21 — Задачи, начатые до правила §0, переименованы в локальные ID ветки
 - actor: orchestrator (hy4-flash-free/high)
@@ -1568,7 +1568,7 @@
 - checks: замена идентификаторов в STATUS выполнена точечно по границам слов (11+3+3+6+7+6+1 вхождение); check_mojibake и git diff --check — перед коммитом; код/тесты не менялись
 - decisions: соответствие T-125 -> T-125-hy4-p0-parity, T-126 -> T-126-hy4-p0-parity, T-127 -> T-127-hy4-p0-parity, T-128 -> T-128-hy4-p0-parity, T-129 -> T-129-hy4-p0-parity, T-130 -> T-130-hy4-p0-parity, T-138 -> T-138-hy4-p0-parity. Старые номера остаются только в исторических записях журнала L-162...L-167, названиях веток и заголовках уже закрытых PR — эти записи не переписываются. Новые локальные ID не резервируют глобальные номера main; при слиянии hy4-p0-parity в main оркестратор main присвоит глобальные номера и зафиксирует соответствие. T-130 ещё в работе: владельцу задачи передано имя нового ID для коммита/PR.
 - next: дождаться PR T-130-hy4-p0-parity, принять и слить в hy4-p0-parity; затем T-131-hy4-p0-parity/T-132-hy4-p0-parity по зависимостям
-- refs: §0; T-125-hy4-p0-parity; T-126-hy4-p0-parity; T-127-hy4-p0-parity; T-128-hy4-p0-parity; T-129-hy4-p0-parity; T-130-hy4-p0-parity; T-138-hy4-p0-parity; L-167
+- refs: §0; T-125-hy4-p0-parity; T-126-hy4-p0-parity; T-127-hy4-p0-parity; T-128-hy4-p0-parity; T-129-hy4-p0-parity; T-130-hy4-p0-parity; T-138-hy4-p0-parity; L-167-hy4-p0-parity
 
 ## L-002-hy4-p0-parity — 2026-12-21 — T-130-hy4-p0-parity принята; после слияния запущен CI
 - actor: orchestrator (hy4-flash-free/high)
