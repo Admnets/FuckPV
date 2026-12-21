@@ -1623,3 +1623,12 @@
 - decisions: Правки после ревью и CI-фиксы оркестратор делает сам по указанию PO (без возврата субагентам); перенесён проверенный фикс best-of-3 (1ca7a99) в main; sccache GHA_VERSION условный для форков; ошибки sccache в main — внешний rate limit GitHub Actions cache (429), не баг конфигурации
 - next: Дождаться CI на main после T-140/T-141, зафиксировать run-id; далее по указанию PO
 - refs: T-140; T-141; T-109…T-112; PR #136; PR #137; 9bbd003; 8b0de8f; CI 50705395064; CI 50705395066; ADR-041; L-167
+
+## L-169 — 2026-12-21 — CI на main после волны ускорения сборки и фиксов T-140/T-141 зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Дождаться и зафиксировать один CI-прогон на main после слияния волны T-109…T-112 и фиксов T-140/T-141 (§15.4)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50706633378 — success (7/7: linux-x64, linux-arm64, linux-x64-slow skip, wasm-node, windows-msvc, windows-clangcl-cleanroom, llvmpipe-smoke); betaflight-desktop run 50706633314 — success (2/2); sccache на main работает: windows-clangcl-cleanroom 39,82 % hits/0 read errors/2 write errors, betaflight-windows 100 % hits/0 errors; linux-x64-slow skipped по правилу PR/не slow; linux-x64-sdl skipped (schedule/dispatch)
+- decisions: Волна ускорения сборки T-109…T-112 и фиксы T-140/T-141 приняты окончательно, CI на main зелёный; красный прогон 50705395064 заменён зелёным 50706633378
+- next: Ждать указаний PO; T-109…T-112, T-140, T-141 — done; T-122/T-126…T-137 и AUDIT-010 остаются planned
+- refs: T-109; T-110; T-111; T-112; T-140; T-141; CI 50706633378; CI 50706633314; 9bbd003; 8b0de8f; 7310e0e; L-168
