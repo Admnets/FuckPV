@@ -1614,3 +1614,12 @@
 - decisions: Волна T-109…T-112 принята и слита в main; ADR-041 фиксирует sccache v0.22.0 как опциональный кэш; конфликты в docs/handoff/ci_testing.md разрешены оркестратором (нумерация §11–§14: T-111, T-109, T-110, T-112); по указанию PO правки после ревью и CI-фиксы оркестратор делает сам, без возврата субагентам; T-112 job остаётся nightly/manual до решения PO
 - next: Дождаться одного CI-прогона на main после слияния волны (ci и betaflight-desktop), починить красное при необходимости, зафиксировать run-id и фактические sccache hit/miss
 - refs: T-109; T-110; T-111; T-112; PR #132; PR #133; PR #134; PR #135; 2dd90f0; 98a4e6f; b62d203; d452a9e; ADR-041; L-166
+
+## L-168 — 2026-12-21 — Красный CI main после волны T-109…T-112 исправлен: T-140 (best-of-3) и T-141 (fork policy sccache)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Разобрать красный ci run 50705395064 на main (flaky ground_support_test + rate limit GHA cache в sccache), починить самому по указанию PO: T-140 — best-of-3 в перф-гейте, T-141 — условный SCCACHE_GHA_VERSION для форков
+- files: tests/unit/test_ground_support.c; docs/perf/core_body.md; .github/workflows/ci.yml; .github/workflows/betaflight.yml; docs/handoff/ci_testing.md; docs/adr/ADR-041-sccache-build-cache.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50705395064: FAIL linux-x64 (ground_support_test cp_step contact 25,081 > 25,0 мкс/тик; остальные 57/58 PASS); betaflight-desktop run 50705395066: PASS, sccache betaflight-windows 148 hits/100 misses/0 errors, betaflight-desktop 112 hits/136 misses/136 ошибок (GHA 429 rate limit, сборка не падала); T-140 PR #136 squash 9bbd003: GCC build + ctest -R '^ground_support_test$' PASS, cb 8,27 / cp 9,47 мкс/тик (best of 3), check_mojibake/git diff --check OK; T-141 PR #137 squash 8b0de8f: YAML valid, check_mojibake/diff-check OK; source sccache v0.22.0 подтверждает: GHA включается по непустому SCCACHE_GHA_VERSION
+- decisions: Правки после ревью и CI-фиксы оркестратор делает сам по указанию PO (без возврата субагентам); перенесён проверенный фикс best-of-3 (1ca7a99) в main; sccache GHA_VERSION условный для форков; ошибки sccache в main — внешний rate limit GitHub Actions cache (429), не баг конфигурации
+- next: Дождаться CI на main после T-140/T-141, зафиксировать run-id; далее по указанию PO
+- refs: T-140; T-141; T-109…T-112; PR #136; PR #137; 9bbd003; 8b0de8f; CI 50705395064; CI 50705395066; ADR-041; L-167
