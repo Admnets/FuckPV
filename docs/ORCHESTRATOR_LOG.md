@@ -1974,3 +1974,12 @@
 - decisions: hy4-audits слита в main merge ecde831: AUDIT-001-graphics-opt-hy4-audits — PASS WITH FINDINGS (A-001/A-002 MINOR, A-003/A-004/A-005 INFO); AUDIT-002-fc-bf-parity-hy4-audits — PASS WITH FINDINGS (A-001 MINOR исправлен строкой T-132 о 2.8→3.6, A-002 MINOR, A-003/A-004 INFO), BLOCKER/MAJOR нет; открытые находки подлежат закрытию до AUDIT-010; T-136 остаётся planned; локальные ID отчётов hy4-audits сохранены; CI пока не чинится по указанию PO
 - next: Вывести PO актуальный список задач; ждать указаний по fix-задачам находок и запуску T-134/T-144/T-145
 - refs: hy4-audits; AUDIT-001-graphics-opt-hy4-audits; AUDIT-002-fc-bf-parity-hy4-audits; PR #144; PR #145; ecde831; 9fb0741; L-184
+
+## L-186 — 2026-12-21 — Запланированы баг медленного yaw (T-146, перед T-134) и Human-Review HR-003 по калибровке и привязкам перед AUDIT-010
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: По указанию PO запланировать баг медленного yaw в обеих версиях перед T-134, human review по калибровке/привязкам перед AUDIT-010; сделать docs-коммит и push; после этого начать фикс бага, CI починить после фикса, затем T-134
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only; check_mojibake OK; git diff --check OK; main подготовлен к push (включая локальные merge-коммиты hy4-audits и L-185)
+- decisions: T-146 — P1 перед T-134: на полном стике yaw ~180 °/с при pitch/roll ~600 °/с в CR и BF; выяснить связь с пределом паритета 3.6 рад/с (~206 °/с) или рейтами/лимитами, вернуть нормальные рейты yaw ~670 °/с (уточнить эталон по BF 4.5.1/ADR-040), регрессия/e2e. HR-003 — Human-Review по калибровке HID и привязкам (T-099/T-100 + T-144/T-145) перед AUDIT-010, отчёт docs/reviews/HR-003-calibration-bindings.md. T-134 зависит от T-146; AUDIT-010 зависит от T-144/T-145/T-146/HR-003. После push начать фикс T-146; CI чинить после фикса; затем T-134
+- next: Закоммитить docs и запушить main; запустить фикс T-146, после него починить CI, затем T-134
+- refs: T-146; HR-003; T-134; T-144; T-145; AUDIT-010; ADR-040; L-185
