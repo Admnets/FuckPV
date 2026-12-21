@@ -1920,3 +1920,12 @@
 - decisions: Ветка hy4-parity принята окончательно: T-132/T-133 done в main; CI на main зелёный; T-134/T-135 остаются planned; T-137 изменения сохранены и зелёные
 - next: Далее по указанию PO — T-134-hy4-parity (интеграция приложения/калибровка/подсказки) или T-122; ветку review/hy4-parity/worktree можно удалить
 - refs: hy4-parity; T-132; T-133; PR #141; CI 50799401291; CI 50799401364; 65ba19b; 14053e6; L-181
+
+## L-183 — 2026-12-21 — T-136 расширена: Angle/Horizon с паритетом BF и air mode (с паритетом, можно отключать)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: По указанию PO отметить в T-136, что Angle и Horizon должны иметь такой же паритет с BF, и расширить задачу добавлением air mode (с паритетом с BF, с возможностью отключения)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: docs-only изменение; check_mojibake OK; git diff --check OK; статус T-136 остаётся planned, приоритет P2 / опционально по решению PO
+- decisions: Angle/Horizon — полный паритет с Betaflight как у Acro (ADR-040, Level A/B, e2e-паритет); добавлен air mode с паритетом с BF и возможностью отключения (переключатель/настройка); T-134 не затронута; T-136 не блокирует AUDIT-010
+- next: Ждать указаний PO; текущая ближайшая задача — T-134
+- refs: T-136; T-133; T-134; ADR-040; L-182
