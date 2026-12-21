@@ -1857,3 +1857,12 @@
 - decisions: T-137 v2 принята окончательно; CI на main зелёный; комплект output/t137-benchmark проверен без системного Python; другие задачи не начинались
 - next: Ждать указаний PO: запуск бенчмарка на разных ПК / T-122 приёмка с использованием бенчмарка
 - refs: T-137; T-122; CI 50739942629; CI 50739942319; 39b035f; c1f4af8; L-177
+
+## L-179 — 2026-12-21 — T-137 short-режим принят: runs_short.csv и лаунчеры run_short/run_oneclick_short; output обновлён
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью PR #143 (short-режим T-137), слить в main, пересобрать output/t137-benchmark и проверить short-лаунчеры без системного Python
+- files: tools/gfx_bench/{bench_core.py,mt_gfx_bench.py,package_bundle.py,run_short.cmd,run_oneclick_short.cmd,README.md}; tests/tooling/test_gfx_benchmark.py; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/t137-benchmark (вне git)
+- checks: ревью диффа PR #143 (7 файлов; C-код/геймплей не менялись); test_gfx_benchmark.py PASS (5918 проверок); package_bundle -> output/t137-benchmark: OK, 657 файлов, 29,16 МБ, встроенный Python 3.12.4, MANIFEST.json, run_short.cmd и run_oneclick_short.cmd; проверка в урезанном PATH (C:\\Windows\\System32;C:\\Windows, NO_SYSTEM_PYTHON): run_short.cmd --limit 1 ... --out-dir temp -> в out-dir ровно один runs_short.csv (493 Б), колонки 23 настройки + fps/mean_ms/p95_ms/p99_ms/max_ms, без команд/текста; run_oneclick_short.cmd (MT_GFX_BENCH_NO_PAUSE=1) -> один runs_short.csv (495 Б), status=ok; PR #143 squash 7dca806
+- decisions: T-137 short-режим принят: run_short.cmd (CLI) и run_oneclick_short.cmd (one-click с паузой) используют встроенный Python и пишут только logs/runs_short.csv; формат CSV строго 23 значения настроек + fps + mean_ms/p95_ms/p99_ms/max_ms; append без повторного заголовка; полный режим сохранён; старые полные логи в output не удалялись (данные пользователя); другие задачи (T-122/T-124) не начинались
+- next: Дождаться CI на main после слияния PR #143, зафиксировать run-id; далее по указанию PO
+- refs: T-137; T-122; T-124; PR #143; 7dca806; 7aa1f12; a577fc2; output/t137-benchmark; L-177; L-178
