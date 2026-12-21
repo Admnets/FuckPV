@@ -2001,3 +2001,12 @@
 - decisions: T-134 done: единый канонический hover 1242 мкс для CR/BF desktop/web; единый timeline ARM 5200/газ 5800; mt_sim_fc_default_config (ICM42688P+INTERNAL, High 8k/8k, CRSF 250 Гц, tune=0); scene_rebind обнуляет tune; проверочные сценарии центрированы, демо-стики только --demo-sticks; Acro остаётся; Angle/Horizon/air mode — T-136, HID-калибровка/подсказки — T-144, hot plug — T-145; include/mt_api и research не тронуты; PR #147 squash dc26b9d
 - next: Проверить CI main после слияния T-134; далее по указанию PO — T-144/T-145/HR-003/T-122/T-135/T-136
 - refs: T-134; T-146; T-144; T-145; T-136; HR-003; PR #147; dc26b9d; 160829a; ADR-040; L-187
+
+## L-189 — 2026-12-21 — CI на main после принятия T-134 зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Проверить работу субагента T-134 и зафиксировать зелёный CI на main после слияния PR #147
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Проверка субагента ses_e5d66ea35c0ffeadLKXrPauMYky8: ветка task/T-134-app-parity → PR #147 squash dc26b9d; worktree чист; include/mt_api и research не тронуты; новый test_app_fc_defaults 32 проверки, test_mt_app.py дополнен проверками центрированных стиков/--demo-sticks/parity-полей; локально на main cleanroom build+ctest 100% 65 тестов (1 skipped compare без peer); CI PR #147 зелёный; на main commit 620d674: ci run 50837560881 success (8 job: 7 success, 1 skipped linux-x64-sdl), betaflight-desktop run 50837560892 success (2/2)
+- decisions: T-134 проверена и принята окончательно; golden hover_fc перегенерирован по процедуре и подтверждён det_hover_fc; CI на main зелёный; новых субагентов не запускали
+- next: Ждать указаний PO по следующим задачам (T-144/T-145/HR-003/T-122/T-135/T-136)
+- refs: T-134; T-146; PR #147; dc26b9d; 620d674; CI 50837560881; CI 50837560892; L-188
