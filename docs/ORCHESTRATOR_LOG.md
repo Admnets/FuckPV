@@ -1642,6 +1642,15 @@
 - next: дождаться зелёного CI 50724305429/50724308940, затем повторный аудит AUDIT-002-hy4-p0-parity у того же независимого аудитора
 - refs: AUDIT-001-hy4-p0-parity; A-001; A-002; A-003; A-004; A-005; A-007; 8f67e49; ea07a2b; L-008-hy4-p0-parity
 
+## L-010-hy4-p0-parity — 2026-12-21 — CI после исправлений AUDIT-001 зелёный
+- actor: orchestrator (hy4-flash-free/high)
+- task: Подтвердить итоговый CI-прогон на hy4-p0-parity после устранения находок AUDIT-001
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50724305429 — success, 8/8 job (linux-x64, linux-arm64 QEMU, linux-x64-sdl, wasm-node, llvmpipe, windows-msvc, windows-clangcl-cleanroom, linux-x64 slow); betaflight-desktop run 50724308940 — success, 2/2 job (Linux и Windows clang-cl); golden hover_fc 0xfc2df44a768b0d4e и hover_bf 0x3f88c1548340c81e прошли det-гейты на обеих сборках
+- decisions: волна исправлений AUDIT-001 принята с зелёным CI; STATUS обновлён; AUDIT-002-hy4-p0-parity НЕ запускается без отдельного указания PO; main не трогался
+- next: ждать указаний PO — повторный аудит или следующая задача паритета (T-132-hy4-p0-parity)
+- refs: AUDIT-001-hy4-p0-parity; CI 50724305429; CI 50724308940; L-009-hy4-p0-parity
+
 ## L-163 — 2026-12-20 — Введены правила оркестратора для не-main веток, выбора модели и локальной нумерации
 - actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
 - task: Обновить workflow оркестратора: по умолчанию main; если указана ветка — она родительская, main неприкосновенен, модель по названию ветки, все локальные ID с суффиксом -BRANCH_NAME; зафиксировать в ORCHESTRATOR.md §0 и AGENTS.md
