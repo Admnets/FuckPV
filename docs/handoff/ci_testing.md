@@ -347,3 +347,57 @@ esearch/; архив не
 - **Проверки:** python scripts/check_mojibake.py → OK (532 текстовых файла, 82 бинарных
   пропущено); ctest -LE slow -j 4 → 45/45 PASS; check_deps.py/check_flags.py/
   check_symbols.py → OK.
+
+## 11. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
+
+**Дата:** 2026-12-21. **Задача:** T-110. **Зона:** `CMakeLists.txt`, `docs/DEV_SETUP.md`,
+`docs/handoff/ci_testing.md`. Цель — отключить неиспользуемые проектом подсистемы SDL3 без
+изменения поведения/ABI и проверить выигрыш замерами.
+
+**Что изменено.** В блоке подключения `third_party/SDL` (`CMakeLists.txt`, ветка
+`MT_ENABLE_SDL` + submodule) выставлены `SDL_AUDIO`, `SDL_GPU`, `SDL_RENDER`, `SDL_CAMERA`,
+`SDL_HAPTIC`, `SDL_DIALOG`, `SDL_POWER`, `SDL_SENSOR`, `SDL_TRAY` = `OFF`. Проверка по коду
+(`src/`, `tools/`, `tests/`): используются только `SDL_INIT_VIDEO` (окно/GL/дисплеи/курсоры),
+`SDL_INIT_JOYSTICK` + `SDL_Joystick*`, `SDL_INIT_EVENTS` + `SDL_PollEvent`, `SDL_hid_*`
+(встроенный HIDAPI), потоки/мьютексы/атомики (`SDL_CreateThread`, `SDL_Mutex`, `SDL_AtomicInt`),
+таймер (`SDL_GetTicks*`, `SDL_Delay`); вызовов Audio/GPU/Render/Camera/Haptic/Dialog/Power/Sensor/
+Tray нет. `SDL_HIDAPI=ON`, `SDL_HIDAPI_LIBUSB=OFF`, `SDL_VIDEO/JOYSTICK/EVENTS` сохранены.
+Важно: для будущего `platform_audio`/`audio_synth` (post-MVP) `SDL_AUDIO` нужно вернуть в `ON`.
+
+**Замеры (свежие build-каталоги вне репо, Release/Ninja, `MT_FC_BACKEND=cleanroom`,
+`--parallel 8`, SDL3 submodule 4efb4a0):**
+
+| Тулчейн | Метрика | До (base) | После (trim) | Δ |
+|---|---|---:|---:|---:|
+| GCC 16.2.0 | configure | 69,90 с | 65,56 с | −4,34 с (−6 %) |
+| GCC 16.2.0 | build wall (прогон 1 / 2 после `clean`) | 36,15 / 33,86 с | 35,31 / 28,76 с | −0,84 / −5,10 с |
+| GCC 16.2.0 | задачи ninja | 439 | 430 | −9 |
+| GCC 16.2.0 | CPU-сумма `.ninja_log` (прогон 1 / 2) | 274,6 / 257,3 с | 264,5 / 216,5 с | −10,1 / −40,8 с |
+| GCC 16.2.0 | SDL3 CPU-сумма (прогон 1 / 2) | 191,8 / 180,3 с | 170,8 / 139,6 с | −21,0 / −40,7 с |
+| clang-cl 23.1.3 | configure | 16,69 с | 15,88 с | −0,81 с (−5 %) |
+| clang-cl 23.1.3 | build wall (прогон 1 / 2) | 18,18 / 15,76 с | 13,75 / 13,73 с | −4,43 / −2,03 с |
+| clang-cl 23.1.3 | CPU-сумма (прогон 1 / 2) | 133,3 / 115,8 с | 99,0 / 100,1 с | −34,3 / −15,7 с |
+| clang-cl 23.1.3 | SDL3 CPU-сумма (прогон 1 / 2) | 84,5 / 72,4 с | 57,3 / 57,2 с | −27,2 / −15,2 с |
+| clang-cl 23.1.3 | `mt_app.exe` | 3 930 624 Б | 3 047 424 Б | −883 200 Б |
+| GCC 16.2.0 | `mt_app.exe` | 6 500 774 Б | 5 293 510 Б | −1 207 264 Б |
+
+Прогоны 1/2 — две последовательные чистые сборки каждого каталога; разброс между прогонами
+объясняется фоновой нагрузкой машины (параллельно работают другие задачи), устойчивее всего
+дельта SDL3 CPU-суммы (−15…−41 с, −11…−32 %). Выигрыш умеренный (масштаб ~5–25 % сборки в
+зависимости от тулчейна и загрузки), поэтому обрезка оставлена как безопасное улучшение;
+предсобранный SDL не внедрялся (потребовал бы хранения/поставки бинарников и не дал бы
+принципиально большего эффекта при уже подтверждённой обрезке).
+
+**Проверки (trim):**
+- GCC 16.2.0: `ctest --test-dir build-T110-meas-trim --output-on-failure -LE slow -j 4` →
+  **59/59 PASS** (70,9 с), включая `platform_hid_smoke` (58 checks, реально перечислено 16 HID-
+  устройств), `mt_app_gl_smoke` (Passed), `mt_app_e2e` (Passed), `render_golden_test`,
+  `mt_gl_smoke_test`, `render_stress_scene_test`, `det_*` (`det_hover/det_step/det_terminal/
+  det_crash/det_hover_fc`, `determinism_free_fall`).
+- clang-cl 23.1.3: тот же ctest → **59/59 PASS** (70,9 с), те же ключевые smoke/golden/det тесты.
+- `check_deps.py` → OK (14 модулей); `check_flags.py` → OK (30 файлов: gcc и clang-cl);
+  `check_symbols.py --platform windows` → OK (9 библиотек, 65 078 инструкций gcc / 73 977 clang-cl);
+  `check_mojibake.py` → OK (673 файла, 140 бинарных пропущено); `git diff --check` → чисто.
+- Примечание: локально установлен clang-cl 23.1.3 (C:\Program Files\LLVM\bin); закреплённый
+  в проекте 20.1.8 в этой среде отсутствовал, поэтому clang-проверка выполнена на 23.1.3
+  (T-105 pragma делает сборку `rr_core.c` безопасной); GCC 16.2.0 — основной тулчейн замеров.

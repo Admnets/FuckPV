@@ -123,6 +123,18 @@ elseif(MT_ENABLE_SDL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL/CMa
   set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
   set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
   set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "" FORCE)
+  # T-110: проект использует только video/events/joystick/hidapi/thread/timer
+  # (ADR-037); остальные подсистемы SDL3 не вызываются и отключаются для
+  # ускорения configure/сборки.
+  set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
+  set(SDL_GPU OFF CACHE BOOL "" FORCE)
+  set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+  set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+  set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
+  set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+  set(SDL_POWER OFF CACHE BOOL "" FORCE)
+  set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+  set(SDL_TRAY OFF CACHE BOOL "" FORCE)
   add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
   list(APPEND MT_HID_SOURCES src/platform/hid/platform_hid_backend_desktop.c)
   set(MT_HID_BACKEND "desktop")
