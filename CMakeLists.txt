@@ -818,7 +818,7 @@ if(MT_BUILD_TESTS)
     tests/unit/test_flight_control_e2e.c
     src/app/mt_sim_fc.c
     src/app/mt_default_desc.c)
-  target_include_directories(test_flight_control_e2e PRIVATE src/app src/core/math)
+  target_include_directories(test_flight_control_e2e PRIVATE src/app src/core/math src/fc_sitl)
   target_link_libraries(test_flight_control_e2e PRIVATE fc_sitl core_physics core_math)
   set_target_properties(test_flight_control_e2e PROPERTIES
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)

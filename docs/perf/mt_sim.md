@@ -115,3 +115,13 @@ AMD EPYC 9V74 80-Core Processor, nproc=4, gcc 15.2.0, cmake 4.5.1, Release + str
 Числа reference-оценки выше (Windows reference, временный harness) не менялись и помечены как
 справочные; воспроизводимый harness — `tests/unit/test_fc_sitl_bf_bench.c` +
 `scripts/bench_betaflight.sh`.
+
+## T-132 (2026-12-21): golden `hover_fc`/`hover_bf` не менялись
+
+Производственный контур не менялся: T-132 добавил только константы
+`FC_PARITY_YAW_LIMIT_RPS/DPS` в `src/fc_sitl/fc_parity.h`, e2e-кейсы высокого
+yaw и include-dir теста. Оба сценария используют нейтральный yaw 1500, поэтому
+перегенерация не требуется. Доказательство: `det_hover_fc` PASS на прежних
+хешах (финаль `0xfc2df44a768b0d4e`, replay SHA-256 `e712c632…`, hashes SHA-256
+`878a1a39…`); `hover_bf` локально не пересобирался — submodules
+`third_party/betaflight`/`SDL` не инициализированы, BF-сторона не менялась.

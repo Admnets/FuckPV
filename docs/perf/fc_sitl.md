@@ -425,3 +425,12 @@ T-121 не менялся; бюджет `fc_step` ≤60 мкс/тик соблю
 в CPU-кадр bando давал `cp_step` (OBB-broadphase в `core_body`, см. `docs/perf/core_physics.md`
 и `docs/perf/mt_app.md` §9). `fc_sitl_unit` PASS в cleanroom (59/59 ctest) и Betaflight
 (65/65 ctest), `det_hover_fc`/`det_hover_bf` без изменений.
+
+## T-132 (2026-12-21): общий предел yaw — горячий путь не менялся
+
+Код `fc_step`/профиля не менялся: добавлены только макросы
+`FC_PARITY_YAW_LIMIT_RPS/DPS` в `src/fc_sitl/fc_parity.h`, e2e-кейсы высокого
+yaw и include-dir теста. Бюджет `fc_step` ≤60 мкс/тик не затрагивается, замеры
+T-120 остаются в силе. `det_hover_fc` PASS на прежних хешах (финаль
+`0xfc2df44a768b0d4e`); `hover_bf` не менялся (нейтральный yaw 1500) и локально
+не пересобирался (submodules не инициализированы).
