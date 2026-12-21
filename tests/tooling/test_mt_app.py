@@ -278,6 +278,8 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("PROFILE frames=600 " in rp.stdout and
               "window_mode=window internal_scale_pct=25" in rp.stdout,
               "headless profile: window_mode/internal_scale_pct missing")
+    chk.check(" p99_ms=" in rp.stdout and " min_ms=" in rp.stdout,
+              "headless profile: p99_ms/min_ms missing (T-137)")
     chk.check("visibility=contrast_presharp visibility_strength=1.500" in rp.stdout,
               "headless profile: visibility defaults missing")
 

@@ -1025,6 +1025,7 @@ typedef struct {
     uint32_t frames;
     uint64_t total_ns;
     uint64_t max_ns;
+    uint64_t min_ns;
     uint32_t stalls_50ms;
     uint32_t stalls_100ms;
     uint32_t stalls_250ms;
@@ -1093,6 +1094,8 @@ static void app_profile_frame(app_profile *p, uint64_t now_ns) {
         p->total_ns += d;
         if (d > p->max_ns)
             p->max_ns = d;
+        if (p->frames == 1u || d < p->min_ns)
+            p->min_ns = d;
         if (d > 50000000ull)
             p->stalls_50ms++;
         if (d > 100000000ull) {
@@ -1146,12 +1149,13 @@ static void app_profile_print(const app_profile *p, const app_options *o) {
         return;
     n = (p->frames > 1u) ? (p->frames - 1u) : 0u;
     mean_ms = n ? ((double)p->total_ns / (double)n) / 1e6 : 0.0;
-    printf("mt_app: PROFILE frames=%u mean_ms=%.3f median_ms=%.3f p95_ms=%.3f "
-           "max_ms=%.3f stalls_50ms=%u "
+    printf("mt_app: PROFILE frames=%u mean_ms=%.3f median_ms=%.3f p95_ms=%.3f p99_ms=%.3f "
+           "min_ms=%.3f max_ms=%.3f stalls_50ms=%u "
            "stalls_100ms=%u stalls_250ms=%u window_mode=%s internal_scale_pct=%d "
            "visibility=%s visibility_strength=%.3f\n",
            (unsigned)p->frames, mean_ms, app_profile_percentile_ms(p, 50),
-           app_profile_percentile_ms(p, 95), (double)p->max_ns / 1e6, (unsigned)p->stalls_50ms,
+           app_profile_percentile_ms(p, 95), app_profile_percentile_ms(p, 99),
+           (double)p->min_ns / 1e6, (double)p->max_ns / 1e6, (unsigned)p->stalls_50ms,
            (unsigned)p->stalls_100ms, (unsigned)p->stalls_250ms,
            mt_app_window_mode_name(o ? o->window_mode : MT_APP_WINDOW_WINDOW),
            o ? o->internal_scale_pct : 100, o ? visibility_mode_name(o->visibility_mode) : "off",

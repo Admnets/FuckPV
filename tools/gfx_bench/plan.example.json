@@ -1,0 +1,15 @@
+{
+  "plan_id": "custom-example",
+  "description": "Пример пользовательского плана: полный фактор по внутреннему масштабу и режиму окна, остальные пункты перебираются по одному на базовом профиле.",
+  "base": {
+    "resolution": "1920x1080",
+    "window_mode": "window"
+  },
+  "dimensions": {
+    "internal_scale_pct": [25, 50, 100],
+    "window_mode": ["window", "borderless", "fullscreen"],
+    "visibility_mode": ["off", "contrast_presharp"]
+  },
+  "factorial": ["internal_scale_pct", "window_mode"],
+  "sweep_rest": true
+}

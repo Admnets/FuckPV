@@ -1503,6 +1503,17 @@ if(MT_BUILD_TESTS)
             --script "${CMAKE_SOURCE_DIR}/scripts/check_mojibake.py"
             --root "${CMAKE_SOURCE_DIR}")
 
+  # T-137: офлайн-бенчмарк настроек графики (stdlib): план/покрытие, парсер
+  # вывода mt_app, timestamp мс, метаданные в заголовке, ошибки/таймауты,
+  # форматы JSONL/CSV, AST-проверка импортов, упаковка комплекта.
+  add_test(NAME gfx_bench_unit_test
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/tooling/test_gfx_benchmark.py"
+            --tool "${CMAKE_SOURCE_DIR}/tools/gfx_bench/mt_gfx_bench.py"
+            --core "${CMAKE_SOURCE_DIR}/tools/gfx_bench/bench_core.py"
+            --package "${CMAKE_SOURCE_DIR}/tools/gfx_bench/package_bundle.py"
+            --repo "${CMAKE_SOURCE_DIR}"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/gfx_bench_unit_work")
+
   add_test(NAME determinism_free_fall
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/run_determinism.py"
             --sim "$<TARGET_FILE:mt_sim>"
