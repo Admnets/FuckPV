@@ -543,9 +543,10 @@ static void fc_update_rc_command(fc_parity_ctrl *c, const fc_parity_profile *p,
         float tmp = mt_fabsf(diff);
         if (tmp > 500.0f)
             tmp = 500.0f;
-        if (tmp > deadband)
-            tmp -= deadband;
-        else
+        /* ADR-040/T-128: deadband подавляет только квантование центра
+         * CRSF (±2 мкс -> 0); за пределами deadband стик идёт без сдвига,
+         * как в host-HAL BF (там BF deadband = 0). */
+        if (!(tmp > deadband))
             tmp = 0.0f;
         if (i == 2)
             tmp = -tmp; /* yaw_control_reversed = false */
@@ -609,8 +610,11 @@ static void fc_calc_feedforward(fc_parity_ctrl *c, const fc_parity_profile *p, i
     accel *= (0.1f * p->feedforward_boost) * attenuator * zero_accel;
     float ff = (speed + accel) * attenuator;
     if (p->feedforward_max_rate_pct > 0.0f && axis < 2 && ff * setpoint > 0.0f) {
-        float limit = (fc_parity_max_rate_dps(axis, p) - mt_fabsf(setpoint)) *
-                      (0.01f * p->feedforward_max_rate_pct);
+        /* BF 4.5.1: limit = (maxRcRate - |setpoint|) * feedforwardMaxRateLimit,
+         * где feedforwardMaxRateLimit = pidProfile->feedforward_max_rate_limit
+         * (хранится как целое без /100 — как в pid_init.c строки 424). */
+        float limit =
+            (fc_parity_max_rate_dps(axis, p) - mt_fabsf(setpoint)) * p->feedforward_max_rate_pct;
         ff = limit > 0.0f ? mt_clampf(ff, -limit, limit) : 0.0f;
     }
     c->ff_raw[axis] = ff;
@@ -785,8 +789,9 @@ void fc_parity_ctrl_step(fc_parity_ctrl *c, const fc_parity_profile *p, const ui
         float rx_interval_s = (float)c->rx_interval_us * 1.0e-6f;
         float rx_rate = (float)c->rx_rate_hz;
         for (int axis = 0; axis < 3; axis++) {
-            float divider = 500.0f - p->rc_deadband_us;
-            float cf = c->rc_command[axis] / divider;
+            /* BF: rcCommandDivider = 500 - deadband, но deadband в PG BF
+             * остаётся 0 (снап центра делает host-HAL), поэтому делитель 500. */
+            float cf = c->rc_command[axis] / 500.0f;
             float rate = fc_parity_rates_actual_dps(axis, cf, p);
             c->raw_setpoint[axis] = mt_clampf(rate, -p->rate_limit[axis], p->rate_limit[axis]);
             fc_calc_feedforward(c, p, axis, rx_interval_s, rx_rate);
@@ -805,9 +810,11 @@ void fc_parity_ctrl_step(fc_parity_ctrl *c, const fc_parity_profile *p, const ui
         gyro_dterm[i] = fc_parity_pt1_apply(&c->d_lpf2[i], gd);
     }
 
-    /* 4. Anti-gravity / TPA / windup use previous mixer throttle (как в BF). */
-    fc_update_anti_gravity(c, p, c->throttle, dT);
-    fc_update_tpa(c, p, c->throttle);
+    /* 4. Windup и фильтры anti-gravity/TPA в BF обновляются в mixTable
+     * (конец тика) по сглаженному throttle до микшера: PID текущего тика
+     * использует значения прошлого тика. Повторный вызов с c->throttle
+     * (clamp микшера) давал скачки производной на 0.15 за тик при насыщении
+     * микшера и взрыв anti-gravity P-boost (звон ~10 Гц). */
     float dyn_ci = 1.0f;
     if (p->iterm_windup_pct > 0.0f) {
         float inv = 1.0f / (1.0f - 0.01f * p->iterm_windup_pct);

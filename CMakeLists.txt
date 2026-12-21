@@ -818,7 +818,7 @@ if(MT_BUILD_TESTS)
     tests/unit/test_flight_control_e2e.c
     src/app/mt_sim_fc.c
     src/app/mt_default_desc.c)
-  target_include_directories(test_flight_control_e2e PRIVATE src/app src/core/math)
+  target_include_directories(test_flight_control_e2e PRIVATE src/app src/core/math src/fc_sitl)
   target_link_libraries(test_flight_control_e2e PRIVATE fc_sitl core_physics core_math)
   set_target_properties(test_flight_control_e2e PROPERTIES
     C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -835,6 +835,61 @@ if(MT_BUILD_TESTS)
     target_compile_definitions(test_flight_control_e2e PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
   endif()
   add_test(NAME flight_control_e2e COMMAND test_flight_control_e2e)
+
+  # T-133: e2e-набор `flight_control_parity`. C-тест гоняет общую матрицу
+  # сценариев под текущий бэкенд, считает метрики Level A/B одинаковым кодом
+  # и выдаёт их в JSON. Прямое сравнение CR vs BF делает Python-компаратор
+  # (--a / --b — пути к двум бинарникам из разных build-деревьев).
+  add_executable(test_flight_control_parity
+    tests/unit/test_flight_control_parity.c
+    src/app/mt_sim_fc.c
+    src/app/mt_default_desc.c)
+  target_include_directories(test_flight_control_parity PRIVATE
+    src/app src/core/math src/fc_sitl)
+  target_link_libraries(test_flight_control_parity PRIVATE fc_sitl core_physics core_math)
+  set_target_properties(test_flight_control_parity PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(NOT MSVC)
+    target_link_libraries(test_flight_control_parity PRIVATE m)
+  endif()
+  if(MT_WERROR)
+    target_compile_options(test_flight_control_parity PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  if(MT_FC_BACKEND STREQUAL "cleanroom")
+    target_compile_definitions(test_flight_control_parity PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+  elseif(MT_FC_BACKEND STREQUAL "betaflight")
+    target_compile_definitions(test_flight_control_parity PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+  endif()
+  # Метки/таймауты по образцу существующих тестов: fast = быстрый срез
+  # (~3-5 с/бэкенд) в default `ctest -LE slow`; slow = полная матрица
+  # (~12-15 с/бэкенд) в `ctest -L slow`; comparator без peer-бинарника
+  # возвращает SKIP (77), чтобы default-ctest с одним бэкендом был зелёным.
+  add_test(NAME flight_control_parity_fast
+    COMMAND test_flight_control_parity --fast)
+  set_tests_properties(flight_control_parity_fast PROPERTIES
+    LABELS "fast;parity" TIMEOUT 120)
+  add_test(NAME flight_control_parity
+    COMMAND test_flight_control_parity)
+  set_tests_properties(flight_control_parity PROPERTIES
+    LABELS "slow;parity" TIMEOUT 300)
+  set(MT_PARITY_PEER_BIN "" CACHE FILEPATH
+    "test_flight_control_parity из сборки с другим MT_FC_BACKEND (CR <-> BF)")
+  add_test(NAME flight_control_parity_compare_fast
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_SOURCE_DIR}/tests/tooling/compare_flight_parity.py"
+      --fast
+      --a "$<TARGET_FILE:test_flight_control_parity>"
+      --b "${MT_PARITY_PEER_BIN}")
+  set_tests_properties(flight_control_parity_compare_fast PROPERTIES
+    LABELS "fast;parity" SKIP_RETURN_CODE 77 TIMEOUT 180)
+  add_test(NAME flight_control_parity_compare
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_SOURCE_DIR}/tests/tooling/compare_flight_parity.py"
+      --a "$<TARGET_FILE:test_flight_control_parity>"
+      --b "${MT_PARITY_PEER_BIN}")
+  set_tests_properties(flight_control_parity_compare PROPERTIES
+    LABELS "slow;parity" SKIP_RETURN_CODE 77 TIMEOUT 300)
 
   if(MT_FC_BACKEND STREQUAL "betaflight")
     add_executable(test_fc_sitl_bf_smoke tests/unit/test_fc_sitl_bf_smoke.c)

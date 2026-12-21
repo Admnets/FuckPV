@@ -30,6 +30,7 @@
 
 #include "bf_host/bf_host.h"
 #include "bf_host/fc_parity_bf_defaults.h"
+#include "fc_parity_test_hooks.h"
 #include "fonts/fc_osd_font_data.h"
 
 #include <stddef.h>
@@ -54,6 +55,10 @@ extern const char *const shortGitRevision;
 static unsigned char *g_bf_snap[BF_HOST_MAX_DATA_REGIONS];
 static size_t g_bf_snap_size[BF_HOST_MAX_DATA_REGIONS];
 static int g_bf_snap_ready;
+
+/* T-133: тестовый переключатель air mode (0 = штатный BF, 1 = выключить).
+ * Меняется только через fc_parity_bf_set_airmode() до fc_create/fc_reset. */
+static uint8_t g_parity_disable_airmode;
 
 typedef struct {
     fc_rc_input rc;
@@ -347,6 +352,7 @@ static int bf_boot(fc_ctx *c) {
      * cleanroom. Публичный fc_config/tune заморожен и не расширяется: общий
      * профиль остаётся приватным, дефолты совпадают с BF 4.5.1. */
     hc.parity = bf_host_parity_default();
+    hc.disable_airmode = g_parity_disable_airmode;
     if (bf_host_init(&hc) != 0)
         return -1;
     /* T-078: виртуальная NVM MAX7456 стартует со встроенного шрифта (частичная
@@ -491,6 +497,15 @@ void fc_set_rc(fc_ctx *c, const fc_rc_input *rc) {
     if (!c || !rc)
         return;
     c->st.rc = *rc;
+}
+
+/* T-133: приватные тестовые хуки паритетного набора (fc_parity_test_hooks.h). */
+void fc_parity_bf_set_airmode(int enabled) {
+    g_parity_disable_airmode = enabled ? 0u : 1u;
+}
+
+int fc_parity_bf_airmode_enabled(void) {
+    return bf_host_airmode_enabled();
 }
 
 static int bf_bb_is_enabled(const fc_ctx *c) {

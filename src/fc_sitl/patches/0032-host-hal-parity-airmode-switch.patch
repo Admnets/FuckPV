@@ -1,0 +1,27 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -908,6 +908,10 @@
+     out->motor_range = (float)(motorConfig()->maxthrottle - motorConfig()->minthrottle) / 1000.0f;
+ }
+ 
++int bf_host_airmode_enabled(void) {
++    return (featureIsConfigured(FEATURE_AIRMODE) || airmodeIsEnabled()) ? 1 : 0;
++}
++
+ void bf_host_motor_float_get(float out[4]) {
+     for (int i = 0; i < 4; i++) {
+         out[i] = (i < MAX_SUPPORTED_MOTORS) ? host_motor_float[i] : 0.0f;
+@@ -1387,6 +1391,12 @@
+      * уже валидны), но до mixerInit/pidInit/gyroInitFilters — реальные PG
+      * получают канонический профиль ADR-040. */
+     bf_host_parity_apply(&cfg->parity);
++    /* T-133: явное отключение air mode для паритетных прогонов (ADR-040:
++     * cleanroom работает в режиме airmode-off mix scaling). Штатный дефолт BF
++     * (FEATURE_AIRMODE включён) не меняется, пока disable_airmode == 0. */
++    if (cfg->disable_airmode) {
++        featureDisableImmediate(FEATURE_AIRMODE);
++    }
+     useDshotTelemetry = (motorConfig()->dev.useDshotTelemetry != 0u) ? true : false;
+     batteryInit();
+ 

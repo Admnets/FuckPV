@@ -1,0 +1,17 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -824,6 +824,13 @@
+     /* mixer_type/yaw_motors_reversed остаются BF-дефолтами (LEGACY/false):
+      * airmode-off масштабирование 0.5..1.0 есть и в applyMixerAdjustment. */
+     mixerConfigMutable()->mixerMode = MIXER_QUADX;
++    /* T-133 (решение PO): desktop/host-профиль отключает anti-taz
++     * (runaway_takeoff_prevention). При длительном насыщении yaw (s>=0.8,
++     * pidSum yaw >= 600) BF 4.5.1 штатно снимает arm, из-за чего метрики
++     * high-yaw отражали свободное вращение после disarm, а не контроллер.
++     * Штатный дефолт BF (ON) в остальном сохраняется; настройка остаётся
++     * управляемой через CLI/Configurator (runaway_takeoff_prevention). */
++    pidConfigMutable()->runaway_takeoff_prevention = 0u;
+ }
+ 
+ /* Readback «профиль -> PG»: честно читаем фактические значения PG. */

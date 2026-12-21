@@ -1875,3 +1875,30 @@
 - decisions: T-137 short-режим принят окончательно; CI на main зелёный; run_short.cmd/run_oneclick_short.cmd и runs_short.csv в output/t137-benchmark работают без системного Python
 - next: Ждать указаний PO: T-122 (приёмка с использованием бенчмарка) / запуск бенчмарка на разных ПК
 - refs: T-137; T-122; CI 50793968092; CI 50793967977; 7dca806; 0241424; L-179
+
+## L-001-hy4-parity — 2026-12-21 — Ветка hy4-parity создана от main; запущена T-132-hy4-parity
+- actor: orchestrator (hy4-flash-free/high)
+- task: По указанию PO работать только в ветке hy4-parity от обновлённого main и начинать P1-задачи паритета последовательно, по одной
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка fix/task T-132-hy4-parity-yaw-limit (worktree wt_T-132)
+- checks: docs-only старт; main обновлён до c87ff16, новая branch hy4-parity создана от него; гейты и код выполняет субагент в своей ветке; проверку китайских символов по указанию PO не запускать
+- decisions: T-132-hy4-parity — первая P1-задача (насыщение yaw и общий предел CR/BF); T-133-hy4-parity и T-134-hy4-parity запускаются только после её приёмки; CI после слияния не чинить, оставить findings на отдельный фикс; main не трогать; PR только в hy4-parity
+- next: дождаться PR/отчёта T-132-hy4-parity, локальные проверки, слияние в hy4-parity; затем T-133-hy4-parity
+- refs: T-132-hy4-parity; ADR-040; RESEARCH-08; c87ff16; §0
+
+## L-002-hy4-parity — 2026-12-21 — T-132-hy4-parity принята, запущена T-133-hy4-parity
+- actor: orchestrator (hy4-flash-free/high)
+- task: Принять PR #139, слить в hy4-parity и последовательно запустить следующую P1-задачу T-133-hy4-parity
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка task/T-133-hy4-parity-e2e (worktree wt_T-133)
+- checks: PR #139 code review — OK; test_flight_control_e2e 174/0; cleanroom ctest 58/58; check_deps/flags/symbols PASS; git diff --check PASS; CI и гейт китайских символов по указанию PO не запускались/не чинились
+- decisions: общий предел yaw 2.8 рад/с закреплён в ADR-040; выше предела требуется только знак/ограниченность/отсутствие раскачки; golden hover_fc/hover_bf не менялись; T-133 запускается после приёмки T-132, T-134 ожидает; main не трогался
+- next: дождаться PR T-133-hy4-parity, принять и слить в hy4-parity; затем T-134-hy4-parity
+- refs: T-132-hy4-parity; T-133-hy4-parity; PR #139; ce38c36; 73b1c05; L-001-hy4-parity
+
+## L-003-hy4-parity — 2026-12-21 — T-133-hy4-parity принята и слита в hy4-parity (e2e-паритет, Acro, air mode off)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO; Hy4 Flash недоступна)
+- task: Принять PR #141 (e2e-набор `flight_control_parity` CR↔BF, Acro, air mode off, PO-уточнения), провести код-ревью и локальные проверки, слить в `hy4-parity`, обновить ADR-040/STATUS/журнал
+- files: tests/unit/test_flight_control_parity.c; tests/tooling/compare_flight_parity.py; tests/unit/test_flight_control_e2e.c; tests/determinism/golden/hover_fc.hashes; tests/replays/hover_fc.mtreplay; tests/fixtures/bf_configurator_e2e_transcript.hex; src/fc_sitl/fc_parity.c; src/fc_sitl/fc_parity.h; src/fc_sitl/fc_parity_test_hooks.h; src/fc_sitl/fc_betaflight.c; src/fc_sitl/bf_host/bf_host.h; src/fc_sitl/patches/0032-host-hal-parity-airmode-switch.patch; src/fc_sitl/patches/0033-host-hal-desktop-anti-taz-off.patch; CMakeLists.txt; docs/handoff/fc_sitl.md; docs/perf/mt_sim.md; docs/adr/ADR-040-fc-flight-control-parity-profile.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #141 code review — OK (итерации: ревью/доработка 44b50a5, golden 7125f42, PO yaw/anti-taz 6089513..4bca386, критерии A ffa5e29..ac61801); компаратор full 58 сценариев — 536 PASS, Level A 0, Level B 0, fast 16 — 129 PASS, 0/0, `--strict-b` 0/0 (оркестратор локально перепроверил fast 0/0); self parity CR 124/0, BF 181/0, airmode=0; ctest compare с peer в обе стороны 4/4 PASS; cleanroom `ctest -LE slow` 62/62 (mt_app_gl_smoke skip), betaflight `ctest -LE "slow|level"` 69/69; `flight_control_e2e` CR/BF 209/0; `det_hover_fc` PASS `0xd5663d236c58b61a` (double gen + 3 replay байт-в-байт), `det_hover_bf` PASS `0x3f88c1548340c81e` (не менялся); `check_deps` OK (14), `check_flags` OK (32 gcc/141 clang-cl), `check_symbols` OK (9/69075 CR, 10/145909 BF), `py_compile`/`git diff --check` OK; check_mojibake/CJK по указанию PO не запускались; ADR-040 обновлён `bb91add`/`6424c5e`; PR #141 squash-merged `75e75e9`
+- decisions: паритет Acro проверяется при отключённом air mode в BF (PO); BF-exact исправления cleanroom: единичное обновление AG/TPA за тик вместо двойного, FF max-rate по формуле BF, deadband ±2 мкс без сдвига стика/делитель 500; `hover_fc` golden перегенерирован по ADR-040 §6 (причина — исправление AG/TPA, первое расхождение тик 2700), `hover_fc.mtreplay` manifest обновлён, `hover_bf` не тронут; PO: общий предел yaw 3.6 рад/с (плато air mode off 3.595) и anti-taz off в desktop/host-профиле BF (патч 0033); PO вариант A по Level A: settle time roll/pitch ≤0.25 с, yaw ≤1.5 с + относительный `|post_max CR−BF|≤0.03`; yaw `|want|>0.1`/doublet_yaw rms — относительный + `rms≤0.10·|mean|`; относительные критерии/Level B и абсолютный rms roll/pitch не ослаблялись; известные свойства BF (yaw-колебание ~2.5 Гц, медленное затухание yaw) зафиксированы критериями; T-134 ожидает; `main` не трогался
+- next: T-134-hy4-parity (интеграция приложения/калибровка/подсказки) по указанию PO; затем T-135-hy4-parity; AUDIT-010 зависит от цепочки
+- refs: T-133-hy4-parity; PR #141; ADR-040; 75e75e9; bb91add; 6424c5e; 0xd5663d236c58b61a; 0x3f88c1548340c81e; L-002-hy4-parity

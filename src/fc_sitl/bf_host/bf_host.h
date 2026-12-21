@@ -196,6 +196,13 @@ typedef struct {
      * PG Betaflight 4.5.1 (pidProfile/controlRateProfile/mixerConfig/
      * rxConfig/gyroConfig/motorConfig). Публичный fc_config не меняется. */
     bf_host_parity_cfg parity;
+
+    /* T-133: явно выключить air mode (FEATURE_AIRMODE) при старте host-HAL.
+     * 0 = штатный BF (air mode включён по умолчанию, golden hover_bf не
+     * меняется); 1 = паритетный прогон T-133 (ADR-040: cleanroom применяет
+     * airmode-off mix scaling). */
+    uint8_t disable_airmode;
+    uint8_t reserved5[3];
 } bf_host_init_cfg;
 
 int bf_host_init(const bf_host_init_cfg *cfg);
@@ -208,6 +215,10 @@ void bf_host_parity_readback(bf_host_parity_cfg *out);
 /* Точное (до усечения до целых мкс) значение моторного выхода в порядке BF
  * RR,FR,RL,FL; host_motor_pwm остаётся целочисленным для совместимости. */
 void bf_host_motor_float_get(float out[4]);
+
+/* T-133: фактическое состояние air mode в BF (FEATURE_AIRMODE или активный
+ * BOXAIRMODE); 1 = включён, 0 = выключен. Для паритетных тестов обязан быть 0. */
+int bf_host_airmode_enabled(void);
 
 /* vSPI/IMU host-модель (T-011). Реализация — в bf-src (fc_vspi.c). */
 int bf_host_vspi_configure(const bf_host_init_cfg *cfg);
