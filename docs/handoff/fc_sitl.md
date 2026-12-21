@@ -2336,3 +2336,423 @@ research/08. Кросс-проверку BF — за CI `betaflight-desktop`.
 `--dry-run --Werror` ругается на пре-существующие блоки (`CHECK`-макрос,
 однострочные `if`, пробелы в braced-init), которые также форматируются
 иначе; добавленные строки соответствуют стилю файла (100 колонок, 4 пробела).
+
+## T-133 — e2e-набор паритета `flight_control_parity` (Acro, air mode off в BF)
+
+**Одна цель:** e2e-набор `flight_control_parity` — C-тест
+`tests/unit/test_flight_control_parity.c` + Python-компаратор
+`tests/tooling/compare_flight_parity.py`; одинаковые RC-последовательности и
+hover-hold, прямое сравнение cleanroom (CR) vs Betaflight 4.5.1 (BF) на допусках
+Level A/B (§5.3 research/08, ADR-040), высокий yaw — только до/выше общего
+предела 3.6 рад/с (T-133/PO; в T-132 было 2.8 рад/с), интеграция в ctest
+fast/slow. Angle/horizon — вне рамок T-133 (T-136).
+
+### Air mode в BF: фактическое состояние и отключение для паритета (PO)
+
+Проверено по исходникам Betaflight 4.5.1 (`config/feature.c`):
+`PG_RESET_TEMPLATE(featureConfig_t, ...)` включает
+`DEFAULT_FEATURES | DEFAULT_RX_FEATURE | FEATURE_ANTI_GRAVITY | FEATURE_AIRMODE`,
+то есть в host-HAL BF **air mode по умолчанию включён**; в патче 0031
+`airmode_off_mix_scaling` только фиксировал намерение, но `FEATURE_AIRMODE` не
+снимал. Cleanroom же всегда работает в airmode-off семантике
+(`fc_parity_profile.airmode_off_mix_scaling` по умолчанию on → масштаб микшера
+0.5..1.0 при газе <0.5). Без отключения air mode в BF отклик BF был заметно
+жёстче CR (rise 20 vs 30 мс, overshoot 15 vs 23 %, лаг синуса 2 Гц 8–16 мс).
+
+Реализовано минимально и без изменения штатного поведения BF:
+- `src/fc_sitl/bf_host/bf_host.h`: поле `bf_host_init_cfg.disable_airmode`
+  (0 = штатный BF, air mode on; 1 = выключить) и API
+  `bf_host_airmode_enabled()`.
+- `src/fc_sitl/patches/0032-host-hal-parity-airmode-switch.patch`:
+  при `disable_airmode` вызывается `featureDisableImmediate(FEATURE_AIRMODE)`
+  (обновляет и конфиг, и `runtimeFeatureMask`), плюс реализация
+  `bf_host_airmode_enabled()` (`featureIsConfigured(FEATURE_AIRMODE) ||
+  airmodeIsEnabled()`). BOXAIRMODE в host-HAL не настроен (только BOXARM на
+  AUX1), поэтому достаточно снятия feature.
+- `src/fc_sitl/fc_betaflight.c` + приватный `fc_parity_test_hooks.h`:
+  `fc_parity_bf_set_airmode(int)` / `fc_parity_bf_airmode_enabled()`;
+  по умолчанию `g_parity_disable_airmode = 0`.
+- `tests/unit/test_flight_control_parity.c`: в начале вызывает
+  `fc_parity_bf_set_airmode(0)` (только BF-сборка), проверяет
+  `bf_airmode_enabled()==0` и пишет `"airmode":0` в JSON. Cleanroom фиксирует
+  `airmode_off_mix_scaling != OFF` и `airmode=0`.
+- Штатный дефолт BF (air mode on) не менялся: `det_hover_bf` PASS на прежних
+  golden-хешах (финаль `0x3f88c1548340c81e`), `hover_bf` не перегенерировался.
+
+### C-тест (`tests/unit/test_flight_control_parity.c`)
+
+58 сценариев (16 в `--fast`), чистый IMU (`FC_GYRO_IDEAL` + `FC_IMU_EXTERNAL`),
+`cfg.tune = 0`, OSD/BB off, 8 кГц. Таймлайн: ARM 0.65 с, газ 0.725 с,
+hover-hold 10 с тестовым altitude-PD+trim PI по газу (цель y=10 м — при y=1000 м
+float32-шаг позиции ~6e-5 м «замораживал» медленную vy; ground effect на 10 м
+<0.1 %), затем throttle фиксируется на манёвр (CR 1234 мкс, BF 1235 мкс —
+|Δ|=1 мкс ≤ 3 мкс). Матрица: step roll/pitch/yaw ± (s=0.1/0.2/0.4, hold 1 с),
+длинный `step_roll_long_0.4`, высокий yaw ±0.6/0.8/1.0 (`sat`), doublet
+roll/pitch/yaw (1 с + пауза 0.5 с + 1 с), sine roll/pitch/yaw × 0.25/0.5 ×
+0.5/2 Гц, центр (10 с нейтрали + смещения ±2/±5/±10 мкс), газ 9 точек
+1000..2000 мкс, земля (`ground_rest` 10 с после ARM, `ground_takeoff`: 2 с idle
++ 5 с hover-взлёт). Метрики: steady mean/rms на [0.5T,T], overshoot (пик в
+стороне команды), rise 10–90 %, post-release max|ω| на [T+0.1 с,T+1 с],
+cross max|ω_other|, угол по кватерниону, Δpos за 1 с (гориз./верт.),
+синус — LS-усиление, фаза/лаг, rms ошибки относительно желаемой кривой
+ACTUAL-рейтов. CLI: `--json PATH`, `--fast`, `--filter`, `--list`.
+
+### Компаратор (`tests/tooling/compare_flight_parity.py`, stdlib)
+
+Запускает два бинарника (CR и BF) и сравнивает JSON напрямую. Предусловия
+Level A: `airmode==0` у обоих, `tune==0`, общий yaw-limit 3.6 рад/с (T-133/PO),
+одинаковый режим. Level A: знаки; steady mean |Δ|≤2 % или 0.02 рад/с; overshoot |Δ|≤5 п.п.;
+rise/lag |Δ|≤5 мс; rms steady ≤2 % или 0.02 рад/с у обоих; cross ≤2 %/0.02;
+post-release ≤0.05 рад/с у обоих и |Δ|≤0.03; угол |Δ|≤max(2°,3 %) для ≤60°;
+синус — |Δgain|≤2 %/0.02, |Δlag|≤5 мс, |Δrms ошибки|≤2 % амплитуды;
+центр/газ/земля по §5.3; выше 3.6 рад/с — только знак, |mean|≤6,
+rms≤0.25·|mean|+0.05. Level B (WARN, `--strict-b` → FAIL): Δpos за 1 с по
+гориз./верт. ≤0.1 м; угол на длинном манёвре (>60°) ≤5°. Коды: 0/1/77 (нет
+peer → ctest SKIP)/2. `--json-out` пишет сводку.
+
+### CMake / ctest
+
+`CMakeLists.txt`: `test_flight_control_parity` (cleanroom/betaflight;
+для stub-сборки символы `fc_parity_*` не вызываются), `flight_control_parity_fast`
+(`fast;parity`, TIMEOUT 120), `flight_control_parity` (`slow;parity`, TIMEOUT 300),
+`flight_control_parity_compare_fast` (`fast;parity`, `--fast`, SKIP 77, TIMEOUT 180)
+и `flight_control_parity_compare` (`slow;parity`, SKIP 77, TIMEOUT 300); путь к
+peer-бинарнику — `-DMT_PARITY_PEER_BIN=...`.
+
+### Замеры CR vs BF (Acro, air mode off; Windows, GCC 16.2.0 / clang-cl, Release)
+
+**Итерация код-ревью PR #141: исправления контроллера и результатов.**
+
+1. **Anti-gravity/TPA обновлялись дважды за тик** (`src/fc_sitl/fc_parity.c`,
+   стадия 4 и стадия 6): первый вызов шёл с `c->throttle` (clamp микшера),
+   второй — со сглаженным throttle до микшера. При насыщении микшера
+   `prev_throttle` чередовался между clamp и сглаженным значением, производная
+   давала скачок ≈0.15/тик, `ag_throttle_d` рос до ~10⁴, P-term умножался до
+   40× → bang-bang звон ~10 Гц при сбросе стика roll/pitch 0.4 и doublet
+   (CR `post_max` 1.15–1.59 против BF 0.145–0.165; doublet 0.85/1.77 против
+   0.073/0.087). В BF `pidUpdateAntiGravityThrottleFilter`/`pidUpdateTpaFactor`
+   вызываются один раз в `mixTable` по throttle до микшера. Ошибочный первый
+   вызов удалён; звон исчез (`step_roll_p_0.4` post 0.1632/0.1650,
+   `doublet_roll` 0.0873/0.0873, `doublet_pitch` 0.0730/0.0731,
+   `doublet_yaw` 1.1296/1.1277).
+2. **Feedforward max-rate limit** (`fc_parity.c`, `fc_calc_feedforward`): BF 4.5.1
+   хранит `feedforward_max_rate_limit` как целое (90) и умножает
+   `(maxRcRate − |setpoint|) × 90` (`pid_init.c:424`, `rc.c:643`); cleanroom
+   умножал на `0.01×90 = 0.9`, обрезая FF шага до ~492 dps/s против ~1.1e4…6e4
+   у BF. Исправлено на формулу BF: rise roll/pitch 0.4 40.1–40.4 → 34.8–35.0 мс
+   (BF 34.8–35.0), overshoot 10.4 → 5.9 % (BF 5.9), mean roll 0.4 2.148 → 2.172
+   (BF 2.173); sine 2 Гц/0.5: gain 2.9247/2.9250, lag 18.8/19.2 мс, rms ошибки
+   0.5715/0.5815.
+3. **Deadband/масштаб стика** (`fc_parity.c`): в host-HAL BF deadband ±2 мкс —
+   только snap центра при CRSF-кодировании (PG `deadband=0`, делитель 500);
+   cleanroom вычитал 2 мкс из каждого отклонения и делил на 498, занижая рейты
+   на ~1 % (`roll 0.4`: mean 2.148 против 2.173; `center +10 мкс`: 0.0222 против
+   0.0289). Теперь `|diff| ≤ deadband → 0`, иначе стик без сдвига, делитель 500:
+   `center_offset_p5` 0.01314/0.01368, `center_offset_p10` 0.02850/0.02893,
+   `step_roll_p_0.4` mean +2.1720/+2.1728.
+
+**Тест T-132 `test_flight_control_e2e.c` (BF был красный, 4 FAIL; закрыто
+решением PO — anti-taz off).** Причина — не parity-профиль, а штатная защита BF
+`runaway_takeoff_prevention` (anti-taz): при yaw ±0.8/±1.0 команда выше
+физической тяги yaw, pidSum (P+I) ≥ 600 держится ≥ 75 мс при |ω_yaw| > 50 dps →
+BF снимает arm (`DISARM_REASON_RUNAWAY_TAKEOFF`, arming flags `0x020000a0` =
+RUNAWAY_TAKEOFF|THROTTLE|ARM_SWITCH) на тике 12935/12936 (~117 мс от начала
+импульса). После disarm моторы 0, аппарат летит по инерции с постоянной
+ω = 3.2936 рад/с (e2e air mode on). Временная адаптация (ветка `disarmed_during`)
+заменена решением PO: anti-taz отключён в desktop/host-профиле (патч 0033,
+см. ниже), ветка disarm удалена, BF больше не дизармится; e2e проверяет
+`stays armed` после взвода, полные проверки для |want| ≤ 3.6 и для |want| > 3.6 —
+знак/ограниченность/отсутствие раскачки + затухание/отсутствие раскрутки после
+отпускания. BF e2e и CR e2e: **209 проверок, 0 FAIL** у обоих.
+
+`test_flight_control_parity` (self): CR full `cases=58 checks=102 fails=0`,
+BF full `cases=58 checks=159 fails=0`, airmode 0/0; fast CR
+`cases=16 checks=29 fails=0`, BF `cases=16 checks=44 fails=0`.
+Компаратор full: **58 сценариев, 484 PASS, n/a=0, Level A fails=23,
+Level B fails=0** (до ревью: 466 PASS, 41/0); fast: **16 сценариев, 117 PASS,
+Level A fails=6, Level B fails=0** (до: 113 PASS, 10/0). `--strict-b`
+(fast/full): Level B fails=0.
+
+Ключевые метрики после исправлений (CR / BF):
+| Сценарий | mean, рад/с | rms, рад/с | overshoot, % | rise, мс | post-release | угол, ° |
+|---|---|---|---|---|---|---|
+| step roll +0.2 | +0.6632 / +0.6644 | 0.0000 / 0.0003 | 17.2 / 17.2 | 30.0 / 30.0 | 0.079 / 0.082 | 37.3 / 37.3 |
+| step roll +0.4 | +2.1720 / +2.1728 | 0.0036 / 0.0049 | 5.9 / 5.9 | 34.8 / 34.8 | 0.163 / 0.165 | 120.6 / 120.7 |
+| step pitch +0.2 | −0.6632 / −0.6644 | 0.0000 / 0.0003 | 0.0 / 0.0 | 29.9 / 29.9 | 0.075 / 0.076 | 37.3 / 37.3 |
+| step pitch +0.4 | −2.1716 / −2.1726 | 0.0034 / 0.0046 | 0.0 / 0.0 | 34.9 / 35.0 | 0.143 / 0.145 | 120.7 / 120.7 |
+| step yaw +0.1 | +0.2312 / +0.2323 | 0.0161 / 0.0162 | 46.3 / 46.3 | 81.6 / 81.5 | 0.117 / 0.118 | 12.5 / 12.6 |
+| step yaw +0.2 | +0.6732 / +0.6743 | 0.0444 / 0.0447 | 44.8 / 44.9 | 82.9 / 82.9 | 0.340 / 0.342 | 36.6 / 36.6 |
+| step yaw +0.4 | +2.1612 / +2.1623 | 0.0635 / 0.0635 | 27.6 / 27.5 | 87.2 / 87.4 | 1.102 / 1.104 | 118.5 / 118.6 |
+| yaw_high +0.6 | +3.5953 / +3.5949 | 0.0381 / 0.0380 | 1.5 / 1.5 | 189.9 / 190.0 | 1.764 / 1.763 | 177.7 / 177.8 |
+| yaw_high +0.8/+1.0 (до PO: BF 2.4411 disarm; после PO — см. ниже) | CR +3.5951; BF +3.5947..+3.5948 | 0.0381 / 0.0380-0.0381 | 1.5 / 1.5 | 189.9 / 189.9-190.0 | 1.763 / 1.763 | 177.6 / 177.7 |
+| doublet roll | p1 +2.1720/+2.1728; post 0.0873/0.0873 | 0.0036 / 0.0049 | 5.9 / 5.9 | 34.8 / 34.8 | 0.087 / 0.087 | net 4.0 / 4.4 |
+| doublet pitch | mean −2.1716/−2.1726 | 0.0034 / 0.0046 | 0.0 / 0.0 | 34.9 / 35.0 | 0.073 / 0.073 | net 3.8 / 4.2 |
+| doublet yaw | +2.1612 / +2.1623 | 0.0635 / 0.0635 | 27.6 / 27.5 | 87.2 / 87.4 | 1.130 / 1.128 | net 4.7 / 5.1 |
+| sine roll 0.5 Гц, 0.25 | gain 0.8732 / 0.8729 | err 0.0292 / 0.0300 | — | lag 7.7 / 8.1 мс | — | — |
+| sine roll 0.5 Гц, 0.5 | gain 2.8722 / 2.8724 | err 0.1022 / 0.1045 | — | lag 6.6 / 6.9 мс | — | — |
+| sine roll 2 Гц, 0.25 | gain 0.9358 / 0.9358 | err 0.1700 / 0.1731 | — | lag 16.1 / 16.5 мс | — | — |
+| sine roll 2 Гц, 0.5 | gain 2.9247 / 2.9250 | err 0.5715 / 0.5815 | — | lag 18.8 / 19.2 мс | — | — |
+| sine yaw 2 Гц, 0.5 | gain 2.6768 / 2.6761 | err 2.1050 / 2.1130 | — | lag 91.6 / 92.0 мс | — | — |
+| center offset +5 мкс | +0.01314 / +0.01368 | 0.0001 / 0.0006 | — | — | 0.001 / 0.002 | 0.36 / 0.37 |
+| center offset +10 мкс | +0.02850 / +0.02893 | 0.0001 / 0.0006 | — | — | 0.005 / 0.005 | 0.79 / 0.79 |
+| throttle 1239 | motor 0.25502 / 0.25300 | — | — | — | — | — |
+| throttle 1253 | motor 0.26872 / 0.26700 | — | — | — | — | — |
+| ground takeoff | Δpos 1 с: dv +2.695/+2.724 м | — | — | — | tilt 0.0031 / 0.0000° | — |
+
+**Историческое: Level A FAIL до решения PO (23, все — абсолютные критерии,
+нарушаемые самим эталоном BF; CR≈BF, относительные проверки все PASS; закрыто
+решением PO 2026-12-21, вариант A — см. раздел в конце):**
+- `post-release ≤0.05 рад/с у обоих` (|Δ|≤0.03 PASS): step roll/pitch ±0.2
+  (0.0745–0.0817), ±0.4 (0.1434–0.1650), `step_roll_long_0.4` (0.1632/0.1650),
+  yaw ±0.1 (0.1166–0.1177), ±0.2 (0.3401–0.3416), ±0.4 (1.1006–1.1041),
+  doublet pitch/roll/yaw (0.0730/0.0731, 0.0873/0.0873, 1.1296/1.1277).
+- `rms steady yaw ≤ tol` (tol=max(0.02, 2 % команды)): yaw ±0.2 —
+  0.0444/0.0447 > 0.02; yaw ±0.4 — 0.0635/0.0635 > 0.0433; doublet_yaw —
+  0.0635/0.0635 > 0.0433.
+- Диагностика (серии CR/BF, одинаковы в пределах 0.002 рад/с):
+  - `post-release` — окно [T+0.1, T+1] ловит реверс-выброс после сброса:
+    roll 0.4 после release пересекает нуль на +54 мс (|ω|<0.05), затем
+    отскок до 0.163 рад/с на +0.1 с, 0.049 на +0.2 с, <0.001 на +0.4 с;
+    последнее |ω|>0.05 на +0.200 с (BF 0.201). roll 0.2: +0.111/+0.113 с;
+    pitch 0.2: +0.110/+0.112 с; pitch 0.4: +0.190/+0.191 с. Yaw затухает
+    медленно (нет D-терма, слабое демпфирование): yaw 0.1 last>0.05 = 0.452 с
+    (BF 0.453), yaw 0.2 = 0.836/0.838 с (значение на +0.5 с 0.0497/0.0528,
+    +1.0 с 0.0294/0.0294), yaw 0.4 = 1.265/1.267 с (+0.5 с 0.215/0.228,
+    +1.0 с 0.127/0.127). Т.е. порог 0.05 на [T+0.1,T+1] недостижим для
+    эталона даже при «правильном» CR.
+  - `rms steady yaw` — в установившемся yaw-удержании присутствует
+    незатухающая oscillation ≈2.5 Гц (период ≈0.4 с, амплитуда ±4.3 dps =
+    ±0.075 рад/с вокруг среднего −38.6 dps) у обоих FC; причина — штатный
+    tune BF (yaw P=45, I=80×2.5, D=0, yaw_lowpass 100 Гц) на данной
+    инерции/демпфировании. rms/mean = 0.0444/0.673 = 6.6 % на yaw 0.2.
+
+**Предложения PO/оркестратору (исторические; реализовано решением PO 2026-12-21,
+вариант A — см. раздел в конце):**
+1. `post-release`: заменить «max|ω| на [T+0.1,T+1] ≤0.05» на «время
+   успокоения» (последний момент |ω|>0.05 рад/с после release) с порогом,
+   например, ≤0.25 с для roll/pitch и ≤1.5 с для yaw, и/или измерять
+   установившееся затухание на [T+0.5,T+1] с относительным порогом; текущее
+   окно/[T+0.2,T+1] для yaw 0.2/0.4 тоже не проходит (0.335/0.34, >0.05 до
+   +0.84/+1.27 с). Альтернатива — оставить относительный критерий |CR−BF|≤0.03
+   и зафиксировать нарушение абсолютного порога эталоном как известный
+   дефект BF-тюна/физики.
+2. `rms steady yaw`: либо исключить абсолютный предел rms для yaw-шагов
+   выше s=0.1 (оставив относительный |ΔCR−BF|≤tol и «нет нарастающей
+   автоколебательной компоненты»), либо повысить предел для yaw до ~10 %
+   команды/0.08 рад/с, либо трактовать rms как СКО после вычитания медленной
+   компоненты; в research §5.3 «отсутствие автоколебаний» фактически не
+   выполняется самим BF (oscillation 2.5 Гц), это свойство эталонного профиля.
+
+### Проверки (локально, Windows)
+
+- cleanroom (GCC 16.2.0, Release, Ninja, headless): после перегенерации
+  golden `hover_fc` (решение оркестратора, вариант A, см. ниже) `ctest -LE slow
+  -j4` — **62/62 PASS** (2 skipped: GL, compare без peer), exit 0; в т.ч.
+  `det_hover_fc` PASS (новый финальный хэш `0xd5663d236c58b61a`, 4801 хеш),
+  `det_hover`/`det_step`/`det_terminal`/`det_crash`/`determinism_free_fall`
+  PASS (6/6 determinism); `flight_control_parity` (slow) PASS;
+  `test_flight_control_e2e` PASS (209 проверок, 0 FAIL);
+  `fc_parity_unit`/`fc_sitl_unit`/`rc_center_throttle` PASS.
+- betaflight (clang-cl, Release, headless): `flight_control_parity_fast` PASS,
+  `flight_control_parity` (slow) PASS, `det_hover_bf` PASS (golden
+  `0x3f88c1548340c81e` и `hover_bf.mtreplay` не менялись), `fc_sitl_bf_smoke`
+  PASS, `fc_sitl_bf_bench` PASS, `test_flight_control_e2e` PASS (209 проверок,
+  0 FAIL; BF не дизармится в high-yaw); `ctest -LE "slow|level" -j4` (peer не
+  задан, compare SKIP 77) — 69 тестов: 69/69 PASS, 2 skipped
+  (`mt_app_gl_smoke`, `flight_control_parity_compare_fast`); `fc_sitl_bf_msp`
+  PASS с обновлённой фикстурой транскрипта (изменение только
+  `set runaway_takeoff_prevention = OFF` в `diff all`: новый desktop-дефолт).
+- компаратор full вручную (до варианта A; итог — в разделе ниже): 58 сценариев,
+  484 PASS, 23 Level A FAIL, 0 Level B FAIL; fast — 16 сценариев, 117 PASS,
+  6 FAIL, 0 Level B FAIL; `--strict-b` (fast/full) — Level B fails=0;
+  предусловие `shared yaw limit` 3.6/3.6 PASS; `yaw_high_*` PASS.
+- `check_deps OK (14)`; `check_flags OK (32 gcc / 141 clang-cl)`;
+  `check_symbols OK (9 библиотек/69075 инстр. CR; 10/145909 BF)`;
+  `git diff --check` чист; `py_compile` компаратора OK.
+  `check_mojibake`/`encoding_hygiene` по указанию PO не запускались.
+
+### Отклонения / открытые вопросы
+
+- **Абсолютные критерии Level A — решено PO (2026-12-21, вариант A)**:
+  `post-release` заменён временем успокоения (roll/pitch ≤0.25 с, yaw ≤1.5 с
+  у обоих) с сохранением относительного `|post_max CR−BF|≤0.03`; для yaw
+  `|want|>0.1` и `doublet_yaw` `rms` стал относительным
+  `|rms CR−BF|≤tol` + отсутствие нарастающей раскачки `rms≤0.10·|mean|`;
+  для roll/pitch и yaw `|want|≤0.1` абсолютный `rms≤tol` сохранён; у
+  center/offset проверка `post_max≤0.05` и `|Δ|≤0.03` оставлена как была.
+  Компаратор: **0 Level A FAIL, 0 Level B FAIL** (full 58/536 PASS, fast
+  16/129 PASS, `--strict-b` тоже 0/0). Открытых вопросов по T-133 нет.
+- **Предел yaw и anti-taz — решено PO (2026-12-21)**: `FC_PARITY_YAW_LIMIT_RPS`
+  поднят с 2.8 до **3.6 рад/с** (`FC_PARITY_YAW_LIMIT_DPS 206.26481f`,
+  наблюдаемое плато air mode off 3.5953 CR / 3.5947–3.5949 BF на s=0.6..1.0);
+  `runaway_takeoff_prevention` отключён в desktop/host-профиле BF (патч 0033).
+  После этого BF на s=0.8/1.0 больше не дизармится и держит то же плато
+  3.595 рад/с (ранее наблюдаемые 2.441 были скоростью после disarm).
+  CLI/Configurator-настройка `runaway_takeoff_prevention` осталась управляемой
+  (desktop-дефолт OFF виден в `diff all`; фикстура транскрипта обновлена).
+  Подробности и метрики — в разделе «Решение PO: yaw-limit 3.6 и anti-taz off»
+  ниже. Абсолютные критерии Level A уточнены решением PO 2026-12-21 (вариант A,
+  см. выше и раздел в конце).
+- **Golden `hover_fc` перегенерирован** (решение оркестратора, вариант A;
+  ADR-040 §6; причина — BF-точное исправление двойного обновления AG/TPA,
+  п.1 выше: старый golden фиксировал двойной PT2-проход AG/TPA с clamp
+  микшера). Процедура `docs/perf/mt_sim.md`: `mt_sim --headless --gen-replay
+  ... --scenario hover_fc --ticks 480000 --hash-every 100` (два прогона
+  байт-в-байт: SHA-256 `320481f8a546de8c1adc304939847aec41b5016433508c749c120077682fa062`,
+  финаль `0xd5663d236c58b61a`), затем `--replay ... --out
+  tests/determinism/golden/hover_fc.hashes --platform windows-gcc-local`
+  (3 прогона байт-в-байт: SHA-256
+  `9cd6bf2e3202777bd729a01b451a5ef7b6a4ddbe6b61057ccf439e2e17bc0493`, 4801
+  хеш, финаль `0xd5663d236c58b61a`). `run_determinism.py --scenario hover_fc`
+  и `det_hover_fc` PASS; первое расхождение со старым golden — тик 2700
+  (`0xfcc90f20ba1f60fa` vs `0x50e27c8be341d5dc`, финаль
+  `0xfc2df44a768b0d4e` → `0xd5663d236c58b61a`).
+  **Отклонение от п.1 ревью:** `tests/replays/hover_fc.mtreplay` пришлось
+  обновить: v2-реплей (38 528 Б, заголовок 96 Б и `sample_count=0` не
+  изменились) хранит manifest хешей (96+8+4801×8+16+8), и без его обновления
+  `mt_sim --replay` возвращает 1 на manifest mismatch (`first hash mismatch at
+  tick 2700`), из-за чего `det_hover_fc` не проходит; изменены только manifest
+  (с offset 320 = тик 2700), final_hash и CRC (`replay_crc32`
+  `0x45614f13` → `0xc8e48ed5`). `hover_bf.mtreplay`/`hover_bf.hashes` не
+  трогались.
+- **Golden `hover_bf`**: не менялся (`0x3f88c1548340c81e`); air mode по
+  прежнему on по умолчанию (выключается только приватным тестовым хуком в
+  `flight_control_parity`), `runaway_takeoff_prevention` в desktop/host-профиле
+  теперь OFF (патч 0033; golden не затронут — hover не насыщает yaw).
+- **Фикстура `tests/fixtures/bf_configurator_e2e_transcript.hex`** обновлена:
+  необходимое следствие desktop-дефолта anti-taz OFF (T-016 `fc_sitl_bf_msp`);
+  проверено, что отличие транскрипта только в строке
+  `set runaway_takeoff_prevention = OFF` в `diff all` (2363→2401 байт).
+- **T-134**: приложение/UI и калибровка подсказок — следующий шаг; там же
+  решить, нужен ли air mode off по умолчанию в продукте или переключатель.
+
+### Решение PO: yaw-limit 3.6 и anti-taz off в desktop/host-профиле (T-133)
+
+**1. Общий предел yaw (`src/fc_sitl/fc_parity.h`).**
+`FC_PARITY_YAW_LIMIT_RPS 3.6f`, `FC_PARITY_YAW_LIMIT_DPS 206.26481f` (3.6·180/π;
+согласованность RPS/DPS проверяется self-check в `test_flight_control_e2e`).
+Обоснование в комментарии: при air mode off оба FC на s=0.6 (команда 4.503
+рад/с) контролируемо выходят на плато 3.5953/3.5949 рад/с — равновесие момента
+yaw (pidSumLimitYaw=400, idle-пол 0.070, момент сопротивления винтов 8/с в
+core_body), а не срыв; прежние 2.8 (T-132) — верхняя граница насыщения при air
+mode on, а BF-значения 2.441 на s=0.8/1.0 были скоростью после anti-taz disarm.
+Тесты/компаратор согласованы: `test_flight_control_parity.c` (комментарии, `sat`
+для 0.6/0.8/1.0, JSON `yaw_limit_rps` 3.6), компаратор сверяет
+`yaw_limit_rps≈3.6` и берёт порог из JSON; `test_flight_control_e2e.c` —
+проверка DPS и mode 1 для |want|>3.6. Ниже предела (step yaw 0.1/0.2/0.4,
+s=0.4 → 2.164 рад/с) — полные проверки Level A/паритета без изменений; выше
+(s=0.6/0.8/1.0, команда 4.503..11.694) — только знак, ограниченность,
+отсутствие раскачки. Фактически на s=0.6..1.0 CR/BF mean совпадают до
+0.0006 рад/с (3.5953/3.5949), rms 0.0381/0.0380–0.0381.
+
+**2. Anti-taz в host-HAL/desktop-профиле BF.**
+Добавлен патч `src/fc_sitl/patches/0033-host-hal-desktop-anti-taz-off.patch`:
+в `bf_host_parity_apply()` (вызывается в `bf_host_init` после `readEEPROM`/
+`activateConfig`, до `mixerInit`/`pidInit`) добавлено
+`pidConfigMutable()->runaway_takeoff_prevention = 0u`. Штатные дефолты BF в
+остальном сохранены; настройка остаётся управляемой через CLI/Configurator
+(`runaway_takeoff_prevention` в `cli/settings.c`), дефолт desktop-профиля OFF
+виден в `diff all`. Применение патч-сета: `prepare_betaflight.cmake` →
+`scripts/betaflight_patchset.py` (stamp пересчитан, 0033 входит в ключ);
+submodule `third_party/betaflight` не редактировался.
+
+**3. `test_flight_control_e2e.c`.**
+Ветка `disarmed_during` удалена: `armed_seen`/`disarmed_during` фиксируют любой
+disarm после взвода, для всех кейсов проверяется `stays armed`. `post_max<0.25`
+на [T+0.5,T+1] сохранён — фактически выполняется и при anti-taz off (CR
+0.032–0.104, BF 0.001–0.135), обоснование в комментарии. Для |want|>3.6
+дополнительно проверяются `|post_mean| ≤ 0.25·|mean|+0.05` (затухание, не
+раскрутка) и `post_rms ≤ 0.25·|mean|+0.05` (нет остаточной раскачки).
+Результаты CR/BF (e2e, hover CR 1285 / BF 1256 мкс):
+
+| Сценарий | До (BF) | После CR | После BF |
+|---|---|---|---|
+| yaw s=0.6 | mean ±4.489, post 0.0015 | mean ±4.091, rms 0.0336, post 0.1043 | mean ±4.489/±4.481, rms 0.0330/0.0324, post 0.0015/0.0008 |
+| yaw s=0.8/1.0 | disarm anti-taz (тик 12935/12936), пост-инерция 3.294 | mean ±4.091, rms 0.0336–0.0337, post 0.101–0.102, armed | mean ±5.946, rms 0.1299–0.1300, post 0.1327/0.1347, armed, post_mean ±0.1327/±0.1347, post_rms 0.833–0.834 |
+
+Итог: `test_flight_control_e2e` CR **209/0 FAIL**, BF **209/0 FAIL**.
+
+**4. High-yaw в parity-компараторе (air mode off).**
+До: BF yaw_high 0.8/1.0 mean 2.4411 (disarm). После: BF 3.5947–3.5949, CR
+3.5951–3.5953 (все 6 кейсов ±0.6/±0.8/±1.0), rms 0.0380–0.0381, post 1.763,
+overshoot 1.5 %, rise 190 мс; `yaw_high_*` PASS, Level B 0, предусловие
+`shared yaw limit` 3.6/3.6 PASS. Компаратор: full 58 сценариев, 484 PASS,
+**23 Level A FAIL** (до варианта A; те же абсолютные `post-release`/`rms` yaw,
+не скрыты), Level B 0; fast 16 сценариев, 117 PASS, **6 Level A FAIL**, Level B 0;
+`--strict-b` (full) Level B 0. После варианта A — 0/0 (см. раздел ниже).
+
+**5. Проверки после пересборки (cleanroom GCC 16.2.0 / BF clang-cl, Release).**
+- cleanroom: `ctest -LE slow -j4` — 62/62 PASS (2 skipped: GL, compare без
+  peer); `det_hover_fc` PASS (4801 хеш, финаль `0xd5663d236c58b61a`);
+  `flight_control_parity_fast`/`flight_control_parity` PASS; self full CR
+  `cases=58 checks=102 fails=0`, fast `cases=16 checks=29 fails=0`.
+- betaflight: `ctest -LE "slow|level" -j4` (peer пуст → compare SKIP 77) —
+  69/69 PASS (2 skipped: `mt_app_gl_smoke`, `flight_control_parity_compare_fast`);
+  `det_hover_bf` PASS (4801 хеш, финаль `0x3f88c1548340c81e`, golden/replay не
+  менялись); self full BF `cases=58 checks=159 fails=0`, fast `cases=16
+  checks=44 fails=0`; `fc_sitl_bf_msp` PASS после обновления
+  `tests/fixtures/bf_configurator_e2e_transcript.hex` (единственное отличие
+  транскрипта — строка `set runaway_takeoff_prevention = OFF` в `diff all`,
+  2363→2401 байт).
+- `check_deps OK (14)`; `check_flags OK (32 gcc / 141 clang-cl)`;
+  `check_symbols OK (9/69075 CR; 10/145909 BF)`; `py_compile` OK;
+  `git diff --check` чист; `check_mojibake`/CJK не запускались.
+
+### Критерии Level A: вариант A (PO 2026-12-21) — settle time и rms yaw
+
+**1. `tests/unit/test_flight_control_parity.c`.**
+В JSON добавлена метрика `settle_ms` — время успокоения после release: последний
+момент `t ≥ rel2`, когда `|ω_основной оси| > 0.05 рад/с`, в мс от release;
+если сигнал ещё выше порога на конце хвоста — `-1` (для sat-кейсов не
+проверяется). Хвост для step/doublet увеличен с 1 до **3 с** (24000 тиков):
+yaw 0.4 укладывается в ~1.27 с, doublet_yaw — ~1.43 с; post-окно метрики
+`post_max` осталось `[T+0.1,T+1]` с. В self-check добавлена проверка
+`settle time measured within tail` для не-sat step/doublet (CR checks 124,
+BF checks 181). Фактические значения `settle_ms` CR/BF:
+- yaw 0.1: 451.8/451.9; yaw 0.2: 835.9/836.8; yaw 0.4: 1264.6/1266.4;
+  doublet_yaw: 1425.0/1426.2 (лимит yaw 1500 мс);
+- roll/pitch 0.1–0.4 и doublet roll/pitch: 35.2–200.2 мс (лимит 250 мс;
+  roll 0.1 81.5/36.5, roll/pitch 0.4 189.5–200.2, doublet roll 196.8/196.5,
+  doublet pitch 180.5/184.4);
+- sat high-yaw (не проверяется компаратором): 2012–2017 мс.
+
+**2. `tests/tooling/compare_flight_parity.py` (PO 2026-12-21, вариант A; docstring
+обновлён).**
+- Step/doublet post-release: абсолютный `post_max≤0.05` заменён на
+  `settle_ms ≤ 0.25 с` (roll/pitch) / `≤ 1.5 с` (yaw) у обоих; относительный
+  `|post_max CR−BF| ≤ 0.03` сохранён без ослабления.
+- Center/offset: оставлена прежняя проверка `post_max≤0.05` у обоих и
+  `|Δ|≤0.03` (фактические значения center offset 0.001–0.005 рад/с — строгость
+  не потеряна; см. docstring).
+- rms: для yaw (`axis==2`) на шагах с `|want|>0.1 рад/с` и для `doublet_yaw` —
+  относительный `|rms CR−BF| ≤ tol` (`tol=max(0.02; 2% want)`) и отсутствие
+  нарастающей раскачки `rms ≤ 0.10·|mean|` у обоих; для roll/pitch и yaw
+  `|want|≤0.1` сохранён абсолютный `rms≤tol`.
+  Фактические rms/|mean|: yaw 0.1 — 6.94/6.97 %, yaw 0.2 — 6.59/6.63 %, yaw 0.4 —
+  2.94/2.94 %, doublet_yaw — 2.94/2.94 % (все ≤10 %); |Δrms| ≤0.0005 ≤ tol.
+
+**3. Итоги компаратора (после пересборки и настройки peer).**
+- full: `cases=58 checks_passed=536 n/a=0 LevelA_fails=0 LevelB_fails=0`
+  (exit 0), `--strict-b`: так же 0/0;
+- fast: `cases=16 checks_passed=129 n/a=0 LevelA_fails=0 LevelB_fails=0`
+  (exit 0), `--strict-b`: так же 0/0;
+- `shared yaw limit` 3.6/3.6 PASS, `airmode=0` у обоих, `smoke_fails=0`.
+- `ctest -R flight_control_parity` с peer (CR peer=BF-бинарник и наоборот):
+  на обеих сборках 4/4 PASS — `flight_control_parity_fast`,
+  `flight_control_parity`, `flight_control_parity_compare_fast` (9.7/9.9 с),
+  `flight_control_parity_compare` (31.2/31.7 с), без SKIP.
+- `ctest -LE slow` cleanroom (peer задан): **62/62 PASS** (1 skipped:
+  `mt_app_gl_smoke`); `ctest -LE "slow|level"` betaflight (peer задан):
+  **69/69 PASS** (1 skipped: `mt_app_gl_smoke`); compare_fast в обоих PASS.
+- `test_flight_control_e2e` CR/BF: 209/0 FAIL оба; `det_hover_fc` PASS
+  (`0xd5663d236c58b61a`), `det_hover_bf` PASS (`0x3f88c1548340c81e`), golden не
+  менялись; `check_deps OK (14)`, `check_flags OK (32 gcc / 141 clang-cl)`,
+  `check_symbols OK (9/69075 CR; 10/145909 BF)`, `py_compile` OK,
+  `git diff --check` чист; `check_mojibake`/CJK не запускались.
+
+**Что осталось известным свойством BF:** незатухающая yaw-oscillation ≈2.5 Гц
+(штатный tune BF: P=45, I=80×2.5, D=0, yaw_lowpass 100 Гц) и медленное
+затухание yaw (D=0, слабое демпфирование) — это свойства эталонного профиля;
+теперь они фиксируются относительным rms + порогом `0.10·|mean|` и временем
+успокоения, без требования недостижимого абсолютного `post_max≤0.05`. Открытых
+вопросов по T-133 нет.

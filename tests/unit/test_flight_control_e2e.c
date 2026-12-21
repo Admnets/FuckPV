@@ -72,9 +72,11 @@ static float desired_rate(const case_t* c) {
     return rate;
 }
 
-/* T-132: верхняя граница наблюдаемого насыщения yaw в cleanroom (рад/с).
- * Используется только для проверки ограниченности выше общего предела
- * паритета FC_PARITY_YAW_LIMIT_RPS; паритет по слежению там не требуется. */
+/* T-132/T-133: верхняя граница наблюдаемого насыщения yaw (рад/с) для обоих
+ * FC при air mode off и отключённом anti-taz (CR ~4.09, BF ~4.49..5.95 в e2e
+ * при разных hover; в parity-стенде плато 3.595). Используется только для
+ * проверки ограниченности выше общего предела паритета
+ * FC_PARITY_YAW_LIMIT_RPS; паритет по слежению там не требуется. */
 #define FC_YAW_HIGH_MAX_RPS 6.0f
 
 static void quat_dot_abs(const mt_quat* a, const mt_quat* b, float* w) {
@@ -154,8 +156,12 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
     double sum2_ss[3] = {0.0, 0.0, 0.0};
     double sum_pre[3] = {0.0, 0.0, 0.0};
     double sum_post[3] = {0.0, 0.0, 0.0};
+    double sum2_post[3] = {0.0, 0.0, 0.0};
     double sum_early[3] = {0.0, 0.0, 0.0};
     int n_pre = 0, n_post = 0, n_early = 0, n_ss = 0;
+    int armed_seen = 0;
+    int disarmed_during = 0;
+    int disarm_tick = -1;
     mt_quat q_start = {0, 0, 0, 1};
     mt_quat q_end = {0, 0, 0, 1};
     int got_q = 0;
@@ -212,8 +218,21 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
             q_end = st.pose.rot;
         }
         if (t >= t_stick + t_len + 4000 && t < t_total) {
-            for (int k = 0; k < 3; k++) sum_post[k] += g[k];
+            for (int k = 0; k < 3; k++) {
+                sum_post[k] += g[k];
+                sum2_post[k] += g[k] * (double)g[k];
+            }
             n_post++;
+        }
+        /* T-133 (решение PO): anti-taz (runaway_takeoff_prevention) в
+         * desktop/host-профиле BF отключён, поэтому снятие arm в полёте —
+         * ошибка, а не ожидаемое поведение (раньше BF дизармился в high-yaw
+         * при pidSum yaw >= 600). Фиксируем любой disarm после взвода. */
+        if (fo.flight_mode == (uint8_t)FC_FLIGHT_MODE_ARMED) {
+            armed_seen = 1;
+        } else if (armed_seen && t >= t_arm && !disarmed_during) {
+            disarmed_during = 1;
+            disarm_tick = t;
         }
     }
 
@@ -249,13 +268,20 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
         angle = 2.0f * acosf(wdot);
     }
     const float want_angle = fabsf(want) * t_hold;
+    const float post_axis_mean =
+        (float)(sum_post[c->axis] / (double)(n_post ? n_post : 1));
+    const float post_axis_var =
+        (float)(sum2_post[c->axis] / (double)(n_post ? n_post : 1) -
+                (double)post_axis_mean * (double)post_axis_mean);
+    const float post_axis_rms = sqrtf(post_axis_var > 0.0f ? post_axis_var : 0.0f);
 
     const char* axn = (c->axis == 0) ? "roll" : ((c->axis == 1) ? "pitch" : "yaw");
     printf("E2E %-5s s=%+.2f: want=%+.3f early=%+.3f mean=%+.3f rms=%.4f angle=%.3f "
-           "(want %.3f) cross=%.3f pre=%.4f post=%.4f\n",
+           "(want %.3f) cross=%.3f pre=%.4f post=%.4f post_mean=%.4f post_rms=%.4f\n",
            axn, (double)(c->sign * c->mag), (double)want, (double)early,
            (double)mean, (double)rms, (double)angle, (double)want_angle,
-           (double)max_cross, (double)pre_max, (double)post_max);
+           (double)max_cross, (double)pre_max, (double)post_max, (double)post_axis_mean,
+           (double)post_axis_rms);
 
     char msg[160];
     snprintf(msg, sizeof(msg), "%s %+.2f: sign of rate", axn, (double)(c->sign * c->mag));
@@ -266,15 +292,27 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
     snprintf(msg, sizeof(msg), "%s %+.2f: quiet before stick (%.4f)", axn,
              (double)(c->sign * c->mag), (double)pre_max);
     CHECK(pre_max < 0.05f, msg);
+    if (disarmed_during) {
+        printf("E2E %-5s s=%+.2f: disarmed at tick %d after arm (flight_mode != ARMED)\n",
+               axn, (double)(c->sign * c->mag), disarm_tick);
+    }
+    snprintf(msg, sizeof(msg), "%s %+.2f: stays armed (disarm at tick %d)", axn,
+             (double)(c->sign * c->mag), disarm_tick);
+    CHECK(!disarmed_during, msg);
+    /* Пост-окно T+0.5..1.0 с. Для всех сценариев, включая high-yaw с
+     * отключённым anti-taz, фактическое затухание укладывается в 0.25 рад/с
+     * (CR <=0.105, BF <=0.135), поэтому абсолютная проверка сохраняется. */
     snprintf(msg, sizeof(msg), "%s %+.2f: settles after release (%.4f)", axn,
              (double)(c->sign * c->mag), (double)post_max);
     CHECK(post_max < 0.25f, msg);
 
     if (mode == 1 && fabsf(want) > FC_PARITY_YAW_LIMIT_RPS) {
-        /* T-132: выше общего предела yaw паритет по слежению не требуется.
-         * Betaflight упирается в pidSumLimitYaw/idle/момент сопротивления
-         * (~2.3-2.8 рад/с), cleanroom — в свой физический предел, поэтому
-         * проверяются знак, ограниченность и отсутствие раскачки. */
+        /* T-132/T-133 (PO): выше общего предела yaw (3.6 рад/с — плато air
+         * mode off 3.595) паритет по слежению не требуется: cleanroom
+         * упирается в физический предел (~4.09 рад/с в e2e), BF с
+         * отключённым anti-taz — в pidSumLimitYaw/idle/момент сопротивления
+         * (~4.49..5.95). Проверяются знак, ограниченность, отсутствие
+         * раскачки и затухание/отсутствие раскрутки после отпускания. */
         snprintf(msg, sizeof(msg), "%s %+.2f: bounded saturation (mean=%.3f max=%.2f)", axn,
                  (double)(c->sign * c->mag), (double)mean, (double)FC_YAW_HIGH_MAX_RPS);
         CHECK(fabsf(mean) <= FC_YAW_HIGH_MAX_RPS, msg);
@@ -284,6 +322,14 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
         snprintf(msg, sizeof(msg), "%s %+.2f: no overshoot chaos (early=%.3f)", axn,
                  (double)(c->sign * c->mag), (double)early);
         CHECK(fabsf(early) <= FC_YAW_HIGH_MAX_RPS + 0.5f, msg);
+        snprintf(msg, sizeof(msg),
+                 "%s %+.2f: decays after release (post_mean=%.4f hold_mean=%.3f)", axn,
+                 (double)(c->sign * c->mag), (double)post_axis_mean, (double)mean);
+        CHECK(fabsf(post_axis_mean) <= 0.25f * fabsf(mean) + 0.05f, msg);
+        snprintf(msg, sizeof(msg),
+                 "%s %+.2f: no residual oscillation after release (post_rms=%.4f)", axn,
+                 (double)(c->sign * c->mag), (double)post_axis_rms);
+        CHECK(post_axis_rms <= 0.25f * fabsf(mean) + 0.05f, msg);
     } else {
         /* T-130: большие стики упираются в физический предел по тяге, поэтому
          * для них проверяем знак/устойчивость, а не точное слежение. */
@@ -352,10 +398,12 @@ int main(void) {
         }
     }
 
-    /* T-132: высокий yaw. Паритет Level A по слежению требуется только до
-     * общего предела FC_PARITY_YAW_LIMIT_RPS (его покрывает s=0.4); выше
-     * проверяются знак, ограниченность и отсутствие раскачки для обеих
-     * сборок. Угол не проверяется: за 1 с поворот превышает 60°. */
+    /* T-132/T-133: высокий yaw. Паритет Level A по слежению требуется только
+     * до общего предела FC_PARITY_YAW_LIMIT_RPS (3.6 рад/с; его покрывает
+     * s=0.4 → 2.164 рад/с); s=0.6/0.8/1.0 (команда 4.503..11.694 рад/с) выше
+     * предела, там проверяются знак, ограниченность, отсутствие раскачки и
+     * затухание после отпускания для обеих сборок. Угол не проверяется: за
+     * 1 с поворот превышает 60°. */
     const case_t yaw_high[] = {
         { 2, +1, 0.60f }, { 2, -1, 0.60f }, { 2, +1, 0.80f },
         { 2, -1, 0.80f }, { 2, +1, 1.00f }, { 2, -1, 1.00f },

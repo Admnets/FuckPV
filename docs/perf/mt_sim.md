@@ -125,3 +125,29 @@ yaw и include-dir теста. Оба сценария используют не
 хешах (финаль `0xfc2df44a768b0d4e`, replay SHA-256 `e712c632…`, hashes SHA-256
 `878a1a39…`); `hover_bf` локально не пересобирался — submodules
 `third_party/betaflight`/`SDL` не инициализированы, BF-сторона не менялась.
+
+
+## T-133 (2026-12-21): перегенерация golden `hover_fc` (AG/TPA cleanroom)
+
+Причина: BF-точное исправление parity-контроллера cleanroom (`fc_parity.c` —
+anti-gravity/TPA обновляются один раз за тик в mixTable по сглаженному
+throttle до микшера, как в BF, а не дважды с clamp микшера). Старый golden
+фиксировал двойное обновление PT2 AG-фильтра; траектория `hover_fc` меняется
+с тика 2700 (ARM на 2600, газ 1256 мкс).
+
+- `mt_sim --headless --gen-replay ... --scenario hover_fc --ticks 480000
+  --hash-every 100`: две генерации байт-в-байт совпали, SHA-256
+  `320481f8a546de8c1adc304939847aec41b5016433508c749c120077682fa062`,
+  финальный хеш `0xd5663d236c58b61a`.
+- `mt_sim --headless --replay ... --scenario hover_fc --out
+  tests/determinism/golden/hover_fc.hashes --platform windows-gcc-local`:
+  три прогона байт-в-байт совпали, SHA-256
+  `9cd6bf2e3202777bd729a01b451a5ef7b6a4ddbe6b61057ccf439e2e17bc0493`,
+  4801 хеш, финальный хеш `0xd5663d236c58b61a`.
+- Прежний golden: финаль `0xfc2df44a768b0d4e`, hashes SHA-256
+  `878a1a39…`; первое расхождение — тик 2700.
+- `tests/replays/hover_fc.mtreplay` 38 528 Б обновлён только по manifest
+  хешей (v2-реплей хранит manifest; заголовок и `sample_count=0` не
+  менялись), `replay_crc32` `0x45614f13` → `0xc8e48ed5`.
+- `det_hover_fc` PASS (новый хеш), `hover_bf`/`hover_bf.hashes` не менялись
+  (`0x3f88c1548340c81e`, PASS), 6/6 determinism PASS.
