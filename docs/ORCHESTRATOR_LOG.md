@@ -1596,3 +1596,12 @@
 - decisions: Ветка deepseek (T-119, T-121, T-139) принята в main полностью; CI на main зелёный; main обновлён merge-коммитом 7e42eba и docs-коммитом 10da07e
 - next: Ждать указаний PO; ближайшая по графике — T-122 (приёмка 9600GT 1920x1080, чистый стенд), затем T-123/T-137/T-124; parity T-126..T-135 remain planned
 - refs: T-119; T-121; T-139; CI 50699905062; CI 50699905067; 7e42eba; 10da07e; L-164
+
+## L-166 — 2026-12-21 — Запущена волна ускорения сборки T-109…T-112 (Queue 2)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: По указанию PO параллельно запустить задачи Queue 2 по ускорению сборки: T-109 (пилот ccache/sccache + ADR), T-110 (обрезка/предсобранный SDL3), T-111 (кэш субмодуля Betaflight/зависимостей в CI), T-112 (отдельный CI job с SDL3 MT_ENABLE_SDL=ON, nightly/manual)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; worktree wt_T-109 (task/T-109-build-cache), wt_T-110 (task/T-110-sdl-trim), wt_T-111 (infra/T-111-bf-ci-cache), wt_T-112 (infra/T-112-ci-sdl-job) от main
+- checks: docs-only подготовка; check_mojibake и git diff --check перед коммитом; сборки/замеры/тесты выполняют субагенты в своих worktree
+- decisions: Волна 2026-12-21 Queue 2: T-109 (Dev-G + оркестратор ADR; ADR-041 зарезервирован под кэш сборки, ADR-040 — за T-129), T-110 (Dev-G/Dev-I), T-111 (Dev-G CI), T-112 (Dev-G/QA; job только nightly/workflow_dispatch, не подменяет быстрые job); параллельно в изолированных worktree; PR в main; после приёмки — один CI на main (§15.4)
+- next: Дождаться PR/отчётов T-109…T-112, провести ревью, написать ADR по кэшу, принять и слить волну, выполнить один CI на main
+- refs: T-109; T-110; T-111; T-112; T-103; docs/current_research/07_build_speedup/report.md; L-165
