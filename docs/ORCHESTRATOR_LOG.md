@@ -1938,3 +1938,30 @@
 - decisions: PO: нельзя пользоваться пультом, пока он не прошёл калибровку; settings_calibration.json хранит отдельные калибровки по ключу устройства (serial number, если уникальный; fallback VID:PID + usage + hash HID report descriptor/device path); учесть неуникальность дескриптора у одинаковых пультов без serial; формат версионировать с миграцией; блокировать управление/полёт без калибровки с доступом к UI калибровки; исключения — клавиатура, виртуальный/веб-HID и тестовый/симуляционный ввод. T-144 — калибровка по устройствам и блокировка (выделено из T-134), T-145 — HID hot plug следующей задачей после T-144. T-134 сужена до интеграции профиля паритета в приложение и сценарии (без калибровки/подсказок и предупреждения о центре/триме), зависимость T-136 обновлена: T-134 + T-144; T-134 остаётся в плане до AUDIT-010
 - next: Ждать указаний PO по запуску T-134/T-144/T-145; ничего не реализовано
 - refs: T-134; T-136; T-144; T-145; T-099; T-101; L-183; 5e57ffb
+
+## L-001-hy4-audits — 2026-12-21 — Рабочий worktree `hy4-audits`; параллельно запущены два независимых аудита (графика и паритет FC/BF)
+- actor: orchestrator (hy4/hy4-flash-free; не-main родительская ветка `hy4-audits`, §0)
+- task: По указанию PO создать отдельный worktree оркестратора и провести два независимых аудита в параллельной волне
+- files: ветка/worktree `hy4-audits` (`wt_hy4_audits`) от `main` `5e57ffb`; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; отчёты аудиторов — только в их собственных ветках
+- checks: `git worktree add -b hy4-audits … main` → HEAD `5e57ffb`; docs-only правка; `git diff --check` перед коммитом
+- decisions: локальные ID с суффиксом `-hy4-audits` (§0); `AUDIT-001-graphics-opt-hy4-audits` и `AUDIT-002-fc-bf-parity-hy4-audits` — in_progress; каждый аудитор — независимый T3 read-only в изолированном worktree, коммитит только свой отчёт, открывает PR в `hy4-audits`, свой PR не сливает; `main` не изменяется; по указанию PO CI не чинится и gate на китайские символы не запускается
+- next: дождаться отчётов/PR аудиторов, проверить дифф и доказательства, принять или вернуть на доработку, слить в `hy4-audits`, зафиксировать находки и обновить STATUS/журнал
+- refs: docs/AUDITOR.md; docs/ORCHESTRATOR.md §0/§14/§15; AUDIT-001-graphics-opt-hy4-audits; AUDIT-002-fc-bf-parity-hy4-audits; 5e57ffb
+
+## L-002-hy4-audits — 2026-12-21 — AUDIT-001-graphics-opt-hy4-audits принят: PASS WITH FINDINGS
+- actor: orchestrator (hy4/hy4-flash-free; ветка `hy4-audits`)
+- task: Код-ревью PR #144 (аудит оптимизации настроек графики) и слияние отчёта в родительскую ветку
+- files: docs/audit/AUDIT-001-graphics-opt-hy4-audits.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: `git diff --stat 5e57ffb...docs/AUDIT-001-graphics-opt-hy4-audits` → 1 файл/47 строк (только отчёт); `git diff --cached --check` чисто; squash-merge `df2dad1`, push `b0afd3d..df2dad1 hy4-audits`; отчёт по формату `docs/AUDITOR.md` §4, вывод PASS WITH FINDINGS; проверки аудитора: `check_deps`/`check_flags`/`check_symbols`, `test_gfx_benchmark.py` 5918 PASS, `gh api` 12 PR + 12 CI-run реальны, SSIM-пороги не ослаблены, `include/mt_api/`/`research/` не тронуты
+- decisions: BLOCKER/MAJOR нет; находки A-001/A-002 MINOR, A-003/A-004/A-005 INFO — не блокируют гейт, но подлежат закрытию до AUDIT-010 (A-003 — формальный `fixed-verified` по AUDIT-009, A-004 — финальная приёмка T-122). Аудит не подменяет T-122 и не закрывает Stage 4. Локальный ID `AUDIT-001-graphics-opt-hy4-audits` сохраняется до слияния с `main`
+- next: дождаться второго аудита (AUDIT-002-fc-bf-parity-hy4-audits), проверить PR и слить; затем сформировать сводку находок для PO и решить, создавать ли fix-задачи до AUDIT-010
+- refs: PR #144; AUDIT-001-graphics-opt-hy4-audits; df2dad1; docs/AUDITOR.md §4; L-001-hy4-audits
+
+## L-003-hy4-audits — 2026-12-21 — AUDIT-002-fc-bf-parity-hy4-audits принят; волна двух аудитов завершена
+- actor: orchestrator (hy4/hy4-flash-free; ветка `hy4-audits`)
+- task: Код-ревью PR #145 (аудит паритета FC cleanroom ↔ Betaflight 4.5.1), слияние отчёта, фиксация находок и исправление устаревшего значения в STATUS
+- files: docs/audit/AUDIT-002-fc-bf-parity-hy4-audits.md; docs/STATUS.md (строки T-132, AUDIT-002, «Процесс»); docs/ORCHESTRATOR_LOG.md
+- checks: `git diff --stat 21ff456...docs/AUDIT-002-fc-bf-parity-hy4-audits` → 1 файл/63 строки (только отчёт); `git diff --check` чисто; squash-merge `5f96e75`, push `21ff456..5f96e75 hy4-audits`; PR #145 закрыт, ветка/worktree аудитора удалены. Проверки аудитора: изолированная сборка cleanroom 173/173 (GCC 16.2.0), `ctest -LE slow` 63/63 (2 SKIP по дизайну), `check_deps` 14 / `check_flags` 32 / `check_symbols` 9/69075, `flight_control_e2e` 209/0, `fc_parity` 128050/0, determinism `hover_fc` 4801 hashes/`0xd5663d236c58b61a`, компаратор CR↔CR self 58/536 0/0, CI `50799401291`/`50799401364` и PR #141/#139 проверены через `gh`; `include/mt_api/`/`research/` не тронуты
+- decisions: BLOCKER/MAJOR нет; A-001 MINOR (устаревшие «2.8 рад/с зафиксирован в ADR-040» в строке T-132) — **исправлено этой же правкой STATUS**: историческое решение T-132 с пометкой пересмотра PO до 3.6 в T-133. A-002 MINOR (старые хеши в `docs/perf/mt_sim.md` эпохи T-010/T-014 без пометки «устарело»), A-003 INFO (кросс-бэкендный CR↔BF-компаратор и fast 129 локально не воспроизведены из-за пустого BF-сабмодуля; подтверждено CI 70/70 и самосравнением), A-004 INFO («64/64» — при SDL/desktop-HID; в CI/virtual HID 63/63) — остаются открытыми до AUDIT-010. Все находки AUDIT-001-hy4-p0-parity (A-001…A-007) повторно подтверждены как `fixed-verified`. T-136 остаётся planned. Оба аудита не закрывают гейт Stage 4: финальный PASS — только после AUDIT-010 и приёмки T-122
+- next: доложить PO сводку находок и предложить опциональные fix-задачи (A-002, A-003, A-004, плюс A-001/A-002 графического аудита) до AUDIT-010; без указания PO новые задачи не запускать
+- refs: PR #145; AUDIT-002-fc-bf-parity-hy4-audits; 5f96e75; ADR-040; docs/AUDITOR.md §4; PR #144; AUDIT-001-graphics-opt-hy4-audits; L-001-hy4-audits; L-002-hy4-audits
