@@ -1633,6 +1633,15 @@
 - next: дождаться зелёного CI; затем T-132-hy4-p0-parity (yaw limit) по указанию PO
 - refs: T-131-hy4-p0-parity; ADR-040; PR #138; f8f4490; cffbeec; L-007-hy4-p0-parity
 
+## L-009-hy4-p0-parity — 2026-12-21 — Исправлены находки AUDIT-001-hy4-p0-parity
+- actor: orchestrator (hy4-flash-free/high)
+- task: Устранить BLOCKER A-001 и MAJOR A-002, а также MINOR/INFO A-003…A-007 по отчёту независимого аудитора
+- files: src/fc_sitl/fc_parity.c/.h; src/fc_sitl/bf_host/fc_parity_bf_defaults.h; tests/unit/test_fc_parity.c; tests/unit/test_fc_sitl_bf_smoke.c; tests/replays/hover_fc.mtreplay; tests/determinism/golden/hover_fc.hashes; tests/replays/hover_bf.mtreplay; tests/determinism/golden/hover_bf.hashes; tests/fixtures/bf_configurator_e2e_transcript.hex; docs/adr/ADR-040-fc-flight-control-parity-profile.md; docs/ORCHESTRATOR.md; docs/ORCHESTRATOR_LOG.md; docs/STATUS.md; docs/handoff/fc_sitl.md; docs/perf/fc_sitl.md
+- checks: pid_i[1] восстановлен 84 (BF 4.5.1 PID_PITCH_DEFAULT.I) в обоих профилях; test_fc_parity проверяет все PID/D_MIN-дефолты — 128050/0; hover_fc final 0xfc2df44a768b0d4e, hover_bf final 0x3f88c1548340c81e (две генерации байт-идентичны, 3 replay, run_determinism OK); betaflight ctest -LE "slow|level" -j4 — 67/67 PASS, cleanroom det/controller PASS; check_deps/flags/symbols/mojibake, git diff --check, clang-format PASS; дубли ID L-163…L-167 в hy4-части журнала переименованы в L-163-hy4-p0-parity…L-167-hy4-p0-parity со ссылками; CI после исправлений — ci run 50724305429, betaflight-desktop run 50724308940
+- decisions: ADR-040 дополнен разделом санкционированных отклонений (deadband 2 мкс, rate_limit 1998, 1 мкс PWM, нулевой cfg.tune для T-133); STATUS обновлён (актуальные CI-прогоны, суффиксы ID, хеши); канонические LF-хеши golden зафиксированы в handoff/perf; случайные файлы в корне удалены коммитом ea07a2b; main не трогался
+- next: дождаться зелёного CI 50724305429/50724308940, затем повторный аудит AUDIT-002-hy4-p0-parity у того же независимого аудитора
+- refs: AUDIT-001-hy4-p0-parity; A-001; A-002; A-003; A-004; A-005; A-007; 8f67e49; ea07a2b; L-008-hy4-p0-parity
+
 ## L-163 — 2026-12-20 — Введены правила оркестратора для не-main веток, выбора модели и локальной нумерации
 - actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
 - task: Обновить workflow оркестратора: по умолчанию main; если указана ветка — она родительская, main неприкосновенен, модель по названию ветки, все локальные ID с суффиксом -BRANCH_NAME; зафиксировать в ORCHESTRATOR.md §0 и AGENTS.md
