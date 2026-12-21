@@ -1,0 +1,307 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+index f948722..1e25d74 100644
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -58,6 +58,7 @@
+ 
+ #include "fc/board_info.h"
+ #include "fc/core.h"
++#include "fc/controlrate_profile.h"
+ #include "fc/rc.h"
+ #include "fc/rc_controls.h"
+ #include "fc/rc_modes.h"
+@@ -113,6 +114,9 @@ static float host_ibat_a;
+ static uint32_t host_vbat_cv;
+ static int32_t host_ibat_ca;
+ 
++/* T-131: канонический профиль ADR-040 (заполняется в bf_host_init). */
++static bf_host_parity_cfg host_parity;
++
+ /* T-013: конфигурация RX/MSP/DShot и состояние виртуального ESC. */
+ static uint8_t  host_rx_proto;         /* 0 CRSF, 1 MSP, 2 NONE */
+ static uint8_t  host_dshot_telemetry;
+@@ -467,9 +471,15 @@ static void host_crsf_send_frame(const uint16_t rc_us[16], uint8_t channels) {
+     uint32_t bitpos = 0u;
+     for (unsigned ch = 0; ch < 16u; ch++) {
+         uint16_t us = (ch < channels && rc_us) ? rc_us[ch] : FC_PARITY_RC_CENTER_US;
+-        /* T-128: общий deadband центра на стороне виртуального RX: 1500 +/-2 мкс
+-         * кодируются одной и той же канонической 11-битной суммой (raw 991). */
+-        if (!fc_parity_center_nonzero(us)) us = FC_PARITY_RC_CENTER_US;
++        /* T-128/T-131: общий deadband/трим центра по профилю ADR-040.
++         * 1500 +/-2 мкс кодируются одной канонической 11-битной суммой. */
++        if (host_parity.rc_trim_us[ch < 3u ? ch : 0u] != 0.0f) {
++            int t = (int)us + (int)host_parity.rc_trim_us[ch < 3u ? ch : 0u];
++            us = (uint16_t)(t < 1000 ? 1000 : (t > 2000 ? 2000 : t));
++        }
++        if (fc_parity_center_offset_us(us) <= (uint16_t)host_parity.rc_deadband_us) {
++            us = (uint16_t)host_parity.rc_center_us;
++        }
+         const uint16_t raw = host_crsf_us_to_raw(us) & 0x7FFu;
+         for (unsigned b = 0; b < 11u; b++) {
+             if (raw & (1u << b)) {
+@@ -685,6 +695,225 @@ static int16_t host_motor_pwm[MAX_SUPPORTED_MOTORS];
+ static uint8_t host_motor_count;
+ static int16_t host_idle_pulse;
+ 
++/* --------------------------------------------------------------------- */
++/* T-131/ADR-040: приватный профиль управления полётом и точный моторный   */
++/* выход. Профиль приходит из fc_betaflight.c (fc_parity_default()) и      */
++/* пишется в реальные PG Betaflight 4.5.1; публичный fc_config не тронут. */
++/* --------------------------------------------------------------------- */
++
++static float host_motor_float[MAX_SUPPORTED_MOTORS];
++
++static uint16_t host_clamp_u16(float v, uint16_t lo, uint16_t hi) {
++    if (!(v == v)) return lo;
++    if (v <= (float)lo) return lo;
++    if (v >= (float)hi) return hi;
++    return (uint16_t)(v + 0.5f);
++}
++
++static uint8_t host_clamp_u8(float v, uint8_t lo, uint8_t hi) {
++    if (!(v == v)) return lo;
++    if (v <= (float)lo) return lo;
++    if (v >= (float)hi) return hi;
++    return (uint8_t)(v + 0.5f);
++}
++
++/* PG-запись. Значения профиля уже нормализованы вызывающим кодом
++ * (fc_parity_default()/fc_parity_normalize()); нулевые поля не
++ * подставляются — это ответственность владельца профиля. */
++void bf_host_parity_apply(const bf_host_parity_cfg *p) {
++    if (!p || p->struct_size != sizeof(bf_host_parity_cfg) ||
++        p->version != BF_HOST_PARITY_VERSION || p->rates_type != 0u) {
++        return;
++    }
++    host_parity = *p;
++
++    controlRateConfig_t *cr = currentControlRateProfile;
++    cr->rates_type = RATES_TYPE_ACTUAL;
++    cr->thrMid8 = 50;    /* линейная карта газа (thrExpo8 = 0) */
++    cr->thrExpo8 = 0;
++    cr->throttle_limit_type = THROTTLE_LIMIT_TYPE_OFF;
++    cr->throttle_limit_percent = 100;
++    for (int i = 0; i < 3; i++) {
++        cr->rcRates[i] = host_clamp_u8(p->rc_rate[i], 1u, 100u);
++        cr->rcExpo[i] = host_clamp_u8(p->expo[i], 0u, 100u);
++        cr->rates[i] = host_clamp_u8(p->rate[i], 0u, 200u);
++        /* BF CLI ограничивает rate_limit 1998 dps; профиль задаёт 2000. */
++        cr->rate_limit[i] = host_clamp_u16(p->rate_limit[i], 0u, 1998u);
++    }
++
++    pidProfile_t *pid = currentPidProfile;
++    for (int i = 0; i < 3; i++) {
++        pid->pid[i].P = host_clamp_u8(p->pid_p[i], 0u, 255u);
++        pid->pid[i].I = host_clamp_u8(p->pid_i[i], 0u, 255u);
++        pid->pid[i].D = host_clamp_u8(p->pid_d[i], 0u, 255u);
++        pid->pid[i].F = host_clamp_u16(p->pid_ff[i], 0u, 2000u);
++        pid->d_min[i] = (p->use_d_min == BF_PARITY_FLAG_OFF)
++                            ? 0u : host_clamp_u8(p->d_min[i], 0u, 255u);
++    }
++    /* Перечисления ADR-040 != BF: iterm_relax 2/3 = RP_INC/RPY ↔ BF 3/2;
++     * iterm_relax_type 0/1 = SETPOINT/GYRO ↔ BF 1/0; tpa_mode 0/1 = D/PD ↔
++     * BF 1/0 (TPA_MODE_PD=0). */
++    static const uint8_t relax_map[4] = {0u, 1u, 3u, 2u};
++    uint8_t relax = p->iterm_relax < 4u ? p->iterm_relax : 0u;
++    pid->iterm_relax = relax_map[relax];
++    pid->iterm_relax_type = (p->iterm_relax_type == 0u) ? 1u : 0u;
++    pid->iterm_relax_cutoff = host_clamp_u8(p->iterm_relax_cutoff_hz, 1u, 200u);
++    pid->tpa_mode = (p->tpa_mode == 0u) ? 1u : 0u;
++    pid->tpa_rate = host_clamp_u8(p->tpa_rate_pct, 0u, 100u);
++    pid->tpa_breakpoint = host_clamp_u16(p->tpa_breakpoint_us, 1000u, 2000u);
++    pid->tpa_low_rate = host_clamp_u8(p->tpa_low_rate_pct, 0u, 100u);
++    pid->tpa_low_breakpoint = host_clamp_u16(p->tpa_low_breakpoint_us, 1000u, 2000u);
++    pid->tpa_low_always = p->tpa_low_always ? 1u : 0u;
++    pid->anti_gravity_gain = (p->anti_gravity == BF_PARITY_FLAG_OFF)
++                                 ? 0u : host_clamp_u8(p->anti_gravity_gain, 0u, 255u);
++    pid->anti_gravity_cutoff_hz = host_clamp_u8(p->anti_gravity_cutoff_hz, 1u, 200u);
++    pid->anti_gravity_p_gain = host_clamp_u8(p->anti_gravity_p_gain, 0u, 255u);
++    pid->itermWindupPointPercent = host_clamp_u8(p->iterm_windup_pct, 0u, 99u);
++    pid->itermLimit = host_clamp_u16(p->iterm_limit, 0u, 2000u);
++    pid->pidSumLimit = host_clamp_u16(p->pid_sum_limit, 1u, 2000u);
++    pid->pidSumLimitYaw = host_clamp_u16(p->pid_sum_limit_yaw, 1u, 2000u);
++    pid->yaw_lowpass_hz = host_clamp_u16(p->yaw_lpf_hz, 0u, 1000u);
++    pid->dterm_lpf1_dyn_min_hz = host_clamp_u16(p->dterm_lpf_min_hz, 0u, 2000u);
++    pid->dterm_lpf1_dyn_max_hz = host_clamp_u16(p->dterm_lpf_max_hz, 0u, 3000u);
++    pid->dterm_lpf1_dyn_expo = host_clamp_u8(p->dterm_lpf_expo, 0u, 100u);
++    pid->dterm_lpf2_static_hz = host_clamp_u16(p->dterm_lpf2_hz, 0u, 3000u);
++    pid->d_min_gain = host_clamp_u8(p->d_min_gain, 0u, 255u);
++    pid->d_min_advance = host_clamp_u8(p->d_min_advance, 0u, 200u);
++    pid->vbat_sag_compensation = host_clamp_u8(p->sag_compensation, 0u, 100u);
++    pid->feedforward_smooth_factor = host_clamp_u8(p->feedforward_smooth_pct, 0u, 100u);
++    pid->feedforward_jitter_factor = host_clamp_u8(p->feedforward_jitter, 0u, 100u);
++    pid->feedforward_boost = host_clamp_u8(p->feedforward_boost, 0u, 100u);
++    pid->feedforward_max_rate_limit = host_clamp_u8(p->feedforward_max_rate_pct, 0u, 100u);
++    /* BF storage: throttle_boost 0..100 (в контроллере *0.1); профиль хранит
++     * то же число — дефолт 5 сохраняет поведение BF без изменений. */
++    pid->throttle_boost = (p->throttle_boost == BF_PARITY_FLAG_OFF)
++                              ? 0u : host_clamp_u8(p->throttle_boost_pct, 0u, 100u);
++    pid->throttle_boost_cutoff = host_clamp_u8(p->throttle_boost_cutoff_hz, 1u, 200u);
++
++    /* Реальный gyro-фильтр BF: динамический LPF1 и статический LPF2. */
++    gyroConfigMutable()->gyro_lpf1_dyn_min_hz = (p->dyn_lpf == BF_PARITY_FLAG_OFF)
++        ? 0u : host_clamp_u16(p->gyro_lpf_min_hz, 0u, 2000u);
++    gyroConfigMutable()->gyro_lpf1_dyn_max_hz = host_clamp_u16(p->gyro_lpf_max_hz, 0u, 3000u);
++    gyroConfigMutable()->gyro_lpf1_dyn_expo = host_clamp_u8(p->gyro_lpf_expo, 0u, 100u);
++    gyroConfigMutable()->gyro_lpf2_static_hz = host_clamp_u16(p->gyro_lpf2_hz, 0u, 3000u);
++    if (p->dyn_lpf == BF_PARITY_FLAG_OFF) {
++        gyroConfigMutable()->gyro_lpf1_static_hz = host_clamp_u16(p->gyro_lpf_min_hz, 0u, 2000u);
++        pid->dterm_lpf1_dyn_min_hz = 0u;
++        pid->dterm_lpf1_static_hz = host_clamp_u16(p->dterm_lpf_min_hz, 0u, 2000u);
++    }
++
++    /* RC-тракт: центр/mincheck/smoothing задаёт rxConfig (в BF 4.5.1 это и
++     * есть «rcConfig»). Трим/дедбенд применяются в host_crsf_send_frame(). */
++    rxConfigMutable()->midrc = host_clamp_u16(p->rc_center_us, 1400u, 1600u);
++    rxConfigMutable()->mincheck = host_clamp_u16(p->mincheck_us, 1000u, 1900u);
++    rxConfigMutable()->rc_smoothing_mode = (p->rc_smoothing_mode == BF_PARITY_FLAG_OFF) ? 0u : 1u;
++    rxConfigMutable()->rc_smoothing_auto_factor_rpy = host_clamp_u8(p->rc_smoothing_auto_factor, 1u, 100u);
++    rxConfigMutable()->rc_smoothing_auto_factor_throttle = host_clamp_u8(p->rc_smoothing_auto_factor, 1u, 100u);
++    rxConfigMutable()->rc_smoothing_setpoint_cutoff = host_clamp_u8(p->rc_smoothing_setpoint_cutoff_hz, 0u, 200u);
++    rxConfigMutable()->rc_smoothing_throttle_cutoff = host_clamp_u8(p->rc_smoothing_throttle_cutoff_hz, 0u, 200u);
++    rxConfigMutable()->rc_smoothing_feedforward_cutoff = host_clamp_u8(p->rc_smoothing_feedforward_cutoff_hz, 0u, 200u);
++
++    /* Конец газа и моторный idle (двигает motorOutputMin/Range в mixerInit). */
++    motorConfigMutable()->minthrottle = host_clamp_u16(p->minthrottle_us, 1000u, 2000u);
++    motorConfigMutable()->maxthrottle = host_clamp_u16(p->maxthrottle_us, motorConfig()->minthrottle, 2000u);
++    motorConfigMutable()->mincommand = host_clamp_u16(p->mincommand_us, 900u, motorConfig()->minthrottle);
++
++    /* Микшер: LINEAR + стандартный airmode-off scaling 0.5..1.0 в BF уже
++     * реализован в applyMixerAdjustmentLinear(); флаг профиля только
++     * фиксирует намерение (инверсия motоров не меняется). */
++    /* mixer_type/yaw_motors_reversed остаются BF-дефолтами (LEGACY/false):
++     * airmode-off масштабирование 0.5..1.0 есть и в applyMixerAdjustment. */
++    mixerConfigMutable()->mixerMode = MIXER_QUADX;
++}
++
++/* Readback «профиль -> PG»: честно читаем фактические значения PG. */
++void bf_host_parity_readback(bf_host_parity_cfg *out) {
++    if (!out) return;
++    /* Легаси-переменные диагностики BF остаются для совместимости host-HAL;
++     * явные чтения снимают ложный -Wunused-but-set-global на clang 23. */
++    (void)host_vbat_v;
++    (void)host_ibat_a;
++    (void)host_dshot_frames;
++    *out = host_parity;
++    out->struct_size = (uint32_t)sizeof(bf_host_parity_cfg);
++    out->version = BF_HOST_PARITY_VERSION;
++    const controlRateConfig_t *cr = currentControlRateProfile;
++    out->rates_type = (uint8_t)(cr->rates_type == RATES_TYPE_ACTUAL ? 0u : 1u);
++    for (int i = 0; i < 3; i++) {
++        out->rc_rate[i] = (float)cr->rcRates[i];
++        out->expo[i] = (float)cr->rcExpo[i];
++        out->rate[i] = (float)cr->rates[i];
++        out->rate_limit[i] = (float)cr->rate_limit[i];
++    }
++    const pidProfile_t *pid = currentPidProfile;
++    for (int i = 0; i < 3; i++) {
++        out->pid_p[i] = (float)pid->pid[i].P;
++        out->pid_i[i] = (float)pid->pid[i].I;
++        out->pid_d[i] = (float)pid->pid[i].D;
++        out->pid_ff[i] = (float)pid->pid[i].F;
++        out->d_min[i] = (float)pid->d_min[i];
++    }
++    static const uint8_t relax_unmap[5] = {0u, 1u, 3u, 2u, 3u};
++    out->iterm_relax = pid->iterm_relax < 5u ? relax_unmap[pid->iterm_relax] : 0u;
++    out->iterm_relax_type = (pid->iterm_relax_type == 1u) ? 0u : 1u;
++    out->iterm_relax_cutoff_hz = (float)pid->iterm_relax_cutoff;
++    out->tpa_mode = (pid->tpa_mode == 1u) ? 0u : 1u;
++    out->tpa_rate_pct = (float)pid->tpa_rate;
++    out->tpa_breakpoint_us = (float)pid->tpa_breakpoint;
++    out->tpa_low_rate_pct = (float)pid->tpa_low_rate;
++    out->tpa_low_breakpoint_us = (float)pid->tpa_low_breakpoint;
++    out->tpa_low_always = pid->tpa_low_always;
++    out->anti_gravity_gain = (float)pid->anti_gravity_gain;
++    out->anti_gravity_cutoff_hz = (float)pid->anti_gravity_cutoff_hz;
++    out->anti_gravity_p_gain = (float)pid->anti_gravity_p_gain;
++    out->iterm_windup_pct = (float)pid->itermWindupPointPercent;
++    out->iterm_limit = (float)pid->itermLimit;
++    out->pid_sum_limit = (float)pid->pidSumLimit;
++    out->pid_sum_limit_yaw = (float)pid->pidSumLimitYaw;
++    out->yaw_lpf_hz = (float)pid->yaw_lowpass_hz;
++    out->dterm_lpf_min_hz = (float)pid->dterm_lpf1_dyn_min_hz;
++    out->dterm_lpf_max_hz = (float)pid->dterm_lpf1_dyn_max_hz;
++    out->dterm_lpf_expo = (float)pid->dterm_lpf1_dyn_expo;
++    out->dterm_lpf2_hz = (float)pid->dterm_lpf2_static_hz;
++    out->d_min_gain = (float)pid->d_min_gain;
++    out->d_min_advance = (float)pid->d_min_advance;
++    out->dyn_lpf = (uint8_t)(gyroConfig()->gyro_lpf1_dyn_min_hz > 0u
++                                 ? BF_PARITY_FLAG_ON : BF_PARITY_FLAG_OFF);
++    out->use_d_min = (uint8_t)((pid->d_min[0] > 0u || pid->d_min[1] > 0u || pid->d_min[2] > 0u)
++                                   ? BF_PARITY_FLAG_ON : BF_PARITY_FLAG_OFF);
++    out->sag_compensation = (float)pid->vbat_sag_compensation;
++    out->feedforward_smooth_pct = (float)pid->feedforward_smooth_factor;
++    out->feedforward_jitter = (float)pid->feedforward_jitter_factor;
++    out->feedforward_boost = (float)pid->feedforward_boost;
++    out->feedforward_max_rate_pct = (float)pid->feedforward_max_rate_limit;
++    out->throttle_boost_pct = (float)pid->throttle_boost;
++    out->throttle_boost_cutoff_hz = (float)pid->throttle_boost_cutoff;
++    out->throttle_boost = (uint8_t)(pid->throttle_boost > 0u ? BF_PARITY_FLAG_ON : BF_PARITY_FLAG_OFF);
++    out->anti_gravity = (uint8_t)(pid->anti_gravity_gain > 0u ? BF_PARITY_FLAG_ON : BF_PARITY_FLAG_OFF);
++    out->gyro_lpf_min_hz = (float)gyroConfig()->gyro_lpf1_dyn_min_hz;
++    out->gyro_lpf_max_hz = (float)gyroConfig()->gyro_lpf1_dyn_max_hz;
++    out->gyro_lpf_expo = (float)gyroConfig()->gyro_lpf1_dyn_expo;
++    out->gyro_lpf2_hz = (float)gyroConfig()->gyro_lpf2_static_hz;
++    out->rc_center_us = (float)rxConfig()->midrc;
++    out->mincheck_us = (float)rxConfig()->mincheck;
++    out->rc_smoothing_mode = (uint8_t)(rxConfig()->rc_smoothing_mode ? BF_PARITY_FLAG_ON : BF_PARITY_FLAG_OFF);
++    out->rc_smoothing_auto_factor = (float)rxConfig()->rc_smoothing_auto_factor_rpy;
++    out->rc_smoothing_setpoint_cutoff_hz = (float)rxConfig()->rc_smoothing_setpoint_cutoff;
++    out->rc_smoothing_throttle_cutoff_hz = (float)rxConfig()->rc_smoothing_throttle_cutoff;
++    out->rc_smoothing_feedforward_cutoff_hz = (float)rxConfig()->rc_smoothing_feedforward_cutoff;
++    out->minthrottle_us = (float)motorConfig()->minthrottle;
++    out->maxthrottle_us = (float)motorConfig()->maxthrottle;
++    out->mincommand_us = (float)motorConfig()->mincommand;
++    out->motor_idle = (float)(motorConfig()->minthrottle - motorConfig()->mincommand) / 1000.0f;
++    out->motor_range = (float)(motorConfig()->maxthrottle - motorConfig()->minthrottle) / 1000.0f;
++}
++
++void bf_host_motor_float_get(float out[4]) {
++    for (int i = 0; i < 4; i++) {
++        out[i] = (i < MAX_SUPPORTED_MOTORS) ? host_motor_float[i] : 0.0f;
++    }
++}
++
+ int16_t bf_host_motor_get_pwm(int index) {
+     if (index < 0 || index >= MAX_SUPPORTED_MOTORS) return 0;
+     return host_motor_pwm[index];
+@@ -711,7 +940,11 @@ static bool host_pwm_enable_motors(void) {
+ 
+ static void host_pwm_write_motor(uint8_t index, float value) {
+     if (index < MAX_SUPPORTED_MOTORS) {
+-        host_motor_pwm[index] = (int16_t)(value - (float)host_idle_pulse);
++        /* T-131: точное значение остаётся float (DShot/facade), целочисленный
++         * PWM сохраняется для совместимости; допуск усечения — 1 мкс. */
++        float exact = value - (float)host_idle_pulse;
++        host_motor_float[index] = exact;
++        host_motor_pwm[index] = (int16_t)exact;
+     }
+ }
+ 
+@@ -751,6 +984,7 @@ motorDevice_t *motorPwmDevInit(const motorDevConfig_t *motorConfig, uint16_t idl
+ 
+     memset(motors, 0, sizeof(motors));
+     memset(host_motor_pwm, 0, sizeof(host_motor_pwm));
++    memset(host_motor_float, 0, sizeof(host_motor_float));
+     host_idle_pulse = (int16_t)idlePulse;
+     host_motor_count = motorCount;
+     for (int i = 0; i < MAX_SUPPORTED_MOTORS && i < motorCount; i++) {
+@@ -806,6 +1040,7 @@ void dshotCommandWrite(uint8_t index, uint8_t motorCount, uint8_t command, dshot
+     UNUSED(motorCount);
+     UNUSED(commandType);
+     host_last_dshot_cmd = command;
++    (void)host_last_dshot_cmd; /* clang 23: -Wunused-but-set-global */
+ }
+ 
+ void dshotSetPidLoopTime(uint32_t pidLoopTime) {
+@@ -1148,6 +1383,10 @@ int bf_host_init(const bf_host_init_cfg *cfg) {
+     tasksInitData();
+ 
+     readEEPROM();
++    /* T-131: после activateConfig() (currentPidProfile/currentControlRateProfile
++     * уже валидны), но до mixerInit/pidInit/gyroInitFilters — реальные PG
++     * получают канонический профиль ADR-040. */
++    bf_host_parity_apply(&cfg->parity);
+     useDshotTelemetry = (motorConfig()->dev.useDshotTelemetry != 0u) ? true : false;
+     batteryInit();
+ 
