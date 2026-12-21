@@ -1821,3 +1821,12 @@
 - decisions: T-132-hy4-parity — первая P1-задача (насыщение yaw и общий предел CR/BF); T-133-hy4-parity и T-134-hy4-parity запускаются только после её приёмки; CI после слияния не чинить, оставить findings на отдельный фикс; main не трогать; PR только в hy4-parity
 - next: дождаться PR/отчёта T-132-hy4-parity, локальные проверки, слияние в hy4-parity; затем T-133-hy4-parity
 - refs: T-132-hy4-parity; ADR-040; RESEARCH-08; c87ff16; §0
+
+## L-002-hy4-parity — 2026-12-21 — T-132-hy4-parity принята, запущена T-133-hy4-parity
+- actor: orchestrator (hy4-flash-free/high)
+- task: Принять PR #139, слить в hy4-parity и последовательно запустить следующую P1-задачу T-133-hy4-parity
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка task/T-133-hy4-parity-e2e (worktree wt_T-133)
+- checks: PR #139 code review — OK; test_flight_control_e2e 174/0; cleanroom ctest 58/58; check_deps/flags/symbols PASS; git diff --check PASS; CI и гейт китайских символов по указанию PO не запускались/не чинились
+- decisions: общий предел yaw 2.8 рад/с закреплён в ADR-040; выше предела требуется только знак/ограниченность/отсутствие раскачки; golden hover_fc/hover_bf не менялись; T-133 запускается после приёмки T-132, T-134 ожидает; main не трогался
+- next: дождаться PR T-133-hy4-parity, принять и слить в hy4-parity; затем T-134-hy4-parity
+- refs: T-132-hy4-parity; T-133-hy4-parity; PR #139; ce38c36; 73b1c05; L-001-hy4-parity
