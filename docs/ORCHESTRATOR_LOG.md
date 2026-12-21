@@ -1938,3 +1938,12 @@
 - decisions: локальные ID с суффиксом `-hy4-audits` (§0); `AUDIT-001-graphics-opt-hy4-audits` и `AUDIT-002-fc-bf-parity-hy4-audits` — in_progress; каждый аудитор — независимый T3 read-only в изолированном worktree, коммитит только свой отчёт, открывает PR в `hy4-audits`, свой PR не сливает; `main` не изменяется; по указанию PO CI не чинится и gate на китайские символы не запускается
 - next: дождаться отчётов/PR аудиторов, проверить дифф и доказательства, принять или вернуть на доработку, слить в `hy4-audits`, зафиксировать находки и обновить STATUS/журнал
 - refs: docs/AUDITOR.md; docs/ORCHESTRATOR.md §0/§14/§15; AUDIT-001-graphics-opt-hy4-audits; AUDIT-002-fc-bf-parity-hy4-audits; 5e57ffb
+
+## L-002-hy4-audits — 2026-12-21 — AUDIT-001-graphics-opt-hy4-audits принят: PASS WITH FINDINGS
+- actor: orchestrator (hy4/hy4-flash-free; ветка `hy4-audits`)
+- task: Код-ревью PR #144 (аудит оптимизации настроек графики) и слияние отчёта в родительскую ветку
+- files: docs/audit/AUDIT-001-graphics-opt-hy4-audits.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: `git diff --stat 5e57ffb...docs/AUDIT-001-graphics-opt-hy4-audits` → 1 файл/47 строк (только отчёт); `git diff --cached --check` чисто; squash-merge `df2dad1`, push `b0afd3d..df2dad1 hy4-audits`; отчёт по формату `docs/AUDITOR.md` §4, вывод PASS WITH FINDINGS; проверки аудитора: `check_deps`/`check_flags`/`check_symbols`, `test_gfx_benchmark.py` 5918 PASS, `gh api` 12 PR + 12 CI-run реальны, SSIM-пороги не ослаблены, `include/mt_api/`/`research/` не тронуты
+- decisions: BLOCKER/MAJOR нет; находки A-001/A-002 MINOR, A-003/A-004/A-005 INFO — не блокируют гейт, но подлежат закрытию до AUDIT-010 (A-003 — формальный `fixed-verified` по AUDIT-009, A-004 — финальная приёмка T-122). Аудит не подменяет T-122 и не закрывает Stage 4. Локальный ID `AUDIT-001-graphics-opt-hy4-audits` сохраняется до слияния с `main`
+- next: дождаться второго аудита (AUDIT-002-fc-bf-parity-hy4-audits), проверить PR и слить; затем сформировать сводку находок для PO и решить, создавать ли fix-задачи до AUDIT-010
+- refs: PR #144; AUDIT-001-graphics-opt-hy4-audits; df2dad1; docs/AUDITOR.md §4; L-001-hy4-audits
