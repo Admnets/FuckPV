@@ -1836,6 +1836,6 @@
 - task: Дождаться и зафиксировать CI-прогон на main после слияния T-137 (бенчмарк графики)
 - files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
 - checks: ci run 50735612898 — success (7/7 job; linux-x64-sdl skipped as designed); betaflight-desktop run 50735612805 — success (2/2); sccache betaflight-windows 254 hits / 0 misses / 0 errors
-- decisions: T-137 принята окончательно; CI на main зелёный; bенчмарк готов в output/t137-benchmark; T-122 следующая (использует бенчмарк), другие задачи не начинались
+- decisions: T-137 принята окончательно; CI на main зелёный; бенчмарк готов в output/t137-benchmark; T-122 следующая (использует бенчмарк), другие задачи не начинались
 - next: Ждать указаний PO: запуск бенчмарка на разных ПК / T-122 приёмка с использованием бенчмарка
 - refs: T-137; T-122; CI 50735612898; CI 50735612805; 58693ae; 20f20f0; L-175
