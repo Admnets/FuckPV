@@ -1587,3 +1587,12 @@
 - decisions: Маппинг локальных ID: T-001-deepseek -> T-139 (T-138 занят веткой hy4-p0-parity fix/T-138-llm-artifact-gate), T-119 и T-121 сохраняют глобальные номера; ветка deepseek слита в main merge-коммитом 7e42eba; в STATUS строка T-001-deepseek переименована в T-139; следующий шаг — один CI на main после слияния
 - next: Дождаться CI на main после push (ci и betaflight-desktop) и зафиксировать run-id в следующей записи; далее по указанию PO
 - refs: T-119; T-121; T-139; T-001-deepseek; PR #127; PR #130; PR #131; 5ab40fa; 7793a3a; 47ae4e3; 6d1867f; 7e42eba; CI 50662736532; CI 50662740027; L-163; L-007-deepseek
+
+## L-165 — 2026-12-21 — CI на main после слияния ветки deepseek зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Дождаться и зафиксировать один CI-прогон на main после слияния ветки deepseek (T-119, T-121, T-139) по §15.4
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50699905062 - success (7 джобов: linux-x64, linux-arm64, linux-x64-slow, wasm-node, windows-msvc, windows-clangcl-cleanroom, llvmpipe-smoke); betaflight-desktop run 50699905067 - success (2 джоба: Linux x86_64, Windows clang-cl); push main 563521f..10da07e; локальные гейты до слияния: ctest 59/59, check_deps/flags/symbols/mojibake PASS
+- decisions: Ветка deepseek (T-119, T-121, T-139) принята в main полностью; CI на main зелёный; main обновлён merge-коммитом 7e42eba и docs-коммитом 10da07e
+- next: Ждать указаний PO; ближайшая по графике — T-122 (приёмка 9600GT 1920x1080, чистый стенд), затем T-123/T-137/T-124; parity T-126..T-135 remain planned
+- refs: T-119; T-121; T-139; CI 50699905062; CI 50699905067; 7e42eba; 10da07e; L-164

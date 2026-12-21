@@ -46,7 +46,7 @@ bench-harness, протокольный e2e Configurator, доки), **T-018** (
 `docs/handoff/evidence/AUDIT-006-A-001/`). Stage 1 «Ядро симуляции» **закрыт** (`AUDIT-004-stage1` —
 PASS WITH FINDINGS). Пресеты — JSON-загрузчик (T-002, PR #2).
 
-**Ветка `deepseek` принята и слита в `main`** (2026-12-21, merge `7e42eba`): T-119 (батчинг UI/меню ≤250 DC), T-121 (CPU bando ≤3–4 мс, OBB AABB broadphase, `--profile-cpu`), T-139 (бывш. локальный `T-001-deepseek`: фикс сборки CI после волны T-119+T-121). CI на `deepseek` перед слиянием зелёный (`ci` run 50662736532, `betaflight-desktop` run 50662740027). Локальный ID `T-001-deepseek` → глобальный **T-139** (см. журнал `L-164`).
+**Ветка `deepseek` принята и слита в `main`** (2026-12-21, merge `7e42eba`): T-119 (батчинг UI/меню ≤250 DC), T-121 (CPU bando ≤3–4 мс, OBB AABB broadphase, `--profile-cpu`), T-139 (бывш. локальный `T-001-deepseek`: фикс сборки CI после волны T-119+T-121). CI на `deepseek` перед слиянием зелёный (`ci` run 50662736532, `betaflight-desktop` run 50662740027); CI на `main` после слияния — success (`ci` run 50699905062, `betaflight-desktop` run 50699905067). Локальный ID `T-001-deepseek` → глобальный **T-139** (см. журнал `L-164`/`L-165`).
 
 **Процесс:** журнал действий — `docs/ORCHESTRATOR_LOG.md` (последние записи `L-016..L-164`);
 политика выбора модели/reasoning — `docs/ORCHESTRATOR.md` §13; независимый аудитор —
