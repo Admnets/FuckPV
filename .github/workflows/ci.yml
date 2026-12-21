@@ -25,11 +25,23 @@ jobs:
   linux-x64:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # T-109: внешний кэш компиляции sccache (GHA cache backend). Ключ/пространство
+      # версионируется по ОС/архитектуре/компилятору/флагам; на PR (включая форки) —
+      # только чтение, запись — лишь на доверенных событиях (push main/schedule/dispatch).
+      SCCACHE_GHA_ENABLED: "${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}"
+      SCCACHE_GHA_VERSION: "v1-linux-x64-gcc-release-strictfp-cleanroom"
+      SCCACHE_BASEDIRS: "${{ github.workspace }}"
+      SCCACHE_GHA_RW_MODE: "${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+      - name: Setup sccache (T-109)
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: "v0.22.0"
       - name: Install deps
         run: |
           sudo apt-get update
@@ -37,9 +49,14 @@ jobs:
       - name: Configure (default cleanroom)
         run: |
           cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=gcc -DPython3_EXECUTABLE="$(which python3)"
+            -DCMAKE_C_COMPILER=gcc -DMT_COMPILER_CACHE=ON \
+            -DPython3_EXECUTABLE="$(which python3)"
       - name: Build
         run: cmake --build build/linux
+      - name: sccache stats (informative, T-109)
+        if: always()
+        run: |
+          if [ -n "$SCCACHE_PATH" ]; then "$SCCACHE_PATH" --show-stats; fi
       - name: Test (default set, no `slow` label, parallel)
         run: ctest --test-dir build/linux --output-on-failure -LE slow -j "$(nproc)"
       - name: Gates (deps / flags / symbols)
@@ -259,6 +276,12 @@ jobs:
       PYTHONUTF8: "1"
       # T-104/T-108: LLVM/clang-cl закреплён на 20.1.8 (решение PO 2026-12-20).
       LLVM_VERSION: "20.1.8"
+      # T-109: внешний кэш компиляции sccache (GHA cache backend). На PR (включая
+      # форки) — только чтение; запись — на push main/schedule/workflow_dispatch.
+      SCCACHE_GHA_ENABLED: "${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}"
+      SCCACHE_GHA_VERSION: "v1-windows-x64-clangcl-20.1.8-release-strictfp-cleanroom"
+      SCCACHE_BASEDIRS: "${{ github.workspace }}"
+      SCCACHE_GHA_RW_MODE: "${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -335,14 +358,23 @@ jobs:
           llvm-objdump --version | Select-Object -First 2
           (Get-Command clang-cl.exe).Source
           (Get-Command lld-link.exe).Source
+      - name: Setup sccache (T-109)
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: "v0.22.0"
       - name: Configure (cleanroom preset windows-clangcl-cleanroom, clang-cl + lld-link)
         shell: pwsh
         run: |
           $py = (Get-Command python).Source
-          cmake --preset windows-clangcl-cleanroom "-DPython3_EXECUTABLE=$py"
+          cmake --preset windows-clangcl-cleanroom "-DPython3_EXECUTABLE=$py" "-DMT_COMPILER_CACHE=ON"
       - name: Build
         shell: bash
         run: cmake --build --preset windows-clangcl-cleanroom
+      - name: sccache stats (informative, T-109)
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:SCCACHE_PATH) { & $env:SCCACHE_PATH --show-stats }
       - name: Build timing from .ninja_log (informative)
         shell: bash
         run: |

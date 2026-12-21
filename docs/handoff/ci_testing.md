@@ -348,7 +348,63 @@ esearch/; архив не
   пропущено); ctest -LE slow -j 4 → 45/45 PASS; check_deps.py/check_flags.py/
   check_symbols.py → OK.
 
-## 11. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
+## 11. T-109: пилот внешнего кэша компиляции (sccache)
+
+**Дата:** 2026-12-21. **Задача:** T-109 (Queue 2 ускорения сборки). **Зона:** `CMakeLists.txt`,
+`CMakePresets.json`, `.github/workflows/{ci,betaflight}.yml`, `docs/DEV_SETUP.md`,
+`docs/handoff/ci_testing.md`; ADR-041 — зона оркестратора.
+
+### 11.1. Выбор инструмента (факты)
+
+- Замеры локально (Windows, Ryzen 5 3600, `-j6`, cleanroom `MT_ENABLE_SDL=OFF`, 113
+  компиляций C): **sccache v0.22.0** — GCC: тёплый build 6,4–7,2 с против 13,9–15,1 с без
+  кэша, 107/113 попаданий (94,7 %), 6 промахов, 0 ошибок; clang-cl 20.1.8: тёплый
+  5,6–7,2 с против 16,2 с (configure+build), через пресет
+  `windows-clangcl-cleanroom-cache` configure+build 10,2 с (107/113 попаданий, 0 ошибок).
+- **ccache 4.14.4** — GCC работает (107/113 попаданий, 6,4 с), но clang-cl 20.1.8 даёт
+  **113/113 uncacheable**: ccache считает `/clang:-ffp-contract=off` и остальные
+  strict-FP `/clang:`-флаги `unsupported_compiler_option` и компилирует мимо кэша
+  (тёплый build 12,1 с). Обход через `ignore_options` исключил бы флаги из ключа (риск
+  ложных хитов) — отклонён.
+- Ключи: sccache хеширует компилятор/версию, флаги и препроцессированный вход; проверено:
+  новый `-D...` → miss, повтор → hit, исходные флаги → hit; смена компилятора (GCC →
+  clang-cl в том же `SCCACHE_DIR`) → miss, повтор → hit. `SCCACHE_BASEDIRS` снимает
+  различия абсолютных путей (worktree/каталоги).
+- `CMAKE_C_COMPILER_LAUNCHER` не попадает в `compile_commands.json`; при
+  `MT_COMPILER_CACHE=OFF` launcher отсутствует и в `build.ninja`; `check_flags` на
+  кэшированной сборке — OK (30 gcc). Пресет `windows-clangcl-cleanroom-cache`
+  (наследует `windows-clangcl-cleanroom`).
+
+### 11.2. Интеграция в CMake и CI
+
+- CMake: `MT_COMPILER_CACHE` (OFF по умолчанию), `MT_COMPILER_CACHE_TOOL=auto|sccache|ccache`,
+  `MT_COMPILER_CACHE_PROGRAM`; при ON и отсутствии инструмента — warning и сборка без
+  кэша (проверено). ON/OFF обратимы в одном каталоге (launcher исчезает из `build.ninja`).
+- CI (`ci.yml`: `linux-x64`, `windows-clangcl-cleanroom`; `betaflight.yml`:
+  `betaflight-desktop`, `betaflight-windows`): `mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba`
+  (v0.0.11), `version: v0.22.0`, GHA cache backend (`SCCACHE_GHA_ENABLED=true`),
+  `SCCACHE_BASEDIRS=${github.workspace}`, configure с `-DMT_COMPILER_CACHE=ON`,
+  информативный шаг `sccache --show-stats` после Build, env `SCCACHE_GHA_VERSION` на job
+  (ОС/архитектура/компилятор 20.1.8/флаги strict-FP).
+- **Политика fork PR:** `SCCACHE_GHA_RW_MODE` = `READ_ONLY` на `pull_request` и
+  `READ_WRITE` на `push main`/`schedule`/`workflow_dispatch`; на PR из форков
+  `SCCACHE_GHA_ENABLED=false` (GHA-кэш отключён, sccache работает с локальным диском:
+  у форков нет токенов/записи; проверено локально: при GHA без токенов sccache падает на
+  старте, с `false` — компилирует нормально). Секреты не используются.
+- **Откат:** убрать шаг action/env и `-DMT_COMPILER_CACHE=ON` (локально
+  `-DMT_COMPILER_CACHE=OFF`); сброс GHA-кэша — увеличить суффикс `SCCACHE_GHA_VERSION`.
+  Сборка без инструмента/опции работает как раньше.
+- **Проверки T-109:** GCC cleanroom headless: без кэша configure 1,25 с / build 15,10 с,
+  с sccache configure 1,26 с / build 7,17 с (107/113 hits); `ctest -LE slow -j4` 58/58
+  PASS (1 SKIP `mt_app_gl_smoke` без GL); `check_deps` OK (14), `check_flags` OK (30 gcc),
+  `check_mojibake` OK (673); YAML workflow валиден; `git diff --check` чисто. Полный
+  GL/golden/SSIM локально не гонялся (нет GL-контекста; покрытие — CI `llvmpipe-smoke`);
+  детерминизм не затронут: кэш не меняет флаги и код.
+- **Ограничения:** clang-cl 20.1.8 проверен локально на cleanroom (не betaflight —
+  submodule не инициализирован в worktree); MSVC cl не включался в пилот (не замерялся);
+  реальный эффект и hit/miss в CI подтвердит один прогон на main (шаг Build 13–20 с,
+  доминируют тесты).
+## 12. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
 
 **Дата:** 2026-12-21. **Задача:** T-110. **Зона:** `CMakeLists.txt`, `docs/DEV_SETUP.md`,
 `docs/handoff/ci_testing.md`. Цель — отключить неиспользуемые проектом подсистемы SDL3 без
