@@ -1614,3 +1614,12 @@
 - decisions: волна T-129/T-130(+CI-fix)/T-001-hy4-p0-parity полностью принята; все PR закрыты со squash-слитием только в hy4-p0-parity; main не трогался; next — T-131-hy4-p0-parity (BF host-HAL) и T-132-hy4-p0-parity (yaw limit) по указанию PO
 - next: ждать указаний PO по запуску P1-паритета; до этого новые задачи не начинать
 - refs: T-129-hy4-p0-parity; T-130-hy4-p0-parity; T-001-hy4-p0-parity; CI 50660817194; CI 50660820842; L-005-hy4-p0-parity
+
+## L-007-hy4-p0-parity — 2026-12-21 — Запущена T-131-hy4-p0-parity (BF host-HAL parity profile)
+- actor: orchestrator (hy4-flash-free/high)
+- task: По указанию PO начать P1-паритет: применить единый профиль ADR-040 к реальной конфигурации Betaflight 4.5.1 в host-HAL и согласовать представление моторного выхода
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; ветка task/T-131-hy4-p0-parity-bf-host-hal (worktree wt_T-131)
+- checks: docs-only старт; check_mojibake и git diff --check — перед коммитом; код/тесты выполняет субагент в своей ветке
+- decisions: T-131 зависит от принятых ADR-040 и T-130/T-127; зона Dev-C/Dev-A (src/fc_sitl/); включать MT_FC_BACKEND=betaflight; golden hover_bf при изменении поведения перегенерируется владельцем с доказательствами кросс-компиляторного детерминизма; main и hy4-p0-parity не трогать; PR только в hy4-p0-parity
+- next: дождаться PR T-131-hy4-p0-parity, код-ревью, локальные гейты, слияние и один CI; затем T-132-hy4-p0-parity (yaw limit)
+- refs: T-131-hy4-p0-parity; ADR-040; T-130-hy4-p0-parity; L-006-hy4-p0-parity
