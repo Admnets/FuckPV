@@ -1866,3 +1866,12 @@
 - decisions: T-137 short-режим принят: run_short.cmd (CLI) и run_oneclick_short.cmd (one-click с паузой) используют встроенный Python и пишут только logs/runs_short.csv; формат CSV строго 23 значения настроек + fps + mean_ms/p95_ms/p99_ms/max_ms; append без повторного заголовка; полный режим сохранён; старые полные логи в output не удалялись (данные пользователя); другие задачи (T-122/T-124) не начинались
 - next: Дождаться CI на main после слияния PR #143, зафиксировать run-id; далее по указанию PO
 - refs: T-137; T-122; T-124; PR #143; 7dca806; 7aa1f12; a577fc2; output/t137-benchmark; L-177; L-178
+
+## L-180 — 2026-12-21 — CI на main после T-137 short-режима зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Дождаться и зафиксировать CI-прогон на main после слияния PR #143 (short-режим бенчмарка T-137)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50793968092 — success (7/7 job; linux-x64-sdl skipped as designed); betaflight-desktop run 50793967977 — success (2/2); sccache betaflight-windows 254 hits / 0 misses / 0 errors
+- decisions: T-137 short-режим принят окончательно; CI на main зелёный; run_short.cmd/run_oneclick_short.cmd и runs_short.csv в output/t137-benchmark работают без системного Python
+- next: Ждать указаний PO: T-122 (приёмка с использованием бенчмарка) / запуск бенчмарка на разных ПК
+- refs: T-137; T-122; CI 50793968092; CI 50793967977; 7dca806; 0241424; L-179
