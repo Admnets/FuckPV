@@ -42,8 +42,9 @@
    закреплён на SHA `fc920bf0ec8de6ee65d409111f7ec508035751ba` (v0.0.11), `version: v0.22.0`.
    GHA cache backend (`SCCACHE_GHA_ENABLED=true`) — для push/schedule/workflow_dispatch и
    PR из этого же репозитория; `SCCACHE_GHA_RW_MODE=READ_ONLY` на `pull_request`,
-   `READ_WRITE` на доверенных событиях; для PR из форков `SCCACHE_GHA_ENABLED=false`
-   (локальный диск, без токенов). Секреты не используются.
+   `READ_WRITE` на доверенных событиях; для PR из форков `SCCACHE_GHA_ENABLED=false` и
+   `SCCACHE_GHA_VERSION` пуст (sccache включает GHA-бэкенд и по наличию VERSION; без
+   обоих — локальный диск, без токенов). Секреты не используются.
 
 ## Последствия и риски
 

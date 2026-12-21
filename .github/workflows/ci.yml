@@ -30,7 +30,7 @@ jobs:
       # версионируется по ОС/архитектуре/компилятору/флагам; на PR (включая форки) —
       # только чтение, запись — лишь на доверенных событиях (push main/schedule/dispatch).
       SCCACHE_GHA_ENABLED: "${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}"
-      SCCACHE_GHA_VERSION: "v1-linux-x64-gcc-release-strictfp-cleanroom"
+      SCCACHE_GHA_VERSION: "${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'v1-linux-x64-gcc-release-strictfp-cleanroom' || '' }}"
       SCCACHE_BASEDIRS: "${{ github.workspace }}"
       SCCACHE_GHA_RW_MODE: "${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}"
     steps:
@@ -279,7 +279,7 @@ jobs:
       # T-109: внешний кэш компиляции sccache (GHA cache backend). На PR (включая
       # форки) — только чтение; запись — на push main/schedule/workflow_dispatch.
       SCCACHE_GHA_ENABLED: "${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}"
-      SCCACHE_GHA_VERSION: "v1-windows-x64-clangcl-20.1.8-release-strictfp-cleanroom"
+      SCCACHE_GHA_VERSION: "${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'v1-windows-x64-clangcl-20.1.8-release-strictfp-cleanroom' || '' }}"
       SCCACHE_BASEDIRS: "${{ github.workspace }}"
       SCCACHE_GHA_RW_MODE: "${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}"
     steps:

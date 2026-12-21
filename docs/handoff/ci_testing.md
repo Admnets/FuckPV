@@ -467,9 +467,16 @@ git submodule update` и тот же SHA после клона. Во всех п
   (ОС/архитектура/компилятор 20.1.8/флаги strict-FP).
 - **Политика fork PR:** `SCCACHE_GHA_RW_MODE` = `READ_ONLY` на `pull_request` и
   `READ_WRITE` на `push main`/`schedule`/`workflow_dispatch`; на PR из форков
-  `SCCACHE_GHA_ENABLED=false` (GHA-кэш отключён, sccache работает с локальным диском:
-  у форков нет токенов/записи; проверено локально: при GHA без токенов sccache падает на
-  старте, с `false` — компилирует нормально). Секреты не используются.
+  `SCCACHE_GHA_ENABLED=false` и `SCCACHE_GHA_VERSION` пуст (sccache включает GHA-бэкенд
+  по непустому `SCCACHE_GHA_VERSION` даже при `ENABLED=false`, поэтому версия тоже
+  условная; GHA-кэш отключён, sccache работает с локальным диском: у форков нет
+  токенов/записи; проверено локально: при GHA без токенов sccache падает на старте,
+  без GHA — компилирует нормально). Секреты не используются.
+- **Наблюдения CI (main, 2026-12-21, run `50705395064`/`50705395066`):** `betaflight-windows`
+  — 148 hits / 100 misses / 0 ошибок (тёплый кэш работает); при одновременном всплеске
+  прогонов GitHub Actions cache ответил `429 Too Many Requests`, sccache деградировал без
+  падения сборки (ошибки read/write в статистике, effective mode мог показываться
+  `ReadOnly`); это внешний rate limit, не ошибка конфигурации.
 - **Откат:** убрать шаг action/env и `-DMT_COMPILER_CACHE=ON` (локально
   `-DMT_COMPILER_CACHE=OFF`); сброс GHA-кэша — увеличить суффикс `SCCACHE_GHA_VERSION`.
   Сборка без инструмента/опции работает как раньше.
@@ -483,6 +490,7 @@ git submodule update` и тот же SHA после клона. Во всех п
   submodule не инициализирован в worktree); MSVC cl не включался в пилот (не замерялся);
   реальный эффект и hit/miss в CI подтвердит один прогон на main (шаг Build 13–20 с,
   доминируют тесты).
+
 ## 13. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
 
 **Дата:** 2026-12-21. **Задача:** T-110. **Зона:** `CMakeLists.txt`, `docs/DEV_SETUP.md`,
