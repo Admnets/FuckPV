@@ -1929,3 +1929,12 @@
 - decisions: Angle/Horizon — полный паритет с Betaflight как у Acro (ADR-040, Level A/B, e2e-паритет); добавлен air mode с паритетом с BF и возможностью отключения (переключатель/настройка); T-134 не затронута; T-136 не блокирует AUDIT-010
 - next: Ждать указаний PO; текущая ближайшая задача — T-134
 - refs: T-136; T-133; T-134; ADR-040; L-182
+
+## L-001-hy4-audits — 2026-12-21 — Рабочий worktree `hy4-audits`; параллельно запущены два независимых аудита (графика и паритет FC/BF)
+- actor: orchestrator (hy4/hy4-flash-free; не-main родительская ветка `hy4-audits`, §0)
+- task: По указанию PO создать отдельный worktree оркестратора и провести два независимых аудита в параллельной волне
+- files: ветка/worktree `hy4-audits` (`wt_hy4_audits`) от `main` `5e57ffb`; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; отчёты аудиторов — только в их собственных ветках
+- checks: `git worktree add -b hy4-audits … main` → HEAD `5e57ffb`; docs-only правка; `git diff --check` перед коммитом
+- decisions: локальные ID с суффиксом `-hy4-audits` (§0); `AUDIT-001-graphics-opt-hy4-audits` и `AUDIT-002-fc-bf-parity-hy4-audits` — in_progress; каждый аудитор — независимый T3 read-only в изолированном worktree, коммитит только свой отчёт, открывает PR в `hy4-audits`, свой PR не сливает; `main` не изменяется; по указанию PO CI не чинится и gate на китайские символы не запускается
+- next: дождаться отчётов/PR аудиторов, проверить дифф и доказательства, принять или вернуть на доработку, слить в `hy4-audits`, зафиксировать находки и обновить STATUS/журнал
+- refs: docs/AUDITOR.md; docs/ORCHESTRATOR.md §0/§14/§15; AUDIT-001-graphics-opt-hy4-audits; AUDIT-002-fc-bf-parity-hy4-audits; 5e57ffb
