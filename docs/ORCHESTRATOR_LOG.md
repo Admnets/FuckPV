@@ -1605,3 +1605,12 @@
 - decisions: Волна 2026-12-21 Queue 2: T-109 (Dev-G + оркестратор ADR; ADR-041 зарезервирован под кэш сборки, ADR-040 — за T-129), T-110 (Dev-G/Dev-I), T-111 (Dev-G CI), T-112 (Dev-G/QA; job только nightly/workflow_dispatch, не подменяет быстрые job); параллельно в изолированных worktree; PR в main; после приёмки — один CI на main (§15.4)
 - next: Дождаться PR/отчётов T-109…T-112, провести ревью, написать ADR по кэшу, принять и слить волну, выполнить один CI на main
 - refs: T-109; T-110; T-111; T-112; T-103; docs/current_research/07_build_speedup/report.md; L-165
+
+## L-167 — 2026-12-21 — Принята волна ускорения сборки T-109…T-112; ADR-041
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью PR #134 (T-109), #135 (T-110), #132 (T-111), #133 (T-112), разрешить конфликты слияния в документации (ci_testing.md), слить волну в main, написать ADR-041
+- files: CMakeLists.txt; CMakePresets.json; .github/workflows/ci.yml; .github/workflows/betaflight.yml; docs/adr/ADR-041-sccache-build-cache.md; docs/adr/README.md; docs/DEV_SETUP.md; docs/handoff/ci_testing.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ревью диффов всех 4 веток (только зоны T-109…T-112; include/mt_api и research не изменены); YAML ci.yml и betaflight.yml валидны; check_mojibake OK (674 файла); git diff --check чисто; локальные гейты субагентов: T-109 ctest 58/58 (1 SKIP), check_deps/flags/symbols/mojibake PASS; T-110 ctest 59/59 GCC 16.2.0 и clang-cl 23.1.3; T-112 workflow_dispatch run 50702552144 success, локально ctest 59/59; T-111 run 50703892279/50703892195 success (warm hit); слияние: 2dd90f0 (T-109), 98a4e6f (T-110), b62d203 (T-111), d452a9e (T-112), ADR 0a61870
+- decisions: Волна T-109…T-112 принята и слита в main; ADR-041 фиксирует sccache v0.22.0 как опциональный кэш; конфликты в docs/handoff/ci_testing.md разрешены оркестратором (нумерация §11–§14: T-111, T-109, T-110, T-112); по указанию PO правки после ревью и CI-фиксы оркестратор делает сам, без возврата субагентам; T-112 job остаётся nightly/manual до решения PO
+- next: Дождаться одного CI-прогона на main после слияния волны (ci и betaflight-desktop), починить красное при необходимости, зафиксировать run-id и фактические sccache hit/miss
+- refs: T-109; T-110; T-111; T-112; PR #132; PR #133; PR #134; PR #135; 2dd90f0; 98a4e6f; b62d203; d452a9e; ADR-041; L-166
