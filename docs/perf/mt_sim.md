@@ -151,3 +151,36 @@ throttle до микшера, как в BF, а не дважды с clamp мик
   менялись), `replay_crc32` `0x45614f13` → `0xc8e48ed5`.
 - `det_hover_fc` PASS (новый хеш), `hover_bf`/`hover_bf.hashes` не менялись
   (`0x3f88c1548340c81e`, PASS), 6/6 determinism PASS.
+
+## T-146 (2026-12-21): перегенерация golden `hover`/`step`/`hover_fc`/`hover_bf`
+
+Причина: исправлено роторное демпфирование yaw в `core_body` (`cb_integrator.c`:
+8 → 2 1/с для yaw, roll/pitch 8 1/с без изменений) и yaw I в общем профиле
+ADR-040 (80 → 20, `fc_parity.c`/`fc_parity_bf_defaults.h`). Это меняет вращательную
+динамику по yaw и контур yaw в `hover_fc`/`hover_bf`; `free_fall`/`terminal`/`crash`
+не затронуты (determinism PASS без изменений). Процедура — двойная генерация
+(байт-в-байт) + 3 replay (байт-в-байт), платформа golden `windows-gcc-local`:
+
+- `hover` (80 000 тиков, `--hash-every 100`): двойная генерация совпала,
+  SHA-256 реплея `3F721BE00392D2CAB7F4EBFB9820C9A593E0E34299E6299E4DFA21DECF7653B4`,
+  `replay_crc32=0x56109d78`, 801 хеш; 3 replay совпали, SHA-256 hashes
+  `2E2969B5E865DA39FC45B46BE4646D5403E51402F54778B7247DE7323C9F6031`,
+  финальный хеш **`0x195ddfcff020b547`** (прежний `0xc2b1b64a484bc894`).
+- `step` (32 000 тиков): двойная генерация совпала, SHA-256 реплея
+  `75EDE2A01FA16A8EAE1DD447FA2568AB9BDAF55385C2950F4A66C014D15E80E2`,
+  `replay_crc32=0x0eda4184`, 321 хеш; 3 replay совпали, SHA-256 hashes
+  `6C113651DDB58C5C5F1729DCBD85707E75626CC49F3B878FBF40E51CA287CDA8`,
+  финальный хеш **`0xd4bd77b9bbf625f1`** (прежний `0x84944aeb40f35a46`).
+- `hover_fc` (480 000 тиков): двойная генерация совпала, SHA-256 реплея
+  `5AFE782A878226569D5AE517FCBB7063AC5386723DABA35A34701DD140918458`,
+  `replay_crc32=0xf976b8d9`, 4801 хеш; 3 replay совпали, SHA-256 hashes
+  `13B88871AA49F4707D8671B9CC911902276DFCF3CA07B16DB119531CA4BDA678`,
+  финальный хеш **`0x56cdab8550ae8c52`** (прежний `0xd5663d236c58b61a`;
+  первое расхождение со старым golden — тик 2700).
+- `hover_bf` (480 000 тиков, betaflight-сборка): двойная генерация совпала,
+  SHA-256 реплея `22EE2AA12B506C8A018C488BD09CEFA9554EFF772C8FE112FA00C1061CE05D4C`,
+  `replay_crc32=0xd6351666`, 4801 хеш; 3 replay совпали, SHA-256 hashes
+  `2B934F57B7A990FF1C7A70D294B1E7BF0214715C2041302C9EE57CAF65E55F96`,
+  финальный хеш **`0x1de1f2f6b52d129d`** (прежний `0x3f88c1548340c81e`).
+- Проверка: `det_hover`/`det_step`/`det_hover_fc` (cleanroom) и `det_hover_bf`
+  (betaflight) PASS; `free_fall`/`terminal`/`crash` PASS на прежних golden.

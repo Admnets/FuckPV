@@ -16,8 +16,9 @@
  * приватным тестовым хуком fc_parity_bf_set_airmode(0) только в этом тесте.
  *
  * Матрица: step (roll/pitch/yaw, +/-, s=0.1/0.2/0.4; длинный 1 с), высокий
- * yaw (s=0.6/0.8/1.0, только знак/ограниченность выше FC_PARITY_YAW_LIMIT_RPS;
- * предел 3.6 рад/с — наблюдаемое плато air mode off, T-133/PO),
+ * yaw (s=0.6/0.8/1.0: T-146 — нормальные рейты ~670 dps, слежение/устойчивость
+ * у обоих; выше порога FC_PARITY_YAW_LIMIT_RPS 3.6 рад/с паритет CR<->BF по
+ * решению PO не требуется, порог — только Level A),
  * doublet, sine (0.5/2 Гц, s=0.25/0.5), центр/смещения, газ, контакт/земля.
  * Оси — ADR-024 (FRD). Hover-hold: детерминированный altitude-hold по газу
  * до старта манёвра, затем фиксированный throttle на манёвр.
@@ -45,6 +46,9 @@
 #define FP_PI 3.14159265358979323846f
 #define FP_DEG 57.29577951308232f
 #define FP_TICK_S (1.0f / 8000.0f)
+/* T-146: верхняя граница yaw на полном стике (рад/с): рейты ACTUAL дают
+ * 670 dps = 11.694 рад/с; запас на переходный процесс (факт ~11.8 рад/с). */
+#define FCP_YAW_HIGH_MAX_RPS 13.0f
 
 /* Таймлайн (8 кГц тиков): ARM 0.65 с, газ 0.725 с, hover-hold 7.5 с. */
 #define FP_T_ARM 5200
@@ -166,10 +170,12 @@ static const fp_case g_cases[] = {
     /* длинный манёвр (1 с удержания): Level A steady/overshoot/rms/post +
      * Level B угол <=5 град на длинном манёвре */
     {"step_roll_long_0.4", K_STEP, 0, +1, 0.40f, 0.0f, 0, 0, 8000, 0u, 0},
-    /* высокий yaw: выше предела 3.6 рад/с (T-133/PO: плато air mode off
-     * 3.595 рад/с, anti-taz в host-HAL отключён) — сравниваются только знак,
-     * ограниченность и отсутствие раскачки; s=0.4 (2.164 рад/с) ниже предела
-     * и идёт полным паритетом Level A */
+    /* высокий yaw: выше порога паритета 3.6 рад/с (T-133/PO; уровень Level A,
+     * не production-лимит). T-146: оба FC выходят на нормальные рейты
+     * ~670 dps (11.694 рад/с) вместо старого плато 3.595 рад/с — проверяются
+     * знак, нормальное слежение, ограниченность (FCP_YAW_HIGH_MAX_RPS),
+     * устойчивость (rms) и затухание (settle); s=0.4 (2.164 рад/с) ниже
+     * порога и идёт полным паритетом Level A */
     {"yaw_high_p_0.6", K_STEP, 2, +1, 0.60f, 0.0f, 1, 0, 8000, 0u, 0},
     {"yaw_high_n_0.6", K_STEP, 2, -1, 0.60f, 0.0f, 1, 0, 8000, 0u, 0},
     {"yaw_high_p_0.8", K_STEP, 2, +1, 0.80f, 0.0f, 1, 1, 8000, 0u, 0},
@@ -769,8 +775,16 @@ static void sim_dynamic(const fp_case *c, fp_metric *m) {
         CHECK(m->sign_ok, "doublet pulse signs"); /* mean*want>0, mean2*want<0 */
     if (c->kind == K_CENTER && c->off != 0)
         CHECK(m->sign_ok, "center offset sign/snap");
-    if (c->sat)
-        CHECK(fabsf(m->mean) <= 6.0f, "high yaw bounded");
+    if (c->sat) {
+        /* T-146: нормальные рейты yaw на высоком стике (регрессия старого
+         * плато ~206 dps): слежение в пределах 15% команды, ограниченность,
+         * отсутствие раскачки и успокоение после отпускания. */
+        CHECK(fabsf(m->mean - m->want) <= 0.15f * fabsf(m->want) + 0.05f,
+              "high yaw tracks normal rate");
+        CHECK(fabsf(m->mean) <= FCP_YAW_HIGH_MAX_RPS, "high yaw bounded");
+        CHECK(m->rms <= 0.15f * fabsf(m->mean) + 0.05f, "high yaw steady (rms)");
+        CHECK(m->settle_ms >= 0.0f && m->settle_ms <= 1500.0f, "high yaw settles");
+    }
     if ((c->kind == K_STEP || c->kind == K_DOUBLET) && !c->sat)
         CHECK(m->settle_ms >= 0.0f, "settle time measured within tail");
 

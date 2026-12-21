@@ -27,11 +27,13 @@ static void test_defaults(void) {
     CHECK(p.version == FC_PARITY_PROFILE_VERSION, "default version");
     CHECK(p.rates_type == 0u, "rates ACTUAL");
     CHECK(p.rc_rate[0] == 7.0f && p.rate[0] == 67.0f, "rate defaults");
-    /* BF 4.5.1 pid.h: ROLL 45/80/40/120, PITCH 47/84/46/125, YAW 45/80/0/120. */
+    /* BF 4.5.1 pid.h: ROLL 45/80/40/120, PITCH 47/84/46/125, YAW 45/80/0/120.
+     * T-146 (ADR-040): yaw I = 20 (вместо BF-дефолта 80) — при исправленном
+     * демпфировании yaw 2 1/с обеспечивает устойчивое слежение до 670 dps. */
     CHECK(p.pid_p[0] == 45.0f && p.pid_p[1] == 47.0f && p.pid_p[2] == 45.0f,
           "pid P defaults all axes");
-    CHECK(p.pid_i[0] == 80.0f && p.pid_i[1] == 84.0f && p.pid_i[2] == 80.0f,
-          "pid I defaults all axes (pitch 84)");
+    CHECK(p.pid_i[0] == 80.0f && p.pid_i[1] == 84.0f && p.pid_i[2] == 20.0f,
+          "pid I defaults all axes (pitch 84, yaw 20 T-146)");
     CHECK(p.pid_d[0] == 40.0f && p.pid_d[1] == 46.0f && p.pid_d[2] == 0.0f,
           "pid D defaults all axes");
     CHECK(p.pid_ff[0] == 120.0f && p.pid_ff[1] == 125.0f && p.pid_ff[2] == 120.0f,
@@ -108,6 +110,9 @@ static void test_formulas(void) {
     float r04 = fc_parity_rates_actual_dps(0, 0.4f, &p);
     CHECK(r1 > 669.9f && r1 < 670.1f, "ACTUAL full stick = 670 dps");
     CHECK(r04 > 123.9f && r04 < 124.1f, "ACTUAL 0.4 stick = 124 dps");
+    /* T-146: рейты yaw не изменены — полный стик 670 dps (11.694 рад/с). */
+    float ryaw = fc_parity_rates_actual_dps(2, 1.0f, &p);
+    CHECK(ryaw > 669.9f && ryaw < 670.1f, "ACTUAL yaw full stick = 670 dps");
     CHECK(fc_parity_rates_actual_dps(0, -1.0f, &p) == -r1, "rates symmetric");
     CHECK(fc_parity_max_rate_dps(0, &p) == r1, "max rate = full stick");
     CHECK(fc_parity_dyn_lpf_cutoff(0.0f, 250.0f, 500.0f, 5.0f) == 250.0f,

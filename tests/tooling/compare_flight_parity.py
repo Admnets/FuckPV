@@ -47,9 +47,12 @@ research/08 sec5.3 и ADR-040 (Acro, air mode в BF отключён — реш�
       1 мкс; facade motor_cmd проверяется smoke-тестом <=3 мкс);
     - земля 10 с: |roll|, |pitch| <= 0.05 град у обоих;
     - hover-hold: найденный порог газа висения |CR-BF| <= 3 мкс.
-    - выше общего предела yaw 3.6 рад/с: только знак, |mean| <= 6 рад/с,
-      rms <= 0.25*|mean|+0.05 (потолки CR и BF не выравниваются, ADR-040;
-      порог берётся из yaw_limit_rps JSON и сверяется предусловием).
+    - выше порога паритета yaw 3.6 рад/с (T-146: порог Level A, не production-
+      лимит; рейты ACTUAL 670 dps = 11.694 рад/с): CR<->BF паритет по-прежнему
+      не требуется, но у каждого проверяются знак, нормальное слежение
+      |mean-want| <= 0.15*|want|+0.05, ограниченность |mean| <= 13 рад/с,
+      rms <= 0.15*|mean|+0.05 (порог берётся из yaw_limit_rps JSON и
+      сверяется предусловием).
 
   Level B (целевые, по умолчанию WARN; --strict-b делает ошибкой):
     - Delta pos за 1 с (горизонталь и вертикаль): |CR-BF| <= 0.1 м;
@@ -183,15 +186,24 @@ def compare_case(ca, cb, r):
 
     if kind == 0:  # step
         if sat:
+            # T-146: высокий yaw выше порога Level A 3.6 рад/с; паритет CR<->BF
+            # не требуется, но оба должны выходить на нормальные рейты ~670 dps.
             for tag, c in (("CR", ca), ("BF", cb)):
                 mean = num(c, "mean")
                 rms = num(c, "rms")
                 r.check("A", cid, f"sign ({tag})", bool(c.get("sign_ok", 0)),
                         f"sign_ok=0 mean={mean:+.4f} want={want:+.4f}")
-                r.check("A", cid, f"{tag} bounded", abs(mean) <= 6.0,
-                        f"|mean|={abs(mean):.3f} > 6.0")
-                r.check("A", cid, f"{tag} steady", rms <= 0.25 * abs(mean) + 0.05,
-                        f"rms={rms:.4f} > 0.25*|mean|+0.05")
+                r.check("A", cid, f"{tag} normal rate",
+                        abs(mean - want) <= 0.15 * abs(want) + 0.05,
+                        f"mean={mean:+.4f} want={want:+.4f} "
+                        f"(d={abs(mean - want):.4f} > {0.15 * abs(want) + 0.05:.4f})")
+                r.check("A", cid, f"{tag} bounded", abs(mean) <= 13.0,
+                        f"|mean|={abs(mean):.3f} > 13.0")
+                r.check("A", cid, f"{tag} steady", rms <= 0.15 * abs(mean) + 0.05,
+                        f"rms={rms:.4f} > 0.15*|mean|+0.05")
+                st = num(c, "settle_ms", -1.0)
+                r.check("A", cid, f"{tag} settles", 0.0 <= st <= 1500.0,
+                        f"settle={st:.0f} мс вне [0, 1500]")
             return
 
         r.check("A", cid, "sign", sign_a and sign_b and

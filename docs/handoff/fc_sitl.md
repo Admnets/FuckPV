@@ -2756,3 +2756,90 @@ BF checks 181). Фактические значения `settle_ms` CR/BF:
 теперь они фиксируются относительным rms + порогом `0.10·|mean|` и временем
 успокоения, без требования недостижимого абсолютного `post_max≤0.05`. Открытых
 вопросов по T-133 нет.
+
+---
+
+## T-146 — медленный yaw на полном стике: причина и исправление (2026-12-21)
+
+**Симптом (воспроизведён в CR и BF):** на полном стике yaw выходил на плато
+~3.6–4.1 рад/с (~206–234 °/с) при рейтовой команде 670 dps (11.694 рад/с),
+roll/pitch отслеживали ~670 dps. В e2e CR `yaw s=1.0 mean=+4.091 rms=0.0337`,
+BF `+4.091/5.946` (в зависимости от hover); parity-стенд air mode off — плато
+3.5953/3.5949 рад/с.
+
+**Причина (числа и ссылки):**
+- Рейты корректны: `fc_parity_default()` — `rates_type=ACTUAL`, `rc_rate=7`,
+  `rate=67`, `expo=0`, `rate_limit=2000` (`src/fc_sitl/fc_parity.c:47-53`);
+  `fc_parity_rates_actual_dps()` (`fc_parity.c:456-469`) на `s=1.0` даёт
+  670 dps = 11.694 рад/с. В `fc_cleanroom.c`/`fc_betaflight.c` рейты не
+  дополнительно занижаются.
+- `FC_PARITY_YAW_LIMIT_RPS/DPS` (`src/fc_sitl/fc_parity.h:51-52`) — **не**
+  production-ограничение: в `src/fc_sitl/fc_parity.c`, `fc_cleanroom.c`,
+  `fc_betaflight.c` не используются, только в тестах/компараторе/документации.
+- Ограничитель — физика + микшер: `pidSumLimitYaw=400` (yaw-микш ≤0.4),
+  `itermLimit=400`, idle 0.070, airmode-off scaling `0.5+throttle`; в e2e
+  (`hover 1285 мкс`, throttle≈0.247, factor≈0.747) моторы упираются в
+  `[0.626, 0.626, 0.070, 0.070]`, yaw-момент ограничен. Главная причина —
+  роторное демпфирование в `src/core/body/cb_integrator.c`: T-092/ADR-039
+  применил `damp = 8.0*ratio` ко всем осям, хотя в `research/04_aerodynamics/
+  physics_model.md §5.2` 8 1/с указано для крена («Крен, ∂ω̇/∂ω ≈ 8 1/с»).
+  На yaw при насыщении `ratio=1.5` получалось 12 1/с, момент сопротивления
+  `12·Izz·ω` (Izz=4.40e-3) при `ω≈4.09` требует ~0.216 Н·м и уравновешивает
+  максимальный yaw-момент. Проверка: при `pidSumLimitYaw=1000` и
+  `itermLimit=500` потолок всё равно ~5.45 рад/с (~312 °/с) — одних лимитов
+  недостаточно; при `damp_yaw=2.0` и штатных лимитах 400/400 — ~11.9 рад/с.
+
+**Исправление:**
+- `src/core/body/cb_integrator.c`: `damp_rp = 8.0*ratio` (roll/pitch),
+  `damp_yaw = 2.0*ratio` (yaw; консервативная оценка: касательная скорость
+  yaw ω·r ≈ 1.3 м/с при 670 °/с против окружной ~60 м/с у винта).
+- `src/fc_sitl/fc_parity.c`, `src/fc_sitl/bf_host/fc_parity_bf_defaults.h`:
+  yaw `pid_i[2] = 20.0f` (BF-дефолт 80 оставлен для roll/pitch; P=45, D=0,
+  FF=120 не менялись). При `damp_yaw=2.0` и I=80×2.5 yaw-контур давал
+  автоколебание ~2 Гц (rms 0.846 рад/с = 39 % на s=0.4); с I=20 —
+  rms 0.027 рад/с (1.3 %). Рейты ACTUAL (670 dps) не изменены.
+- Паритет сохранён: оба бэкенда используют один профиль и одну физику.
+
+**Замеры после фикса (e2e, чистый сенсор, tune=0; want 4.503/7.679/11.694):**
+
+| Сценарий | CR mean / rms | BF mean / rms | Примечание |
+|---|---|---|---|
+| yaw s=0.4 (want 2.164) | +2.148 / 0.027 | +2.145 / 0.034 | Level A; было 0.043/0.050 |
+| yaw s=0.6 (want 4.503) | +4.466 / 0.057 | +4.481 / 0.057 | ~256–257 dps |
+| yaw s=0.8 (want 7.679) | +7.691 / 0.194 | +7.581 / 0.139 | ~434–441 dps |
+| yaw s=1.0 (want 11.694) | +11.940 / 0.320 | +11.647 / 0.078 | ~667–684 dps (было 206–234 °/с) |
+
+Parity-стенд (CR/BF, air mode off): yaw_high 0.6/0.8/1.0 mean
+4.418/7.939/11.786 и 4.419/7.942/11.783 рад/с; rms 0.169/0.576/0.260;
+settle 1066/1188/1270 мс (≤1500); step yaw 0.1/0.2/0.4 mean 0.222/0.648/2.116,
+rms 0.006/0.018/0.065, settle 394/482/825 мс. e2e: CR 215/0, BF 215/0;
+`fc_parity` 128051/0 (в обеих сборках); BF `fc_sitl_bf_smoke` 205/0.
+Компаратор CR↔BF: full 58 сценариев, **560 PASS, Level A 0 / Level B 0**
+(`--strict-b` 0/0); fast 16 сценариев, 133 PASS, 0/0.
+
+**Тесты/документация:**
+- `tests/unit/test_flight_control_e2e.c`: `FC_YAW_HIGH_MAX_RPS` 6.0 → 13.0;
+  в режиме высокого yaw добавлена регрессия `tracks normal yaw rate`
+  (`|mean-want| ≤ 0.15·|want|+0.05`) и `steady high yaw` (rms
+  ≤ 0.15·|mean|+0.05); комментарии про 3.6 как порог Level A.
+- `tests/unit/test_flight_control_parity.c`: для `sat` добавлены
+  `high yaw tracks normal rate`, `bounded ≤ 13`, `rms ≤ 0.15·|mean|+0.05`,
+  `settle_ms ≤ 1500`, `FCP_YAW_HIGH_MAX_RPS=13.0`; `yaw_limit_rps` в JSON
+  остаётся 3.6 (порог Level A).
+- `tests/tooling/compare_flight_parity.py`: для `sat` у каждого бэкенда
+  проверяются `normal rate` (`|mean-want| ≤ 0.15·|want|+0.05`), `bounded ≤13`,
+  `steady` rms и `settles ≤1500 мс`; предусловие `shared yaw limit` 3.6
+  сохранено (решение PO T-133).
+- `tests/unit/test_fc_parity.c`: дефолт `pid_i[2]=20`, добавлена проверка
+  `ACTUAL yaw full stick = 670 dps`; `tests/unit/test_fc_sitl_bf_smoke.c`:
+  readback `pid_i[2]=20`.
+- `docs/adr/ADR-039`, `docs/adr/ADR-040` (санкционированные отклонения и
+  раздел T-146), `docs/perf/mt_sim.md`, `docs/perf/fc_sitl.md` — обновлены.
+- **Golden:** перегенерированы `hover`, `step`, `hover_fc`, `hover_bf`
+  (причина — изменение физики yaw-демпфирования и yaw I; `free_fall`/
+  `terminal`/`crash` PASS без изменений). Процедура `docs/perf/mt_sim.md`:
+  двойная генерация байт-в-байт + 3 replay байт-в-байт; новые финальные хеши:
+  `hover` `0x195ddfcff020b547`, `step` `0xd4bd77b9bbf625f1`,
+  `hover_fc` `0x56cdab8550ae8c52` (первое расхождение — тик 2700),
+  `hover_bf` `0x1de1f2f6b52d129d`. `det_hover`/`det_step`/`det_hover_fc`/
+  `det_hover_bf` PASS.

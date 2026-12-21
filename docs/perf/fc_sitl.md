@@ -434,3 +434,21 @@ yaw и include-dir теста. Бюджет `fc_step` ≤60 мкс/тик не �
 T-120 остаются в силе. `det_hover_fc` PASS на прежних хешах (финаль
 `0xfc2df44a768b0d4e`); `hover_bf` не менялся (нейтральный yaw 1500) и локально
 не пересобирался (submodules не инициализированы).
+
+## T-146 (2026-12-21): исправление yaw — горячий путь и golden
+
+- `cb_integrator.c`: для yaw `damp_yaw = 2.0*ratio` вместо `8.0*ratio` (roll/pitch
+  без изменений) — лишних умножений/делений на тик нет, бюджет `cp_step`
+  (≤25 мкс/тик) не затронут; `fc_parity.c`/`fc_parity_bf_defaults.h`: yaw I
+  80 → 20, стоимость `fc_step` ≤60 мкс/тик не меняется (запас сохраняется).
+- Функциональные замеры (`flight_control_e2e`, чистый сенсор): yaw s=0.4
+  CR/BF mean +2.148/+2.145 (want 2.164), rms 0.027/0.034; s=0.6 mean
+  +4.466/+4.481 (want 4.503); s=0.8 +7.691/+7.581 (want 7.679); s=1.0
+  +11.940/+11.647 (want 11.694, ~667–684 °/с; прежде плато ~206–234 °/с).
+  `flight_control_e2e` CR/BF 215/0; `flight_control_parity` CR 142/0, BF 199/0;
+  компаратор CR↔BF full 560 PASS, Level A 0 / Level B 0 (`--strict-b` 0/0),
+  fast 133 PASS 0/0; `fc_parity` 128051/0.
+- Golden перегенерированы (`hover`, `step`, `hover_fc`, `hover_bf`) по процедуре
+  `docs/perf/mt_sim.md` — см. раздел T-146 в `docs/perf/mt_sim.md`
+  (финальные хеши `0x195ddfcff020b547`, `0xd4bd77b9bbf625f1`,
+  `0x56cdab8550ae8c52`, `0x1de1f2f6b52d129d`); `det_*` PASS.

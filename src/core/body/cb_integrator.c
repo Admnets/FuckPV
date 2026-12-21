@@ -229,11 +229,16 @@ void cb_step_internal(cb_world* w, const cb_actuation* act, const cb_ext_wrench*
     float g = d->gravity_m_s2;
     if (!(g > 0.0f) || !mt_is_finite(g)) g = 9.80665f;
 
-    /* T-092: роторное ротационное демпфирование (demпфер винтов). В
-     * physics_model.md §5.2 принято ∂ω̇/∂ω ≈ 8 1/с для 5" рамы; в реализации
-     * член отсутствовал, из-за чего rate-контур не имел естественного
-     * затухания и дефолтные PID Betaflight (yaw I=80) давали автоколебание.
-     * Момент ∝ тяге (исчезает без вращения винтов, ~8 1/с на висении). */
+    /* T-092/ADR-039: роторное ротационное демпфирование (демпфер винтов). В
+     * physics_model.md §5.2 принято ∂ω̇/∂ω ≈ 8 1/с для 5" рамы (крен); в
+     * реализации член отсутствовал, из-за чего rate-контур не имел
+     * естественного затухания и дефолтные PID Betaflight давали автоколебание.
+     * T-146: для yaw то же значение 8 1/с применено ошибочно — касательная
+     * скорость от yaw (ω·r ~ 1.3 м/с при 670 °/с) на порядок меньше окружной
+     * скорости винта (~60 м/с), поэтому демпфирование yaw существенно меньше
+     * (консервативная оценка 2 1/с). Из-за 8 1/с на yaw момент сопротивления
+     * ограничивал установившийся yaw ~206–234 °/с вместо рейтовых 670 °/с.
+     * Момент ∝ тяге (исчезает без вращения винтов). */
     if (rotors) {
         float sw = 0.0f;
         for (uint32_t i = 0; i < CB_MAX_MOTORS; i++) sw += w->thrust_eff_n[i];
@@ -241,12 +246,14 @@ void cb_step_internal(cb_world* w, const cb_actuation* act, const cb_ext_wrench*
         float ratio = 0.0f;
         if (weight > 1.0e-6f && mt_is_finite(sw) && sw > 0.0f) ratio = sw / weight;
         if (ratio > 1.5f) ratio = 1.5f;
-        float damp = 8.0f * ratio;
-        if (mt_is_finite(damp) && damp > 0.0f) {
-            M_body.x -= damp * w->inertia[0] * w->omega.x;
-            M_body.y -= damp * w->inertia[4] * w->omega.y;
-            M_body.z -= damp * w->inertia[8] * w->omega.z;
+        float damp_rp = 8.0f * ratio;
+        float damp_yaw = 2.0f * ratio;
+        if (mt_is_finite(damp_rp) && damp_rp > 0.0f) {
+            M_body.x -= damp_rp * w->inertia[0] * w->omega.x;
+            M_body.y -= damp_rp * w->inertia[4] * w->omega.y;
         }
+        if (mt_is_finite(damp_yaw) && damp_yaw > 0.0f)
+            M_body.z -= damp_yaw * w->inertia[8] * w->omega.z;
     }
 
     /* translational: semi-implicit Euler */

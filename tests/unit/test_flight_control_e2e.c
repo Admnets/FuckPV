@@ -72,12 +72,13 @@ static float desired_rate(const case_t* c) {
     return rate;
 }
 
-/* T-132/T-133: верхняя граница наблюдаемого насыщения yaw (рад/с) для обоих
- * FC при air mode off и отключённом anti-taz (CR ~4.09, BF ~4.49..5.95 в e2e
- * при разных hover; в parity-стенде плато 3.595). Используется только для
- * проверки ограниченности выше общего предела паритета
- * FC_PARITY_YAW_LIMIT_RPS; паритет по слежению там не требуется. */
-#define FC_YAW_HIGH_MAX_RPS 6.0f
+/* T-146: верхняя граница наблюдаемого yaw на полном стике (рад/с) для обоих
+ * FC. Рейты ACTUAL дают 670 dps = 11.694 рад/с; запас на переходный процесс
+ * и небольшое превышение командной скорости (факт ~11.7–12.0 рад/с в e2e,
+ * ~11.8 в parity-стенде). Используется только для проверки ограниченности
+ * выше общего предела паритета FC_PARITY_YAW_LIMIT_RPS; само слежение за
+ * нормальным рейтом проверяется допуском 15% (T-146). */
+#define FC_YAW_HIGH_MAX_RPS 13.0f
 
 static void quat_dot_abs(const mt_quat* a, const mt_quat* b, float* w) {
     *w = a->w * b->w + a->x * b->x + a->y * b->y + a->z * b->z;
@@ -307,18 +308,23 @@ static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_overri
     CHECK(post_max < 0.25f, msg);
 
     if (mode == 1 && fabsf(want) > FC_PARITY_YAW_LIMIT_RPS) {
-        /* T-132/T-133 (PO): выше общего предела yaw (3.6 рад/с — плато air
-         * mode off 3.595) паритет по слежению не требуется: cleanroom
-         * упирается в физический предел (~4.09 рад/с в e2e), BF с
-         * отключённым anti-taz — в pidSumLimitYaw/idle/момент сопротивления
-         * (~4.49..5.95). Проверяются знак, ограниченность, отсутствие
-         * раскачки и затухание/отсутствие раскрутки после отпускания. */
+        /* T-132/T-133 (PO): выше общего предела паритета (3.6 рад/с) паритет
+         * CR<->BF по слежению не требуется. T-146: это порог Level A, а не
+         * production-лимит — после исправления демпфирования yaw (2 1/с) и
+         * yaw I=20 оба FC выходят на нормальные рейты ~670 dps (11.694 рад/с)
+         * на s=0.6/0.8/1.0 вместо старого плато ~206 dps. Проверяются:
+         * нормальное слежение за желаемой скоростью (регрессия T-146), знак,
+         * ограниченность (FC_YAW_HIGH_MAX_RPS), отсутствие раскачки и
+         * затухание после отпускания. */
+        snprintf(msg, sizeof(msg), "%s %+.2f: tracks normal yaw rate (mean=%.3f want=%.3f)", axn,
+                 (double)(c->sign * c->mag), (double)mean, (double)want);
+        CHECK(fabsf(mean - want) <= 0.15f * fabsf(want) + 0.05f, msg);
         snprintf(msg, sizeof(msg), "%s %+.2f: bounded saturation (mean=%.3f max=%.2f)", axn,
                  (double)(c->sign * c->mag), (double)mean, (double)FC_YAW_HIGH_MAX_RPS);
         CHECK(fabsf(mean) <= FC_YAW_HIGH_MAX_RPS, msg);
-        snprintf(msg, sizeof(msg), "%s %+.2f: steady saturation (rms=%.4f mean=%.3f)", axn,
+        snprintf(msg, sizeof(msg), "%s %+.2f: steady high yaw (rms=%.4f mean=%.3f)", axn,
                  (double)(c->sign * c->mag), (double)rms, (double)mean);
-        CHECK(rms <= 0.25f * fabsf(mean) + 0.05f, msg);
+        CHECK(rms <= 0.15f * fabsf(mean) + 0.05f, msg);
         snprintf(msg, sizeof(msg), "%s %+.2f: no overshoot chaos (early=%.3f)", axn,
                  (double)(c->sign * c->mag), (double)early);
         CHECK(fabsf(early) <= FC_YAW_HIGH_MAX_RPS + 0.5f, msg);
@@ -398,12 +404,12 @@ int main(void) {
         }
     }
 
-    /* T-132/T-133: высокий yaw. Паритет Level A по слежению требуется только
-     * до общего предела FC_PARITY_YAW_LIMIT_RPS (3.6 рад/с; его покрывает
+    /* T-132/T-133/T-146: высокий yaw. Паритет Level A по слежению требуется
+     * только до порога FC_PARITY_YAW_LIMIT_RPS (3.6 рад/с; его покрывает
      * s=0.4 → 2.164 рад/с); s=0.6/0.8/1.0 (команда 4.503..11.694 рад/с) выше
-     * предела, там проверяются знак, ограниченность, отсутствие раскачки и
-     * затухание после отпускания для обеих сборок. Угол не проверяется: за
-     * 1 с поворот превышает 60°. */
+     * порога, там проверяются нормальное слежение за рейтом (~670 dps),
+     * знак, ограниченность, отсутствие раскачки и затухание после отпускания
+     * для обеих сборок. Угол не проверяется: за 1 с поворот >60°. */
     const case_t yaw_high[] = {
         { 2, +1, 0.60f }, { 2, -1, 0.60f }, { 2, +1, 0.80f },
         { 2, -1, 0.80f }, { 2, +1, 1.00f }, { 2, -1, 1.00f },
