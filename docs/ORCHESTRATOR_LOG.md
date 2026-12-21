@@ -1848,3 +1848,12 @@
 - decisions: T-137 v2 принята: 10 важных настроек FPS перебираются по значениям, 13 второстепенных — 3 набора light/medium/heavy; встроенный Python 3.12.4 включён в output/t137-benchmark, запуск одним кликом через run_gfx_bench_oneclick.cmd; матрица/планы компактные (default 48 конфигов/145 прогонов, full 264/793; --plan-file лимит 5000); PR #142 слит squash 39b035f; другие задачи (T-122/T-124) не начинались
 - next: Дождаться CI на main после слияния T-137 v2, зафиксировать run-id; далее по указанию PO — прогон бенчмарка PO / T-122
 - refs: T-137; T-122; T-124; PR #140; PR #142; 58693ae; 39b035f; 56d3695; 26d88d1; output/t137-benchmark; L-174; L-175; L-176
+
+## L-178 — 2026-12-21 — CI на main после T-137 v2 зелёный
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Дождаться и зафиксировать CI-прогон на main после слияния T-137 v2 (бенчмарк 10+3, встроенный Python, one-click)
+- files: docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: ci run 50739942629 — success (7/7 job; linux-x64-sdl skipped as designed); betaflight-desktop run 50739942319 — success (2/2); sccache betaflight-windows 254 hits / 0 misses / 0 errors
+- decisions: T-137 v2 принята окончательно; CI на main зелёный; комплект output/t137-benchmark проверен без системного Python; другие задачи не начинались
+- next: Ждать указаний PO: запуск бенчмарка на разных ПК / T-122 приёмка с использованием бенчмарка
+- refs: T-137; T-122; CI 50739942629; CI 50739942319; 39b035f; c1f4af8; L-177
