@@ -1839,3 +1839,12 @@
 - decisions: T-137 принята окончательно; CI на main зелёный; бенчмарк готов в output/t137-benchmark; T-122 следующая (использует бенчмарк), другие задачи не начинались
 - next: Ждать указаний PO: запуск бенчмарка на разных ПК / T-122 приёмка с использованием бенчмарка
 - refs: T-137; T-122; CI 50735612898; CI 50735612805; 58693ae; 20f20f0; L-175
+
+## L-177 — 2026-12-21 — T-137 v2 принята: матрица 10 важных + 3 minor-набора, встроенный Python и one-click; output обновлён
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high)
+- task: Провести ревью PR #142 (T-137 v2), слить в main, пересобрать output/t137-benchmark со встроенным Python и one-click, проверить запуск без системного Python
+- files: tools/gfx_bench/{bench_core.py,mt_gfx_bench.py,package_bundle.py,run_gfx_bench.cmd,run_gfx_bench_oneclick.cmd,README.md,plan.example.json}; tests/tooling/test_gfx_benchmark.py; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; output/t137-benchmark (вне git)
+- checks: ревью диффа v2 (8 файлов; include/mt_api, research, docs/STATUS/log не затронуты; сеть/ИИ в инструменте отсутствуют); test_gfx_benchmark.py PASS (5844 проверки; фиктивный python.exe не запускается — причина 16-битного диалога устранена); --list default=48/full=264, покрытие 10 важных и 3 minor-наборов; package_bundle: 551 файл, 27,78 МБ, встроенный Python 3.12.4 (392 файла Lib/DLL/LICENSE) + run_gfx_bench_oneclick.cmd; проверка в урезанном PATH (C:\\Windows\\System32;C:\\Windows, без PYTHONHOME/PYTHONPATH): NO_SYSTEM_PYTHON, one-click/--list rc=0; реальный оконный smoke из output/t137-benchmark (1 конфиг, 8 кадров, bundle=light): status=ok, p99_ms/min_ms/ts мс записаны; PR #142 squash 39b035f
+- decisions: T-137 v2 принята: 10 важных настроек FPS перебираются по значениям, 13 второстепенных — 3 набора light/medium/heavy; встроенный Python 3.12.4 включён в output/t137-benchmark, запуск одним кликом через run_gfx_bench_oneclick.cmd; матрица/планы компактные (default 48 конфигов/145 прогонов, full 264/793; --plan-file лимит 5000); PR #142 слит squash 39b035f; другие задачи (T-122/T-124) не начинались
+- next: Дождаться CI на main после слияния T-137 v2, зафиксировать run-id; далее по указанию PO — прогон бенчмарка PO / T-122
+- refs: T-137; T-122; T-124; PR #140; PR #142; 58693ae; 39b035f; 56d3695; 26d88d1; output/t137-benchmark; L-174; L-175; L-176
