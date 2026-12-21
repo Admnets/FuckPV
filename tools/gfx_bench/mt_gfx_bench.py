@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -474,6 +475,110 @@ def _execute_and_log(
     return parsed["status"]
 
 
+def _execute_config(
+    exe: Path,
+    data_dir: Path,
+    work_dir: Path,
+    config: dict,
+    scenario: str,
+    frames: int,
+    timeout: float,
+    extra_args: list[str],
+) -> tuple[dict, dict]:
+    write_atomic_text(work_dir / "settings_graphics.json", core.settings_graphics_text(config["settings"]))
+    cmd = core.build_run_command(exe, data_dir, work_dir, config, scenario, frames, extra_args)
+    proc = run_mt_app(cmd, work_dir, timeout)
+    parsed = core.parse_mt_app_output(
+        proc["stdout"], proc["stderr"], proc["returncode"], proc["timed_out"]
+    )
+    if proc["launch_error"]:
+        parsed["status"] = "launch_error"
+        parsed["error_tag"] = None
+        parsed["error"] = proc["launch_error"]
+    return proc, parsed
+
+
+def _run_short(
+    args: argparse.Namespace,
+    plan: dict,
+    exe: Path,
+    data_dir: Path,
+    out_dir: Path,
+    scenario: str,
+    frames: int,
+) -> int:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "runs_short.csv"
+    need_header = not log_path.exists() or log_path.stat().st_size == 0
+    measured_total = plan["config_count"] * args.repeats
+    total = measured_total + args.warmup
+    counts: dict[str, int] = {}
+    print(
+        f"gfx_bench[short]: file={log_path} configs={plan['config_count']} "
+        f"repeats={args.repeats} warmup={args.warmup} rows={measured_total}",
+        flush=True,
+    )
+    seq = 0
+    with tempfile.TemporaryDirectory(prefix="mt_gfx_bench_") as tmp:
+        work_dir = Path(tmp)
+        with open(log_path, "a", encoding="utf-8", newline="") as csv_fh:
+            writer = csv.DictWriter(
+                csv_fh, fieldnames=core.SHORT_COLUMNS, extrasaction="ignore", lineterminator="\n"
+            )
+            if need_header:
+                writer.writeheader()
+                csv_fh.flush()
+            try:
+                if args.warmup > 0:
+                    warm_cfg = {
+                        "config_id": "WARMUP",
+                        "config_name": "base",
+                        "minor_bundle": core.match_minor_bundle(plan["base_settings"]) or "medium",
+                        "settings": plan["base_settings"],
+                    }
+                    for _ in range(args.warmup):
+                        seq += 1
+                        proc, parsed = _execute_config(
+                            exe, data_dir, work_dir, warm_cfg, scenario, frames,
+                            args.timeout, args.extra_arg,
+                        )
+                        status = parsed["status"]
+                        counts[status] = counts.get(status, 0) + 1
+                        print(
+                            f"[{seq}/{total}] warmup rc={proc['returncode']} status={status}",
+                            flush=True,
+                        )
+                for repeat in range(1, args.repeats + 1):
+                    for cfg in plan["configs"]:
+                        seq += 1
+                        proc, parsed = _execute_config(
+                            exe, data_dir, work_dir, cfg, scenario, frames,
+                            args.timeout, args.extra_arg,
+                        )
+                        row = core.short_row(cfg["settings"], parsed["metrics"])
+                        writer.writerow({key: _csv_cell(row.get(key)) for key in core.SHORT_COLUMNS})
+                        csv_fh.flush()
+                        status = parsed["status"]
+                        counts[status] = counts.get(status, 0) + 1
+                        fps = row.get("fps")
+                        print(
+                            f"[{seq}/{total}] rep={repeat} cfg={cfg['config_id']} "
+                            f"rc={proc['returncode']} status={status}"
+                            + (f" fps={fps}" if fps is not None else ""),
+                            flush=True,
+                        )
+            except KeyboardInterrupt:
+                csv_fh.flush()
+                print("gfx_bench[short]: interrupted; partial rows saved", file=sys.stderr)
+                return 130
+    ok = counts.get("ok", 0)
+    failed = total - ok
+    print(
+        f"gfx_bench[short]: done rows={measured_total} ok={ok} failed={failed} file={log_path}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="FuckPV Windows gfx-settings benchmark (local, offline, stdlib only)"
@@ -497,6 +602,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--commit", default=None)
     ap.add_argument("--no-meta-probe", action="store_true")
     ap.add_argument("--meta-probe-timeout", type=float, default=15.0)
+    ap.add_argument(
+        "--short",
+        action="store_true",
+        help="short mode: write only <out-dir>/runs_short.csv (settings + fps + metrics)",
+    )
     args = ap.parse_args(argv)
 
     try:
@@ -543,6 +653,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         _print_plan_summary(plan, scenario, frames, args.repeats, args.warmup)
+        if args.short:
+            print(f"short_log={out_dir / 'runs_short.csv'} (single file, append)")
+            print(f"exe={exe}")
+            print(f"data_dir={data_dir}")
+            print(f"short_columns={','.join(core.SHORT_COLUMNS)}")
+            if plan.get("missing_coverage"):
+                print("note: plan does not cover all dimension values (see missing_coverage)")
+            print("dry_run: no process launched, no files written")
+            return 0
         print(f"session_id={session_id} session_dir={session_dir}")
         print(f"exe={exe}")
         print(f"data_dir={data_dir}")
@@ -556,6 +675,9 @@ def main(argv: list[str] | None = None) -> int:
         print("sample_command=" + json.dumps(sample_cmd, ensure_ascii=False))
         print("dry_run: no process launched, no files written")
         return 0
+
+    if args.short:
+        return _run_short(args, plan, exe, data_dir, out_dir, scenario, frames)
 
     if session_dir.exists() and any(session_dir.iterdir()):
         print(f"gfx_bench: error: session dir exists and is not empty: {session_dir}", file=sys.stderr)

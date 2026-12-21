@@ -23,6 +23,8 @@ TOOL_FILES = (
     "mt_gfx_bench.py",
     "run_gfx_bench.cmd",
     "run_gfx_bench_oneclick.cmd",
+    "run_short.cmd",
+    "run_oneclick_short.cmd",
     "README.md",
     "plan.example.json",
 )

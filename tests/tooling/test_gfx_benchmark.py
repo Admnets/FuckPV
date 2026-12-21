@@ -1124,6 +1124,205 @@ def test_timeout_and_launch_error(chk: Checker, tool: Path, work: Path, core, ma
     chk.check("minor_bundle" in rows[0], "timeout csv minor_bundle column")
 
 
+def test_short(chk: Checker, tool: Path, work: Path, core, main_mod) -> None:
+    case = work / "short_case"
+    case.mkdir(parents=True, exist_ok=True)
+    mini_data = make_mini_data(case)
+    fake_exe, marker = make_fake_exe(case, "short")
+    out_dir = case / "short_logs"
+    plan_file = case / "plan_short.json"
+    plan_file.write_text(
+        json.dumps(
+            {
+                "plan_id": "short-test",
+                "configs": [
+                    {"config_id": "A", "config_name": "ok-25", "minor_bundle": "light",
+                     "settings": {"internal_scale_pct": 25}},
+                    {"config_id": "B", "config_name": "fail-50", "minor_bundle": "heavy",
+                     "settings": {"internal_scale_pct": 50}},
+                    {"config_id": "C", "config_name": "ok-25b", "minor_bundle": "medium",
+                     "settings": {"internal_scale_pct": 25, "window_mode": "borderless"}},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    expected_header = list(core.SHORT_COLUMNS)
+    chk.check(len(expected_header) == 28, f"short header columns={len(expected_header)}")
+    chk.check(expected_header == list(core.SHORT_SETTING_FIELDS) + list(core.SHORT_METRIC_FIELDS),
+              "short columns = 23 settings + metrics")
+    chk.check(core.SHORT_METRIC_FIELDS == ("fps", "mean_ms", "p95_ms", "p99_ms", "max_ms"),
+              f"short metric fields={core.SHORT_METRIC_FIELDS}")
+    chk.check("vsync" not in core.SHORT_SETTING_FIELDS, "short must not include vsync")
+    chk.check(len(core.SHORT_SETTING_FIELDS) == 23, "short settings count 23")
+
+    # Первый short-прогон: прогрев + 3 измеренных (один с ошибкой).
+    r = run_cmd(
+        [
+            sys.executable, str(tool), "--short", "--plan-file", str(plan_file),
+            "--exe", str(fake_exe), "--data-dir", str(mini_data),
+            "--out-dir", str(out_dir), "--repeats", "1", "--warmup", "1",
+            "--frames", "5", "--scenario", "stage4-bando", "--timeout", "10",
+            "--no-meta-probe",
+        ]
+    )
+    chk.check(r.returncode == 0, f"short rc={r.returncode}: {r.stderr}\n{r.stdout}")
+    entries = sorted(p.name for p in out_dir.iterdir())
+    chk.check(entries == ["runs_short.csv"], f"short out-dir entries={entries}")
+    chk.check(all(p.is_file() for p in out_dir.iterdir()), "short out-dir only files")
+    short_path = out_dir / "runs_short.csv"
+    raw_text = short_path.read_text(encoding="utf-8")
+    lines = raw_text.splitlines()
+    chk.check(len(lines) == 4, f"short lines={len(lines)} (header+3 measured, no warmup)")
+    with open(short_path, newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        all_rows = list(reader)
+    chk.check(all_rows[0] == expected_header, f"short header mismatch: {all_rows[0]}")
+    data_rows = all_rows[1:]
+    chk.check(len(data_rows) == 3, f"short data rows={len(data_rows)}")
+    for row in data_rows:
+        chk.check(len(row) == 28, f"short row width={len(row)}")
+    hdr = all_rows[0]
+    row_map = [dict(zip(hdr, row)) for row in data_rows]
+    first = row_map[0]
+    chk.check(first["internal_scale_pct"] == "25" and first["quality"] == "medium",
+              "short row0 scale/quality")
+    chk.check(first["osd"] == "false" and first["hud"] == "false"
+              and first["hud_scale_pct"] == "75" and first["fx_crt"] == "false",
+              f"short row0 light settings: {first}")
+    chk.check(first["resolution"] == "1920x1080" and first["window_mode"] == "window",
+              "short row0 resolution/window")
+    chk.check(first["fps"] != "" and first["mean_ms"] != "" and first["p95_ms"] != ""
+              and first["p99_ms"] != "" and first["max_ms"] != "", "short row0 metrics present")
+    fps0 = float(first["fps"])
+    mean0 = float(first["mean_ms"])
+    chk.check(abs(fps0 - 32.5) < 0.05, f"short row0 fps={fps0}")
+    chk.check(abs(mean0 - 30.769) < 0.01, f"short row0 mean_ms={mean0}")
+    chk.check(float(first["p95_ms"]) > mean0 and float(first["p99_ms"]) >= float(first["p95_ms"])
+              and float(first["max_ms"]) >= float(first["p99_ms"]), "short row0 metric order")
+    second = row_map[1]
+    chk.check(second["internal_scale_pct"] == "50" and second["fx_ca"] == "true"
+              and second["hud_scale_pct"] == "125", "short row1 heavy failed settings")
+    chk.check(second["fps"] == "" and second["mean_ms"] == "" and second["p95_ms"] == ""
+              and second["p99_ms"] == "" and second["max_ms"] == "", "short failed row empty metrics")
+    third = row_map[2]
+    chk.check(third["window_mode"] == "borderless" and third["osd"] == "true"
+              and third["visibility_contrast_strength"] == "1.5" and third["fps"] != "",
+              "short row2 medium settings/metrics")
+    for forbidden in (
+        "mt_app:", "--", "#", "config", "timestamp", "epoch", "status", "error",
+        "bundle", "light", "heavy", "WARMUP", "R000", "python", "cmd", "C:", "2026-",
+    ):
+        chk.check(forbidden not in raw_text, f"short csv contains forbidden token {forbidden!r}")
+    chk.check(len(marker.read_text(encoding="utf-8").splitlines()) == 4,
+              "short invoked fake exe 1 warmup + 3 measured")
+
+    # Повторный запуск: append в тот же единственный файл, заголовок один раз.
+    r2 = run_cmd(
+        [
+            sys.executable, str(tool), "--short", "--plan-file", str(plan_file),
+            "--exe", str(fake_exe), "--data-dir", str(mini_data),
+            "--out-dir", str(out_dir), "--limit", "1", "--repeats", "1",
+            "--warmup", "0", "--frames", "5", "--timeout", "10", "--no-meta-probe",
+        ]
+    )
+    chk.check(r2.returncode == 0, f"short append rc={r2.returncode}: {r2.stderr}")
+    entries2 = sorted(p.name for p in out_dir.iterdir())
+    chk.check(entries2 == ["runs_short.csv"], f"short append entries={entries2}")
+    with open(short_path, newline="", encoding="utf-8") as fh:
+        all_rows2 = list(csv.reader(fh))
+    chk.check(len(all_rows2) == 5, f"short append rows total={len(all_rows2)}")
+    chk.check(all_rows2[0] == expected_header, "short append header unchanged/once")
+    chk.check(sum(1 for row in all_rows2 if row == expected_header) == 1,
+              "short append header appears exactly once")
+    chk.check(all_rows2[4][0] == "25", "short appended row settings")
+
+    # dry-run / list в short-режиме не создают файлов.
+    dry_dir = case / "short_dry"
+    marker_before = len(marker.read_text(encoding="utf-8").splitlines())
+    r3 = run_cmd(
+        [
+            sys.executable, str(tool), "--short", "--dry-run", "--exe", str(fake_exe),
+            "--data-dir", str(mini_data), "--out-dir", str(dry_dir), "--no-meta-probe",
+        ]
+    )
+    chk.check(r3.returncode == 0, f"short dry-run rc={r3.returncode}: {r3.stderr}")
+    chk.check("short_log=" in r3.stdout and "runs_short.csv" in r3.stdout,
+              "short dry-run prints short log path")
+    chk.check("short_columns=" in r3.stdout and "max_ms" in r3.stdout,
+              "short dry-run prints columns")
+    chk.check("dry_run: no process launched" in r3.stdout, "short dry-run message")
+    chk.check(not dry_dir.exists(), "short dry-run must not create out-dir")
+    chk.check(len(marker.read_text(encoding="utf-8").splitlines()) == marker_before,
+              "short dry-run must not launch exe")
+    r4 = run_cmd([sys.executable, str(tool), "--short", "--list", "--plan", "default"])
+    chk.check(r4.returncode == 0 and "configs=48" in r4.stdout, "short list default 48")
+
+    # Ошибки/таймауты в short-режиме: строки пишутся, сессия продолжается.
+    case2 = work / "short_timeout"
+    mini2 = make_mini_data(case2)
+    dummy_exe = case2 / "dummy_mt_app.exe"
+    dummy_exe.write_bytes(b"dummy")
+    plan4 = case2 / "plan4.json"
+    plan4.write_text(
+        json.dumps(
+            {
+                "plan_id": "short-timeout",
+                "configs": [
+                    {"config_id": "K1", "settings": {"internal_scale_pct": 25}},
+                    {"config_id": "K2", "settings": {"internal_scale_pct": 25}},
+                    {"config_id": "K3", "settings": {"internal_scale_pct": 25}},
+                    {"config_id": "K4", "settings": {"internal_scale_pct": 25}},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    short_out2 = case2 / "short_logs"
+    calls = {"n": 0}
+    orig = main_mod.run_mt_app
+
+    def fake_run(cmd, cwd, timeout):
+        calls["n"] += 1
+        n = calls["n"]
+        if n == 2:
+            return {"stdout": "", "stderr": "", "returncode": None, "timed_out": True,
+                    "launch_error": None, "duration_ms": 5.0}
+        if n == 3:
+            return {"stdout": "", "stderr": "", "returncode": None, "timed_out": False,
+                    "launch_error": "simulated launch error", "duration_ms": 1.0}
+        return fake_ok_run_dict(cmd, cwd, timeout)
+
+    try:
+        main_mod.run_mt_app = fake_run
+        rc = main_mod.main(
+            [
+                "--short", "--plan-file", str(plan4), "--exe", str(dummy_exe),
+                "--data-dir", str(mini2), "--out-dir", str(short_out2),
+                "--repeats", "1", "--warmup", "0", "--frames", "7",
+                "--timeout", "0.1", "--no-meta-probe",
+            ]
+        )
+    finally:
+        main_mod.run_mt_app = orig
+    chk.check(rc == 0, f"short timeout rc={rc}")
+    entries3 = sorted(p.name for p in short_out2.iterdir())
+    chk.check(entries3 == ["runs_short.csv"], f"short timeout entries={entries3}")
+    with open(short_out2 / "runs_short.csv", newline="", encoding="utf-8") as fh:
+        rows3 = list(csv.reader(fh))
+    chk.check(len(rows3) == 5, f"short timeout rows={len(rows3)}")
+    chk.check(rows3[0] == expected_header, "short timeout header")
+    rmap = [dict(zip(rows3[0], row)) for row in rows3[1:]]
+    chk.check(rmap[0]["fps"] != "" and rmap[3]["fps"] != "", "short ok rows have fps")
+    for idx in (1, 2):
+        chk.check(rmap[idx]["fps"] == "" and rmap[idx]["mean_ms"] == ""
+                  and rmap[idx]["p95_ms"] == "" and rmap[idx]["p99_ms"] == ""
+                  and rmap[idx]["max_ms"] == "", f"short failed row {idx} empty metrics")
+        chk.check(rmap[idx]["internal_scale_pct"] == "25"
+                  and rmap[idx]["quality"] == "medium", f"short failed row {idx} settings")
+    chk.check(all(len(row) == 28 for row in rows3), "short timeout row width")
+
+
 def test_package(chk: Checker, package: Path, work: Path) -> None:
     mini_repo = work / "mini_repo"
     for rel in (
@@ -1169,6 +1368,8 @@ def test_package(chk: Checker, package: Path, work: Path) -> None:
         "README.md",
         "run_gfx_bench.cmd",
         "run_gfx_bench_oneclick.cmd",
+        "run_short.cmd",
+        "run_oneclick_short.cmd",
         "mt_gfx_bench.py",
         "bench_core.py",
         "plan.example.json",
@@ -1193,6 +1394,8 @@ def test_package(chk: Checker, package: Path, work: Path) -> None:
               "bundle must exclude __pycache__")
     wrapper = (dest / "run_gfx_bench.cmd").read_text(encoding="utf-8")
     oneclick = (dest / "run_gfx_bench_oneclick.cmd").read_text(encoding="utf-8")
+    short_wrapper = (dest / "run_short.cmd").read_text(encoding="utf-8")
+    short_oneclick = (dest / "run_oneclick_short.cmd").read_text(encoding="utf-8")
     readme = (dest / "README.md").read_text(encoding="utf-8")
     chk.check("python\\python.exe" in wrapper and "python" in wrapper,
               "wrapper must prefer embedded python")
@@ -1202,6 +1405,16 @@ def test_package(chk: Checker, package: Path, work: Path) -> None:
     chk.check("logs" in oneclick and "out-dir" in oneclick, "oneclick passes out-dir logs")
     chk.check("run_gfx_bench_oneclick.cmd" in readme and "python\\python.exe" in readme,
               "README documents embedded python and oneclick")
+    chk.check("python\\python.exe" in short_wrapper and "--short" in short_wrapper,
+              "run_short.cmd must prefer embedded python and pass --short")
+    chk.check("python\\python.exe" in short_oneclick and "--short" in short_oneclick,
+              "run_oneclick_short.cmd must prefer embedded python and pass --short")
+    chk.check("runs_short.csv" in short_oneclick and "pause" in short_oneclick
+              and "MT_GFX_BENCH_NO_PAUSE" in short_oneclick,
+              "one-click short must show runs_short.csv path, pause and support no-pause env")
+    chk.check("run_short.cmd" in readme and "run_oneclick_short.cmd" in readme
+              and "runs_short.csv" in readme,
+              "README documents short launchers and runs_short.csv")
     manifest = json.loads((dest / "MANIFEST.json").read_text(encoding="utf-8"))
     chk.check(bool(re.match(iso_ms_regex(), manifest["timestamp_iso"])), "manifest timestamp ms")
     paths = {item["path"]: item for item in manifest["files"]}
@@ -1217,6 +1430,8 @@ def test_package(chk: Checker, package: Path, work: Path) -> None:
     chk.check(py_info.get("license") == "python/LICENSE.txt", "manifest python license")
     chk.check("python/python.exe" in paths and "python/LICENSE.txt" in paths,
               "manifest files include python runtime")
+    chk.check("run_short.cmd" in paths and "run_oneclick_short.cmd" in paths,
+              "manifest files include short launchers")
     chk.check("python/Lib/site-packages/big.py" not in paths, "manifest excludes site-packages")
     chk.check(manifest.get("bundle_size_bytes", 0) > 0, "manifest bundle size")
 
@@ -1269,6 +1484,7 @@ def main(argv=None) -> int:
     test_metadata(chk, core, work)
     test_cli_and_logs(chk, args.tool, work, core)
     test_timeout_and_launch_error(chk, args.tool, work, core, main_mod)
+    test_short(chk, args.tool, work, core, main_mod)
     test_package(chk, args.package, work)
 
     if chk.failures:

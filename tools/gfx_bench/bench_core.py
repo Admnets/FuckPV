@@ -107,6 +107,36 @@ SNAPSHOT_FIELDS = (
     "vsync",
 )
 
+# Короткий лог runs_short.csv: только 23 значения настроек + fps + 4 ключевые
+# метрики. Без vsync (всегда 0), команд, id, повторов, timestamp и статусов.
+SHORT_SETTING_FIELDS = (
+    "internal_scale_pct",
+    "quality",
+    "post_enabled",
+    "post_optics",
+    "post_vtx",
+    "post_grade",
+    "fx_agc",
+    "fx_crt",
+    "fx_vignette",
+    "fx_dither",
+    "fx_saturation",
+    "fx_ca",
+    "visibility_mode",
+    "visibility_contrast_strength",
+    "visibility_presharp_strength",
+    "osd",
+    "hud",
+    "osd_mode",
+    "hud_scale_pct",
+    "osd_alpha_pct",
+    "camera_profile",
+    "resolution",
+    "window_mode",
+)
+SHORT_METRIC_FIELDS = ("fps", "mean_ms", "p95_ms", "p99_ms", "max_ms")
+SHORT_COLUMNS = SHORT_SETTING_FIELDS + SHORT_METRIC_FIELDS
+
 POST_PASS_BITS = (
     ("post_optics", 1),
     ("post_vtx", 2),
@@ -432,6 +462,18 @@ def settings_graphics_document(settings: dict) -> dict:
 
 def settings_graphics_text(settings: dict) -> str:
     return json.dumps(settings_graphics_document(settings), ensure_ascii=False, indent=2) + "\n"
+
+
+def short_row(settings: dict, metrics: dict | None) -> dict:
+    """Строка runs_short.csv: 23 настройки + fps + mean/p95/p99/max_ms."""
+    m = metrics or {}
+    row = {key: settings[key] for key in SHORT_SETTING_FIELDS}
+    row["fps"] = m.get("fps_mean")
+    row["mean_ms"] = m.get("mean_ms")
+    row["p95_ms"] = m.get("p95_ms")
+    row["p99_ms"] = m.get("p99_ms")
+    row["max_ms"] = m.get("max_ms")
+    return row
 
 
 # ----------------------------------------------------------------------- plan
