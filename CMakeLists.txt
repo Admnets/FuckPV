@@ -266,7 +266,8 @@ if(MT_FC_BACKEND STREQUAL "stub")
 elseif(MT_FC_BACKEND STREQUAL "cleanroom")
   # Web clean-room FC (план B2-A, ADR-021) за тем же include/mt_api/fc_sitl.h.
   mt_add_deterministic_module(fc_sitl DEPS core_math SOURCES
-    src/fc_sitl/fc_cleanroom.c src/fc_sitl/fonts/fc_osd_font_data.c)
+    src/fc_sitl/fc_cleanroom.c src/fc_sitl/fc_parity.c
+    src/fc_sitl/fonts/fc_osd_font_data.c)
 elseif(MT_FC_BACKEND STREQUAL "betaflight")
   # Desktop Betaflight 4.5.1 host-HAL (ADR-025, T-005/T-017). Первый срез:
   # submodule -> bf-src + патч-сет -> fc_sitl_bf (реальные исходники) + фасад.
@@ -778,6 +779,39 @@ if(MT_BUILD_TESTS)
   endif()
   add_test(NAME fc_sitl_unit COMMAND test_fc_sitl)
 
+  # T-130/ADR-040: приватный профиль паритета (чистые функции, без fc_ctx).
+  add_executable(test_fc_parity
+    tests/unit/test_fc_parity.c src/fc_sitl/fc_parity.c)
+  target_include_directories(test_fc_parity PRIVATE src/fc_sitl src/core/math)
+  target_link_libraries(test_fc_parity PRIVATE core_math)
+  set_target_properties(test_fc_parity PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_fc_parity PRIVATE
+      ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME fc_parity_unit COMMAND test_fc_parity)
+
+  # T-128: единый RC-центр и карта газ->мотор для cleanroom и Betaflight.
+  # stub не реализует контур управления — тест для него не регистрируется.
+  if(NOT MT_FC_BACKEND STREQUAL "stub")
+    add_executable(test_rc_center_throttle tests/unit/test_rc_center_throttle.c)
+    target_include_directories(test_rc_center_throttle PRIVATE src/fc_sitl/bf_host)
+    target_link_libraries(test_rc_center_throttle PRIVATE fc_sitl core_math)
+    set_target_properties(test_rc_center_throttle PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_rc_center_throttle PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    if(MT_FC_BACKEND STREQUAL "cleanroom")
+      target_compile_definitions(test_rc_center_throttle PRIVATE MT_FC_BACKEND_CLEANROOM=1)
+    elseif(MT_FC_BACKEND STREQUAL "betaflight")
+      target_compile_definitions(test_rc_center_throttle PRIVATE MT_FC_BACKEND_BETAFLIGHT=1)
+    endif()
+    add_test(NAME rc_center_throttle COMMAND test_rc_center_throttle)
+  endif()
+
   # T-092 / HR-002-PP4: e2e-проверка управления полётом (стики -> рейты/наклон)
   # для обеих сборок: детерминированный прогон cp_step + fc_step с идеальным IMU.
   add_executable(test_flight_control_e2e
@@ -857,6 +891,29 @@ if(MT_BUILD_TESTS)
         ${MT_TEST_WARN_AS_ERROR_FLAGS})
     endif()
     add_test(NAME fc_sitl_bf_imu_noise COMMAND test_fc_sitl_bf_imu_noise)
+
+    # T-127: e2e-сценарии RC smoothing (ранний arm/газ и высокий газ) — только
+    # betaflight-бэкенд, где реальный pt3-фильтр BF инициализируется на 1.0 с.
+    add_executable(test_fc_sitl_bf_rc_smoothing
+      tests/unit/test_fc_sitl_bf_rc_smoothing.c
+      src/app/mt_sim_fc.c
+      src/app/mt_default_desc.c)
+    target_include_directories(test_fc_sitl_bf_rc_smoothing
+      PRIVATE src/app src/fc_sitl/bf_host src/core/math)
+    target_link_libraries(test_fc_sitl_bf_rc_smoothing
+      PRIVATE fc_sitl core_physics core_math)
+    if(NOT MSVC)
+      # T-127: тест считает наклон через acosf; на Linux/libm линкуется явно,
+      # на Windows (clang-cl/MSVC) `acosf` доступен из CRT.
+      target_link_libraries(test_fc_sitl_bf_rc_smoothing PRIVATE m)
+    endif()
+    set_target_properties(test_fc_sitl_bf_rc_smoothing PROPERTIES
+      C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MT_WERROR)
+      target_compile_options(test_fc_sitl_bf_rc_smoothing PRIVATE
+        ${MT_TEST_WARN_AS_ERROR_FLAGS})
+    endif()
+    add_test(NAME fc_sitl_bf_rc_smoothing COMMAND test_fc_sitl_bf_rc_smoothing)
 
     # T-016 (AUDIT-006 A-005): информативный bench-harness (строки BENCH ... us/tick),
     # без порогов по времени; методика — docs/perf/fc_sitl.md.

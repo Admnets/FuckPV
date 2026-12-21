@@ -1930,3 +1930,365 @@ mtime `bf-src` неизменны, `up to date`), инвалидацию при 
   сборка `fc_sitl_bf` выполнена с `-DCMAKE_C_FLAGS=/clang:-Wno-error=unused-but-set-global`;
   на PR проверяются штатные CI job'ы `ci` и `betaflight-desktop`/`betaflight-windows`
   с закреплённым компилятором.
+
+---
+
+## T-127 — RC smoothing: seed pt3-фильтров в SITL (провал газа на `millis()≈1000`)
+
+**Дата:** 2026-12-20. **Ветка:** `fix/T-127-rc-smoothing-init`. **Патч-сет:** новый
+`src/fc_sitl/patches/0024-fc-rc-smoothing-sitl-seed.patch` (применяется идемпотентно через
+`prepare_betaflight`, T-106; `betaflight_prepare_idempotency_test` PASS).
+
+**Причина:** upstream `pt3FilterInit` обнуляет состояния pt3-фильтров RC smoothing в момент
+активации авто-фильтров (`millis() > 1000`). При раннем взлёте (arm 5200 = 0.65 с, throttle
+5800 = 0.725 с) `rcCommand[THROTTLE]` на ~170 тиков проваливается почти до нуля (моторы
+0.070/0.073), что на высоком газе приводит к срыву полёта.
+
+**Исправление:** в `src/main/fc/rc.c` (`processRcSmoothingFilter`) под
+`#ifdef FC_SITL_VIRTUAL_CLOCK` добавлен одноразовый `static bool smoothingSeeded`: в первом
+кадре после `filterInitialized && isRxDataNew` все состояния `filterSetpoint[i]`,
+`filterFeedforward[axis]`, `filterRcDeflection[axis]` (state/state1/state2) заполняются
+текущими входами `rxDataToSmooth[i]`, `feedforwardRaw[axis]`, `rcDeflection[axis]`. Вне SITL
+(без `FC_SITL_VIRTUAL_CLOCK`) поведение реального Betaflight 4.5.1 не меняется; до 1 с и в
+тике аллокаций нет, новых зависимостей нет.
+
+**Тест:** `tests/unit/test_fc_sitl_bf_rc_smoothing.c` (цель/ctest
+`fc_sitl_bf_rc_smoothing`, регистрация в `CMakeLists.txt` только для
+`MT_FC_BACKEND=betaflight`). Прогон `cp_step + fc_step`, `FC_GYRO_IDEAL`, `FC_IMU_EXTERNAL`,
+воздушный спавн `y=1000`, seed 1; сценарии:
+- `early_hover` (1242 мкс, arm 5200, throttle 5800, 18 000 тиков);
+- `high_1800` (1800 мкс, arm 5200, throttle 5800, 14 000 тиков);
+- `high_2000` (2000 мкс, arm 6200, throttle 7000, 14 000 тиков) — проверяется только
+  отсутствие RC-smoothing-провала (`check_stability=0`), см. открытый вопрос ниже;
+- `late_2000` (2000 мкс, arm 8400, throttle 9200, 16 000 тиков) — контрольный прогон с
+  arm/throttle после 1 с (информативные метрики).
+
+**Результаты до/после фикса (вывод теста):**
+| Сценарий | До | После |
+|---|---|---|
+| `early_hover` | gate[thr] min=0.0, min_motor=0.070, idle=168 | gate 1202..1202, min_motor=0.257, idle=0, rate 0.0030 рад/с, tilt 0.06° |
+| `high_1800` | gate[thr] min=0.0, min_motor=0.070, idle=127 | gate 1789..1789, min_motor=0.803, idle=0, rate 0.0023 рад/с, tilt 0.00° |
+| `high_2000` | gate[thr] min=0.0, min_motor=0.073, idle=122, rate 0.8638, tilt 4.15° | gate 1998..1998, min_motor=0.990, idle=0, rate 2.0272, tilt 10.25° (известная отдельная нестабильность полного газа) |
+
+Ожидаемый `rcCommand[THROTTLE]` после маппинга Betaflight (mincheck=1050):
+`1000 + (us - 1050) * 1000 / 950` — `early_hover` 1202, `high_1800` 1789, `high_2000` 1998.
+
+**Golden `hover_bf` (перегенерирован после одобрения оркестратора):** после фикса хеш
+изменился — первый mismatch на тике 8100 `0xc7a533daf98676c6` → `0x48faf11e1450ec86`,
+финальный `0x9de6277f64abd453` → **`0xa59d15027b25ce1e`** (4801 хеш). По процедуре
+`docs/perf/mt_sim.md` (§ `hover_bf`, перегенерация golden):
+- `mt_sim --headless --gen-replay tests/replays/hover_bf.mtreplay --scenario hover_bf
+  --ticks 480000 --hash-every 100` — две независимые генерации байт-в-байт;
+  `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `e59242a0c7e1417f2733f1faa99865fb239ae27ba60cdb3d6d859f6a851e02a0`.
+- `mt_sim --headless --replay tests/replays/hover_bf.mtreplay --out
+  tests/determinism/golden/hover_bf.hashes --platform windows-gcc-local --scenario
+  hover_bf` — golden 4809 строк (8 служебных + 4801 хеш), `platform=windows-gcc-local`,
+  `replay_crc32=0xf50f36fc`, SHA-256
+  `66b12b6b0ac1c769c1ee9475e4b3c7dca3dfb7e622f43cdbee1ea8273971d6aa`.
+- Три независимых replay-прогона (`--platform windows-gcc-local --scenario hover_bf`)
+  дали бит-идентичные логи: SHA-256 всех трёх `66b12b6b…`, совпадает с записанным golden.
+- `python scripts/run_determinism.py --sim build/t127-bf/mt_sim.exe --replay
+  tests/replays/hover_bf.mtreplay --golden tests/determinism/golden/hover_bf.hashes
+  --workdir <temp> --scenario hover_bf --platform windows-gcc-local` →
+  `determinism hover_bf: OK (4801 hashes)`, exit 0; ctest `det_hover_bf` PASS.
+Другие golden (`hover_fc` и 5 сценариев Stage 1) не перегенерировались и не изменились.
+
+**Открытый вопрос (вне T-127):** полный газ 2000 мкс даёт неустойчивость (пик ~2.03 рад/с,
+наклон ~10.3°) и при arm/throttle после 1 с (`late_2000`: 2.0451 рад/с, 10.30°) — это
+отдельная от RC smoothing проблема физики/полного газа, отражена в комментариях теста.
+
+**Проверки (Windows, worktree `build/t127-bf` clang-cl 19.1.7 + lld-link 19.1.7, Release,
+`MT_FC_BACKEND=betaflight`):**
+- `ctest -LE 'slow|level' -j 4`: **63/63 PASS** + 1 SKIP (`mt_app_gl_smoke`), включая
+  `det_hover_bf` (перегенерированный golden совпал); `fc_sitl_bf_rc_smoothing`,
+  `flight_control_e2e`, `fc_sitl_bf_smoke`, `betaflight_prepare_idempotency_test` PASS.
+- Cleanroom (GCC 16.2.0 MinGW, `build/t127-cr-gcc`): `ctest -LE 'slow|level' -j 4` — 53 PASS
+  + 1 SKIP (`mt_app_gl_smoke`) из 54, регрессий нет.
+- Гейты: `check_deps` OK (14 модулей); `check_flags` OK (140 детерминированных файлов,
+  `{'clang-cl': 140}`); `check_symbols --platform windows` OK (10 библиотек, 145 104
+  инструкции); `check_mojibake --root .` OK (670 файлов, 140 бинарных пропущено);
+  `git diff --check` → PASS.
+- Bench (`test_fc_sitl_bf_bench`, N=100000, checks=28/28): `bf_armed_pid` 0.720,
+  `bf_msp_crsf_rpm` 1.130, `bf_osd_bb` 0.960, `bf_imu_noise` 2.120 мкс/тик; бюджет C4
+  ≤60 мкс/тик соблюдён с большим запасом (см. `docs/perf/fc_sitl.md`).
+- CI на PR не ожидался (по регламенту волны); PR открыт с base `hy4-p0-parity`.
+
+---
+
+## T-128 (2026-12-20): единый RC-центр и карта газ→мотор (P0 паритета)
+
+**Решение PO:** 1500 мкс = ровно нулевой `rc_command` у обеих сборок; общий профиль RC/газа —
+дефолты Betaflight 4.5.1; ненулевой центр должен подсвечиваться на уровне приложения (T-134).
+`include/mt_api/fc_sitl.h` не менялся (ABI v3 / MT_API_VERSION 1.1): новый контракт — только
+через ADR-040/T-129. Ветка перебазирована на `origin/hy4-p0-parity` (`e04f8af`, включает T-138
+и T-127 с seed pt3-фильтров и перегенерированным `hover_bf`)
+
+**Файлы:** `src/fc_sitl/bf_host/fc_rc_parity.h` (новый приватный профиль), `fc_cleanroom.c`,
+патч-сет `0017-host-hal-msp-cli-crsf-dshot.patch` (CRSF-кодер host-HAL), новый патч
+`0030-rc-center-crsf.patch` (CRSF-декодер BF), `tests/unit/test_rc_center_throttle.c`,
+`CMakeLists.txt` (регистрация ctest `rc_center_throttle`), перегенерированные эталоны
+`tests/replays/hover_fc.mtreplay`, `tests/replays/hover_bf.mtreplay`,
+`tests/determinism/golden/hover_fc.hashes`, `tests/determinism/golden/hover_bf.hashes`,
+handoff/perf-документы.
+
+**Общий профиль (`fc_rc_parity.h`):** `midrc=1500`, deadband центра ±2 мкс, стик
+`(us−1500)/500`, газ `motor_cmd = 0.070 + 0.930 * clamp((us−1050)/950, 0, 1)`.
+Cleanroom использует эти функции напрямую (вместо старого `(us−1000)/1000` и idle 0.05);
+OSD показывает процент *стика* 1000..2000 → 0..100% (как BF), а не motor_cmd.
+
+**CRSF-центр (BF):** 11-битный кодер host-HAL (`host_crsf_send_frame`) теперь кодирует
+каналы в окне 1500±2 мкс одним каноническим raw 991; декодер `crsfReadRawRC` (патч 0030)
+заменяет декодированный PWM в ±2 мкс от `rxConfig()->midrc` ровно на `midrc`. Раньше
+`host_crsf_us_to_raw(1500)=991` → `0.6247712*991+881=1500.148 мкс` → постоянный setpoint
+≈0.021 dps и медленный уход BF. После фикса `rcCommand[ROLL/PITCH/YAW]` при 1500 и ±2 мкс
+ровно `0.0f` (проверено в `test_rc_center_throttle`).
+
+**Тест `rc_center_throttle` (обе сборки):** 9 точек газа 1000/1050/1100/1200/1239/1253/
+1500/1800/2000 → `motor_cmd`, центры 1500±0/2/5/10 мкс по roll/pitch/yaw, говор при 1253 мкс.
+Результаты: cleanroom **101 проверка, 0 падений**, betaflight **123 проверки, 0 падений**;
+таблица CR совпадает с профилем точно, BF — в пределах ≤0.0101 (PWM-квант 1 мкс, dyn-idle,
+sag-компенсация; Level A допуск PO 2–5%). `fc_sitl_unit` — 346 проверок, 0 падений в обеих
+сборках. `fc_step` cleanroom 0.113 мкс/тик (бюджет 60 мкс).
+
+**Golden перегенерированы (после одобрения оркестратора, процедура `docs/perf/mt_sim.md`):**
+- cleanroom `hover_fc`: старое первое расхождение на тике 2700 (`0xd86858df035760a5` →
+  `0xac76e064e7f0439c`, момент подачи газа — новая карта газа); новый финальный хеш
+  **`0x2460f92da3643505`** (было `0x6a8aa9167f7804fd`). Реплей `tests/replays/hover_fc.mtreplay`
+  38 528 Б, SHA-256 `9a66c2d4d213a6098a56e4e032c379d147de5ff75061ec35af0caa48ac03a16e`;
+  golden `tests/determinism/golden/hover_fc.hashes` (4801 хеш), SHA-256
+  `56158e54de30392fe2e974496675fede575dee7d436181fa2713838ba09d5a9d`,
+  `platform=windows-gcc-local`, `replay_crc32=0xeb3ca436`.
+- betaflight `hover_bf`: старое первое расхождение на тике 100 (`0x7799455fed64d451` →
+  `0xdad6cc62a77b1fba`, snapping CRSF-центра меняет `rcData`/`rcCommand` с тика 0; в базе уже
+  T-127 с `0xa59d15027b25ce1e`); новый финальный хеш **`0x3f88c1548340c81e`**. Реплей
+  `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `169aa9714a3f6866f39099a317dcaddf6b934163ef8c0912c713d3a3ceaa4802`; golden
+  `tests/determinism/golden/hover_bf.hashes` (4801 хеш), SHA-256
+  `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
+  `platform=windows-gcc-local`, `replay_crc32=0x37918213`.
+- Команды: `mt_sim --headless --gen-replay <replay> --scenario hover_fc|hover_bf --ticks 480000
+  --hash-every 100` и `mt_sim --headless --replay <replay> --out <golden> --platform
+  windows-gcc-local --scenario hover_fc|hover_bf`.
+- Детерминизм: по две независимые генерации каждого реплея байт-идентичны (SHA-256 совпали),
+  по три replay-прогона бит-идентичны, `run_determinism.py --scenario hover_fc` → OK (4801
+  hashes), `--scenario hover_bf` → OK (4801 hashes); `det_hover_fc`/`det_hover_bf` PASS в полном
+  `ctest`.
+
+**Гейты (clang-cl 20.1.8 + lld-link, headless без SDL, отдельные build-каталоги):**
+cleanroom `ctest -LE "slow|level" -j4` **55/55 PASS** (включая `det_hover_fc`), betaflight
+**64/64 PASS** (включая `det_hover_bf`); `check_deps` OK (14), `check_flags` OK (30 cleanroom /
+140 betaflight), `check_symbols --platform windows` OK (9 / 10 библиотек, 73 836 / 144 570
+инстр.), `check_mojibake` OK (673), `git diff --check` чистый, clang-format LLVM 19.1.7
+новые файлы и изменённые участки чистые.
+
+**Отклонения/открытые вопросы:**
+- Индикация/предупреждение о ненулевом центре в UI не реализована: `src/app/mt_app.c` и
+  `src/ui/*` вне зоны T-128; запланировано T-134. Примитив `fc_parity_center_nonzero()`
+  уже есть в общем профиле.
+- Полный ADR-040-профиль (рейты/PID/фильтры/тримы) не вводился: требуется ADR и T-129…T-131;
+  после внедрения профиля T-129 возможна согласованная перегенерация `hover_fc`/`hover_bf`.
+- T-127 (RC smoothing, уже в базе) и T-126 (IMU/калибровка) не трогались; после изменений
+  T-126 возможна последующая перегенерация golden `hover_fc`/`hover_bf` по той же процедуре.
+- Патч 0030 меняет только CRSF-декодер, патч 0017 — только CRSF-кодер; пересечений с RC
+  smoothing (0024) нет.
+
+---
+
+## T-126 — единая семантика IMU и калибровка гироскопа при ARM (паритет P0)
+
+**Дата:** 2026-12-20. **Зона:** `src/fc_sitl/fc_cleanroom.c`, `src/app/mt_sim_fc.c`,
+`tests/unit/imu_semantics.h`, `tests/unit/test_fc_sitl.c`, `tests/unit/test_fc_sitl_bf_smoke.c`.
+Контракт `include/mt_api/fc_sitl.h` **не менялся** (ABI v3, `MT_API_VERSION 1.1`) — новые
+поля `fc_config` не потребовались; при необходимости расширения профиля — ADR-040/T-129.
+
+**Решение (по решениям PO 2026-12-20 и RESEARCH-08 §4.2/§10.1 п.2):**
+- `fc_cleanroom` уважает `gyro_model`: модель шума (`bias_const` + OU + ARW + broadband)
+  работает **только** при `imu_mode == FC_IMU_INTERNAL && gyro_model != FC_GYRO_IDEAL`.
+  При `FC_GYRO_IDEAL` гироскоп отдаёт входной чистый сигнал без шума и смещения — как
+  Betaflight (`bf_imu_model.c`: `enabled = imu_mode==1 && gyro_model!=0`). Раньше
+  `fc_inject_noise` проверял только `imu_mode`, из-за чего app-конфиг (`IDEAL+INTERNAL`)
+  давал в cleanroom шум, а в Betaflight — нет.
+- Калибровка нуля гироскопа на фронте ARM для реалистичного профиля: усреднение
+  зашумлённых показаний за `FC_GYRO_CALIB_S = 0.5f` с (4000 шагов контура при 8 кГц;
+  BF `gyroCalibrationDuration=50` = 500 мс), затем вычитание оценённого смещения.
+  На завершении калибровки сбрасываются `i_term`/`d_filt`/`gyro_prev` (иначе
+  интегратор, накопленный под старое смещение, даёт остаточный момент). DISARM
+  сбрасывает состояние калибровки; следующий ARM калибруется заново. В IDEAL/
+  EXTERNAL калибровки нет — выход равен входу.
+- `fc_state_hash` дополнен состоянием калибровки (`calib_bias[3]`, `calib_samples`,
+  `calib_active`, `calib_just_done`) после RNG/bias (общий префикс с betaflight
+  не тронут); буфер хеша 256 → 288 Б.
+
+**Тест `imu_semantics`:** общее тело в `tests/unit/imu_semantics.h` вызывается из
+`fc_sitl_unit` (cleanroom) и `fc_sitl_bf_smoke` (betaflight). Проверки:
+IDEAL+INTERNAL на земле и в воздухе (10 с, 80 000 тиков) — конечные выходы,
+отпечаток `dshot[4]` не зависит от `master_seed`, гиро-вход доходит до контура,
+нет внедрённого `bias0=30 dps`; EXTERNAL — чистый сенсор, seed-инвариантен;
+ICM42688P+INTERNAL — шум активен (в cleanroom отпечаток `dshot[4]` зависит от
+seed, в betaflight — `fc_state_hash`, т.к. целочисленный выход квантуется) и в
+cleanroom калибровка на ARM убирает `bias0=30 dps` (размах `motor_cmd[4]`
+< 0.05 за последние 2 с; в betaflight синтетический bias 30 dps упирается в
+проверку small_angle при ARM, поэтому калибровочная проверка только для CR).
+`test_imu_internal_determinism` теперь явно задаёт `gyro_model=FC_GYRO_ICM42688P`
+(ранее неявно полагался на IDEAL+шум).
+
+**Проверки (Windows GCC 16.2.0, headless без SDL, `build/windows-headless-nosdl-gcc`):**
+- сборка OK; `fc_sitl_unit` **358/0 PASS**; `ctest -LE 'slow|level' -j4`
+  **55/55 PASS**, 1 skipped (GL), включая `det_hover_fc` и `rc_center_throttle`.
+- Betaflight (локально clang-cl 23.1.3 + `-Wno-error=unused-but-set-global`,
+  `build/windows-headless-bf`): `fc_sitl_bf_smoke` **135/0 PASS** (включая
+  `imu_semantics`); `ctest -LE 'slow|level' -j4` **64/64 PASS**, 1 skipped (GL),
+  включая `det_hover_bf` и `fc_sitl_bf_rc_smoothing`.
+- `check_deps` OK (14), `check_flags` OK (30 файлов, gcc), `check_symbols --platform windows`
+  OK (9 библиотек, 64 819 инструкций), `check_mojibake` OK (674 файла), `git diff --check` чистый.
+
+**Golden перегенерированы (одобрено оркестратором, процедура `docs/perf/mt_sim.md`,
+после rebase на `origin/hy4-p0-parity` a04f9ff с T-138/T-127/T-128):**
+- cleanroom `hover_fc`: tick 0 `0x7fd0b22b934e3bbc` → `0x7db9abfcfc628333` (хеш дополнен
+  состоянием калибровки), финальный хеш `0x2460f92da3643505` → **`0x1eef63128801fe52`**.
+  Реплей `tests/replays/hover_fc.mtreplay` 38 528 Б, SHA-256
+  `f5606671e84e593508c20ba56f4df49104075af963b5fa128d6ea8ebdecc8e0e`; golden
+  `tests/determinism/golden/hover_fc.hashes` (4801 хеш), SHA-256
+  `3d12884e0eaf5c71916280d71e1a7f50d215e42e15b51738d210e8b51be675a2`,
+  `platform=windows-gcc-local`, `replay_crc32=0x2e09a474`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
+  hover_fc --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
+  tests/replays/hover_fc.mtreplay --out tests/determinism/golden/hover_fc.hashes
+  --platform windows-gcc-local --scenario hover_fc`.
+- Детерминизм: две независимые генерации байт-идентичны (SHA-256 совпали), три
+  replay-прогона байт-идентичны, `scripts/run_determinism.py --scenario hover_fc` →
+  `determinism hover_fc: OK (4801 hashes)`; `ctest -R '^det_hover_fc$'` PASS.
+- `hover_bf` не трогали: после rebase `det_hover_bf` PASS (golden T-128 в базе).
+- **Открытый вопрос:** локально нет закреплённого clang-cl 20.1.8/19.1.7 — BF проверен
+  на 23.1.3 с подавлением `-Wno-error=unused-but-set-global`; финальная приёмка CI.
+
+---
+
+## T-130 — cleanroom-профиль ADR-040 (2026-12-21)
+
+**Существенное изменение поведения:** добавлен приватный `src/fc_sitl/fc_parity.h/.c`
+(профиль v1 со `struct_size`/`version`, нулевые поля = дефолты BF 4.5.1, валидация
+`MT_ERR_CONFIG`-семантики из `fc_validate_config`) и переведён контур `fc_cleanroom.c`
+на BF-единицы: рейты ACTUAL (670 dps на полном стике), PID/FF/D_MIN с BF-масштабами,
+iterm relax/TPA/anti-gravity, airmode-off mix scaling, PT1/PT2/PT3-фильтры
+(гиро LPF1 dyn 250..500 + LPF2 500, D-term 75..150 + 150, RC smoothing PT3 с seed по
+T-127), лимиты `pidSum`/`iterm`, газ `0.070+0.930*...`. Legacy `cfg.tune` сохранён как
+относительный множитель к профилю (явные старые дефолты дают множитель 1). Публичный
+`include/mt_api/*` и ABI v3 не менялись. FRD→BF маппинг гироскопа `{+1,-1,-1}` сохраняет
+знаки ADR-024/039 (roll+, pitch high → нос вниз, yaw+).
+
+**Golden `hover_fc` перегенерирован (процедура `docs/perf/mt_sim.md`, clang-cl 23.1.3,
+`build/windows-headless-nosdl`):**
+- tick 0: `0x7db9abfcfc628333` → `0x0dfe08e426930b0f`; финальный хеш
+  `0x1eef63128801fe52` → **`0xfc2df44a768b0d4e`** (после исправления AUDIT-001 A-001).
+- `tests/replays/hover_fc.mtreplay`: 38 528 Б, SHA-256
+  `e712c632d0d94a8b38e1e56031a6f36b18fb6d68bda540b1198c3ce4d1bc1ce8`.
+- `tests/determinism/golden/hover_fc.hashes`: 4801 хеш, SHA-256
+  `878a1a390134fcb3b3156750266a9b649bab9e158b9c718663423084e907db08`,
+  `platform=windows-gcc-local`, `replay_crc32=0xd59f2a9e`.
+- Две независимые генерации реплея байт-идентичны (SHA-256 совпали), три replay-прогона
+  бит-идентичны, `scripts/run_determinism.py --scenario hover_fc` →
+  `determinism hover_fc: OK (4801 hashes)`; `ctest -R '^det_hover_fc$'` PASS.
+- `hover_bf` не перегенерировался: BF-сторона в T-130 не менялась.
+
+**Проверки (Windows clang-cl 23.1.3, headless):** `test_fc_parity` 128 048/0,
+`fc_sitl_unit` 358/0, `flight_control_e2e` 131/0 (включая step 0.2/0.4/0.8/1.0 при
+thr=1253 и 1285), cleanroom `ctest -LE "slow|level" -j4` 58/58 PASS (1 skipped GL).
+`fc_step` ≈0.12 мкс/тик при 8 кГц — запас к бюджету 60 мкс. `check_deps/flags/symbols/
+mojibake` и `git diff --check` PASS. `flight_control_e2e`: roll 0.4 при висении
+mean 2.153 рад/с (цель BF 2.164), rms 0.0045; yaw совпадает с BF до насыщения.
+
+**Открытые вопросы:** T-131/BF host-HAL ещё не пишет тот же профиль в PG Betaflight;
+полный CR↔BF компаратор (T-133) и обновление приложения (T-134) — отдельные задачи.
+Генерация replay/golden выполнена локально на Windows; финальная платформа golden — CI Linux.
+
+---
+
+## T-131 — Betaflight host-HAL применяет профиль ADR-040 (2026-12-21)
+
+**Одна цель:** приватный профиль v1 пишется в реальные PG Betaflight 4.5.1,
+моторный выход получает точное float-представление, ARM/газ и readback
+«профиль → PG» покрыты тестами. Публичный `include/mt_api/*` и `fc_config` не
+меняются; пользовательский тюнинг профиля остаётся пост-MVP (отдельный ADR).
+
+**Файлы:**
+- `src/fc_sitl/bf_host/bf_host.h` — плоская POD-копия профиля
+  `bf_host_parity_cfg`, поле `bf_host_init_cfg.parity`, API
+  `bf_host_parity_apply/readback`, `bf_host_motor_float_get`, флаги
+  `BF_PARITY_FLAG_*` (0=дефолт, 1=вкл, 2=выкл). POD вместо включения
+  `fc_parity.h` принят, чтобы `fc_host.c` в bf-src не нарушал `check_deps`.
+- `src/fc_sitl/bf_host/fc_parity_bf_defaults.h` — `bf_host_parity_default()`:
+  дефолты ADR-040 без линковки `fc_parity.c` (в BF-сборке её нет).
+- `src/fc_sitl/fc_betaflight.c` — `hc.parity = bf_host_parity_default()`.
+- `src/fc_sitl/patches/0031-fc-parity-profile-pg.patch` — append-only патч:
+  запись в `controlRateProfile`/`pidProfile`/`gyroConfig`/`rxConfig`
+  (в BF 4.5.1 это «rcConfig»)/`motorConfig`/`mixerConfig`; trim+deadband в
+  CRSF-кадре; точный float мотора + целочисленный PWM; применение после
+  `readEEPROM()/activateConfig()`, до `mixerInit/pidInit/gyroInitFilters`.
+- `tests/unit/test_fc_sitl_bf_smoke.c` — readback дефолтов и кастомного
+  профиля (полный round-trip), ARM-порядок (BF отказывает ARM при газе
+  >mincheck), таблица газ→мотор для 9 значений 1000..2000 мкс.
+- `tests/fixtures/bf_configurator_e2e_transcript.hex`,
+  `tests/replays/hover_bf.mtreplay`, `tests/determinism/golden/hover_bf.hashes`
+  — перегенерированы: поведение BF изменилось по ADR-040.
+
+**Карта единиц/перечислений (важно для T-133):**
+- `rates_type=0` → `RATES_TYPE_ACTUAL`; `rcRates/rates/rcExpo` — напрямую
+  BF-значения (7/67/0); `rate_limit` ограничен BF CLI-максимумом 1998 dps
+  вместо 2000 (отклонение 0.1%).
+- PID P/I/D/F и `d_min` пишутся без масштабирования; `pid_i[1]=84` (BF 4.5.1
+  `PID_PITCH_DEFAULT.I`, восстановлено по AUDIT-001 A-001) совпадает с дефолтом BF.
+- Перечисления ADR-040 ≠ BF: `iterm_relax` 2/3 → BF 3/2 (RP_INC/RPY);
+  `iterm_relax_type` 0/1 → BF 1/0 (SETPOINT/GYRO); `tpa_mode` 0/1 → BF 1/0
+  (D/PD). Readback выполняет обратное преобразование.
+- `airmode_off_mix_scaling` не имеет отдельного PG: BF 4.5.1 LINEAR/LEGACY-
+  микшер уже масштабирует 0.5..1.0 при газе <0.5; `mixer_type` оставлен
+  BF-дефолтом.
+- Газ: `midrc=1500`, `mincheck=1050`, `minthrottle=1070`, `maxthrottle=2000`,
+  `mincommand=1000`; `motor_idle/range` = 0.070/0.930. BF считает газ
+  целочисленно `(us-1050)*1000/950` — до 1 мкс ошибки карты.
+- `rc_deadband_us=2`, `rc_trim_us[3]` применяются в виртуальном CRSF RX до
+  кодирования 11-битного канала; центр snap к `midrc`.
+
+**Моторный вывод:** `host_motor_float[]` хранит точное значение
+`PWM - idlePulse` (порядок BF RR,FR,RL,FL); `host_motor_pwm[]` остаётся
+`int16_t` с усечением — зафиксированный допуск **1 мкс**. Фасад по-прежнему
+даёт `motor_cmd = pwm/1000`, `dshot = round(motor_cmd*2047)` (контракт не
+меняется); readback-тест проверяет оба представления и таблицу газ→мотор.
+
+**Golden `hover_bf` перегенерирован по `docs/perf/mt_sim.md`:**
+- финальный хеш `0x3211afd6813a79c3` → **`0x3f88c1548340c81e`** (после A-001 совпал с каноном T-128);
+- `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `16dc7e47b819ae55a70d74e5308f5ef2fa736459c97c3140962189e0d980a4dd`;
+- `tests/determinism/golden/hover_bf.hashes` 4801 хеш, SHA-256
+  `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
+  `platform=windows-gcc-local`;
+- две генерации байт-в-байт (SHA-256 совпали), три replay байт-в-байт,
+  `scripts/run_determinism.py --scenario hover_bf` → `OK (4801 hashes)`,
+  `ctest -R '^det_hover_bf$'` PASS. Кросс-компиляторная проверка (Linux GCC)
+  — за CI `betaflight-desktop`: локально нет установленного Linux/WSL-дистрибутива.
+- `tests/fixtures/bf_configurator_e2e_transcript.hex`: `diff all` 1313 Б,
+  транскрипт 2363 Б, SHA-256
+  `a44411fb10c76c44cea6923f2aabb9162ab4112f23ba4f13def3a32871fd3269`
+  (после A-001 профиль совпадает с BF-дефолтом, отдельного `set i_pitch` нет).
+
+**Проверки (Windows clang-cl 23.1.3 local fallback, lld-link):**
+`cmake --build` PASS; betaflight `ctest -LE "slow|level" -j4` — **67/67 PASS**
+(1 SKIP GL); `fc_sitl_bf_smoke` 205/0; `test_fc_sitl_bf_bench` 28/0
+(`fc_step` armed 8k 1.010–2.840 мкс/тик ≤60); `check_deps OK (14)`,
+`check_flags OK (141)`, `check_symbols OK (10 библиотек)`, `check_mojibake OK`,
+`git diff --check` чист, `clang-format --dry-run --Werror` PASS (LLVM 23.1.3,
+100 колонок), `betaflight_prepare_idempotency_test` PASS (патч 0031 входит в
+ключ stamp prepare).
+
+**Отклонения/открытые вопросы:**
+- `rate_limit` 2000→1998 dps (BF CLI cap, санкционировано ADR-040); `pitch I` 84 (BF-дефолт, A-001 исправлен);
+  газ BF целочисленный ≤1 мкс + PWM-усечение ≤1 мкс → суммарный допуск 2 мкс
+  в тесте. Все три зафиксированы здесь, а не «подогнаны под зелёный».
+- Локальный clang-cl 23.1.3 выдаёт `-Wunused-but-set-global` на легаси-глобалы
+  `fc_host.c`/`test_fc_sitl_bf_msp.c`; CI закреплён на 20.1.8. Для локальной
+  сборки применён `/clang:-Wno-unused-but-set-variable` (только в build-каталоге,
+  не в репозитории); явные чтения для `fc_host.c` добавлены в патч 0031.
+- T-132 (yaw limit) и T-133 (e2e CR↔BF) — следующие шаги; полный CR↔BF
+  компаратор проверит Level A допуски на общем профиле.

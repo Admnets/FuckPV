@@ -25,7 +25,13 @@ void mt_sim_fc_default_config(const cp_desc* desc, uint64_t master_seed, fc_conf
     out->abi_version = FC_SITL_ABI_VERSION;
     out->master_seed = master_seed;
     out->profile = (uint8_t)FC_PROFILE_HIGH;
-    out->gyro_model = (uint8_t)FC_GYRO_IDEAL;
+    /* T-126: единый реалистичный IMU-профиль для обеих сборок (CR и BF):
+     * ICM42688P + INTERNAL => детерминированный шум из master_seed и
+     * калибровка нуля гироскопа на ARM (~500 мс). Раньше здесь было
+     * FC_GYRO_IDEAL + INTERNAL: cleanroom всё равно шумел (игнорировал
+     * gyro_model), а Betaflight — нет; hidden-непаритет устранён.
+     * Тесты задают чистый сенсор явно (FC_IMU_EXTERNAL / FC_GYRO_IDEAL). */
+    out->gyro_model = (uint8_t)FC_GYRO_ICM42688P;
     out->imu_mode = (uint8_t)FC_IMU_INTERNAL;
     out->loop_rate_hz = (uint16_t)FC_LOOP_8K;
 

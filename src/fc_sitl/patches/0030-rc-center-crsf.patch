@@ -1,0 +1,23 @@
+diff --git a/src/main/rx/crsf.c b/src/main/rx/crsf.c
+--- a/src/main/rx/crsf.c
++++ b/src/main/rx/crsf.c
+@@ -42,6 +42,7 @@
+ 
+ #include "rx/rx.h"
+ #include "rx/crsf.h"
++#include "fc_rc_parity.h"
+ 
+ #include "telemetry/crsf.h"
+ 
+@@ -588,7 +589,10 @@
+         * scale factor = (2012-988) / (1811-172) = 0.62477120195241
+         * offset = 988 - 172 * 0.62477120195241 = 880.53935326418548
+         */
+-        return (channelScale * (float)crsfChannelData[chan]) + 881;
++        /* T-128: 11-bit CRSF maps 1500 us to raw 991 -> 1500.148 us; snap
++         * the decoded centre to midrc so rcCommand is exactly zero. */
++        return fc_parity_snap_center((channelScale * (float)crsfChannelData[chan]) + 881,
++                                     rxConfig()->midrc);
+     } else {
+         /* conversion from RC value to PWM
+         * for 0x17 Subset RC frame

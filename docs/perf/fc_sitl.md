@@ -260,8 +260,160 @@ CMake/Ninja, Python 3.12.4; `-DMT_FC_BACKEND=betaflight` (`bf-src` = submodule 4
 OK (9/63143 и 10/144302 инстр.). `hover_fc`/`hover_bf` 60 с: финальные хеши `0x6a8aa9167f7804fd` /
 `0x9de6277f64abd453`; повторная генерация/прогон бит-в-бит.
 
+---
 
+## T-127 — RC smoothing: seed pt3-фильтров в SITL (2026-12-20)
 
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 19.1.7 + lld-link 19.1.7
+(`build/t127-bf`, `MT_FC_BACKEND=betaflight`), патч-сет 0001–0024. **Характер изменения:**
+одноразовая инициализация состояний pt3-фильтров RC smoothing в первом кадре после
+`filterInitialized` (`millis() > 1000`), только под `FC_SITL_VIRTUAL_CLOCK`; в установившемся
+тике дополнительных операций и аллокаций нет.
+
+| Контур (`test_fc_sitl_bf_bench`, N=100 000, checks=28/28) | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| `bf_armed_pid` | 0.720 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_msp_crsf_rpm` | 1.130 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_osd_bb` | 0.960 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_imu_noise` | 2.120 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Команда замера:** `.\build\t127-bf\test_fc_sitl_bf_bench.exe` (строки `BENCH ... us/tick`,
+`clock()/CLOCKS_PER_SEC`, armed, 8 кГц). Числа в пределах разброса T-016/T-018/T-092
+(0.690–0.840 / 1.130–1.360 / 0.960–1.370 / 2.100–2.430 мкс/тик); бюджет C4 ≤60 мкс/тик
+соблюдён с запасом >28×.
+
+**Функциональные результаты (`fc_sitl_bf_rc_smoothing`, T-127):** до фикса провал
+`rcCommand[THROTTLE]` до 0 на ~120–170 тиков при `millis()≈1000`; после фикса
+`early_hover`/`high_1800`/`high_2000` без провала (gate 1202/1789/1998, idle=0, min_motor
+0.257/0.803/0.990). Полный газ 2000 мкс остаётся нестабильным по угловой скорости
+(2.0272 рад/с, 10.25°) — отдельная проблема, не RC smoothing. Golden `hover_bf`
+перегенерирован после одобрения оркестратора по процедуре `docs/perf/mt_sim.md`: финальный
+хеш `0xa59d15027b25ce1e` (было `0x9de6277f64abd453`); `tests/replays/hover_bf.mtreplay`
+38 528 Б, SHA-256 `e59242a0c7e1417f2733f1faa99865fb239ae27ba60cdb3d6d859f6a851e02a0`;
+`tests/determinism/golden/hover_bf.hashes` (4801 хеш), SHA-256
+`66b12b6b0ac1c769c1ee9475e4b3c7dca3dfb7e622f43cdbee1ea8273971d6aa`,
+`platform=windows-gcc-local`, `replay_crc32=0xf50f36fc`. Две независимые генерации
+байт-идентичны, три replay-прогона бит-идентичны, `run_determinism.py` → OK (4801 hashes),
+`det_hover_bf` PASS в полном betaflight `ctest` 63/63 PASS + 1 SKIP. Другие golden не
+изменены. Открытый вопрос про 2000 мкс сохраняется отдельно (подробности —
+`docs/handoff/fc_sitl.md`, T-127).
+
+---
+
+## T-128 — единый RC-центр и карта газ→мотор (2026-12-20)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 20.1.8 + lld-link, headless без SDL;
+cleanroom и betaflight (`MT_FC_BACKEND=betaflight`) в отдельных build-каталогах; база —
+`origin/hy4-p0-parity` `e04f8af` (T-138, T-127). **Характер изменения:** общий профиль RC/газа
+`src/fc_sitl/bf_host/fc_rc_parity.h` (`midrc=1500`, deadband ±2 мкс, газ
+`0.070+0.930*clamp((us−1050)/950,0,1)`), CRSF-центр-снап в кодере/декодере BF; в установившемся
+тике дополнительных аллокаций/I/O нет.
+
+| Контур | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| cleanroom `fc_step` (High 8k) | 0.091–0.113 мкс/тик | ≤60 мкс/тик | PASS |
+| betaflight `test_fc_sitl_bf_bench` | 0.80 с (N=100 000) | ≤60 мкс/тик | PASS |
+
+**Golden `hover_fc`/`hover_bf` перегенерированы после одобрения оркестратора:**
+- `hover_fc`: финальный хеш `0x2460f92da3643505` (было `0x6a8aa9167f7804fd`), реплей 38 528 Б
+  SHA-256 `9a66c2d4d213a6098a56e4e032c379d147de5ff75061ec35af0caa48ac03a16e`, golden (4801 хеш)
+  SHA-256 `56158e54de30392fe2e974496675fede575dee7d436181fa2713838ba09d5a9d`,
+  `platform=windows-gcc-local`, `replay_crc32=0xeb3ca436`.
+- `hover_bf`: финальный хеш `0x3f88c1548340c81e` (было `0xa59d15027b25ce1e` после T-127), реплей
+  38 528 Б SHA-256 `169aa9714a3f6866f39099a317dcaddf6b934163ef8c0912c713d3a3ceaa4802`, golden
+  (4801 хеш) SHA-256 `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
+  `platform=windows-gcc-local`, `replay_crc32=0x37918213`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_<fc|bf>.mtreplay --scenario
+  hover_<fc|bf> --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
+  tests/replays/hover_<fc|bf>.mtreplay --out tests/determinism/golden/hover_<fc|bf>.hashes
+  --platform windows-gcc-local --scenario hover_<fc|bf>`; `run_determinism.py --scenario
+  hover_<fc|bf>`.
+- Детерминизм: 2 независимые генерации каждого реплея байт-идентичны, 3 replay-прогона
+  бит-идентичны, `run_determinism.py` → OK (4801 hashes) для обоих сценариев.
+
+**Тесты/гейты:** cleanroom `ctest -LE "slow|level" -j4` **55/55 PASS** (включая
+`det_hover_fc`), betaflight **64/64 PASS** (включая `det_hover_bf`); `rc_center_throttle` 101/123
+проверок, `fc_sitl_unit` 346/346; `check_deps` OK (14), `check_flags` OK (30 / 140 clang-cl),
+`check_symbols --platform windows` OK (9/73 836 и 10/144 570 инстр.), `check_mojibake` OK (673),
+`git diff --check` чистый. Открытый вопрос: ADR-040/T-129 (полный профиль BF) и возможная
+последующая перегенерация golden после T-126.
+
+---
+
+## T-130 — профиль ADR-040 в cleanroom (2026-12-21)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 23.1.3 + lld-link, headless без SDL;
+`build/windows-headless-nosdl`, база `hy4-p0-parity` `793612b`.
+
+| Контур | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| cleanroom `fc_step` (High 8k, armed, PID, BF-профиль) | 0.121 мкс/тик | ≤60 мкс/тик | PASS |
+| cleanroom `fc_step` (4k / 2k) | 0.073 / 0.049 мкс/тик | ≤60 мкс/тик | PASS |
+
+**Golden `hover_fc` перегенерирован после одобрения ADR-040 (процедура `docs/perf/mt_sim.md`,
+две генерации + три replay-прогона):**
+- финальный хеш `0x1eef63128801fe52` → **`0xfc2df44a768b0d4e`** (после AUDIT-001 A-001) (tick 0
+  `0x7db9abfcfc628333` → `0x0dfe08e426930b0f`).
+- реплей 38 528 Б, SHA-256
+  `e712c632d0d94a8b38e1e56031a6f36b18fb6d68bda540b1198c3ce4d1bc1ce8`;
+  golden 4801 хеш, SHA-256
+  `878a1a390134fcb3b3156750266a9b649bab9e158b9c718663423084e907db08`,
+  `platform=windows-gcc-local`, `replay_crc32=0xd59f2a9e`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_fc.mtreplay --scenario
+  hover_fc --ticks 480000 --hash-every 100`; `mt_sim --headless --replay
+  tests/replays/hover_fc.mtreplay --out tests/determinism/golden/hover_fc.hashes
+  --platform windows-gcc-local --scenario hover_fc`; `python scripts/run_determinism.py
+  --sim <mt_sim> --replay <replay> --golden <golden> --workdir <tmp> --platform
+  windows-gcc-local --scenario hover_fc` → `OK (4801 hashes)`.
+
+**Тесты/гейты:** `test_fc_parity` 128 048/0, `fc_sitl_unit` 358/0,
+`flight_control_e2e` 131/0 (step 0.2/0.4/0.8/1.0 при 1253/1285 мкс), cleanroom
+`ctest -LE "slow|level" -j4` 58/58 PASS, 1 SKIP (GL); check_deps/flags/symbols/mojibake
+и `git diff --check` PASS. `hover_bf` не менялся (T-131 — отдельная задача BF host-HAL).
+
+---
+
+## T-131 — профиль ADR-040 в Betaflight host-HAL (2026-12-21)
+
+**Окружение:** Windows 10 x64, Release/Ninja, clang-cl 23.1.3 + lld-link (локальный
+fallback; CI закреплён на 20.1.8), headless без SDL; `build-T131-bf`,
+база `hy4-p0-parity` @ `1bd1e85`.
+
+| Контур (betaflight) | Замер | Бюджет C4 | Статус |
+|---|---:|---:|---|
+| `fc_step` armed 8k, PID+фильтры+микшер (`bf_armed_pid`) | 1.010 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_msp_crsf_rpm` | 1.620 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_osd_bb` | 1.440 мкс/тик | ≤60 мкс/тик | PASS |
+| `bf_imu_noise` | 2.840 мкс/тик | ≤60 мкс/тик | PASS |
+
+`test_fc_sitl_bf_bench`: 28 проверок, 0 падений. Разбор таблицы моторного выхода
+и допусков — `docs/handoff/fc_sitl.md`, раздел T-131.
+
+**Golden `hover_bf` перегенерирован по `docs/perf/mt_sim.md` (две генерации
+байт-в-байт, три replay байт-в-байт, `run_determinism OK`):**
+- финальный хеш `0x3211afd6813a79c3` → **`0x3f88c1548340c81e`** (после A-001);
+- `tests/replays/hover_bf.mtreplay` 38 528 Б, SHA-256
+  `16dc7e47b819ae55a70d74e5308f5ef2fa736459c97c3140962189e0d980a4dd`;
+- `tests/determinism/golden/hover_bf.hashes` 4801 хеш, SHA-256
+  `cce28d3a73d1e02685fbbe25a42590d041a0cb457af61542f9f381fd9dff678f`,
+  `platform=windows-gcc-local`;
+- `tests/fixtures/bf_configurator_e2e_transcript.hex` перегенерирован:
+  `diff all` 1313 Б, транскрипт 2363 Б, SHA-256
+  `a44411fb10c76c44cea6923f2aabb9162ab4112f23ba4f13def3a32871fd3269`.
+- Команды: `mt_sim --headless --gen-replay tests/replays/hover_bf.mtreplay
+  --scenario hover_bf --ticks 480000 --hash-every 100` (×2), затем
+  `mt_sim --headless --replay tests/replays/hover_bf.mtreplay --out
+  tests/determinism/golden/hover_bf.hashes --platform windows-gcc-local
+  --scenario hover_bf` (×3, сравнение SHA-256), затем
+  `python scripts/run_determinism.py --sim <mt_sim> --replay <replay>
+  --golden <golden> --workdir <repo> --platform windows-gcc-local
+  --scenario hover_bf` → `determinism hover_bf: OK (4801 hashes)`.
+  Кросс-компиляторная проверка на GCC (Linux `betaflight-desktop`) — за CI.
+
+**Тесты/гейты:** betaflight `ctest -LE "slow|level" -j4` 67/67 PASS (1 SKIP GL),
+включая `det_hover_bf`, `fc_sitl_bf_smoke` 205/0, `betaflight_prepare_idempotency_test`;
+`check_deps OK (14)`, `check_flags OK (141)`, `check_symbols OK (10 библиотек)`,
+`check_mojibake OK`, `git diff --check` чист, `clang-format --dry-run --Werror` PASS.
 ## T-121 (2026-12-21): вклад `fc_step` в CPU-кадр bando (код не менялся)
 
 **Замер в составе `mt_app` (Windows, clang-cl 20.1.8, headless `stage4-bando --frames 600

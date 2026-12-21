@@ -4,9 +4,8 @@
  * Детерминированно (cp_step + fc_step, идеальный IMU без шума) для обеих
  * сборок (cleanroom и betaflight) проверяется:
  *   - знак и масштаб установившейся угловой скорости по roll/pitch/yaw
- *     относительно желаемой по рейтам (cleanroom: 8/8/5 рад/с; Betaflight:
- *     дефолтная кривая ACTUAL rates 70 dps center + 600 dps^2 movement,
- *     max 670 dps);
+ *     относительно желаемой по рейтам (T-130/ADR-040: обе сборки используют
+ *     кривую ACTUAL rates 70 dps center + 600 dps^2 movement, max 670 dps);
  *   - направление стика PITCH: высокий стик (вперёд) = нос вниз (-y FRD);
  *   - фактический наклон (угол поворота между q_start и q_end) против
  *     интеграла желаемой угловой скорости;
@@ -62,22 +61,14 @@ static fc_rc_input make_rc(uint16_t thr, uint16_t roll, uint16_t pitch, uint16_t
 /* Желаемая угловая скорость в FRD (рад/с) по стику (signed, -1..+1). */
 static float desired_rate(const case_t* c) {
     float s = (float)c->sign * c->mag;
-    float pitch_sign = -1.0f; /* высокий стик PITCH = нос вниз */
-#if defined(MT_FC_BACKEND_BETAFLIGHT)
-    /* Betaflight 4.5.1 default rateprofile: ACTUAL, rcRate=7 (70 dps center),
-     * rates=67 (670 dps max), expo=0: rate = s*70 + max(0,670-70)*s^2 dps. */
+    /* Betaflight 4.5.1 / ADR-040: ACTUAL, rcRate=7 (70 dps center),
+     * rates=67 (670 dps max), expo=0: rate = s*70 + sign(s)*600*s^2 dps.
+     * Cleanroom повторяет ту же кривую с T-130. */
     float a = fabsf(s);
     float dps = s * 70.0f + ((s > 0.0f) ? 1.0f : -1.0f) * 600.0f * a * a;
     float rate = dps * (3.14159265358979323846f / 180.0f);
-    if (c->axis == 1) rate = -rate;
-    return rate;
-#else
-    float max_rate = (c->axis == 2) ? 5.0f : 8.0f;
-    float rate = s * max_rate;
     if (c->axis == 1) rate = -rate; /* pitch: высокий стик = нос вниз */
     return rate;
-#endif
-    (void)pitch_sign;
 }
 
 static void quat_dot_abs(const mt_quat* a, const mt_quat* b, float* w) {
@@ -85,7 +76,13 @@ static void quat_dot_abs(const mt_quat* a, const mt_quat* b, float* w) {
     if (*w < 0.0f) *w = -*w;
 }
 
-static int run_case(const case_t* c) {
+static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_override,
+                       int check_angle);
+
+static int run_case(const case_t* c) { return run_case_ex(c, 0u, 8000, 1); }
+
+static int run_case_ex(const case_t* c, uint16_t hover_override, int hold_override,
+                       int check_angle) {
     cp_desc d;
     mt_default_desc(&d);
     d.spawn_pos.x = 0.0f;
@@ -127,15 +124,16 @@ static int run_case(const case_t* c) {
         return 0;
     }
 
+    const uint16_t hover_us = hover_override ? hover_override :
 #if defined(MT_FC_BACKEND_BETAFLIGHT)
-    const uint16_t hover_us = 1256u;
+                              1256u;
 #else
-    const uint16_t hover_us = 1285u;
+                              1285u;
 #endif
     const int t_arm = 6200;
     const int t_thr = 7000;
     const int t_stick = 12000;
-    const int t_len = 8000;   /* 1.0 c удержания */
+    const int t_len = hold_override ? hold_override : 8000; /* 1.0 c удержания */
     const int t_total = t_stick + t_len + 8000;
 
     cp_state st;
@@ -252,7 +250,9 @@ static int run_case(const case_t* c) {
            (double)max_cross, (double)pre_max, (double)post_max);
 
     char msg[160];
-    const float track_tol = 0.20f; /* 20% от желаемой скорости */
+    /* T-130: большие стики упираются в физический предел по тяге, поэтому
+     * для них проверяем знак/устойчивость, а не точное слежение. */
+    const float track_tol = fabsf(want) > 5.0f ? 0.50f : 0.20f;
     snprintf(msg, sizeof(msg), "%s %+.2f: sign of rate", axn, (double)(c->sign * c->mag));
     CHECK(mean * want > 0.0f, msg);
     snprintf(msg, sizeof(msg), "%s %+.2f: rate tracks desired (mean=%.3f want=%.3f)",
@@ -264,9 +264,11 @@ static int run_case(const case_t* c) {
     snprintf(msg, sizeof(msg), "%s %+.2f: steady rate (no oscillation, rms=%.4f)",
              axn, (double)(c->sign * c->mag), (double)rms);
     CHECK(rms <= 0.15f * fabsf(want) + 0.02f, msg);
-    snprintf(msg, sizeof(msg), "%s %+.2f: attitude change matches integral (angle=%.3f want=%.3f)",
-             axn, (double)(c->sign * c->mag), (double)angle, (double)want_angle);
-    CHECK(fabsf(angle - want_angle) <= 0.25f * want_angle + 0.05f, msg);
+    if (check_angle) {
+        snprintf(msg, sizeof(msg), "%s %+.2f: attitude change matches integral (angle=%.3f want=%.3f)",
+                 axn, (double)(c->sign * c->mag), (double)angle, (double)want_angle);
+        CHECK(fabsf(angle - want_angle) <= 0.25f * want_angle + 0.05f, msg);
+    }
     snprintf(msg, sizeof(msg), "%s %+.2f: cross-axis coupling (%.3f)",
              axn, (double)(c->sign * c->mag), (double)max_cross);
     CHECK(max_cross <= 0.25f * fabsf(want) + 0.05f, msg);
@@ -305,6 +307,17 @@ int main(void) {
     );
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!run_case(&cases[i])) g_fails++;
+    }
+
+    /* T-130/ADR-040: запас устойчивости на рабочих точках висения. Импульс
+     * 1.0 с; угол не проверяется (для s>=0.8 он превышает 60°). */
+    const float mags[4] = { 0.2f, 0.4f, 0.8f, 1.0f };
+    const uint16_t hovers[2] = { 1253u, 1285u };
+    for (size_t h = 0; h < 2; h++) {
+        for (size_t m = 0; m < 4; m++) {
+            case_t sc = { 0, 1, mags[m] };
+            if (!run_case_ex(&sc, hovers[h], 8000, 0)) g_fails++;
+        }
     }
     printf("== checks=%d fails=%d ==\n", g_checks, g_fails);
     if (g_fails == 0) printf("ALL TESTS PASSED\n");

@@ -312,19 +312,18 @@ PASS; `level_race_ring_test` 291/0, `level_bando_fast` 52/0; full double-run —
 ## 10. T-079: гейт гигиены кодировки encoding_hygiene_test
 
 **Дата:** 2026-12-18. **Задача:** T-079 (внеплановый техдолг). **Зона:** текстовые файлы
-репозитория (кроме 
-esearch/, 	hird_party/, .git/, uild/, output/, .multitool/,
-.gigatool/), CMakeLists.txt, scripts/check_mojibake.py, 	ests/tooling/,
-docs/handoff/ci_testing.md.
+репозитория (кроме `research/`, `third_party/`, `.git/`, `build/`, `output/`,
+`.multitool/`, `.gigatool/`), `CMakeLists.txt`, `scripts/check_mojibake.py`,
+`tests/tooling/`, `docs/handoff/ci_testing.md`.
 
 - **Исправлено:** mojibake (UTF-8, прочитанный как Windows-1251) в 6 файлах — только символы
-  комментариев/докстрингов, код и данные не менялись: 	ools/gen_osd_font.py (32 строки),
-  src/fc_sitl/fonts/fc_osd_font_data.c (4), src/fc_sitl/fonts/fc_osd_font_data.h (4),
-  shaders/src/alpha_test.glsl (2), shaders/src/world_lightmap.glsl (1),
-  src/render/rr_cpu_api.c (1). 	ools/gen_osd_font.py --out <tmp> воспроизводит
-  c_osd_font_data.{c,h} байт-в-байт; байты шрифта не изменены.
-- **Гейт:** scripts/check_mojibake.py (stdlib) сканирует отслеживаемые файлы
-  (git ls-files -z, фолбэк — обход дерева с теми же исключениями). Пропускает бинарные
+  комментариев/докстрингов, код и данные не менялись: `tools/gen_osd_font.py` (32 строки),
+  `src/fc_sitl/fonts/fc_osd_font_data.c` (4), `src/fc_sitl/fonts/fc_osd_font_data.h` (4),
+  `shaders/src/alpha_test.glsl` (2), `shaders/src/world_lightmap.glsl` (1),
+  `src/render/rr_cpu_api.c` (1). `tools/gen_osd_font.py --out <tmp>` воспроизводит
+  `fc_osd_font_data.{c,h}` байт-в-байт; байты шрифта не изменены.
+- **Гейт:** `scripts/check_mojibake.py` (stdlib) сканирует отслеживаемые файлы
+  (`git ls-files -z`, фолбэк — обход дерева с теми же исключениями). Пропускает бинарные
   расширения и файлы с NUL; текстовый файл с невалидным UTF-8 — ошибка. Детектирует:
   CP1251-as-UTF8 (пары Р/С + символы cp1251 0x80..0xBF, трёхсимвольные последовательности
   пунктуации, round-trip cp1251 -> UTF-8), Latin1/CP1252-as-UTF8 (Ð/Ñ/Ã + продолжение,
@@ -332,23 +331,112 @@ docs/handoff/ci_testing.md.
   файла и U+FFFD. Паттерн засчитывается только при полном покрытии не-ASCII-сегмента, поэтому
   обычная кириллица и типографика («—», ««»», «°», «№», «ё», «µ», «±», «€», буквы «Р»/«С» в
   кавычках) не дают ложных срабатываний. Узкое исключение: цитата-образец в строке T-079
-  docs/STATUS.md (файл ведёт оркестратор). Вывод — файл:строка: mojibake [тип] фрагмент;
-  код возврата 1 при находках, --json-out для отчёта.
-- **Тест:** 	ests/tooling/test_encoding_hygiene.py — самотест детектора (16 проверок:
+  `docs/STATUS.md` (файл ведёт оркестратор). Вывод — `файл:строка: mojibake [тип] фрагмент`;
+  код возврата 1 при находках, `--json-out` для отчёта.
+- **Тест:** `tests/tooling/test_encoding_hygiene.py` — самотест детектора (16 проверок:
   образец T-079, CP1251/Latin1 mojibake, BOM в середине, U+FFFD, невалидный UTF-8; чистая
   русская/английская речь и типографика) + полный скан репозитория. Зарегистрирован в
-  CMakeLists.txt как encoding_hygiene_test в default-наборе (без меток slow/level,
+  `CMakeLists.txt` как `encoding_hygiene_test` в default-наборе (без меток slow/level,
   работает на всех платформах, включая WASM и ARM64).
-- **Совместимость теста шейдеров:** 	ests/tooling/test_shader_gen.py сравнивает
-  shaders/src/world_lightmap.glsl/lpha_test.glsl с архивом 
-esearch/; архив не
+- **Совместимость теста шейдеров:** `tests/tooling/test_shader_gen.py` сравнивает
+  `shaders/src/world_lightmap.glsl`/`alpha_test.glsl` с архивом `research/`; архив не
   редактируется и содержит mojibake в комментариях, поэтому обе стороны нормализуются
   (cp1251 -> UTF-8) перед сравнением. Логика проверок не менялась.
+- **Проверки:** `python scripts/check_mojibake.py` → OK (532 текстовых файла, 82 бинарных
+  пропущено); `ctest -LE slow -j 4` → 45/45 PASS; `check_deps.py`/`check_flags.py`/
+  `check_symbols.py` → OK.
+
+## 11. T-138: детекторы артефактов генерации LLM в check_mojibake
+
+**Дата:** 2026-12-20. **Задача:** T-138 (запрос PO). **Зона:** `scripts/check_mojibake.py`,
+`tests/tooling/test_encoding_hygiene.py`, `docs/handoff/ci_testing.md`.
+
+### 11.1 Категории находок
+
+Гейт `scripts/check_mojibake.py` сохранён и расширен: прежние виды (`cp1251-as-utf8`,
+`latin1-as-utf8`, `cp1252-as-utf8`, `utf8-bom-midfile`, `replacement-char`, невалидный
+UTF-8) работают без регресса. Добавлены четыре детерминированных вида:
+
+| Вид | Что ловит |
+|---|---|
+| `llm-cjk` | CJK-иероглифы, хирагана, катакана, хангыль, бопомофо и полноширинные формы: диапазоны U+1100..U+11FF, U+3000..U+303F, U+3040..U+30FF, U+3100..U+318F, U+3400..U+4DBF, U+4E00..U+9FFF, U+A960..U+A97F, U+AC00..U+D7FF, U+F900..U+FAFF, U+FF00..U+FFEF; серия подряд идёт одной находкой |
+| `llm-mixed-script` | слово из букв, в котором одновременно есть кириллица и латиница; греческие технические обозначения (`Δ`, `Σ`, `μ`, `φ`) не считаются смешением, потому что греческий алфавит — не кириллица и не латиница |
+| `llm-homoglyph` | латинский гомоглиф (`a`, `o`, `c`, `y`, `x`, `e`, `p`, `i`, `m`, `t`, `k`, `n`, `b`, `h`, `s` в обоих регистрах) внутри иначе кириллического слова (кириллицы не меньше, чем латиницы) |
+| `llm-zero-width` | невидимые формат-символы U+200B, U+200C, U+200D, U+2060, U+00AD, U+200E, U+200F |
+
+Типографика «—», ««»», «°», «№», «ё», «µ», «±», «€», обычная кириллица/латиница,
+пути и дефисные термины вида `API-ключ` / `JSON-файл` / `Wi-Fi`, а также греческие
+обозначения `Δpos`, `μS`, `ΣT`, `Δmouse`, `cosφ`, `Σthrust` не дают срабатываний.
+
+### 11.2 Запуск
+
+```powershell
+# полный скан репозитория (коды возврата 0 — чисто, 1 — находки, 2 — ошибка входа)
+python scripts/check_mojibake.py
+# отчёт JSON: схема version 2, поля checked/skipped_binary/ok/errors/counts_by_kind
+python scripts/check_mojibake.py --json-out build/hygiene.json
+# самотест + полный скан (он же ctest encoding_hygiene_test)
+python tests/tooling/test_encoding_hygiene.py --script scripts/check_mojibake.py --root .
+ctest --test-dir <build> -R '^encoding_hygiene_test$'
+```
+
+`--json-out` сохраняет прежние поля и добавляет `counts_by_kind` (словарь вид → число
+находок); `version` поднят с 1 до 2. Вывод ошибок: `файл:строка: mojibake|llm-artifact [вид]
+фрагмент`; `mojibake` — для старых видов, `llm-artifact` — для новых.
+
+### 11.3 Исключения и узкие KNOWN_ALLOWED
+
+- Каталоги и расширения: без изменений — `research/`, `third_party/`, `.git/`, `build/`,
+  `output/`, `.multitool/`, `.gigatool/`, бинарные расширения и файлы с NUL-байтом.
+- `KNOWN_ALLOWED` в `scripts/check_mojibake.py`: словарь «относительный путь → точные
+  подстроки». Подстроки маскируются только в указанном файле и только в точном виде;
+  широких исключений по каталогам или «все mixed-script в docs» нет. Все подстроки
+  записаны через `\uXXXX`-экранирование, чтобы сам скрипт не нарушал гейт.
+- Уже существующие артефакты в файлах других зон (гейт их не правит) — точные записи в
+  `KNOWN_ALLOWED`, вынесены владельцам на отдельную уборку:
+  - `docs/STATUS.md:1005` — одно смешанное слово;
+  - `docs/ORCHESTRATOR_LOG.md:1514` — пять смешанных слов в записи L-163 (baseline-цитата);
+  - `docs/audit/AUDIT-007b-stage3-final.md:27` — одно смешанное слово;
+  - `docs/current_research/02_level_race_ring/report.md:103` — одно смешанное слово;
+  - `docs/current_research/08_flight_control_parity/report.md:249` — одно смешанное слово;
+  - `docs/current_research/09_9600gt_perf/frames_visibility/FRAMES.md:51` — одно смешанное слово;
+  - `docs/handoff/render_retro.md:3167,3169` — два смешанных слова;
+  - `src/core/body/cb_integrator.c:232` — одно смешанное слово в комментарии;
+  - `tests/unit/test_core_powertrain.c:653` — одно смешанное слово в комментарии.
+- CJK-символов и невидимых формат-символов в отслеживаемом дереве на момент T-138 нет.
+
+### 11.4 Стоимость прогона и тесты
+
+- Полный скан 668 отслеживаемых файлов (Windows, Python 3.12): 1,7–1,9 с (скрипт),
+  весь `encoding_hygiene_test` 2,4–3,5 с; микробенчмарк 10 000 синтетических строк —
+  0,7–0,9 с при пороге 2 с (порог с запасом, без привязки к железу).
+- `tests/tooling/test_encoding_hygiene.py` (71 проверка): синтетические позитивы/негативы
+  для всех видов (образцы собираются через `\uXXXX`/`chr()`, без литеральных артефактов в
+  исходнике), негативы на типографику и греческие обозначения, проверка `KNOWN_ALLOWED`,
+  невалидный UTF-8/бинарник, AST-проверка «только stdlib и без сети/LLM; subprocess —
+  только `git ls-files`», микробенчмарк, схема JSON `version 2` + `counts_by_kind`, полный
+  скан репозитория (`checked > 100`). Новых зависимостей, ИИ и сетевых вызовов нет.
+- Регистрация в `CMakeLists.txt` не менялась: тот же `encoding_hygiene_test` в
+  default-наборе (без меток `slow`/`level`), без новых CMake-целей.
+
+### 11.5 Порядок добавления нового исключения
+
+1. Убедиться, что находка — не новый баг, а задокументированный существующий артефакт
+   в чужой зоне (свой файл лучше просто исправить).
+2. Добавить в `KNOWN_ALLOWED` запись только для точного относительного пути и только
+   точную подстроку-фрагмент (через `\uXXXX`-экранирование) с комментарием-причиной
+   (почему исключение и кто владелец файла).
+3. Не добавлять исключения по каталогам, маскам или целым видам находок.
+4. Добавить `file:line` в список на уборку (этот раздел / отчёт задачи) и передать
+   владельцу зоны; после исправления владельцем — удалить запись из `KNOWN_ALLOWED`.
+5. Прогнать `python scripts/check_mojibake.py` (OK) и
+   `python tests/tooling/test_encoding_hygiene.py --script scripts/check_mojibake.py --root .`
+   (ALL TESTS PASSED) перед коммитом.
 - **Проверки:** python scripts/check_mojibake.py → OK (532 текстовых файла, 82 бинарных
   пропущено); ctest -LE slow -j 4 → 45/45 PASS; check_deps.py/check_flags.py/
   check_symbols.py → OK.
 
-## 11. T-111: опциональный кэш submodule Betaflight 4.5.1 в `betaflight.yml`
+## 12. T-111: опциональный кэш submodule Betaflight 4.5.1 в `betaflight.yml`
 
 **Дата:** 2026-12-21. **Задача:** T-111 (P3 из `docs/current_research/07_build_speedup/report.md`
 §3.2/§10.1). **Зона:** `.github/workflows/betaflight.yml`, `docs/handoff/ci_testing.md`.
@@ -427,7 +515,7 @@ git submodule update` и тот же SHA после клона. Во всех п
   зона T-125, не затрагивалась). Повторный PR-прогон на `f46b8c5` (50702951707) — зелёный.
 - Локальные проверки: `python -c "import yaml; yaml.safe_load(open('.github/workflows/betaflight.yml'))"`
   → PASS; `bash -n` init-скрипта → PASS; `git diff --check` → PASS.
-## 12. T-109: пилот внешнего кэша компиляции (sccache)
+## 13. T-109: пилот внешнего кэша компиляции (sccache)
 
 **Дата:** 2026-12-21. **Задача:** T-109 (Queue 2 ускорения сборки). **Зона:** `CMakeLists.txt`,
 `CMakePresets.json`, `.github/workflows/{ci,betaflight}.yml`, `docs/DEV_SETUP.md`,
@@ -491,7 +579,7 @@ git submodule update` и тот же SHA после клона. Во всех п
   реальный эффект и hit/miss в CI подтвердит один прогон на main (шаг Build 13–20 с,
   доминируют тесты).
 
-## 13. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
+## 14. T-110: обрезка SDL3 (ускорение сборки, Queue 2)
 
 **Дата:** 2026-12-21. **Задача:** T-110. **Зона:** `CMakeLists.txt`, `docs/DEV_SETUP.md`,
 `docs/handoff/ci_testing.md`. Цель — отключить неиспользуемые проектом подсистемы SDL3 без
@@ -545,7 +633,7 @@ Tray нет. `SDL_HIDAPI=ON`, `SDL_HIDAPI_LIBUSB=OFF`, `SDL_VIDEO/JOYSTICK/EVENT
   в проекте 20.1.8 в этой среде отсутствовал, поэтому clang-проверка выполнена на 23.1.3
   (T-105 pragma делает сборку `rr_core.c` безопасной); GCC 16.2.0 — основной тулчейн замеров.
 
-## 14. T-112: job `linux-x64-sdl` — SDL3 desktop (nightly/manual)
+## 15. T-112: job `linux-x64-sdl` — SDL3 desktop (nightly/manual)
 
 **Дата:** 2026-12-21. **Задача:** T-112 (покрытие CI, Queue 2, P3). **Зона:** `.github/workflows/ci.yml`
 (новый job-блок), `docs/handoff/ci_testing.md`, `docs/DEV_SETUP.md`.

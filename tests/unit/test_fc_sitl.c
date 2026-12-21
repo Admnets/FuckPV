@@ -9,6 +9,10 @@
 #include "mt_api/fc_sitl.h"
 #include "mt_api/core_math.h"
 
+#ifdef MT_FC_SITL_CLEANROOM
+#include "imu_semantics.h"
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -250,10 +254,13 @@ static void tune_run(const fc_tune_params* tune, float* sig, fc_outputs* last) {
         *sig = 0.0f;
         return;
     }
+    /* T-130: BF feedforward работает на изменении стика, а не на постоянном
+     * отклонении; переключаем roll каждые 256 тиков, чтобы kff был виден. */
     fc_rc_input rc = make_rc(1500u, 1600u, 1520u, 1530u, 2000u);
-    fc_set_rc(c, &rc);
     float acc = 0.0f;
-    for (uint64_t t = 0; t < 800u; t++) {
+    for (uint64_t t = 0; t < 20000u; t++) { /* >1 c: RC smoothing и FF активны */
+        rc.rc_us[0] = ((t % 256u) < 128u) ? 1600u : 1500u;
+        fc_set_rc(c, &rc);
         float gx = ((t % 64u) < 32u) ? 0.15f : -0.15f;
         fc_sensors s = make_sensors(t, gx, -0.05f, 0.03f);
         fc_outputs out;
@@ -1252,8 +1259,17 @@ static void test_nan_inputs(void) {
     fc_destroy(b);
 }
 
+static void test_imu_semantics(void) {
+    /* T-126: общий контракт-тест (IDEAL+INTERNAL — чистый сенсор; реалистичный
+     * профиль — шум и калибровка на ARM). Тело в tests/unit/imu_semantics.h. */
+    imu_semantics_run("cleanroom", &checks, &fails, 1);
+}
+
 static void test_imu_internal_determinism(void) {
     fc_config cfg = make_cfg();
+    /* T-126: шум включается только для реалистичного профиля; IDEAL теперь
+     * отключает модель (как в Betaflight), поэтому задаём модель явно. */
+    cfg.gyro_model = (uint8_t)FC_GYRO_ICM42688P;
     cfg.imu_mode = (uint8_t)FC_IMU_INTERNAL;
     cfg.imu.gyro_arw_dps_sqrthz = 0.0028f;
     cfg.imu.gyro_bias_instability_dps = 0.01f;
@@ -1384,6 +1400,7 @@ int main(void) {
     test_loop_rates();
     test_nan_inputs();
     test_imu_internal_determinism();
+    test_imu_semantics();
     test_benchmark();
 #else
     printf("-- stub backend (contract/lifecycle only) --\n");
