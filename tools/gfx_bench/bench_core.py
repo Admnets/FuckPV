@@ -37,7 +37,8 @@ DEFAULT_REPEATS = 3
 DEFAULT_WARMUP = 1
 DEFAULT_TIMEOUT_S = 180.0
 FORCED_VSYNC = 0
-MAX_PLAN_CONFIGS = 20000
+MAX_PLAN_CONFIGS = 5000
+DEFAULT_MINOR_BUNDLES = ("light", "medium", "heavy")
 
 RESOLUTIONS = {
     "1280x720": 0,
@@ -120,57 +121,147 @@ POST_FX_BITS = (
     ("fx_ca", 32),
 )
 
-# 23 пункта настроек графики (settings_graphics.json). Для многозначных
-# пунктов — 3 значения (минимум/середина/максимум или ключевые), для
-# булевых — оба состояния. VSync принудительно 0 и в матрицу не входит.
+# 10 самых важных настроек FPS (settings_graphics.json): каждая перебирается
+# по значениям (2-3 значения). VSync принудительно 0 и в матрицу не входит.
 DIMENSIONS = (
     {"name": "internal_scale_pct", "values": [25, 50, 125]},
     {"name": "quality", "values": ["low", "medium", "high"]},
+    {"name": "resolution", "values": ["1280x720", "1920x1080", "2560x1440"]},
+    {"name": "window_mode", "values": ["window", "borderless", "fullscreen"]},
     {"name": "post_enabled", "values": [True, False]},
     {"name": "post_optics", "values": [True, False]},
     {"name": "post_vtx", "values": [True, False]},
     {"name": "post_grade", "values": [True, False]},
-    {"name": "fx_agc", "values": [True, False]},
-    {"name": "fx_crt", "values": [True, False]},
-    {"name": "fx_vignette", "values": [True, False]},
-    {"name": "fx_dither", "values": [True, False]},
-    {"name": "fx_saturation", "values": [True, False]},
-    {"name": "fx_ca", "values": [True, False]},
     {"name": "visibility_mode", "values": ["off", "contrast", "contrast_presharp"]},
-    {"name": "visibility_contrast_strength", "values": [0.0, 1.0, 2.0]},
-    {"name": "visibility_presharp_strength", "values": [0.0, 1.0, 2.0]},
-    {"name": "osd", "values": [True, False]},
-    {"name": "hud", "values": [True, False]},
-    {"name": "osd_mode", "values": ["readable", "realistic"]},
-    {"name": "hud_scale_pct", "values": [75, 100, 125]},
-    {"name": "osd_alpha_pct", "values": [0, 50, 100]},
-    {"name": "camera_profile", "values": [0, 2, 4]},
-    {"name": "resolution", "values": ["1280x720", "1920x1080", "2560x1440"]},
-    {"name": "window_mode", "values": ["window", "borderless", "fullscreen"]},
+    {"name": "fx_crt", "values": [True, False]},
 )
 DIMENSION_NAMES = tuple(d["name"] for d in DIMENSIONS)
 DEFAULT_DIMENSION_VALUES = {d["name"]: list(d["values"]) for d in DIMENSIONS}
+
+# 13 наименее важных настроек: не перебираются поштучно, а задаются тремя
+# предустановленными наборами (minor bundles) с разным влиянием на FPS.
+MINOR_SETTING_NAMES = (
+    "fx_agc",
+    "fx_vignette",
+    "fx_dither",
+    "fx_saturation",
+    "fx_ca",
+    "visibility_contrast_strength",
+    "visibility_presharp_strength",
+    "osd",
+    "hud",
+    "osd_mode",
+    "hud_scale_pct",
+    "osd_alpha_pct",
+    "camera_profile",
+)
+
+MINOR_BUNDLES = {
+    "light": {
+        "description": (
+            "Минимальная нагрузка: все минорные эффекты выключены, visibility strength 0, "
+            "OSD/HUD выключены, HUD 75%, alpha 0%, camera P1 (0)."
+        ),
+        "expected_fps_impact": (
+            "Наибольший FPS среди наборов (наименьшая стоимость): нет минорных эффектов "
+            "постобработки и полноэкранного UI/OSD (по D-40 отключение HUD/OSD экономит "
+            "fill-rate 1080p, примерно до 5-8 мс на 9600 GT; на современных GPU меньше)."
+        ),
+        "values": {
+            "fx_agc": False,
+            "fx_vignette": False,
+            "fx_dither": False,
+            "fx_saturation": False,
+            "fx_ca": False,
+            "visibility_contrast_strength": 0.0,
+            "visibility_presharp_strength": 0.0,
+            "osd": False,
+            "hud": False,
+            "osd_mode": "realistic",
+            "hud_scale_pct": 75,
+            "osd_alpha_pct": 0,
+            "camera_profile": 0,
+        },
+    },
+    "medium": {
+        "description": (
+            "Базовый профиль Performance (T-114): минорные эффекты выключены, visibility "
+            "contrast 1.5 / presharp 1.0, OSD/HUD включены (100%/80%, readable), camera P1 (0)."
+        ),
+        "expected_fps_impact": (
+            "Среднее/нейтральное влияние, эталон Performance: OSD/HUD дают умеренную "
+            "стоимость (~5-8 мс на 1080p по T-119/D-40), visibility prep при 25-40% — "
+            "около +0.5-2.3 мс (RESEARCH-09 §13)."
+        ),
+        "values": {
+            "fx_agc": False,
+            "fx_vignette": False,
+            "fx_dither": False,
+            "fx_saturation": False,
+            "fx_ca": False,
+            "visibility_contrast_strength": 1.5,
+            "visibility_presharp_strength": 1.0,
+            "osd": True,
+            "hud": True,
+            "osd_mode": "readable",
+            "hud_scale_pct": 100,
+            "osd_alpha_pct": 80,
+            "camera_profile": 0,
+        },
+    },
+    "heavy": {
+        "description": (
+            "Максимальная нагрузка: включены все минорные эффекты (AGC/vignette/dither/"
+            "saturation/CA), visibility 2.0/2.0, OSD/HUD включены (125%/100%), camera P5 (4)."
+        ),
+        "expected_fps_impact": (
+            "Наименьший FPS среди наборов (наибольшая стоимость): CA/dither/saturation/AGC/"
+            "vignette добавляют выборки и ALU в post_optics/post_vtx/post_grade, HUD 125% "
+            "и alpha 100% увеличивают fill-rate UI/OSD; на 9600 GT 1080p ожидаемо несколько "
+            "мс потери относительно medium (по T-115/T-116/T-118)."
+        ),
+        "values": {
+            "fx_agc": True,
+            "fx_vignette": True,
+            "fx_dither": True,
+            "fx_saturation": True,
+            "fx_ca": True,
+            "visibility_contrast_strength": 2.0,
+            "visibility_presharp_strength": 2.0,
+            "osd": True,
+            "hud": True,
+            "osd_mode": "readable",
+            "hud_scale_pct": 125,
+            "osd_alpha_pct": 100,
+            "camera_profile": 4,
+        },
+    },
+}
+MINOR_BUNDLE_ORDER = tuple(MINOR_BUNDLES.keys())
 
 BUILTIN_PLANS = {
     "default": {
         "plan_id": "default",
         "description": (
-            "Практичный план: полный фактор internal_scale_pct x window_mode x resolution "
-            "(27, включая базовый профиль) + перебор всех значений каждого остального "
-            "пункта на базовом профиле."
+            "Компактный план: перебор всех значений 10 важных настроек FPS по одному "
+            "(OAT/sweep от базового профиля: 1 базовый + 15 вариаций = 16 конфигураций) "
+            "для каждого из 3 minor-наборов (light/medium/heavy): 16 x 3 = 48 конфигураций."
         ),
-        "factorial": ["internal_scale_pct", "window_mode", "resolution"],
+        "factorial": [],
         "sweep_rest": True,
+        "bundles": list(DEFAULT_MINOR_BUNDLES),
     },
     "full": {
         "plan_id": "full",
         "description": (
-            "Расширенный план: полный фактор internal_scale_pct x quality x window_mode x "
-            "resolution (81, включая базовый профиль) + перебор всех значений каждого "
-            "остального пункта на базовом профиле."
+            "Расширенный, но ограниченный план: полный фактор 4 ключевых измерений "
+            "(internal_scale_pct x quality x window_mode x resolution = 81) + OAT-перебор "
+            "остальных 6 важных настроек (7 вариаций) для каждого из 3 minor-наборов: "
+            "(81 + 7) x 3 = 264 конфигурации."
         ),
         "factorial": ["internal_scale_pct", "quality", "window_mode", "resolution"],
         "sweep_rest": True,
+        "bundles": list(DEFAULT_MINOR_BUNDLES),
     },
 }
 
@@ -345,6 +436,69 @@ def settings_graphics_text(settings: dict) -> str:
 
 # ----------------------------------------------------------------------- plan
 
+def apply_minor_bundle(settings: dict, bundle_name: str) -> dict:
+    """Снимок с применённым minor-набором (13 минорных полей заменяются набором)."""
+    if bundle_name not in MINOR_BUNDLES:
+        raise ValueError(
+            f"unknown minor bundle: {bundle_name!r} (available: {', '.join(MINOR_BUNDLE_ORDER)})"
+        )
+    merged = dict(settings)
+    merged.update(MINOR_BUNDLES[bundle_name]["values"])
+    return normalize_settings(merged)
+
+
+def match_minor_bundle(settings: dict) -> str | None:
+    """Имя minor-набора, которому точно соответствуют 13 минорных полей, или None."""
+    for name in MINOR_BUNDLE_ORDER:
+        values = MINOR_BUNDLES[name]["values"]
+        if all(_value_eq(settings[key], val) for key, val in values.items()):
+            return name
+    return None
+
+
+def _estimate_plan_configs(
+    dim_values: dict, base: dict, factorial: list[str], sweep_rest: bool, bundles: list[str]
+) -> int:
+    fact_combos = 1
+    for name in factorial:
+        fact_combos *= max(1, len(dim_values[name]))
+    sweep_extras = 0
+    if sweep_rest:
+        for dim in DIMENSION_NAMES:
+            if dim in factorial:
+                continue
+            for val in dim_values[dim]:
+                if not _value_eq(val, base[dim]):
+                    sweep_extras += 1
+    per_bundle = fact_combos + sweep_extras
+    if factorial:
+        per_bundle += 1
+    return max(1, per_bundle) * max(1, len(bundles))
+
+
+def _coverage_for(configs: list[dict], dim_values: dict) -> tuple[dict, list[str]]:
+    coverage = {}
+    missing = []
+    for name in DIMENSION_NAMES:
+        counts = {}
+        for val in dim_values[name]:
+            count = sum(1 for cfg in configs if _value_eq(cfg["settings"][name], val))
+            counts[_fmt_value(val)] = count
+            if count == 0:
+                missing.append(f"{name}={_fmt_value(val)}")
+        coverage[name] = counts
+    return coverage, missing
+
+
+def _bundle_counts_for(configs: list[dict], bundle_order: list[str]) -> tuple[dict, list[str]]:
+    counts = {name: 0 for name in bundle_order}
+    for cfg in configs:
+        name = cfg.get("minor_bundle", "custom")
+        counts[name] = counts.get(name, 0) + 1
+    missing = [name for name in bundle_order if counts.get(name, 0) == 0]
+    return counts, missing
+
+
 def _plan_from_spec(spec: dict) -> dict:
     if not isinstance(spec, dict):
         raise ValueError("plan spec must be a JSON object")
@@ -360,8 +514,13 @@ def _plan_from_spec(spec: dict) -> dict:
     if not isinstance(dim_overrides, dict):
         raise ValueError("plan.dimensions must be an object")
     for name, vals in dim_overrides.items():
+        if name in MINOR_SETTING_NAMES:
+            raise ValueError(
+                f"dimension {name!r} is a minor setting controlled by minor bundles "
+                f"({', '.join(MINOR_BUNDLE_ORDER)}); use bundles instead"
+            )
         if name not in DEFAULT_DIMENSION_VALUES:
-            raise ValueError(f"unknown dimension: {name}")
+            raise ValueError(f"unknown major dimension: {name}")
         if not isinstance(vals, list) or not vals:
             raise ValueError(f"dimension {name} must be a non-empty list")
         checked = []
@@ -378,8 +537,12 @@ def _plan_from_spec(spec: dict) -> dict:
     if factorial == "all":
         factorial = list(DIMENSION_NAMES)
     if not isinstance(factorial, list):
-        raise ValueError("plan.factorial must be a list of dimension names or 'all'")
+        raise ValueError("plan.factorial must be a list of major dimension names or 'all'")
     for name in factorial:
+        if name in MINOR_SETTING_NAMES:
+            raise ValueError(
+                f"factorial dimension {name!r} is a minor setting controlled by minor bundles"
+            )
         if name not in dim_values:
             raise ValueError(f"unknown factorial dimension: {name}")
 
@@ -387,95 +550,147 @@ def _plan_from_spec(spec: dict) -> dict:
     if not isinstance(sweep_rest, bool):
         raise ValueError("plan.sweep_rest must be bool")
 
+    bundles_spec = spec.get("bundles")
+    if bundles_spec is None:
+        bundles = list(DEFAULT_MINOR_BUNDLES)
+    elif bundles_spec == "all":
+        bundles = list(DEFAULT_MINOR_BUNDLES)
+    elif isinstance(bundles_spec, list) and bundles_spec:
+        bundles = []
+        for name in bundles_spec:
+            if name not in MINOR_BUNDLES:
+                raise ValueError(
+                    f"unknown minor bundle: {name!r} (available: {', '.join(MINOR_BUNDLE_ORDER)})"
+                )
+            if name not in bundles:
+                bundles.append(name)
+    else:
+        raise ValueError("plan.bundles must be a non-empty list of minor bundle names or 'all'")
+
     explicit = spec.get("configs")
     configs = []
     if explicit is not None:
         if not isinstance(explicit, list) or not explicit:
             raise ValueError("plan.configs must be a non-empty list")
+        if len(explicit) > MAX_PLAN_CONFIGS:
+            raise ValueError(
+                f"plan too large: {len(explicit)} explicit configs > MAX_PLAN_CONFIGS "
+                f"({MAX_PLAN_CONFIGS}); split the plan or reduce configs"
+            )
         used_ids = set()
         for idx, item in enumerate(explicit, 1):
-            if isinstance(item, dict) and "settings" in item:
+            if not isinstance(item, dict):
+                raise ValueError("plan.configs item must be an object")
+            if "settings" in item:
                 raw_settings = item["settings"]
                 cid = str(item.get("config_id") or f"C{idx:04d}")
                 cname = str(item.get("config_name") or f"custom:{idx}")
-            elif isinstance(item, dict):
+            else:
                 raw_settings = item
                 cid = f"C{idx:04d}"
                 cname = f"custom:{idx}"
-            else:
-                raise ValueError("plan.configs item must be an object")
             if not isinstance(raw_settings, dict):
                 raise ValueError("plan.configs settings must be an object")
+            bundle_name = item.get("minor_bundle")
+            if bundle_name is not None and bundle_name not in MINOR_BUNDLES:
+                raise ValueError(
+                    f"unknown minor_bundle {bundle_name!r} in config {cid} "
+                    f"(available: {', '.join(MINOR_BUNDLE_ORDER)}, custom)"
+                )
             merged = dict(base)
+            if bundle_name is not None:
+                merged.update(MINOR_BUNDLES[bundle_name]["values"])
             merged.update(raw_settings)
             snap = normalize_settings(merged)
             if cid in used_ids:
                 raise ValueError(f"duplicate config_id: {cid}")
             used_ids.add(cid)
-            configs.append({"config_id": cid, "config_name": cname, "settings": snap})
-    else:
-        budget = 1
-        for name in factorial:
-            budget *= max(1, len(dim_values[name]))
-        if sweep_rest:
-            budget += 1 + sum(
-                max(1, len(dim_values[name])) for name in DIMENSION_NAMES if name not in factorial
+            resolved_bundle = bundle_name or match_minor_bundle(snap) or "custom"
+            configs.append(
+                {
+                    "config_id": cid,
+                    "config_name": cname,
+                    "minor_bundle": resolved_bundle,
+                    "settings": snap,
+                }
             )
-        if budget > MAX_PLAN_CONFIGS:
-            raise ValueError(f"plan too large: ~{budget} configs > {MAX_PLAN_CONFIGS}")
-
-        base_key = _canonical(base)
+        bundle_order = list(bundles)
+        for cfg in configs:
+            if cfg["minor_bundle"] not in bundle_order:
+                bundle_order.append(cfg["minor_bundle"])
+    else:
+        estimate = _estimate_plan_configs(dim_values, base, factorial, sweep_rest, bundles)
+        if estimate > MAX_PLAN_CONFIGS:
+            raise ValueError(
+                f"plan too large: estimated ~{estimate} configs > MAX_PLAN_CONFIGS "
+                f"({MAX_PLAN_CONFIGS}); reduce factorial, use fewer bundles, disable "
+                "sweep_rest or use explicit configs"
+            )
         seen = {}
 
-        def add_config(snap: dict, name: str) -> None:
+        def add_config(snap: dict, name: str, bundle_name: str) -> None:
             key = _canonical(snap)
             if key in seen:
                 return
             cid = f"C{len(configs) + 1:04d}"
             seen[key] = cid
-            configs.append({"config_id": cid, "config_name": name, "settings": snap})
+            configs.append(
+                {
+                    "config_id": cid,
+                    "config_name": f"{name}@{bundle_name}",
+                    "minor_bundle": bundle_name,
+                    "settings": snap,
+                }
+            )
 
-        add_config(base, "base")
+        for bundle_name in bundles:
+            bundle_base = apply_minor_bundle(base, bundle_name)
+            base_key = _canonical(bundle_base)
+            add_config(bundle_base, "base", bundle_name)
 
-        if factorial:
-            for combo in itertools.product(*(dim_values[name] for name in factorial)):
-                snap = dict(base)
-                for name, val in zip(factorial, combo):
-                    snap[name] = val
-                snap = normalize_settings(snap)
-                if _canonical(snap) == base_key:
-                    continue
-                name = "fact:" + "/".join(_fmt_value(val) for val in combo)
-                add_config(snap, name)
-
-        if sweep_rest:
-            for dim in DIMENSION_NAMES:
-                if dim in factorial:
-                    continue
-                for val in dim_values[dim]:
-                    snap = dict(base)
-                    snap[dim] = val
+            if factorial:
+                for combo in itertools.product(*(dim_values[name] for name in factorial)):
+                    snap = dict(bundle_base)
+                    for name, val in zip(factorial, combo):
+                        snap[name] = val
                     snap = normalize_settings(snap)
                     if _canonical(snap) == base_key:
                         continue
-                    name = f"sweep:{dim}={_fmt_value(snap[dim])}"
-                    add_config(snap, name)
+                    cname = "fact:" + "/".join(_fmt_value(val) for val in combo)
+                    add_config(snap, cname, bundle_name)
+
+            if sweep_rest:
+                for dim in DIMENSION_NAMES:
+                    if dim in factorial:
+                        continue
+                    for val in dim_values[dim]:
+                        if _value_eq(val, bundle_base[dim]):
+                            continue
+                        snap = dict(bundle_base)
+                        snap[dim] = val
+                        snap = normalize_settings(snap)
+                        cname = f"sweep:{dim}={_fmt_value(snap[dim])}"
+                        add_config(snap, cname, bundle_name)
+        bundle_order = list(bundles)
 
     if not configs:
         raise ValueError("plan produced no configs")
     if len(configs) > MAX_PLAN_CONFIGS:
-        raise ValueError(f"plan too large: {len(configs)} configs > {MAX_PLAN_CONFIGS}")
+        raise ValueError(
+            f"plan too large: {len(configs)} configs > MAX_PLAN_CONFIGS ({MAX_PLAN_CONFIGS})"
+        )
 
-    coverage = {}
-    missing = []
-    for name in DIMENSION_NAMES:
-        counts = {}
-        for val in dim_values[name]:
-            count = sum(1 for cfg in configs if _value_eq(cfg["settings"][name], val))
-            counts[_fmt_value(val)] = count
-            if count == 0:
-                missing.append(f"{name}={_fmt_value(val)}")
-        coverage[name] = counts
+    coverage, missing = _coverage_for(configs, dim_values)
+    bundle_counts, missing_bundles = _bundle_counts_for(configs, bundle_order)
+    minor_bundles_doc = {
+        name: {
+            "description": MINOR_BUNDLES[name]["description"],
+            "expected_fps_impact": MINOR_BUNDLES[name]["expected_fps_impact"],
+            "values": dict(MINOR_BUNDLES[name]["values"]),
+        }
+        for name in bundle_order
+        if name in MINOR_BUNDLES
+    }
 
     return {
         "schema": PLAN_SCHEMA,
@@ -484,11 +699,18 @@ def _plan_from_spec(spec: dict) -> dict:
         "description": description,
         "base_settings": base,
         "dimensions": {name: dim_values[name] for name in DIMENSION_NAMES},
+        "major_dimension_names": list(DIMENSION_NAMES),
+        "minor_setting_names": list(MINOR_SETTING_NAMES),
+        "minor_bundle_order": bundle_order,
+        "minor_bundles": minor_bundles_doc,
         "factorial": list(factorial),
         "sweep_rest": bool(sweep_rest),
+        "max_configs": MAX_PLAN_CONFIGS,
         "config_count": len(configs),
         "coverage": coverage,
         "missing_coverage": missing,
+        "minor_bundle_counts": bundle_counts,
+        "missing_minor_bundles": missing_bundles,
         "configs": configs,
     }
 
@@ -517,21 +739,17 @@ def slice_plan(plan: dict, limit: int | None) -> dict:
         raise ValueError("--limit must be >= 1")
     configs = plan["configs"][:limit]
     dim_values = plan["dimensions"]
-    coverage = {}
-    missing = []
-    for name in DIMENSION_NAMES:
-        counts = {}
-        for val in dim_values[name]:
-            count = sum(1 for cfg in configs if _value_eq(cfg["settings"][name], val))
-            counts[_fmt_value(val)] = count
-            if count == 0:
-                missing.append(f"{name}={_fmt_value(val)}")
-        coverage[name] = counts
+    coverage, missing = _coverage_for(configs, dim_values)
+    bundle_counts, missing_bundles = _bundle_counts_for(
+        configs, list(plan.get("minor_bundle_order", MINOR_BUNDLE_ORDER))
+    )
     out = dict(plan)
     out["configs"] = configs
     out["config_count"] = len(configs)
     out["coverage"] = coverage
     out["missing_coverage"] = missing
+    out["minor_bundle_counts"] = bundle_counts
+    out["missing_minor_bundles"] = missing_bundles
     out["limited_to"] = limit
     return out
 

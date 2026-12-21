@@ -313,114 +313,234 @@ def test_timestamps(chk: Checker, core) -> None:
 def test_plan(chk: Checker, core, tools_dir: Path) -> None:
     default = core.build_plan("default")
     full = core.build_plan("full")
-    chk.check(default["config_count"] == 56, f"default config_count={default['config_count']}")
-    chk.check(full["config_count"] == 108, f"full config_count={full['config_count']}")
+    chk.check(default["config_count"] == 48, f"default config_count={default['config_count']}")
+    chk.check(full["config_count"] == 264, f"full config_count={full['config_count']}")
     chk.check(not default["missing_coverage"], f"default missing {default['missing_coverage']}")
     chk.check(not full["missing_coverage"], f"full missing {full['missing_coverage']}")
-    chk.check(len(core.DIMENSIONS) == 23, f"dimensions={len(core.DIMENSIONS)}")
-    chk.check(default["configs"][0]["config_name"] == "base", "base config first")
-    chk.check(default["configs"][0]["settings"] == core.normalize_settings(), "base snapshot")
+    chk.check(not default["missing_minor_bundles"], f"default missing bundles "
+              f"{default['missing_minor_bundles']}")
+    chk.check(not full["missing_minor_bundles"], f"full missing bundles "
+              f"{full['missing_minor_bundles']}")
+    chk.check(len(core.DIMENSIONS) == 10, f"major dimensions={len(core.DIMENSIONS)}")
+    chk.check(len(core.MINOR_SETTING_NAMES) == 13,
+              f"minor Setting count={len(core.MINOR_SETTING_NAMES)}")
+    chk.check(len(core.MINOR_BUNDLES) == 3, f"minor bundles={len(core.MINOR_BUNDLES)}")
+    chk.check(core.MINOR_BUNDLE_ORDER == ("light", "medium", "heavy"),
+              f"bundle order={core.MINOR_BUNDLE_ORDER}")
+    expected_major = {
+        "internal_scale_pct", "quality", "resolution", "window_mode",
+        "post_enabled", "post_optics", "post_vtx", "post_grade",
+        "visibility_mode", "fx_crt",
+    }
+    chk.check(set(core.DIMENSION_NAMES) == expected_major,
+              f"major names={set(core.DIMENSION_NAMES)}")
+    expected_minor = {
+        "fx_agc", "fx_vignette", "fx_dither", "fx_saturation", "fx_ca",
+        "visibility_contrast_strength", "visibility_presharp_strength",
+        "osd", "hud", "osd_mode", "hud_scale_pct", "osd_alpha_pct", "camera_profile",
+    }
+    chk.check(set(core.MINOR_SETTING_NAMES) == expected_minor,
+              f"minor names={set(core.MINOR_SETTING_NAMES)}")
+    chk.check(set(core.DIMENSION_NAMES) | set(core.MINOR_SETTING_NAMES) | {"vsync"}
+              == set(core.SNAPSHOT_FIELDS), "23 settings partition mismatch")
+
+    for bundle in core.MINOR_BUNDLE_ORDER:
+        info = core.MINOR_BUNDLES[bundle]
+        chk.check(set(info["values"].keys()) == set(core.MINOR_SETTING_NAMES),
+                  f"bundle {bundle} fields mismatch")
+        chk.check(bool(info.get("description")) and bool(info.get("expected_fps_impact")),
+                  f"bundle {bundle} description/impact missing")
+        applied = core.apply_minor_bundle(core.normalize_settings(), bundle)
+        chk.check(core.match_minor_bundle(applied) == bundle, f"bundle {bundle} roundtrip")
+        for key, val in info["values"].items():
+            chk.check(core._value_eq(applied[key], val), f"bundle {bundle} applied {key}")
+
+    chk.check(default["configs"][0]["config_name"] == "base@light", "default base config first")
+    chk.check(default["configs"][0]["minor_bundle"] == "light", "default base bundle light")
+    chk.check(
+        default["configs"][0]["settings"] == core.apply_minor_bundle(core.normalize_settings(), "light"),
+        "base snapshot with light bundle",
+    )
+    medium_base = core.apply_minor_bundle(core.normalize_settings(), "medium")
+    chk.check(core.match_minor_bundle(medium_base) == "medium", "medium matches Performance base")
+
+    per_bundle_expected = {"default": 16, "full": 88}
     for plan_name, plan in (("default", default), ("full", full)):
         for cfg in plan["configs"]:
             chk.check(cfg["settings"]["vsync"] is False, f"{plan_name}: vsync must be false")
             chk.check(cfg["settings"]["resolution"] in core.RESOLUTIONS,
                       f"{plan_name}: bad resolution {cfg['settings']['resolution']}")
+            bundle = cfg.get("minor_bundle")
+            chk.check(bundle in core.MINOR_BUNDLES, f"{plan_name}: bad minor_bundle {bundle}")
+            if bundle in core.MINOR_BUNDLES:
+                for key, val in core.MINOR_BUNDLES[bundle]["values"].items():
+                    chk.check(
+                        core._value_eq(cfg["settings"][key], val),
+                        f"{plan_name}: {cfg['config_name']} minor field {key} != {bundle}",
+                    )
         keys = [json.dumps(c["settings"], sort_keys=True) for c in plan["configs"]]
         chk.check(len(keys) == len(set(keys)), f"{plan_name}: duplicate config snapshots")
         ids = [c["config_id"] for c in plan["configs"]]
         names = [c["config_name"] for c in plan["configs"]]
         chk.check(len(ids) == len(set(ids)), f"{plan_name}: duplicate config ids")
         chk.check(len(names) == len(set(names)), f"{plan_name}: duplicate config names")
-        for dim in core.DIMENSIONS:
-            name = dim["name"]
-            vals = dim["values"]
-            chk.check(
-                len(vals) in (2, 3),
-                f"{plan_name}: dimension {name} has {len(vals)} values (want 2 or 3)",
-            )
-            if all(isinstance(v, bool) for v in vals):
-                chk.check(set(vals) == {True, False}, f"bool dimension {name} values {vals}")
-            for val in vals:
-                count = sum(
-                    1 for c in plan["configs"] if core._value_eq(c["settings"][name], val)
-                )
-                chk.check(count > 0, f"{plan_name}: {name}={val} not covered")
+        chk.check(sum(plan["minor_bundle_counts"].values()) == plan["config_count"],
+                  f"{plan_name}: bundle counts sum")
+        for bundle in core.MINOR_BUNDLE_ORDER:
+            chk.check(plan["minor_bundle_counts"].get(bundle) == per_bundle_expected[plan_name],
+                      f"{plan_name}: {bundle} count={plan['minor_bundle_counts'].get(bundle)}")
+            cfgs = [c for c in plan["configs"] if c["minor_bundle"] == bundle]
+            bundle_base = core.apply_minor_bundle(plan["base_settings"], bundle)
+            # Покрытие всех 10 важных настроек и их значений внутри каждого minor-набора.
+            for dim in core.DIMENSIONS:
+                name = dim["name"]
+                vals = dim["values"]
                 chk.check(
-                    plan["coverage"][name][core._fmt_value(val)] == count,
-                    f"{plan_name}: coverage count mismatch {name}={val}",
+                    len(vals) in (2, 3),
+                    f"{plan_name}: dimension {name} has {len(vals)} values (want 2 or 3)",
                 )
+                if all(isinstance(v, bool) for v in vals):
+                    chk.check(set(vals) == {True, False}, f"bool dimension {name} values {vals}")
+                for val in vals:
+                    count = sum(1 for c in cfgs if core._value_eq(c["settings"][name], val))
+                    chk.check(count > 0, f"{plan_name}/{bundle}: {name}={val} not covered")
+            # Факторные комбинации (для full — 81 на каждый набор).
+            if plan["factorial"]:
+                expected_combos = 1
+                for d in plan["factorial"]:
+                    expected_combos *= len(plan["dimensions"][d])
+                combos = {
+                    tuple(core._fmt_value(c["settings"][d]) for d in plan["factorial"])
+                    for c in cfgs
+                }
+                chk.check(
+                    len(combos) == expected_combos,
+                    f"{plan_name}/{bundle}: factorial combos {len(combos)} != {expected_combos}",
+                )
+            # OAT-вариации: конфигурация отличается от base+bundle только одним пунктом.
+            for dim in core.DIMENSION_NAMES:
+                if dim in plan["factorial"]:
+                    continue
+                for val in plan["dimensions"][dim]:
+                    if core._value_eq(val, bundle_base[dim]):
+                        continue
+                    found = False
+                    for cfg in cfgs:
+                        s = cfg["settings"]
+                        diff = [
+                            k for k in core.SNAPSHOT_FIELDS
+                            if not core._value_eq(s[k], bundle_base[k])
+                        ]
+                        if diff == [dim] and core._value_eq(s[dim], val):
+                            found = True
+                            break
+                    chk.check(
+                        found,
+                        f"{plan_name}/{bundle}: no isolated sweep config for {dim}={val}",
+                    )
         for dim_value in plan["dimensions"]["visibility_mode"]:
             chk.check(
                 dim_value in core.VISIBILITY_VALUES,
                 f"{plan_name}: bad visibility value {dim_value}",
             )
 
-    for plan, expected_core in ((default, 27), (full, 81)):
-        core_dims = plan["factorial"]
-        combos = set()
-        for cfg in plan["configs"]:
-            combos.add(tuple(core._fmt_value(cfg["settings"][d]) for d in core_dims))
-        chk.check(
-            len(combos) == expected_core,
-            f"plan {plan['plan_id']}: factorial combos {len(combos)} != {expected_core}",
-        )
-        # Sweep: для каждого не-факторного пункта есть конфигурация, отличающаяся от базы только им.
-        base = plan["base_settings"]
-        for dim in core.DIMENSION_NAMES:
-            if dim in core_dims:
-                continue
-            for val in plan["dimensions"][dim]:
-                if core._value_eq(val, base[dim]):
-                    continue
-                found = False
-                for cfg in plan["configs"]:
-                    s = cfg["settings"]
-                    diff = [k for k in core.SNAPSHOT_FIELDS if not core._value_eq(s[k], base[k])]
-                    if diff == [dim] and core._value_eq(s[dim], val):
-                        found = True
-                        break
-                chk.check(
-                    found,
-                    f"plan {plan['plan_id']}: no isolated sweep config for {dim}={val}",
-                )
-
-    # Пользовательский план.
+    # Пользовательский план: только major-размерности и выбор minor-наборов.
     custom_spec = {
         "plan_id": "unit-custom",
         "description": "unit",
         "base": {"resolution": "1920x1080"},
         "dimensions": {"internal_scale_pct": [25, 50, 100]},
+        "bundles": ["light", "heavy"],
         "factorial": ["internal_scale_pct"],
         "sweep_rest": False,
     }
     custom = core._plan_from_spec(custom_spec)
-    chk.check(custom["config_count"] == 3, f"custom config_count={custom['config_count']}")
-    chk.check(
-        sorted(c["settings"]["internal_scale_pct"] for c in custom["configs"]) == [25, 50, 100],
-        "custom factorial values",
-    )
+    chk.check(custom["config_count"] == 6, f"custom config_count={custom['config_count']}")
+    chk.check(custom["minor_bundle_counts"] == {"light": 3, "heavy": 3},
+              f"custom bundle counts={custom['minor_bundle_counts']}")
+    for bundle in ("light", "heavy"):
+        vals = sorted(
+            c["settings"]["internal_scale_pct"]
+            for c in custom["configs"]
+            if c["minor_bundle"] == bundle
+        )
+        chk.check(vals == [25, 50, 100], f"custom {bundle} values={vals}")
+
     example_path = tools_dir / "plan.example.json"
     example = core.build_plan(plan_file=example_path)
     chk.check(example["config_count"] >= 9, f"example plan configs={example['config_count']}")
     chk.check(not example["missing_coverage"], f"example missing {example['missing_coverage']}")
+    chk.check(all(example["minor_bundle_counts"].get(b, 0) > 0
+                  for b in core.MINOR_BUNDLE_ORDER), "example must include all 3 bundles")
+
     explicit = core._plan_from_spec(
         {
             "plan_id": "explicit",
             "configs": [
-                {"config_id": "X1", "config_name": "one", "settings": {"internal_scale_pct": 50}},
+                {"config_id": "X1", "config_name": "one", "minor_bundle": "heavy",
+                 "settings": {"internal_scale_pct": 50}},
                 {"config_id": "X2", "settings": {"window_mode": "borderless"}},
+                {"config_id": "X3", "settings": {"fx_vignette": True}},
+                {"config_id": "X4", "minor_bundle": "light"},
             ],
         }
     )
-    chk.check(explicit["config_count"] == 2, "explicit plan config count")
+    chk.check(explicit["config_count"] == 4, "explicit plan config count")
     chk.check(explicit["configs"][0]["config_id"] == "X1", "explicit config id")
+    chk.check(explicit["configs"][0]["minor_bundle"] == "heavy", "explicit heavy bundle")
     chk.check(
-        explicit["configs"][1]["settings"]["window_mode"] == "borderless",
-        "explicit config window_mode",
+        explicit["configs"][0]["settings"]["internal_scale_pct"] == 50
+        and explicit["configs"][0]["settings"]["fx_ca"] is True,
+        "explicit bundle + settings override",
     )
+    chk.check(explicit["configs"][1]["settings"]["window_mode"] == "borderless", "explicit window")
+    chk.check(explicit["configs"][1]["minor_bundle"] == "medium",
+              "explicit default minor bundle medium")
+    chk.check(explicit["configs"][2]["minor_bundle"] == "custom", "explicit custom minor bundle")
+    chk.check(explicit["configs"][3]["minor_bundle"] == "light", "explicit light bundle")
+
     limited = core.slice_plan(default, 5)
     chk.check(limited["config_count"] == 5, "limit config count")
+    chk.check(limited["minor_bundle_counts"].get("light") == 5, "limited light count")
+    chk.check(limited["minor_bundle_counts"].get("medium") == 0, "limited medium count 0")
+    chk.check("medium" in limited["missing_minor_bundles"]
+              and "heavy" in limited["missing_minor_bundles"], "limited missing bundles")
     chk.check(bool(limited["missing_coverage"]), "limited plan should miss coverage")
+
+    raised_msg = ""
+    try:
+        core._plan_from_spec({"plan_id": "bad", "dimensions": {"fx_agc": [True]}})
+    except ValueError as exc:
+        raised_msg = str(exc)
+    chk.check("minor" in raised_msg.lower(), f"minor dimension must raise: {raised_msg}")
+    raised_msg = ""
+    try:
+        core._plan_from_spec({"plan_id": "bad2", "factorial": ["fx_vignette"]})
+    except ValueError as exc:
+        raised_msg = str(exc)
+    chk.check("minor" in raised_msg.lower(), f"minor factorial must raise: {raised_msg}")
+    raised_msg = ""
+    try:
+        core._plan_from_spec({"plan_id": "bad3", "bundles": ["ultra"]})
+    except ValueError as exc:
+        raised_msg = str(exc)
+    chk.check("bundle" in raised_msg.lower(), f"unknown bundle must raise: {raised_msg}")
+    raised_msg = ""
+    try:
+        core._plan_from_spec({"plan_id": "huge", "factorial": "all", "sweep_rest": True})
+    except ValueError as exc:
+        raised_msg = str(exc)
+    chk.check("too large" in raised_msg.lower() and str(core.MAX_PLAN_CONFIGS) in raised_msg,
+              f"huge factorial plan must raise with limit: {raised_msg}")
+    raised_msg = ""
+    try:
+        core._plan_from_spec(
+            {"plan_id": "too-many-explicit",
+             "configs": [{"settings": {"internal_scale_pct": 25}}] * (core.MAX_PLAN_CONFIGS + 1)}
+        )
+    except ValueError as exc:
+        raised_msg = str(exc)
+    chk.check("too large" in raised_msg.lower(), f"explicit over-limit must raise: {raised_msg}")
     raised = False
     try:
         core._plan_from_spec({"plan_id": "bad", "dimensions": {"bogus": [1]}})
@@ -448,6 +568,7 @@ def test_plan(chk: Checker, core, tools_dir: Path) -> None:
         for c in default["configs"]
         if c["settings"]["window_mode"] == "borderless"
         and c["settings"]["resolution"] == "1920x1080"
+        and c["minor_bundle"] == "medium"
     )
     doc2 = core.settings_graphics_document(border["settings"])
     chk.check(doc2["settings"]["window_mode"] == "borderless", "settings window_mode")
@@ -688,12 +809,16 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
     # --list
     r = run_cmd([sys.executable, str(tool), "--list", "--plan", "default"])
     chk.check(r.returncode == 0, f"--list rc={r.returncode}: {r.stderr}")
-    chk.check("configs=56" in r.stdout, "--list default configs=56")
+    chk.check("configs=48" in r.stdout, "--list default configs=48")
+    chk.check("major_settings=10 minor_settings=13" in r.stdout, "--list 10+13 header")
     chk.check("dimension internal_scale_pct" in r.stdout, "--list dimension line")
-    chk.check("C0001 base" in r.stdout, "--list C0001 base")
+    chk.check("minor_bundle light configs=16" in r.stdout, "--list light bundle line")
+    chk.check("minor_bundle medium impact:" in r.stdout, "--list bundle impact line")
+    chk.check("C0001 base@light minor_bundle=light" in r.stdout, "--list C0001 base@light")
     chk.check(not marker.exists(), "--list must not launch exe")
     rfull = run_cmd([sys.executable, str(tool), "--list", "--plan", "full"])
-    chk.check(rfull.returncode == 0 and "configs=108" in rfull.stdout, "--list full 108")
+    chk.check(rfull.returncode == 0 and "configs=264" in rfull.stdout, "--list full 264")
+    chk.check("minor_bundle heavy configs=88" in rfull.stdout, "--list full heavy 88")
 
     # --dry-run
     r = run_cmd(
@@ -705,6 +830,12 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
     )
     chk.check(r.returncode == 0, f"--dry-run rc={r.returncode}: {r.stderr}")
     chk.check("dry_run: no process launched" in r.stdout, "--dry-run message")
+    chk.check("plan=default v1 configs=48" in r.stdout, "--dry-run default configs=48")
+    chk.check("total_runs=145" in r.stdout, "--dry-run total runs 145")
+    chk.check("major_settings=10 minor_bundles=light,medium,heavy" in r.stdout,
+              "--dry-run major/bundles line")
+    chk.check('"light":16' in r.stdout or '"light": 16' in r.stdout,
+              "--dry-run minor bundle counts")
     sample_line = next(
         (ln for ln in r.stdout.splitlines() if ln.startswith("sample_command=")), ""
     )
@@ -724,8 +855,10 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
                 "plan_id": "cli-test",
                 "description": "cli test plan",
                 "configs": [
-                    {"config_id": "A", "config_name": "ok-25", "settings": {"internal_scale_pct": 25}},
-                    {"config_id": "B", "config_name": "fail-50", "settings": {"internal_scale_pct": 50}},
+                    {"config_id": "A", "config_name": "ok-25", "minor_bundle": "light",
+                     "settings": {"internal_scale_pct": 25}},
+                    {"config_id": "B", "config_name": "fail-50", "minor_bundle": "heavy",
+                     "settings": {"internal_scale_pct": 50}},
                     {"config_id": "C", "config_name": "ok-25b",
                      "settings": {"internal_scale_pct": 25, "window_mode": "borderless"}},
                 ],
@@ -755,6 +888,17 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
     chk.check(header["session"]["run_protocol"]["scenario"] == "stage4-bando", "header scenario")
     chk.check(header["session"]["plan"]["config_count"] == 3, "header plan count")
     chk.check(header["session"]["plan"]["missing_coverage"], "custom plan reports missing coverage")
+    chk.check(header["session"]["plan"]["minor_bundle_counts"] ==
+              {"light": 1, "medium": 1, "heavy": 1, "custom": 0} or
+              header["session"]["plan"]["minor_bundle_counts"].get("light") == 1,
+              f"header minor bundle counts {header['session']['plan']['minor_bundle_counts']}")
+    chk.check(set(header["session"]["plan"]["minor_bundle_order"]) == {"light", "medium", "heavy"},
+              "header minor bundle order")
+    chk.check(len(header["session"]["plan"]["minor_setting_names"]) == 13,
+              "header minor settings")
+    chk.check("light" in header["session"]["plan"]["minor_bundles"] and
+              len(header["session"]["plan"]["minor_bundles"]["light"]["values"]) == 13,
+              "header minor bundle definitions")
     chk.check(bool(re.match(iso_ms_regex(), header["timestamp_iso"])), "header ts ms")
     chk.check(isinstance(header["epoch_ms"], int), "header epoch int")
     chk.check("gpus" in header and "os" in header and "cpu" in header and "display" in header,
@@ -775,6 +919,8 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
         for key in ("gpus", "display", "host", "os", "cpu", "probe", "build"):
             chk.check(key not in rec, f"metadata key {key} duplicated in run record")
         chk.check("settings" in rec and "command" in rec and "metrics" in rec, "run sections")
+        chk.check("minor_bundle" in rec and rec["minor_bundle"] in
+                  ("light", "medium", "heavy", "custom"), "run minor_bundle field")
         chk.check(rec["settings"]["vsync"] is False, "run settings vsync false")
         chk.check(rec["cli_overrides"]["vsync"] == 0, "run cli vsync 0")
         chk.check(rec["metrics"]["frames"] == 7 or rec["status"] != "ok",
@@ -782,6 +928,17 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
     chk.check([x["kind"] for x in records] == ["warmup", "measure", "measure", "measure"],
               "run kinds/order")
     chk.check(records[0]["config_id"] == "WARMUP" and records[0]["repeat"] == 0, "warmup row")
+    chk.check(records[0]["minor_bundle"] == "medium", "warmup minor bundle medium")
+    chk.check([x["minor_bundle"] for x in records] == ["medium", "light", "heavy", "medium"],
+              f"run minor bundles {[x['minor_bundle'] for x in records]}")
+    chk.check(records[1]["settings"]["osd"] is False and records[1]["settings"]["fx_ca"] is False,
+              "light bundle values in snapshot")
+    chk.check(records[2]["settings"]["fx_ca"] is True and records[2]["settings"]["fx_ca"] is True
+              and records[2]["settings"]["hud_scale_pct"] == 125,
+              "heavy bundle values in snapshot")
+    chk.check(records[3]["settings"]["fx_ca"] is False and
+              records[3]["settings"]["visibility_contrast_strength"] == 1.5,
+              "medium bundle values in snapshot")
     chk.check([x["status"] for x in records] == ["ok", "ok", "nonzero_exit", "ok"],
               f"run statuses {[x['status'] for x in records]}")
     chk.check(records[2]["error_tag"] == "MT-E-GL-UNAVAILABLE" and records[2]["exit_code"] == 2,
@@ -800,8 +957,10 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
               "borderless row command")
     chk.check("--vsync 0" in " ".join(ok_row["command"]), "command vsync 0")
     chk.check("--profile" in ok_row["command"], "command profile flag")
-    chk.check(ok_row["cli_overrides"]["visibility_contrast_strength"] == "1.500",
-              "cli strength format")
+    chk.check(ok_row["cli_overrides"]["visibility_contrast_strength"] == "0.000",
+              "cli strength format light")
+    chk.check(records[3]["cli_overrides"]["visibility_contrast_strength"] == "1.500",
+              "cli strength format medium")
     # configs/A.json == фактически записанный settings_graphics.json.
     doc_a = json.loads((sess / "configs" / "A.json").read_text(encoding="utf-8"))
     chk.check(doc_a["format_version"] == 1 and doc_a["settings"]["internal_scale_pct"] == 25,
@@ -811,10 +970,20 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
     chk.check("timestamp_iso=" in raw and "epoch_ms=" in raw and "mt_app: PROFILE" in raw,
               "raw log content")
     chk.check("# command=" in raw, "raw command line")
+    chk.check("minor_bundle=light" in raw, "raw minor_bundle line")
     plan_doc = json.loads((sess / "plan.json").read_text(encoding="utf-8"))
     chk.check(len(plan_doc["configs"]) == 3, "plan.json configs")
     chk.check(bool(re.match(iso_ms_regex(), plan_doc["generated_at_iso"])), "plan.json timestamp")
     chk.check(plan_doc["configs"][0]["settings"]["internal_scale_pct"] == 25, "plan.json settings")
+    chk.check([c["minor_bundle"] for c in plan_doc["configs"]] == ["light", "heavy", "medium"],
+              "plan.json minor_bundle per config")
+    chk.check("light" in plan_doc["minor_bundles"] and
+              len(plan_doc["minor_bundles"]["light"]["values"]) == 13,
+              "plan.json minor bundle definitions")
+    chk.check(plan_doc["minor_bundle_counts"].get("light") == 1 and
+              plan_doc["minor_bundle_counts"].get("heavy") == 1 and
+              plan_doc["minor_bundle_counts"].get("medium") == 1,
+              "plan.json minor bundle counts")
 
     # CSV
     with open(sess / "runs.csv", newline="", encoding="utf-8") as fh:
@@ -824,16 +993,20 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
     chk.check(len(rows) == 4, f"csv rows={len(rows)}")
     for bad in ("gpus", "hostname", "provider", "driver", "display"):
         chk.check(bad not in fieldnames, f"csv metadata column {bad} present")
-    for col in ("timestamp_iso", "epoch_ms", "config_id", "settings_json", "fps_mean", "p99_ms",
-                "min_ms", "stable", "command_json", "reported_json"):
+    for col in ("timestamp_iso", "epoch_ms", "config_id", "minor_bundle", "settings_json",
+                "fps_mean", "p99_ms", "min_ms", "stable", "command_json", "reported_json"):
         chk.check(col in fieldnames, f"csv missing column {col}")
     for row in rows:
         chk.check(bool(re.match(iso_ms_regex(), row["timestamp_iso"])), "csv ts ms")
         chk.check(row["epoch_ms"].isdigit(), "csv epoch_ms")
         sjson = json.loads(row["settings_json"])
         chk.check(sjson["vsync"] is False, "csv settings vsync false")
+        chk.check(row["minor_bundle"] in ("light", "medium", "heavy", "custom"),
+                  "csv minor_bundle value")
         chk.check("gfx_scale" in json.loads(row["reported_json"]) or row["status"] != "ok",
                   "csv reported_json")
+    chk.check([r["minor_bundle"] for r in rows] == ["medium", "light", "heavy", "medium"],
+              "csv minor_bundle sequence")
     chk.check(rows[2]["status"] == "nonzero_exit" and rows[2]["error_tag"] == "MT-E-GL-UNAVAILABLE",
               "csv error row")
     chk.check(rows[1]["stable"] == "true" and rows[1]["p99_ms"] != "", "csv ok row values")
@@ -864,7 +1037,9 @@ def test_cli_and_logs(chk: Checker, tool: Path, work: Path, core) -> None:
               f"repeat order {[x['repeat'] for x in lim_recs]}")
     chk.check([x["config_id"] for x in lim_recs] == ["C0001", "C0002", "C0001", "C0002"],
               "config repeat order")
-    chk.check(lim_recs[1]["settings"]["resolution"] == "1280x720", "C0002 resolution")
+    chk.check(lim_recs[1]["settings"]["internal_scale_pct"] == 50, "C0002 internal_scale 50")
+    chk.check(lim_recs[1]["settings"]["resolution"] == "1920x1080", "C0002 resolution 1080p")
+    chk.check(lim_recs[1]["minor_bundle"] == "light", "C0002 bundle light")
 
 
 def test_timeout_and_launch_error(chk: Checker, tool: Path, work: Path, core, main_mod) -> None:
@@ -944,6 +1119,9 @@ def test_timeout_and_launch_error(chk: Checker, tool: Path, work: Path, core, ma
     chk.check([row["status"] for row in rows] == ["ok", "timeout", "launch_error", "ok"],
               "timeout csv statuses")
     chk.check(rows[1]["timed_out"] == "true", "timeout csv flag")
+    chk.check(all(r.get("minor_bundle") == "medium" for r in recs),
+              "timeout rows default minor bundle medium")
+    chk.check("minor_bundle" in rows[0], "timeout csv minor_bundle column")
 
 
 def test_package(chk: Checker, package: Path, work: Path) -> None:
@@ -961,55 +1139,107 @@ def test_package(chk: Checker, package: Path, work: Path) -> None:
         p.write_text("dummy", encoding="utf-8")
     fake_exe = work / "pkg_exe.bin"
     fake_exe.write_bytes(b"exe-bytes")
+
+    # Фейковый минимальный layout Python runtime (без копирования реальных 14 МБ в ctest).
+    runtime = work / "fake_python_runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    for name in ("python.exe", "python312.dll", "python3.dll", "vcruntime140.dll"):
+        (runtime / name).write_bytes(b"fake-" + name.encode("ascii"))
+    (runtime / "LICENSE.txt").write_text("Python Software Foundation License", encoding="utf-8")
+    (runtime / "Lib").mkdir()
+    (runtime / "Lib" / "os.py").write_text("# fake os\n", encoding="utf-8")
+    (runtime / "Lib" / "encodings").mkdir()
+    (runtime / "Lib" / "encodings" / "__init__.py").write_text("# enc\n", encoding="utf-8")
+    (runtime / "Lib" / "site-packages").mkdir()
+    (runtime / "Lib" / "site-packages" / "big.py").write_text("x = 1\n", encoding="utf-8")
+    (runtime / "Lib" / "test").mkdir()
+    (runtime / "Lib" / "test" / "test_big.py").write_text("x = 1\n", encoding="utf-8")
+    (runtime / "Lib" / "__pycache__").mkdir()
+    (runtime / "Lib" / "__pycache__" / "os.cpython-312.pyc").write_bytes(b"pyc")
+
     dest = work / "bundle_out"
-    r = run_cmd(
-        [
-            sys.executable, str(package), "--repo", str(mini_repo), "--dest", str(dest),
-            "--exe", str(fake_exe), "--data-dir", str(mini_repo),
-        ]
-    )
+    base_cmd = [
+        sys.executable, str(package), "--repo", str(mini_repo), "--dest", str(dest),
+        "--exe", str(fake_exe), "--data-dir", str(mini_repo),
+        "--python-dir", str(runtime),
+    ]
+    r = run_cmd(base_cmd)
     chk.check(r.returncode == 0, f"package rc={r.returncode}: {r.stderr}\n{r.stdout}")
     for rel in (
         "README.md",
         "run_gfx_bench.cmd",
+        "run_gfx_bench_oneclick.cmd",
         "mt_gfx_bench.py",
         "bench_core.py",
         "plan.example.json",
         "mt_app.exe",
+        "python/python.exe",
+        "python/python312.dll",
+        "python/python3.dll",
+        "python/vcruntime140.dll",
+        "python/LICENSE.txt",
+        "python/Lib/os.py",
+        "python/Lib/encodings/__init__.py",
         "data/levels/race_ring/race_ring.mtlvl",
         "data/presets/drone_5_freestyle.json",
         "data/assets/ui/manifest.json",
         "MANIFEST.json",
     ):
         chk.check((dest / rel).is_file(), f"bundle missing {rel}")
+    chk.check(not (dest / "python" / "Lib" / "site-packages").exists(),
+              "bundle must exclude site-packages")
+    chk.check(not (dest / "python" / "Lib" / "test").exists(), "bundle must exclude test")
+    chk.check(not (dest / "python" / "Lib" / "__pycache__").exists(),
+              "bundle must exclude __pycache__")
+    wrapper = (dest / "run_gfx_bench.cmd").read_text(encoding="utf-8")
+    oneclick = (dest / "run_gfx_bench_oneclick.cmd").read_text(encoding="utf-8")
+    readme = (dest / "README.md").read_text(encoding="utf-8")
+    chk.check("python\\python.exe" in wrapper and "python" in wrapper,
+              "wrapper must prefer embedded python")
+    chk.check("python\\python.exe" in oneclick, "oneclick must prefer embedded python")
+    chk.check("pause" in oneclick and "MT_GFX_BENCH_NO_PAUSE" in oneclick,
+              "oneclick must pause and support no-pause env")
+    chk.check("logs" in oneclick and "out-dir" in oneclick, "oneclick passes out-dir logs")
+    chk.check("run_gfx_bench_oneclick.cmd" in readme and "python\\python.exe" in readme,
+              "README documents embedded python and oneclick")
     manifest = json.loads((dest / "MANIFEST.json").read_text(encoding="utf-8"))
     chk.check(bool(re.match(iso_ms_regex(), manifest["timestamp_iso"])), "manifest timestamp ms")
     paths = {item["path"]: item for item in manifest["files"]}
     chk.check("mt_app.exe" in paths, "manifest has exe")
     chk.check(paths["mt_app.exe"]["sha256"] == hashlib.sha256(b"exe-bytes").hexdigest(),
               "manifest exe sha256")
-    r2 = run_cmd(
-        [
-            sys.executable, str(package), "--repo", str(mini_repo), "--dest", str(dest),
-            "--exe", str(fake_exe), "--data-dir", str(mini_repo),
-        ]
-    )
+    py_info = manifest.get("python_runtime", {})
+    chk.check(py_info.get("included") is True, "manifest python_runtime included")
+    chk.check(py_info.get("exe") == "python/python.exe", "manifest python exe path")
+    chk.check(py_info.get("version") == "3.12",
+              f"manifest python version from dll layout: {py_info.get('version')}")
+    chk.check("python312.dll" in py_info.get("dlls", []), "manifest python dlls")
+    chk.check(py_info.get("license") == "python/LICENSE.txt", "manifest python license")
+    chk.check("python/python.exe" in paths and "python/LICENSE.txt" in paths,
+              "manifest files include python runtime")
+    chk.check("python/Lib/site-packages/big.py" not in paths, "manifest excludes site-packages")
+    chk.check(manifest.get("bundle_size_bytes", 0) > 0, "manifest bundle size")
+
+    r2 = run_cmd(base_cmd)
     chk.check(r2.returncode == 2, "package existing dest requires --force")
-    r3 = run_cmd(
-        [
-            sys.executable, str(package), "--repo", str(mini_repo), "--dest", str(dest),
-            "--exe", str(fake_exe), "--data-dir", str(mini_repo), "--force",
-        ]
-    )
+    r3 = run_cmd(base_cmd + ["--force"])
     chk.check(r3.returncode == 0, "package --force")
     r4 = run_cmd(
         [
             sys.executable, str(package), "--repo", str(mini_repo),
             "--dest", str(work / "bundle_out2"), "--exe", str(work / "missing.exe"),
-            "--data-dir", str(mini_repo),
+            "--data-dir", str(mini_repo), "--python-dir", str(runtime),
         ]
     )
     chk.check(r4.returncode == 2, "package missing exe rejected")
+    r5 = run_cmd(
+        [
+            sys.executable, str(package), "--repo", str(mini_repo),
+            "--dest", str(work / "bundle_out3"), "--exe", str(fake_exe),
+            "--data-dir", str(mini_repo), "--python-dir", str(work / "missing_runtime"),
+        ]
+    )
+    chk.check(r5.returncode == 2, "package missing python runtime rejected")
 
 
 def main(argv=None) -> int:

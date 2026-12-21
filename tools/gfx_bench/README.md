@@ -1,14 +1,57 @@
-# Бенчмарк комбинаций настроек графики FuckPV (T-137, Windows)
+# Бенчмарк настроек графики FuckPV (T-137, Windows)
 
-Инструмент многократно запускает `mt_app` с каждой конфигурацией графических
-настроек (включая разные разрешения и режимы окна `window` / `borderless` /
-`fullscreen`) и сохраняет машиночитаемые логи сессии для приёмки T-122 и
+Инструмент многократно запускает `mt_app` с компактной матрицей графических
+настроек (10 самых важных настроек FPS + 3 предустановленных набора для 13
+остальных) и сохраняет машиночитаемые логи сессии для приёмки T-122 и
 исследования T-124.
 
 Инструмент работает **строго локально**: только запускает `mt_app.exe` и пишет
 файлы. Он не использует интернет, не скачивает данные, не отправляет
 телеметрию и не обращается к ИИ-сервисам. Код написан только на stdlib Python
-3.11+ (никаких сторонних пакетов).
+3.11+. В готовый комплект встроен портативный Python runtime, поэтому на
+целевом ПК Python устанавливать не нужно.
+
+## Быстрый запуск одним кликом
+
+В каталоге комплекта:
+
+1. Запустите **`run_gfx_bench_oneclick.cmd`** двойным кликом.
+2. Скрипт использует встроенный `python\python.exe`, запускает бенчмарк с
+   параметрами по умолчанию (план `default`, сценарий `stage4-bando`, 140
+   кадров, 3 повтора, 1 прогрев, VSync 0), пишет логи в
+   `logs\<session-id>\` рядом с комплектом и в конце показывает путь к логам и
+   код возврата (сообщения лаунчера — на латинице, чтобы cmd.exe не зависел от
+   кодовой страницы; подробная инструкция — этот README). Окно остаётся
+   открытым до нажатия клавиши, чтобы результат был виден.
+3. Логи для T-122/T-124 — каталог `logs\<session-id>\` (или архив с ним).
+
+Дополнительные параметры можно передать в one-click лаунчер, они уходят в
+`mt_gfx_bench.py` (например, для быстрой проверки:
+`run_gfx_bench_oneclick.cmd --limit 4 --repeats 1 --frames 60`). Для
+автоматического запуска без паузы задайте переменную окружения
+`MT_GFX_BENCH_NO_PAUSE=1`.
+
+Для запуска с явными параметрами из командной строки используйте
+`run_gfx_bench.cmd` (также предпочитает встроенный `python\python.exe`, затем
+системный `python`/`py -3`):
+
+```bat
+run_gfx_bench.cmd --list
+run_gfx_bench.cmd --dry-run
+run_gfx_bench.cmd --plan full --out-dir logs
+run_gfx_bench.cmd --plan default --limit 8 --repeats 1 --frames 60 --out-dir logs-test
+run_gfx_bench.cmd --plan-file plan.example.json --repeats 2
+```
+
+Запуск из репозитория (без упаковки):
+
+```bat
+python tools\gfx_bench\mt_gfx_bench.py --list
+python tools\gfx_bench\mt_gfx_bench.py --dry-run ^
+  --exe output\last-build\cleanroom\mt_app.exe --data-dir .
+python tools\gfx_bench\mt_gfx_bench.py ^
+  --exe output\last-build\cleanroom\mt_app.exe --data-dir . --out-dir logs
+```
 
 ## Состав комплекта
 
@@ -17,25 +60,30 @@
 
 | Файл / каталог | Назначение |
 |---|---|
-| `run_gfx_bench.cmd` | Запуск бенчмарка на Windows (вызывает Python 3.11+) |
+| `run_gfx_bench_oneclick.cmd` | Запуск одним кликом с параметрами по умолчанию, паузой и путём к логам |
+| `run_gfx_bench.cmd` | Запуск с произвольными аргументами (предпочитает встроенный Python) |
 | `mt_gfx_bench.py` | Основной скрипт: CLI, план, запуск прогонов, логи |
-| `bench_core.py` | Ядро: матрица настроек, план, парсер вывода `mt_app`, метаданные |
+| `bench_core.py` | Ядро: 10 важных настроек, 3 minor-набора, план, парсер `mt_app`, метаданные |
 | `plan.example.json` | Шаблон пользовательского плана |
 | `README.md` | Эта инструкция |
 | `mt_app.exe` | Сборка приложения (обычно `cleanroom` из `output/last-build`) |
+| `python/` | Портативный Python runtime (`python.exe`, `python3XY.dll`, `python3.dll`, `vcruntime*.dll`, `Lib/`, `LICENSE.txt`) |
 | `data/levels/` | Уровни (`race_ring`, `bando`) |
 | `data/presets/` | Пресеты дронов и профиль входа HID |
 | `data/assets/ui/` | Ресурсы интерфейса |
-| `MANIFEST.json` | Список файлов комплекта, размеры и SHA-256 |
+| `MANIFEST.json` | Список файлов, размеры, SHA-256, сведения о встроенном Python и размере комплекта |
 | `logs/` | Появляется после запуска: каталоги сессий `logs/<session-id>/` |
 
 В репозитории те же файлы инструмента лежат в `tools/gfx_bench/`. Бинарники,
-логи и каталог `output/` в git не коммитятся.
+логи, встроенный Python и каталог `output/` в git не коммитятся.
 
 ## Что нужно для запуска
 
 1. Windows 10/11 x64.
-2. Python 3.11+ в `PATH` (или `py -3`). Внешние пакеты не нужны.
+2. Python на целевом ПК **не требуется**: в комплекте есть портативный
+   `python\python.exe` (stdlib Python 3.11+/3.12, лицензия PSF лежит в
+   `python\LICENSE.txt`). При наличии системного Python лаунчеры всё равно
+   сначала используют встроенный.
 3. `mt_app.exe` — оконная сборка с SDL3/GL (`MT_ENABLE_SDL=ON`), например
    `output/last-build/cleanroom/mt_app.exe` или сборка
    `windows-clangcl-cleanroom`. Headless-сборка без SDL подходит только для
@@ -50,46 +98,13 @@
 `assets/ui/`.
 
 **Важно про пути UI-ресурсов.** `mt_app.exe` читает `assets/ui` (и профиль HID
-по умолчанию) по пути, вшитому при сборке (`MT_ASSETS_UI_DIR`). Поэтому на
-другом компьютере либо собирайте `mt_app.exe` на этом ПК, либо сохраняйте путь
-репозитория, указанный при сборке. Бенчмарк передаёт `--level`, `--preset`,
-`--settings`, `--hid-profile` явно из `--data-dir`, поэтому эти данные
-подхватываются из комплекта, но UI-ресурсы зависят от вшитого пути.
+по умолчанию) по пути, вшитому при сборке (`MT_ASSETS_UI_DIR`). Бенчмарк
+передаёт `--level`, `--preset`, `--settings`, `--hid-profile` явно из
+`--data-dir`, поэтому эти данные подхватываются из комплекта, но UI-ресурсы
+на другом ПК требуют сборки `mt_app.exe` на этом ПК или сохранения пути
+репозитория, указанного при сборке.
 
-## Быстрый старт
-
-Из каталога комплекта (`.cmd` сам переходит в свой каталог):
-
-```bat
-run_gfx_bench.cmd --list
-run_gfx_bench.cmd --dry-run
-run_gfx_bench.cmd
-```
-
-По умолчанию используются `mt_app.exe` из каталога комплекта, данные из
-`data/`, логи пишутся в `logs/<session-id>/`, план `default`, сценарий
-`stage4-bando`, 140 кадров, 3 повтора, 1 прогрев.
-
-Запуск из репозитория (без упаковки):
-
-```bat
-python tools\gfx_bench\mt_gfx_bench.py --list
-python tools\gfx_bench\mt_gfx_bench.py --dry-run ^
-  --exe output\last-build\cleanroom\mt_app.exe --data-dir .
-python tools\gfx_bench\mt_gfx_bench.py ^
-  --exe output\last-build\cleanroom\mt_app.exe --data-dir . --out-dir logs
-```
-
-Примеры выбора плана и ограничений:
-
-```bat
-run_gfx_bench.cmd --plan full --repeats 3 --out-dir logs
-run_gfx_bench.cmd --plan default --limit 10 --repeats 1 --frames 60 --out-dir logs-test
-run_gfx_bench.cmd --plan-file plan.example.json --repeats 2
-run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
-```
-
-### Параметры командной строки
+## Параметры командной строки
 
 | Параметр | По умолчанию | Описание |
 |---|---|---|
@@ -98,7 +113,7 @@ run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
 | `--out-dir PATH` | `logs` | Родительский каталог сессий: `<out-dir>/<session-id>/` |
 | `--plan {default,full}` | `default` | Встроенный план конфигураций |
 | `--plan-file PATH` | — | Пользовательский JSON-план (см. ниже) |
-| `--list` | — | Показать пункты, покрытие и все конфигурации без запусков |
+| `--list` | — | Показать пункты, покрытие, minor-наборы и все конфигурации без запусков |
 | `--dry-run` | — | Проверить пути и показать план/пример команды без запусков |
 | `--limit N` | — | Взять первые `N` конфигураций плана |
 | `--repeats N` | `3` | Число повторов каждой конфигурации |
@@ -107,7 +122,7 @@ run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
 | `--warmup N` | `1` | Прогревных прогонов базового профиля в начале сессии (`0` — выкл.) |
 | `--timeout SEC` | `180` | Таймаут одного прогона в секундах |
 | `--session-id ID` | UTC `ГГГГММДД-ЧЧММСС-ммм` | Имя каталога сессии |
-| `--extra-arg ARG` | — | Дополнительный аргумент для `mt_app` (пример: `--extra-arg=--headless`; для значения, начинающегося с `--`, используйте форму с `=`) |
+| `--extra-arg ARG` | — | Дополнительный аргумент для `mt_app` (для значений с `--` форма `--extra-arg=--headless`) |
 | `--build-version STR` | `unknown` | Версия сборки в заголовке лога |
 | `--commit STR` | из `git` | Коммит в заголовке лога |
 | `--no-meta-probe` | — | Не опрашивать Windows через PowerShell (метаданные частично `unknown`) |
@@ -115,90 +130,136 @@ run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
 
 `--list` и `--dry-run` не запускают `mt_app` и не создают файлов сессии.
 
-## Сценарий, базовый профиль и матрица настроек
+## Сценарий, базовый профиль и компактная матрица
 
 **Сценарий по умолчанию — `stage4-bando`** (140 кадров): самый тяжёлый
 короткий сценарий (полёт на уровне bando с плотными коллизиями и наземной
-сценой, одновременно нагружает CPU и GPU). В начале сценария есть кадры
-меню/загрузки, затем полёт, пауза и выход. Команда всегда передаёт
-`--profile`, `--vsync 0` (VSync принудительно выключен), явные `--width` /
-`--height`, `--window-mode`, `--internal-scale`, `--visibility` и её силы,
-`--level`, `--preset`, `--settings`, `--calibration`, `--hid-profile`.
-Длительность (`--frames`), прогрев и повторы одинаковы для всех конфигураций.
+сценой). Команда всегда передаёт `--profile`, `--vsync 0` (VSync принудительно
+выключен), явные `--width` / `--height`, `--window-mode`, `--internal-scale`,
+`--visibility` и её силы, `--level`, `--preset`, `--settings`, `--calibration`,
+`--hid-profile`. Длительность (`--frames`), прогрев и повторы одинаковы для
+всех конфигураций.
 
-**Базовый профиль** (`base`) совпадает со значениями пресета Performance
-(T-114) на preset-полях и использует независимые поля `1920x1080`, `window`,
-`vsync=0`:
+**Базовый профиль** (major-настройки) совпадает со значениями пресета
+Performance (T-114) и использует независимые поля `1920x1080`, `window`,
+`vsync=0`; минорные поля базового профиля соответствуют набору `medium`.
 
-| Параметр | Базовое значение |
-|---|---|
-| `internal_scale_pct` | 25 |
-| `quality` | medium |
-| `post_enabled` | true |
-| `post_optics` / `post_vtx` / `post_grade` | true / false / true (маска 5) |
-| `fx_agc`, `fx_crt`, `fx_vignette`, `fx_dither`, `fx_saturation`, `fx_ca` | false |
-| `visibility_mode` | contrast_presharp |
-| `visibility_contrast_strength` / `visibility_presharp_strength` | 1.5 / 1.0 |
-| `osd` / `hud` / `osd_mode` | true / true / readable |
-| `hud_scale_pct` / `osd_alpha_pct` | 100 / 80 |
-| `camera_profile` | 0 |
-| `resolution` | 1920x1080 |
-| `window_mode` | window |
-| `vsync` | false (принудительно 0) |
+### 10 самых важных настроек FPS (перебираются по значениям)
 
-**Матрица: 23 пункта настроек** (булевы — оба состояния, многозначные — 3
-значения, VSync вне матрицы):
+Состав выбран по RESEARCH-09 (§10, §12–§13), T-115…T-120 и T-124: это
+настройки, напрямую меняющие разрешение внутреннего RT (пиксельная нагрузка),
+режим представления (present-налог), стоимость пост-проходов/шейдеров и
+видимость кадра. Для многозначных пунктов взято 3 значения, для булевых — оба
+состояния; VSync принудительно 0 и в матрицу не входит.
 
-| Пункт (поле `settings_graphics.json`) | Значения в матрице |
-|---|---|
-| `internal_scale_pct` | 25, 50, 125 (минимум / середина / SSAA 1.25) |
-| `quality` | low, medium, high |
-| `post_enabled` | true, false |
-| `post_optics`, `post_vtx`, `post_grade` | true, false (каждый) |
-| `fx_agc`, `fx_crt`, `fx_vignette`, `fx_dither`, `fx_saturation`, `fx_ca` | true, false (каждый) |
-| `visibility_mode` | off, contrast, contrast_presharp (из 4 значений взяты 3: минимум, одиночный contrast, максимум) |
-| `visibility_contrast_strength` | 0, 1, 2 |
-| `visibility_presharp_strength` | 0, 1, 2 |
-| `osd`, `hud` | true, false |
-| `osd_mode` | readable, realistic |
-| `hud_scale_pct` | 75, 100, 125 |
-| `osd_alpha_pct` | 0, 50, 100 |
-| `camera_profile` | 0, 2, 4 (из 5 профилей) |
-| `resolution` | 1280x720, 1920x1080, 2560x1440 (из 4 разрешений; 1600x900 опущен, 1920x1080 — цель T-122) |
-| `window_mode` | window, borderless, fullscreen |
+| Пункт (`settings_graphics.json`) | Значения | Почему важен для FPS |
+|---|---|---|
+| `internal_scale_pct` | 25, 50, 125 | Квадратично меняет число пикселей рендера/пост-проходов (25% — Performance, 125% — SSAA True); главный рычаг FPS по T-117/research 09 |
+| `quality` | low, medium, high | Влияет на разрешение/детализацию сцены, LOD и набор шейдеров/эффектов (`rr_quality`) |
+| `resolution` | 1280x720, 1920x1080, 2560x1440 | Размер выходного кадра и стоимость финального композита/UI/OSD; 1080p — цель T-122 |
+| `window_mode` | window, borderless, fullscreen | Present-налог окна (до ~9–13 мс на 9600 GT по research 09 §4.3) и путь swap |
+| `post_enabled` | true, false | Общий выключатель постобработки: NO_POST fast-path убирает полноэкранные проходы (T-115) |
+| `post_optics` | true, false | Проход `post_optics` (оптика/visibility prep), отдельная стоимость на кадр (T-115/T-116) |
+| `post_vtx` | true, false | Проход `post_vtx` (FPV-эффекты/виньетка/CRT/AGC), крупная доля пост-стоимости (T-115/T-118) |
+| `post_grade` | true, false | Финальный `post_grade`/fused-композит и апскейл (T-115/T-118) |
+| `visibility_mode` | off, contrast, contrast_presharp | Source-res visibility prep при 25–99%: отключение/включение меняет стоимость `post_optics` и читаемость (T-116) |
+| `fx_crt` | true, false | CRT/scanlines-ветка в пост-обработке: заметно меняет шейдерный путь и стоимость на слабых GPU (T-115/T-118) |
 
-Полный фактор по всем 23 пунктам дал бы сотни миллионов конфигураций, поэтому
-используются практичные планы с явным перечислением всех конфигураций:
+Каждое значение каждого из 10 пунктов реально попадает в прогоны (покрытие
+считается в `plan.json`, заголовке лога и выводится в `--list`).
 
-- **`default` — 56 конфигураций.** Полный фактор ключевых рендер-измерений
-  `internal_scale_pct × window_mode × resolution` (3 × 3 × 3 = 27, включая
-  базовый профиль) + перебор всех значений каждого из остальных 20 пунктов по
-  одному на базовом профиле (29 дополнительных конфигураций). Каждый пункт и
-  все его значения гарантированно попадают в прогоны; покрытие считается в
-  `plan.json` и заголовке лога.
-- **`full` — 108 конфигураций.** То же, но фактор включает ещё и `quality`:
-  `internal_scale_pct × quality × window_mode × resolution` (3⁴ = 81, включая
-  базовый) + перебор остальных 19 пунктов на базовом профиле (27 конфигураций).
-- **Пользовательский план** (`--plan-file`): JSON-объект с полями
-  `plan_id`, `description`, `base` (переопределения базы), `dimensions`
-  (переопределение списков значений), `factorial` (список пунктов для полного
-  фактора или `"all"`), `sweep_rest` (`true`/`false`) и/или `configs` (явный
-  список снимков настроек). Пример — `plan.example.json`.
+### 13 наименее важных настроек: 3 предустановленных набора (minor bundles)
 
-При `--repeats 3` и `--warmup 1` план `default` даёт 1 + 56 × 3 = 169 прогонов
-(`full` — 1 + 108 × 3 = 325). Ориентировочное время зависит от GPU и
-разрешения; для быстрой проверки используйте `--limit`, `--repeats 1` и
-`--frames 60`. Прогрев — один прогон базового профиля в начале сессии (вид
-записи `warmup`, в расчёт не входит).
+Эти 13 полей (`fx_agc`, `fx_vignette`, `fx_dither`, `fx_saturation`, `fx_ca`,
+`visibility_contrast_strength`, `visibility_presharp_strength`, `osd`, `hud`,
+`osd_mode`, `hud_scale_pct`, `osd_alpha_pct`, `camera_profile`) не
+перебираются поштучно. Вместо этого заданы три набора с разным влиянием на
+FPS; значения всех 13 полей явно зафиксированы:
+
+| Поле | `light` | `medium` (базовый Performance) | `heavy` |
+|---|---:|---:|---:|
+| `fx_agc` | false | false | true |
+| `fx_vignette` | false | false | true |
+| `fx_dither` | false | false | true |
+| `fx_saturation` | false | false | true |
+| `fx_ca` | false | false | true |
+| `visibility_contrast_strength` | 0.0 | 1.5 | 2.0 |
+| `visibility_presharp_strength` | 0.0 | 1.0 | 2.0 |
+| `osd` | false | true | true |
+| `hud` | false | true | true |
+| `osd_mode` | realistic | readable | readable |
+| `hud_scale_pct` | 75 | 100 | 125 |
+| `osd_alpha_pct` | 0 | 80 | 100 |
+| `camera_profile` | 0 | 0 | 4 |
+
+Обоснование влияния на FPS:
+
+- **`light`** — минорные эффекты выключены, силы visibility 0, OSD/HUD
+  выключены, HUD 75%, alpha 0%, camera P1. Минимальная дополнительная
+  нагрузка, ожидаемо наибольший FPS среди наборов: нет пост-эффектов и
+  полноэкранного UI/OSD (по T-119/D-40 отключение HUD/OSD на 1080p экономит
+  fill-rate, до ~5–8 мс на 9600 GT).
+- **`medium`** — базовый набор Performance: минорные эффекты выключены,
+  visibility 1.5/1.0, OSD/HUD включены (100%/80%, readable), camera P1.
+  Нейтральное/среднее влияние и эталон для сравнения; visibility prep даёт
+  около +0.5–2.3 мс (RESEARCH-09 §13), OSD/HUD — умеренную стоимость.
+- **`heavy`** — включены все минорные эффекты (AGC/vignette/dither/saturation/
+  CA), силы visibility 2.0/2.0, HUD 125%, alpha 100%, camera P5 (4).
+  Максимальная нагрузка на пост-обработку и UI/OSD, ожидаемо наименьший FPS:
+  CA/dither/saturation/AGC/vignette добавляют выборки и ALU в
+  `post_optics`/`post_vtx`/`post_grade`, увеличенные HUD/alpha — fill-rate
+  UI/OSD; на 9600 GT 1080p потеря относительно `medium` — несколько мс
+  (T-115/T-116/T-118).
+
+В каждом плане/снимке/строке прогона фиксируются имя набора (`minor_bundle`)
+и полный снимок применённых значений всех 23 настроек.
+
+### Планы и число комбинаций
+
+Полный фактор 10 важных настроек × 3 набора дал бы 23328 конфигураций, поэтому
+встроенные планы компактные, а все конфигурации явно перечисляются в
+`plan.json` и `--list`:
+
+- **`default` — 48 конфигураций.** Для каждого из 3 minor-наборов: базовый
+  профиль + перебор всех значений 10 важных настроек по одному (OAT/sweep от
+  базового профиля; 1 базовый + 15 вариаций = 16 конфигураций на набор;
+  16 × 3 = 48). Покрыты все 10 настроек, все их значения и все 3 набора.
+- **`full` — 264 конфигурации.** Для каждого из 3 minor-наборов: полный фактор
+  4 ключевых измерений `internal_scale_pct × quality × window_mode ×
+  resolution` (81) + OAT-перебор остальных 6 важных настроек (7 вариаций):
+  (81 + 7) × 3 = 264.
+- **Пользовательский план** (`--plan-file`): JSON-объект с полями `plan_id`,
+  `description`, `base`, `dimensions` (только 10 важных настроек),
+  `bundles` (подмножество `light`/`medium`/`heavy` или `all`), `factorial`
+  (список важных настроек для полного фактора или `all`), `sweep_rest`
+  (`true`/`false`) и/или `configs` (явный список снимков с `minor_bundle`).
+  Пример — `plan.example.json`. Защита от гигантского плана: предварительная
+  оценка числа конфигураций и жёсткий лимит `MAX_PLAN_CONFIGS = 5000`; при
+  превышении `--list`/`--dry-run`/запуск завершаются ошибкой с оценкой и
+  подсказкой уменьшить `factorial`, число `bundles` или взять явный `configs`.
+  Минорные поля нельзя указать в `factorial`/`dimensions` — они задаются
+  наборами.
+
+**Число прогонов и оценка времени** (`--repeats 3`, `--warmup 1`):
+
+| План | Конфигураций | Прогонов (1 прогрев + 3 повтора) | Ориентировочно времени |
+|---|---:|---:|---|
+| `default` | 48 | 1 + 48 × 3 = **145** | ~10–25 мин на 9600 GT (140 кадров `stage4-bando`), ~2–6 мин на современном GPU |
+| `full` | 264 | 1 + 264 × 3 = **793** | ~1–2 ч на 9600 GT, ~15–35 мин на современном GPU |
+
+Оценка времени зависит от GPU, разрешения, масштаба и пост-эффектов (один
+прогон `stage4-bando` 140 кадров занимает от ~2–3 с на 25% до ~10–15 с на
+125%/2560×1440 слабой карте); это не измеренный FPS, а ориентир для
+планирования. Для быстрой проверки используйте `--limit 8 --repeats 1
+--frames 60` или `--dry-run`.
 
 ## Как передаются настройки в mt_app
 
-Перед каждым прогоном бенчмарк атомарно пишет полный
-`settings_graphics.json` (схема T-114, `format_version: 1`, `preset: custom`,
-`base_preset: performance`) в рабочий каталог сессии
-`<session>/work/settings_graphics.json` и передаёт
-`--settings <session>/work/settings_ui.json` (файл лежит рядом). Точный
-документ для каждой конфигурации сохраняется в
+Перед каждым прогоном бенчмарк атомарно пишет полный `settings_graphics.json`
+(схема T-114, `format_version: 1`, `preset: custom`, `base_preset:
+performance`) в рабочий каталог сессии `<session>/work/settings_graphics.json`
+и передаёт `--settings <session>/work/settings_ui.json` (файл лежит рядом).
+Точный документ для каждой конфигурации сохраняется в
 `<session>/configs/<config_id>.json`, а командная строка — в
 `raw/<run_id>.txt`, `runs.jsonl` (поле `command`) и `runs.csv` (поле
 `command_json`). Значения, продублированные в CLI (`--window-mode`,
@@ -213,12 +274,12 @@ run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
 
 | Файл | Содержимое |
 |---|---|
-| `metadata.json` | Заголовок сессии: метаинформация о ПК, ОС, GPU/драйвере, CPU/RAM, мониторах, сборке/коммите, exe (SHA-256), сценарии, протоколе и плане |
-| `plan.json` | Явный план: пункты, значения, покрытие, полный список конфигураций со снимками настроек |
+| `metadata.json` | Заголовок сессии: метаинформация о ПК, ОС, GPU/драйвере, CPU/RAM, мониторах, сборке/коммите, exe (SHA-256), сценарии, протоколе и плане (включая определения minor-наборов) |
+| `plan.json` | Явный план: 10 важных настроек, 3 minor-набора с описанием/влиянием/значениями, покрытие, полный список конфигураций со снимками настроек и `minor_bundle` |
 | `configs/<config_id>.json` | Точный `settings_graphics.json`, записанный для конфигурации (`WARMUP.json` — для прогрева) |
 | `runs.jsonl` | Первая строка — заголовок (та же метаинформация), далее по одной JSON-строке на прогон |
 | `runs.csv` | Таблица прогонов: первая строка — имена столбцов, далее по строке на прогон |
-| `raw/<run_id>.txt` | Полный stdout/stderr прогона и его команда (для отладки) |
+| `raw/<run_id>.txt` | Полный stdout/stderr прогона, команда и `minor_bundle` (для отладки) |
 
 ### Timestamp с точностью до миллисекунд
 
@@ -246,12 +307,13 @@ run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
 В `runs.jsonl` запись прогона (`record: "run"`) содержит:
 
 - `run_id` (`R0001`, ...), `kind` (`measure` / `warmup`), `config_id`,
-  `config_name`, `repeat` (0 для прогрева);
+  `config_name`, `minor_bundle` (`light`/`medium`/`heavy`/`custom`), `repeat`
+  (0 для прогрева);
 - `timestamp_iso`, `epoch_ms`, `duration_ms`, `exit_code`, `timed_out`,
   `status` (`ok`, `nonzero_exit`, `timeout`, `no_profile`, `launch_error`),
   `error_tag` (`MT-E-...`), `error`;
-- `settings` — полный снимок применённых настроек, `cli_overrides` — значения,
-  переданные в CLI, `command` — полная команда запуска;
+- `settings` — полный снимок применённых настроек (все 23 поля), `cli_overrides`
+  — значения, переданные в CLI, `command` — полная команда запуска;
 - `metrics`: `frames`, `profile_frames`, `mean_ms`, `median_ms`, `p95_ms`,
   `p99_ms`, `min_ms`, `max_ms`, `fps_mean`, `fps_median`, `fps_p95`,
   `fps_p99`, `fps_min` (= 1000 / `max_ms`), `fps_max` (= 1000 / `min_ms`),
@@ -263,46 +325,47 @@ run_gfx_bench.cmd --scenario stage4 --frames 140 --repeats 3
 
 FPS и время кадра берутся из `mt_app: PROFILE` (`mean_ms`, `median_ms`,
 `p95_ms`, `p99_ms`, `min_ms`, `max_ms`; `mt_app` печатает их с аддитивными
-`p99_ms` и `min_ms` в T-137). Если сборка `mt_app` ещё не содержит `p99_ms` или
-`min_ms`, соответствующие поля будут пустыми (`null`). `ok_fps` и `ok_frame_ms`
-— средняя FPS/длительность кадра из `mt_app: OK` (только оконный запуск).
-`draw_calls`, `triangles`, `vram_kb` — из `mt_app: OK` оконного запуска. В
-headless-режиме FPS/DC/tris/VRAM отсутствуют (это нормально).
+`p99_ms` и `min_ms` из T-137). Если сборка `mt_app` ещё не содержит `p99_ms`
+или `min_ms`, соответствующие поля будут пустыми (`null`). `ok_fps` и
+`ok_frame_ms` — средняя FPS/длительность кадра из `mt_app: OK` (только оконный
+запуск). `draw_calls`, `triangles`, `vram_kb` — из `mt_app: OK` оконного
+запуска. В headless-режиме FPS/DC/tris/VRAM отсутствуют (это нормально).
 
 `stable` равно `true`, если `status = ok`, `nan = 0`, `crashes = 0` и нет
 фризов `stalls_250ms`. Падение, ненулевой код возврата или таймаут одного
 прогона не прерывают сессию: запись со статусом ошибки пишется в лог, и
 выполнение продолжается. Итог по статусам печатается в конце.
 
-В `runs.csv` те же данные плоскими столбцами; полные снимки и блоки лежат в
-столбцах `settings_json`, `cli_overrides_json`, `reported_json`,
-`command_json`. Пустые значения — пустая строка.
+В `runs.csv` те же данные плоскими столбцами (включая `minor_bundle`); полные
+снимки и блоки лежат в столбцах `settings_json`, `cli_overrides_json`,
+`reported_json`, `command_json`. Пустые значения — пустая строка.
 
 ## Как использовать логи в T-122 и передать в T-124
 
-- **T-124 (ресёрч влияния настроек):** передать каталоги
-  `logs/<session-id>/` целиком (или zip) с разных ПК. Для анализа нужны
-  `metadata.json` (характеристики ПК), `plan.json` (матрица) и `runs.csv` /
-  `runs.jsonl`. Фильтруйте `kind = measure`, сопоставляйте `config_id` со
-  снимком `settings` и сравнивайте `mean_ms`/`median_ms`/`p95_ms`/`p99_ms` по
-  повторам; `sweep:*`-конфигурации дают изолированное влияние одного пункта,
-  `fact:*` — взаимодействия масштаба, качества, разрешения и режима окна.
-- **T-122 (приёмка 9600 GT 1080p):** используйте `config_name = base` и
-  конфигурации с `resolution = 1920x1080`, `window_mode = window|borderless`,
-  `quality`/`internal_scale_pct` из плана; берите не менее 3 повторов
-  (`repeat` 1..3), проверяйте `mean_ms`, `median_ms`, `p95_ms`, `p99_ms`,
-  `min_ms`, `max_ms`, `fps_*`, `draw_calls`, `triangles`, `vram_kb`,
-  `status = ok`, `stable = true`. Для контрольных прогонов вне матрицы можно
-  использовать `--plan-file` с явным списком `configs`.
+- **T-124 (ресёрч влияния настроек):** передать каталоги `logs/<session-id>/`
+  целиком (или zip) с разных ПК. Для анализа нужны `metadata.json`
+  (характеристики ПК), `plan.json` (матрица и minor-наборы) и `runs.csv` /
+  `runs.jsonl`. Фильтруйте `kind = measure`, сопоставляйте `minor_bundle` и
+  снимок `settings`; `sweep:*`-конфигурации дают изолированное влияние одного
+  важного пункта при фиксированном minor-наборе, три набора — влияние группы
+  минорных настроек (light/medium/heavy) на одном и том же major-профиле.
+- **T-122 (приёмка 9600 GT 1080p):** используйте конфигурации с
+  `resolution = 1920x1080`, нужным `minor_bundle` (обычно `medium` —
+  эквивалент Performance), `window_mode = window|borderless`, нужными
+  `quality`/`internal_scale_pct`; берите не менее 3 повторов (`repeat` 1..3),
+  проверяйте `mean_ms`, `median_ms`, `p95_ms`, `p99_ms`, `min_ms`, `max_ms`,
+  `fps_*`, `draw_calls`, `triangles`, `vram_kb`, `status = ok`,
+  `stable = true`. Для контрольных прогонов вне матрицы используйте
+  `--plan-file` с явным списком `configs`.
 - Имя сессии содержит UTC-время; при сборе с нескольких ПК переименуйте или
   пометьте каталоги (например, `9600gt-ddr2`, `1050ti`) — метаинформация о
   GPU внутри `metadata.json`.
 
-## Сборка комплекта в output
+## Сборка комплекта в output (со встроенным Python)
 
-Скрипт упаковки (stdlib) копирует инструмент, README, шаблон плана, exe и
-данные в каталог назначения (по умолчанию `output/t137-benchmark`; каталог
-`output/` в git игнорируется):
+Скрипт упаковки (stdlib) копирует инструмент, README, шаблон плана, оба
+лаунчера, exe, данные и портативный Python runtime в каталог назначения (по
+умолчанию `output/t137-benchmark`; каталог `output/` в git игнорируется):
 
 ```bat
 python tools\gfx_bench\package_bundle.py ^
@@ -311,25 +374,38 @@ python tools\gfx_bench\package_bundle.py ^
 ```
 
 Параметры: `--repo` (корень репозитория с данными), `--data-dir` (каталог с
-`levels/`, `presets/`, `assets/ui/`), `--exe`, `--dest`, `--force` (перезапись
-непустого каталога назначения). После упаковки в каталоге появятся
-`MANIFEST.json` и `run_gfx_bench.cmd`; бинарники, логи и `output/` в репозиторий
-не коммитятся.
+`levels/`, `presets/`, `assets/ui/`), `--exe`, `--dest`, `--python-dir`
+(каталог локальной установки Python 3.11+/3.12; по умолчанию берётся из
+`T137_BUNDLE_PYTHON_DIR`, затем `sys.executable`, затем `C:\Python3*`),
+`--force` (перезапись непустого каталога назначения).
+
+Во встроенный `python/` попадают `python.exe`, `python3.dll`,
+`pythonXY.dll`, `vcruntime*.dll`, минимальный `Lib/` (без `site-packages`,
+`test`, `tkinter`, `idlelib`, `ensurepip`, `venv`, `unittest`, `asyncio`,
+`email`, `html`, `xml`, `sqlite3` и т.п.) и `LICENSE.txt` (лицензия PSF).
+Размер runtime — около 14.3 МБ, всего комплекта с `mt_app.exe` и данными —
+около 28–29 МБ (точный размер и SHA-256 файлов — в `MANIFEST.json`, поля
+`python_runtime` и `bundle_size_bytes`). После упаковки проверьте запуск на
+машине без Python: `run_gfx_bench_oneclick.cmd` или
+`run_gfx_bench.cmd --list` в каталоге комплекта. Бинарники, встроенный Python,
+логи и `output/` в репозиторий не коммитятся.
 
 ## Ограничения
 
-- Инструмент только для Windows; `mt_app` должен быть оконной сборкой
+- Инструмент только для Windows x64; `mt_app` должен быть оконной сборкой
   SDL3/GL для реальных FPS. Headless-сборка проверяет только CLI/парсинг.
-- `visibility_mode = presharp` и разрешение `1600x900` не входят в матрицу
-  (правило 3 значений); их можно добавить своим планом.
+- 13 минорных настроек не перебираются поштучно: их влияние оценивается тремя
+  наборами `light`/`medium`/`heavy`; отдельные значения можно проверить явным
+  `--plan-file` с `configs` (в снимке будет `minor_bundle = custom` или
+  определённый набор).
 - В fullscreen фактический drawable равен режиму монитора/рабочего стола, а не
   запрошенному `--width/--height`; фактические значения — в
   `window_drawable`/`width`/`height` строки прогона.
 - Фоновые задачи, энергосбережение и нагрев GPU влияют на результаты; для
   сравнимых замеров запускайте сессии на чистом стенде, все конфигурации с
   одинаковыми `--frames`, `--repeats` и прогревом.
-- `--repeats` и `--frames` меняют число прогонов и время; при больших
-  разрешениях и полном посте один прогон может занимать десятки секунд.
+- Пользовательский план ограничен 5000 конфигурациями (`MAX_PLAN_CONFIGS`);
+  это защита от случайного миллионного плана.
 - Метаинформация о GPU/драйвере/мониторе зависит от доступности WMI/CIM;
   при недоступности будет `unknown` (причину смотрите в `probe`).
 - Каталог `logs/` содержит только локальные обезличенные метрики; секретов и

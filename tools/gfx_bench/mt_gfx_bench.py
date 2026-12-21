@@ -28,6 +28,7 @@ CSV_COLUMNS = [
     "kind",
     "config_id",
     "config_name",
+    "minor_bundle",
     "repeat",
     "timestamp_iso",
     "epoch_ms",
@@ -125,6 +126,7 @@ def csv_row_from_record(record: dict) -> dict:
         "kind": record["kind"],
         "config_id": record["config_id"],
         "config_name": record["config_name"],
+        "minor_bundle": record["minor_bundle"],
         "repeat": record["repeat"],
         "timestamp_iso": record["timestamp_iso"],
         "epoch_ms": record["epoch_ms"],
@@ -285,26 +287,45 @@ def _print_plan_summary(plan: dict, scenario: str, frames: int, repeats: int, wa
         f"repeats={repeats} warmup={warmup} measured_runs={measured} total_runs={total}"
     )
     print(f"scenario={scenario} frames={frames} vsync={core.FORCED_VSYNC}")
+    print(f"major_settings={len(core.DIMENSION_NAMES)} "
+          f"minor_bundles={','.join(plan.get('minor_bundle_order', core.MINOR_BUNDLE_ORDER))}")
     print(f"factorial={','.join(plan['factorial']) if plan['factorial'] else '-'} "
-          f"sweep_rest={'true' if plan['sweep_rest'] else 'false'}")
+          f"sweep_rest={'true' if plan['sweep_rest'] else 'false'} "
+          f"max_configs={plan.get('max_configs', core.MAX_PLAN_CONFIGS)}")
     print(f"base={_json_compact(plan['base_settings'])}")
+    print(f"minor_bundle_counts={_json_compact(plan.get('minor_bundle_counts', {}))}")
     if plan.get("missing_coverage"):
         print("coverage_missing=" + ",".join(plan["missing_coverage"]))
+    if plan.get("missing_minor_bundles"):
+        print("minor_bundles_missing=" + ",".join(plan["missing_minor_bundles"]))
 
 
 def _print_list(plan: dict) -> None:
     print(f"plan: {plan['plan_id']} (version {plan['plan_version']}) configs={plan['config_count']}")
     if plan.get("description"):
         print(f"description: {plan['description']}")
+    print(f"major_settings={len(core.DIMENSION_NAMES)} minor_settings={len(core.MINOR_SETTING_NAMES)}")
     for name in core.DIMENSION_NAMES:
         vals = plan["dimensions"][name]
         cov = plan["coverage"][name]
         val_text = "/".join(f"{core._fmt_value(v)}:{cov.get(core._fmt_value(v), 0)}" for v in vals)
         print(f"dimension {name}: {val_text}")
+    for bundle in plan.get("minor_bundle_order", []):
+        info = plan.get("minor_bundles", {}).get(bundle)
+        if not info:
+            continue
+        count = plan.get("minor_bundle_counts", {}).get(bundle, 0)
+        print(f"minor_bundle {bundle} configs={count}: {_json_compact(info['values'])}")
+        print(f"minor_bundle {bundle} impact: {info.get('expected_fps_impact', '')}")
     if plan.get("missing_coverage"):
         print("missing_coverage: " + ", ".join(plan["missing_coverage"]))
+    if plan.get("missing_minor_bundles"):
+        print("missing_minor_bundles: " + ", ".join(plan["missing_minor_bundles"]))
     for cfg in plan["configs"]:
-        print(f"{cfg['config_id']} {cfg['config_name']} {_json_compact(cfg['settings'])}")
+        print(
+            f"{cfg['config_id']} {cfg['config_name']} minor_bundle={cfg.get('minor_bundle', 'custom')} "
+            f"{_json_compact(cfg['settings'])}"
+        )
 
 
 def _build_header(
@@ -350,6 +371,13 @@ def _build_header(
             "config_count": plan["config_count"],
             "factorial": plan["factorial"],
             "sweep_rest": plan["sweep_rest"],
+            "max_configs": plan.get("max_configs", core.MAX_PLAN_CONFIGS),
+            "major_dimension_names": plan.get("major_dimension_names", list(core.DIMENSION_NAMES)),
+            "minor_setting_names": plan.get("minor_setting_names", list(core.MINOR_SETTING_NAMES)),
+            "minor_bundle_order": plan.get("minor_bundle_order", []),
+            "minor_bundles": plan.get("minor_bundles", {}),
+            "minor_bundle_counts": plan.get("minor_bundle_counts", {}),
+            "missing_minor_bundles": plan.get("missing_minor_bundles", []),
             "dimensions": plan["dimensions"],
             "coverage": plan["coverage"],
             "missing_coverage": plan["missing_coverage"],
@@ -381,6 +409,7 @@ def _execute_and_log(
     run_id = f"R{seq:04d}"
     config_id = config["config_id"]
     config_name = config["config_name"]
+    minor_bundle = config.get("minor_bundle") or core.match_minor_bundle(config["settings"]) or "custom"
     settings = config["settings"]
     doc_text = core.settings_graphics_text(settings)
     write_atomic_text(work_dir / "settings_graphics.json", doc_text)
@@ -403,6 +432,7 @@ def _execute_and_log(
         "kind": run_kind,
         "config_id": config_id,
         "config_name": config_name,
+        "minor_bundle": minor_bundle,
         "repeat": repeat,
         "timestamp_iso": ts,
         "epoch_ms": epoch_ms,
@@ -424,7 +454,8 @@ def _execute_and_log(
     raw_dir = session_dir / "raw"
     raw_text = (
         f"# timestamp_iso={ts} epoch_ms={epoch_ms} run_id={run_id} kind={run_kind} "
-        f"config_id={config_id} config_name={config_name} repeat={repeat}\n"
+        f"config_id={config_id} config_name={config_name} minor_bundle={minor_bundle} "
+        f"repeat={repeat}\n"
         f"# command={json.dumps(cmd, ensure_ascii=False)}\n"
         f"# exit_code={proc['returncode']} timed_out={proc['timed_out']} "
         f"duration_ms={proc['duration_ms']} status={parsed['status']}\n"
@@ -436,8 +467,8 @@ def _execute_and_log(
     if m.get("fps_mean") is not None:
         extra = f" fps_mean={m['fps_mean']} mean_ms={m['mean_ms']}"
     print(
-        f"[{seq}/{total}] {run_id} {run_kind} cfg={config_id} rep={repeat} "
-        f"rc={proc['returncode']} status={parsed['status']} ts={ts}{extra}",
+        f"[{seq}/{total}] {run_id} {run_kind} cfg={config_id} bundle={minor_bundle} "
+        f"rep={repeat} rc={proc['returncode']} status={parsed['status']} ts={ts}{extra}",
         flush=True,
     )
     return parsed["status"]
@@ -584,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
                 warm_cfg = {
                     "config_id": "WARMUP",
                     "config_name": "base",
+                    "minor_bundle": core.match_minor_bundle(plan["base_settings"]) or "medium",
                     "settings": plan["base_settings"],
                 }
                 for _ in range(args.warmup):
