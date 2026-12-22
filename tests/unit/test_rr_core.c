@@ -8846,6 +8846,94 @@ static void test_ui_batching(void) {
     rr_level_free(lvl);
 }
 
+/* T-148: UI-only menu frame clears the default framebuffer and draws only
+ * RR_PASS_UI: no level is needed/uploaded, no world/sky/post/OSD passes run,
+ * no draw calls are issued for scene geometry, and stats expose zero scene
+ * objects while UI quads still batch normally. */
+static void test_render_ui_only_t148(void) {
+    rr_gl_api gl;
+    rr_config cfg;
+    rr_frame_desc fd;
+    rr_stats st;
+    rr_draw_list* dl;
+    rr_draw_cmd c;
+
+    ensure_clean();
+    gl = make_mock_gl();
+    CHECK(rr__core_bind_gl(&gl) == RR_OK, "t148 bind");
+    reset_mock();
+    cfg = make_cfg(320, 240, RR_QUALITY_MEDIUM, 100, RR_SHADER_GLSL120);
+    CHECK(rr_init(&cfg) == (mt_status)RR_OK, "t148 init");
+
+    memset(&fd, 0, sizeof(fd));
+    fd.struct_size = (uint32_t)sizeof(fd);
+    fd.flags = RR_FLAG_UI | RR_FLAG_CAPTURE;
+
+    /* Invalid descriptors/flags are rejected. */
+    CHECK(rr_render_ui_only(NULL) == (mt_status)RR_ERR_INVALID,
+          "t148 NULL descriptor rejected");
+    fd.struct_size = 0u;
+    CHECK(rr_render_ui_only(&fd) == (mt_status)RR_ERR_INVALID,
+          "t148 bad struct_size rejected");
+    fd.struct_size = (uint32_t)sizeof(fd);
+    fd.flags = RR_FLAG_UI | RR_FLAG_OSD;
+    CHECK(rr_render_ui_only(&fd) == (mt_status)RR_ERR_INVALID,
+          "t148 scene/OSD flags rejected");
+    fd.flags = RR_FLAG_UI | RR_FLAG_CAPTURE;
+
+    /* No level uploaded, no UI list: clear only, zero draw calls. */
+    reset_event_log();
+    CHECK(rr_render_ui_only(&fd) == (mt_status)RR_OK,
+          "t148 clear-only frame without level ok");
+    fetch_stats(&st);
+    CHECK(mock_calls[EV_CLEAR] == 1 && mock_calls[EV_DRAW_ELEMENTS] == 0 &&
+              mock_calls[EV_DRAW_ARRAYS] == 0,
+          "t148 clear-only uses no world draws");
+    CHECK(st.draw_calls == 0u && st.triangles == 0u &&
+              st.objects_drawn == 0u && st.pvs_leafs == 0u &&
+              st.visible_leafs == 0u && st.objects_culled == 0u,
+          "t148 clear-only stats empty");
+
+    /* UI quad only: exactly one UI draw into the default framebuffer. */
+    dl = rr_draw_list_begin(RR_PASS_UI);
+    CHECK(dl != NULL, "t148 ui list begin");
+    memset(&c, 0, sizeof(c));
+    c.struct_size = (uint32_t)sizeof(c);
+    c.kind = (uint32_t)RR_CMD_QUAD;
+    c.layer = 10u;
+    c.rect[0] = 8.0f;
+    c.rect[1] = 8.0f;
+    c.rect[2] = 32.0f;
+    c.rect[3] = 16.0f;
+    c.uv[2] = 1.0f;
+    c.uv[3] = 1.0f;
+    c.color = 0xFFFFFFFFu;
+    CHECK(rr_draw_list_push(dl, &c) == (mt_status)RR_OK, "t148 ui push");
+    rr_draw_list_end(dl);
+
+    reset_event_log();
+    CHECK(rr_render_ui_only(&fd) == (mt_status)RR_OK,
+          "t148 ui-only frame ok without level");
+    fetch_stats(&st);
+    CHECK(st.draw_calls == 1u && st.triangles == 2u,
+          "t148 one UI draw / two triangles");
+    CHECK(st.objects_drawn == 0u && st.pvs_leafs == 0u &&
+              st.visible_leafs == 0u && st.objects_culled == 0u,
+          "t148 stats report no scene objects");
+    CHECK(mock_calls[EV_CLEAR] == 1 && mock_draw_count == 1 &&
+              mock_draws[0].kind == 0 && mock_draws[0].count == 6 &&
+              mock_draws[0].fbo == 0 && mock_draws[0].vp_w == 320 &&
+              mock_draws[0].vp_h == 240,
+          "t148 UI drawn to default framebuffer 320x240");
+    CHECK(mock_calls[EV_DRAW_ARRAYS] == 0,
+          "t148 no scene draw_arrays pass");
+
+    rr_shutdown();
+    CHECK(rr_render_ui_only(&fd) == (mt_status)RR_ERR_STATE,
+          "t148 rejected after shutdown");
+    CHECK(rr__core_unbind_gl() == RR_OK, "t148 unbind");
+}
+
 #endif /* !__EMSCRIPTEN__ */
 
 int main(void) {
@@ -8883,6 +8971,7 @@ int main(void) {
     test_visibility_controls_and_prep();
     test_final_composite_t118();
     test_ui_batching();
+    test_render_ui_only_t148();
 #else
     printf("level fixture tests skipped under Emscripten (no raw FS)\n");
 #endif

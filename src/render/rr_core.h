@@ -163,6 +163,18 @@ const char* rr__core_post_select_final_variant(const char* vtx_variant,
 void rr__core_post_legacy_final_set(int enabled);
 int  rr__core_post_legacy_final_get(void);
 
+/* T-148: UI-only frame for menus (not in include/mt_api/).
+ *
+ * Clears the default framebuffer and draws only the RR_PASS_UI draw list
+ * (when f->flags has RR_FLAG_UI and a list is ready). Scene/world geometry,
+ * sky, camera, video-link post passes and OSD are never touched, so no level
+ * draw calls or GPU scene work happen while a menu is open. Accepts only
+ * RR_FLAG_VSYNC | RR_FLAG_UI | RR_FLAG_CAPTURE in f->flags; requires the
+ * usual struct_size and an initialized renderer with a non-empty backbuffer.
+ * RR_FLAG_CAPTURE keeps the default-framebuffer contents for rr_capture().
+ * Stats reflect only the UI draw calls (objects_drawn/pvs_leafs/... = 0). */
+mt_status rr_render_ui_only(const rr_frame_desc* f);
+
 /* T-114: atomic runtime update of rr_quality + internal_scale_pct (not in
  * include/mt_api/). Added because rr_set_quality() resets the internal scale
  * to the quality default (75/100/125), while settings_graphics.json presets

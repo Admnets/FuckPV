@@ -363,3 +363,27 @@ GPU/present-bound (см. RESEARCH-09, T-115…T-120/T-122).
   нагрузка на кадр активного полёта не меняется. `mt_app_e2e` (включая `bf-bridge`, `bf-bridge-bg`,
   `bf-bridge-tabs`, `bf-bridge-save`) проходит за ~35 с в headless-betaflight сборке; бюджеты
   FPS/кадра не затронуты. Замеры реального GUI с SDL не проводились (headless-среда).
+
+## 12. T-148 (2026-12-22): меню без рендера сцены и без полётного тика
+
+- **Что изменилось для цены кадра.** В меню (все экраны кроме `FLIGHT` и модалки) кадр
+  больше не проходит оптику/VTX/грейд/OSD и не рисует геометрию уровня: вместо
+  `rr_render_frame` вызывается приватный `rr_render_ui_only` (очистка
+  default-framebuffer + `RR_PASS_UI`). Это убирает draw calls сцены и world-проходы в
+  кадре меню; UI-проход (батчинг T-119) остаётся прежним. CPU-цепочка кадра меню тоже
+  меньше: `app_process_frame` не вызывает `sim_step_tick` (8 кГц hid/pc/fc-тики) и не
+  строит камеру/`video_link`/OSD; в BF-сборке вместо `fc_step` работает только
+  фоновый дренаж MSP (`app_bg_service`). В `FLIGHT` поведение/замеры не менялись.
+- **Инструменты замера (headless, cleanroom GCC 16.2.0 MinGW, Release/Ninja):**
+  `mt_app: OK` содержит `flight_ticks=/menu_skip_ticks=/hid_ticks=/scene_frames=/
+  menu_frames=/frame_scene=`, логи переходов `RENDER_MODE scene=/menu=`, в оконной
+  сводке `scene_objects=` (в UI-only кадре 0). Headless-прогоны: `settings` 50 кадров —
+  `ticks=0 flight_ticks=0 hid_ticks=0 scene_frames=0 menu_frames=50
+  menu_skip_ticks=6666`; `input` кадры 70/80 в паузе — `ticks=5867` без прироста
+  (ранее рос на ~1333 тика за 10 кадров), `scene_frames=44` без прироста; после RESUME
+  кадр 62 — `scene_frames`/`ticks` растут, `frame_scene=1`. Полные окно/GL-замеры
+  FPS/draw calls на стенде с SDL локально не выполнялись (в этой среде нет SDL
+  submodule); GL-режим `test_mt_app.py` проверяет `scene_frames=0/scene_objects=0` для
+  MAIN и снижение `draw_calls/triangles` паузного кадра против полётного.
+- **Бюджеты.** Запас к 60 FPS не уменьшается: меню дешевле по GPU/CPU, полётный кадр
+  не менялся; лишних аллокаций/зависимостей нет, `include/mt_api/*` не менялся.

@@ -3583,3 +3583,19 @@ T-120 не менял пост-шейдеры/`rr_core.c` (изменения `p
   alpha-оверлея при сохранении пиксельной идентичности (нужна отдельная задача по оверлею/UI).
 - Поток ограничен 2048 квадами/4096 батчами; при превышении — автоматический сброс и повторный
   upload (меню/настройки укладываются в один upload).
+
+## T-148 (2026-12-22): приватный `rr_render_ui_only` для меню (mt_app)
+
+- В `src/render/rr_core.c/.h` (private, не `include/mt_api/`) добавлен
+  `mt_status rr_render_ui_only(const rr_frame_desc* f)`: проверяет `struct_size`,
+  инициализацию/привязку GL/непустой backbuffer, допускает только
+  `RR_FLAG_VSYNC|RR_FLAG_UI|RR_FLAG_CAPTURE`; очищает default framebuffer фоном
+  (0.02,0.04,0.047) и рисует только `RR_PASS_UI` (через существующий `frame_emit_ui`),
+  без level/sky/post/OSD и без `glDraw*` сцены. Ставит `g_frame_vp` на весь backbuffer и
+  `g_capture_source_post=1`, поэтому `RR_FLAG_CAPTURE`/`rr_capture` работают для скриншота
+  меню. В `g_stats` попадают только UI draw calls/triangles, а
+  `objects_drawn/pvs_leafs/visible_leafs/objects_culled=0`. `rr_render_frame`, его
+  валидация и golden/NO_POST-пути не менялись.
+- Тест: `tests/unit/test_rr_core.c::test_render_ui_only_t148` (mock GL, без загруженного
+  уровня: clear-only и UI-квад → 1 draw/2 треугольника в default FBO 320×240, 0
+  scene-объектов, отклонение scene/OSD-флагов, `RR_ERR_STATE` после shutdown).

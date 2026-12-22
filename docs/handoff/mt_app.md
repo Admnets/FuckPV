@@ -1128,3 +1128,55 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
 - **Границы:** `include/mt_api/*`, `research/`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md` не
   менялись. Не проверялись: реальное GUI-окно/сворачивание с SDL и живой BF Configurator (headless
   протокольный harness), CI в GitHub (по указанию PO).
+
+### T-148 (2026-12-22): меню не рендерит сцену уровня и не тикает полёт
+
+- **Найденные «меню»:** любой `ui_screen`, кроме `UI_SCREEN_FLIGHT` (`MAIN`, `LEVELS`,
+  `GARAGE`, `PAUSE`, `OSD_MENU`, `RESULTS`, `RECORDS`, `SETTINGS`, `CALIBRATION`,
+  `BINDINGS`), а также открытая модалка (`ui_state.modal != UI_MODAL_NONE` или
+  `UI_STATE_FLAG_MODAL_OPEN`) — `app_menu_active()` в `src/app/mt_app.c`. Раньше
+  `sim_running` отключался только для `PAUSE`/focus/minimized, поэтому на MAIN/LEVELS/
+  SETTINGS/OSD_MENU/CALIBRATION/BINDINGS и в модалках на фоне рисовалась сцена
+  (камера/уровень/пост/VTX/OSD) и тикал 8 кГц полёт с управлением HID → FC.
+- **Полное отключение рендера сцены:** для меню `build_menu_frame()` не считает камеру,
+  `video_link`, OSD и не передаёт уровень в `rr_render_frame`; окно вызывает новый
+  приватный `rr_render_ui_only(&fd)` (`src/render/rr_core.c/.h`, не `include/mt_api/`):
+  очищает default-framebuffer цветом фона и рисует только `RR_PASS_UI` (UI/quads/text),
+  без level/sky/post/OSD, без `glDraw*` сцены; статистика обнуляет
+  `objects_drawn/pvs_leafs/visible_leafs/objects_culled`. `RR_FLAG_CAPTURE` поддержан
+  (скриншот меню), `RR_FLAG_VSYNC` игнорируется. `rr_render_frame` и golden-путь не
+  менялись.
+- **Отключение полётного тика/управления:** в меню цикл `app_process_frame` не вызывает
+  `sim_step_tick` (нет `hid_tick_begin/hid_to_rc/fc_set_rc/cp_step/fc_step`),
+  `hid_enabled=0`, состояние симуляции/FC заморожено (пауза не теряет позицию/батарею/
+  ARM/газ), `app_tick`/UI-кадр/`ui_update`/`ui_build`/`ui_emit` и HID-сэмпл для
+  калибровки/UI продолжают работать; в BF-сборке фоном дренится только MSP-мост
+  (`app_bg_service`, без `fc_step`). При выходе в `FLIGHT` (resume/confirm/двойной клик)
+  тик/управление/рендер сцены возобновляются с того же состояния.
+- **Диагностика/счётчики:** лог переходов `mt_app: RENDER_MODE scene=0|1 menu=0|1
+  screen=<id> modal=<n> frame=<n>`; в `mt_app: OK` — `flight_ticks=`,
+  `menu_skip_ticks=`, `hid_ticks=`, `scene_frames=`, `menu_frames=`, `frame_scene=`;
+  в оконной сводке — `scene_objects=`. В меню сводка `snr_db` инициализируется
+  действующим фиксированным SNR, `last_osd_visible`/OSD-поля сохраняют последний
+  полётный кадр (для диагностики), сам OSD в меню не рисуется.
+- **Тесты:** `tests/unit/test_rr_core.c` — `test_render_ui_only_t148` (mock GL: без
+  загруженного уровня, очистка default-framebuffer, 1 UI draw/2 треугольника, 0
+  scene-объектов, отклонение scene/OSD-флагов, состояние после shutdown);
+  `tests/tooling/test_mt_app.py` — headless (`mt_app_smoke` 113 проверок: дефолтный
+  MAIN без тика/сцены/OSD, пресеты/уровни в меню `ticks=0/scene_frames=0`) и e2e
+  (`mt_app_e2e` 493 проверки: stage4/bando сцены и тик только в FLIGHT, переходы
+  `RENDER_MODE` включая модалку, settings 70 кадров без тика/рендера, input — кадры
+  70/80 в одной паузе дают одинаковые `ticks/fluid_ticks/hid_ticks/cp_hash/fc_hash/
+  scene_frames` при растущих `menu_frames/menu_skip_ticks/ui_frames`, а после RESUME
+  кадр 62 снова FLIGHT с выросшими тиками/хешами/`scene_frames`; calib/calblock/
+  hotplugcal проверяют отсутствие полётного тика в меню и его наличие в полёте);
+  GL-режим расширен проверками меню (3 кадра MAIN: `scene_frames=0`, `frame_scene=0`,
+  `scene_objects=0`, `ticks=0`, PNG UI) и паузного кадра `input --frames 80` с
+  PNG-скриншотом, снижением `draw_calls/triangles` против полётного кадра и UI-пикселями.
+- **Границы/не проверено:** `include/mt_api/*`, `research/`, `docs/STATUS.md`,
+  `docs/ORCHESTRATOR_LOG.md` не менялись; локально cleanroom без SDL (`ctest -LE slow`
+  65/66 с предсуществующим/исправленным mojibake-замечанием — после правки
+  `encoding_hygiene_test` PASS), `check_deps`, `check_flags`, `check_symbols`,
+  `check_mojibake`, `py_compile`, `git diff --check` — OK. Реальный GL/SDL-прогон и
+  betaflight-сборка локально не выполнялись (нет SDL submodule; BF — по согласованию
+  пре-существующий clang-cl warning), проверяются CI/GL-режимом.

@@ -225,6 +225,17 @@ typedef struct {
     int ui_ready;
     uint64_t app_tick;
     uint64_t ui_frames;
+    /* T-148: меню не рендерит сцену уровня и не тикает полёт/FC. */
+    uint32_t scene_frames;
+    uint32_t menu_frames;
+    uint64_t flight_ticks;
+    uint64_t menu_skip_ticks;
+    uint64_t hid_ticks;
+    int last_frame_menu;
+    int render_mode_valid;
+    int last_render_menu;
+    ui_screen last_render_screen;
+    uint8_t last_render_modal;
     ui_build_stats ui_stats;
     uint32_t ui_requests;
     uint32_t ui_quits;
@@ -317,6 +328,35 @@ typedef struct {
 
 static void app_hid_safe_rc(mt_rc_frame *rf);
 static void app_hid_calibration_reload(app_ctx *ctx, int log_loaded);
+
+/* T-148: «пользователь в меню» — любой экран кроме FLIGHT, а также открытая
+ * модалка поверх экрана. В меню полностью отключаются рендер сцены уровня и
+ * полётный тик/управление (UI/меню остаются работоспособны). */
+static int app_menu_active(const app_ctx *ctx) {
+    if (!ctx || !ctx->ui || !ctx->ui_ready)
+        return 0;
+    if (ctx->uist.screen != UI_SCREEN_FLIGHT)
+        return 1;
+    if (ctx->uist.modal != (uint8_t)UI_MODAL_NONE)
+        return 1;
+    if ((ctx->uist.flags & UI_STATE_FLAG_MODAL_OPEN) != 0u)
+        return 1;
+    return 0;
+}
+
+static void app_log_render_mode(app_ctx *ctx, int in_menu, int frame_no) {
+    ui_screen scr = ctx->uist.screen;
+    uint8_t modal = ctx->uist.modal;
+    if (ctx->render_mode_valid && ctx->last_render_menu == in_menu &&
+        (!in_menu || (ctx->last_render_screen == scr && ctx->last_render_modal == modal)))
+        return;
+    ctx->render_mode_valid = 1;
+    ctx->last_render_menu = in_menu;
+    ctx->last_render_screen = scr;
+    ctx->last_render_modal = modal;
+    printf("mt_app: RENDER_MODE scene=%d menu=%d screen=%s modal=%u frame=%d\n",
+           in_menu ? 0 : 1, in_menu ? 1 : 0, ui_screen_id(scr), (unsigned)modal, frame_no);
+}
 
 /* ------------------------------------------------------------- utilities */
 
@@ -1645,6 +1685,7 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
         memset(&ts, 0, sizeof(ts));
         memset(&rf, 0, sizeof(rf));
         if (hid_tick_begin((mt_tick_t)ctx->app_tick, &ts) == 0) {
+            ctx->hid_ticks++;
             if (ctx->hid_cal_blocked) {
                 /* T-144: неоткалиброванный пульт — стики/ARM заблокированы,
                  * в FC уходит безопасный нейтральный кадр. */
@@ -2070,6 +2111,9 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
         mt_post_feature_mask((mt_post_profile)(ctx->settings.gfx.quality % 3u));
     if (ctx->opt.snr_override_set)
         mt_vl_set_fixed_snr(&ctx->scene.vl_cfg, ctx->opt.snr_override_db);
+    /* T-148: в меню кадр сцены не строится — сводка сразу показывает
+     * действующий фиксированный SNR (вариант C), а не 0 до первого полёта. */
+    ctx->last_snr_db = ctx->scene.vl_cfg.snr_fixed ? ctx->scene.vl_cfg.snr_fixed_db : 0.0f;
     mt_vl_state_init(&ctx->scene.vl_state);
     mt_cam_vib_init(&ctx->scene.vib);
     ctx->last_font_rev = 0xFFFFFFFFu;
@@ -2209,6 +2253,22 @@ static int build_frame(app_ctx *ctx, int width, int height, float dt_s, int gl_r
     }
     ctx->last_fc_tick = (uint32_t)s->fc_tick;
     return 1;
+}
+
+/* T-148: кадр меню — без камеры/видеолинка/OSD/уровня; rr_render_ui_only
+ * очищает экран фоном и рисует только UI (RR_PASS_UI), не трогая сцену. */
+static void build_menu_frame(app_ctx *ctx, int gl_ready, int capture, int ui_present,
+                             rr_frame_desc *fd) {
+    memset(fd, 0, sizeof(*fd));
+    fd->struct_size = (uint32_t)sizeof(*fd);
+    fd->flags = 0u;
+    if (gl_ready && ctx->opt.vsync)
+        fd->flags |= RR_FLAG_VSYNC;
+    if (capture)
+        fd->flags |= RR_FLAG_CAPTURE;
+    if (ui_present)
+        fd->flags |= RR_FLAG_UI;
+    memset(&ctx->vl_frame, 0, sizeof(ctx->vl_frame));
 }
 
 /* ----------------------------------------------------------- screenshot */
@@ -3692,6 +3752,7 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
     int ui_present = 0;
     int sim_running;
     int hid_enabled;
+    int in_menu;
     ui_input_frame in;
     mt_input_sample hs;
     ui_pointer pin;
@@ -3717,13 +3778,22 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         g_cpu_prof.t_pre_ns += pt - pq;
         pq = pt;
     }
-    sim_running = (!ctx->focus_lost && !ctx->sim_minimized && ctx->uist.screen != UI_SCREEN_PAUSE);
+    /* T-148: в меню полётный тик/управление полностью отключены (включая
+     * паузу, настройки, выбор уровня/пресета, OSD-меню, калибровку, привязки
+     * и модалки). */
+    in_menu = app_menu_active(ctx);
+    sim_running = (!ctx->focus_lost && !ctx->sim_minimized && !in_menu);
     hid_enabled =
+        !in_menu &&
         !(ctx->uist.screen == UI_SCREEN_CALIBRATION || ctx->uist.screen == UI_SCREEN_BINDINGS);
     for (k = 0u; k < steps; k++) {
         ctx->app_tick++;
-        if (sim_running && ctx->sim.world && ctx->sim.fc)
+        if (sim_running && ctx->sim.world && ctx->sim.fc) {
             sim_step_tick(ctx, hid_enabled);
+            ctx->flight_ticks++;
+        } else if (in_menu) {
+            ctx->menu_skip_ticks++;
+        }
     }
     if (g_cpu_prof.enabled) {
         pt = mt_app_now_ns();
@@ -3779,6 +3849,8 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         pq = pt;
     }
 
+    in_menu = app_menu_active(ctx);
+    app_log_render_mode(ctx, in_menu, frame_no);
     app_hid_calibration_apply_state(ctx, 1);
     if (!app_build_ui_frame(ctx, width, height, gl_ready, &ui_present))
         return 0;
@@ -3787,8 +3859,15 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         g_cpu_prof.t_ui_build_ns += pt - pq;
         pq = pt;
     }
-    if (!build_frame(ctx, width, height, dt_s, gl_ready, capture, ui_present, fd))
-        return 0;
+    ctx->last_frame_menu = in_menu ? 1 : 0;
+    if (in_menu) {
+        ctx->menu_frames++;
+        build_menu_frame(ctx, gl_ready, capture, ui_present, fd);
+    } else {
+        ctx->scene_frames++;
+        if (!build_frame(ctx, width, height, dt_s, gl_ready, capture, ui_present, fd))
+            return 0;
+    }
     if (g_cpu_prof.enabled) {
         pt = mt_app_now_ns();
         g_cpu_prof.t_build_frame_ns += pt - pq;
@@ -4174,6 +4253,8 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
                "visibility_strength=%.3f visibility_contrast_strength=%.3f "
                "visibility_presharp_strength=%.3f level=%s preset=%s "
                "width=%d height=%d frames=%d ticks=%llu "
+               "flight_ticks=%llu menu_skip_ticks=%llu hid_ticks=%llu "
+               "scene_frames=%u menu_frames=%u frame_scene=%d "
                "sim_time_s=%.3f cp_hash=0x%016llx fc_hash=0x%016llx snr_db=%.2f snr_fixed=%d "
                "snr_set_db=%.2f snr_manual=%u osd_font_rev=%u "
                "osd_font_loads=%u osd=%d osd_cells=%u osd_hash=0x%016llx osd_seq=%u osd_frames=%u "
@@ -4186,6 +4267,9 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
                visibility_reported_strength(&ctx->opt), ctx->opt.visibility_contrast_strength,
                ctx->opt.visibility_presharp_strength, ctx->opt.level_path, ctx->opt.preset_path,
                width, height, frames, (unsigned long long)ctx->sim.tick_count,
+               (unsigned long long)ctx->flight_ticks, (unsigned long long)ctx->menu_skip_ticks,
+               (unsigned long long)ctx->hid_ticks, (unsigned)ctx->scene_frames,
+               (unsigned)ctx->menu_frames, ctx->last_frame_menu ? 0 : 1,
                (double)ctx->sim.tick_count / (double)MT_TICK_HZ,
                (unsigned long long)cp_state_hash(ctx->sim.world),
                (unsigned long long)fc_state_hash(ctx->sim.fc), (double)ctx->last_snr_db,
@@ -4205,9 +4289,11 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
     }
     if (strcmp(mode, "window") == 0) {
         int vs = ctx->gl ? ctx->vsync_eff : vsync_eff;
-        printf("vsync=%d draw_calls=%u triangles=%u vram_kb=%u fps=%.2f frame_ms=%.3f ", vs,
-               (unsigned)ctx->stats.draw_calls, (unsigned)ctx->stats.triangles,
-               (unsigned)ctx->stats.vram_estimate_kb, fps, ms);
+        printf("vsync=%d draw_calls=%u triangles=%u scene_objects=%u vram_kb=%u fps=%.2f "
+               "frame_ms=%.3f ",
+               vs, (unsigned)ctx->stats.draw_calls, (unsigned)ctx->stats.triangles,
+               (unsigned)ctx->stats.objects_drawn, (unsigned)ctx->stats.vram_estimate_kb, fps,
+               ms);
     }
     printf(
         "scenario=%s ui_screen=%s ui_cmds=%u ui_quads=%u ui_texts=%u ui_lines=%u "
@@ -4876,14 +4962,16 @@ int main(int argc, char **argv) {
                 break;
             {
                 uint64_t r0 = g_cpu_prof.enabled ? mt_app_now_ns() : 0u;
-                st = rr_render_frame(&fd);
+                /* T-148: в меню сцена уровня не рендерится вовсе — только UI. */
+                st = ctx.last_frame_menu ? rr_render_ui_only(&fd) : rr_render_frame(&fd);
                 if (g_cpu_prof.enabled) {
                     uint64_t r1 = mt_app_now_ns();
                     g_cpu_prof.t_render_ns += r1 - r0;
                 }
             }
             if (st != MT_OK) {
-                err_msg("MT-E-RENDER", "rr_render_frame failed: %s (%s)",
+                err_msg("MT-E-RENDER", "%s failed: %s (%s)",
+                        ctx.last_frame_menu ? "rr_render_ui_only" : "rr_render_frame",
                         rr_status_string((rr_status)st), rr_last_error());
                 rc = 1;
                 goto done;

@@ -184,9 +184,24 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("frames=60" in r.stdout, "headless basic: missing frames=60")
     chk.check("nan=0" in r.stdout, "headless basic: nan != 0")
     chk.check("osd_font_rev=" in r.stdout, "headless basic: OSD font_rev not reported")
-    ticks_s = extract_field(r.stdout, "ticks")
-    chk.check(ticks_s is not None and ticks_s.isdigit() and int(ticks_s) > 0,
-              f"headless basic: bad ticks={ticks_s}")
+    # T-148: дефолтный запуск остаётся в меню MAIN — полётный тик/управление и
+    # рендер сцены отключены, UI работает.
+    chk.check(extract_field(r.stdout, "ticks") == "0",
+              f"headless basic: ticks={extract_field(r.stdout, 'ticks')} in menu")
+    chk.check(extract_field(r.stdout, "flight_ticks") == "0" and
+              extract_field(r.stdout, "hid_ticks") == "0",
+              "headless basic: flight/hid ticks in MAIN menu")
+    chk.check(extract_field(r.stdout, "scene_frames") == "0" and
+              extract_field(r.stdout, "frame_scene") == "0" and
+              extract_field(r.stdout, "menu_frames") == "60",
+              f"headless basic: scene_frames={extract_field(r.stdout, 'scene_frames')} "
+              f"menu_frames={extract_field(r.stdout, 'menu_frames')} "
+              f"frame_scene={extract_field(r.stdout, 'frame_scene')}")
+    chk.check((_num(r.stdout, "menu_skip_ticks") or 0) > 0,
+              "headless basic: menu_skip_ticks not counted")
+    chk.check("RENDER_MODE scene=0 menu=1 screen=main modal=0" in r.stdout and
+              "RENDER_MODE scene=1" not in r.stdout,
+              "headless basic: menu render mode log missing")
     basic_out = r.stdout
     chk.check(extract_field(basic_out, "cp_hash") is not None, "headless basic: no cp_hash")
     chk.check(extract_field(basic_out, "fc_hash") is not None, "headless basic: no fc_hash")
@@ -205,11 +220,15 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"headless basic: spawn_y={spawn_y} (want grounded ~0.085)")
     chk.check(pos_y is not None and abs(pos_y - 0.085) < 0.03,
               f"headless basic: pos_y={pos_y} (want resting ~0.085, not in air)")
-    chk.check((_num(basic_out, "osd_cells") or 0) > 20,
-              f"headless basic: osd_cells={extract_field(basic_out, 'osd_cells')}")
-    chk.check(extract_field(basic_out, "osd_hash") not in (None, "0x0000000000000000"),
-              "headless basic: osd_hash missing/zero")
-    chk.check((_num(basic_out, "osd_seq") or 0) > 0, "headless basic: osd_seq=0")
+    # T-148: в меню OSD/сцена не рендерятся и FC не тикает.
+    chk.check(extract_field(basic_out, "osd") == "0" and
+              extract_field(basic_out, "osd_frames") == "0" and
+              extract_field(basic_out, "osd_cells") == "0",
+              f"headless basic: menu OSD rendered "
+              f"(osd={extract_field(basic_out, 'osd')} "
+              f"osd_frames={extract_field(basic_out, 'osd_frames')} "
+              f"osd_cells={extract_field(basic_out, 'osd_cells')})")
+    chk.check("ui_screen=main" in basic_out, "headless basic: not on MAIN")
     # T-096 (HR-002-2c, Q3): вариант C — постоянный SNR по умолчанию.
     chk.check(extract_field(basic_out, "snr_fixed") == "1",
               "headless basic: snr_fixed != 1 (variant C off)")
@@ -407,10 +426,15 @@ def run_headless(chk: Checker, args: argparse.Namespace, work: Path) -> int:
                   f"headless {label}: spawn_y={sy} want ~{rest_y}")
         chk.check(py is not None and abs(py - rest_y) < 0.03,
                   f"headless {label}: pos_y={py} want resting ~{rest_y}")
-        chk.check((_num(rr.stdout, "osd_cells") or 0) > 20,
-                  f"headless {label}: osd_cells empty")
-        chk.check(extract_field(rr.stdout, "osd_hash") not in (None, "0x0000000000000000"),
-                  f"headless {label}: osd_hash missing/zero")
+        # T-148: запуск без сценария остаётся в MAIN (меню) — сцена/тик/OSD off.
+        chk.check(extract_field(rr.stdout, "ticks") == "0" and
+                  extract_field(rr.stdout, "flight_ticks") == "0" and
+                  extract_field(rr.stdout, "scene_frames") == "0" and
+                  extract_field(rr.stdout, "menu_frames") == "60" and
+                  extract_field(rr.stdout, "frame_scene") == "0",
+                  f"headless {label}: menu must not tick/render scene "
+                  f"(ticks={extract_field(rr.stdout, 'ticks')} "
+                  f"scene_frames={extract_field(rr.stdout, 'scene_frames')})")
 
     # 4) Ошибки аргументов/ввода/IO.
     bad_level = work / "bad_level.mtlvl"
@@ -528,10 +552,29 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(extract_field(r.stdout, "osd_font_rev") is not None,
               "gl smoke: no osd_font_rev")
     chk.check(extract_field(r.stdout, "gl_assets") == "1", "gl smoke: UI assets not uploaded")
-    chk.check((_num(r.stdout, "osd_cells") or 0) > 20,
-              f"gl smoke: osd_cells={extract_field(r.stdout, 'osd_cells')}")
-    chk.check(extract_field(r.stdout, "osd_hash") not in (None, "0x0000000000000000"),
-              "gl smoke: osd_hash missing/zero")
+    # T-148: базовый запуск остаётся в меню MAIN — сцена уровня и полётный тик
+    # отключены, но UI рисуется (rr_render_ui_only).
+    chk.check("RENDER_MODE scene=0 menu=1 screen=main modal=0" in r.stdout and
+              "RENDER_MODE scene=1" not in r.stdout,
+              "gl smoke: menu render mode not disabled")
+    chk.check(extract_field(r.stdout, "scene_frames") == "0" and
+              extract_field(r.stdout, "menu_frames") == "3" and
+              extract_field(r.stdout, "frame_scene") == "0",
+              f"gl smoke: menu scene_frames={extract_field(r.stdout, 'scene_frames')} "
+              f"menu_frames={extract_field(r.stdout, 'menu_frames')} "
+              f"frame_scene={extract_field(r.stdout, 'frame_scene')}")
+    chk.check(extract_field(r.stdout, "ticks") == "0" and
+              extract_field(r.stdout, "flight_ticks") == "0" and
+              extract_field(r.stdout, "hid_ticks") == "0",
+              "gl smoke: flight tick/control active in menu")
+    chk.check(extract_field(r.stdout, "osd") == "0",
+              "gl smoke: OSD rendered in menu")
+    menu_draws = _num(r.stdout, "draw_calls")
+    menu_tris = _num(r.stdout, "triangles")
+    chk.check(menu_draws is not None and menu_draws > 0 and
+              extract_field(r.stdout, "scene_objects") == "0",
+              f"gl smoke: menu draw_calls={menu_draws} "
+              f"scene_objects={extract_field(r.stdout, 'scene_objects')}")
     ok, w, h, size = check_png(png)
     chk.check(ok, f"gl smoke: invalid PNG {png}")
     chk.check(ok and w == 640 and h == 360, f"gl smoke: PNG size {w}x{h}, want 640x360")
@@ -609,6 +652,14 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
         return 77
     chk.check(rf.returncode == 0, f"gl stage4 rc={rf.returncode}: {rf.stderr.strip()}")
     chk.check("ui_screen=flight" in rf.stdout, "gl stage4: not in FLIGHT at frame 100")
+    chk.check(extract_field(rf.stdout, "frame_scene") == "1" and
+              (_num(rf.stdout, "scene_frames") or 0) > 0 and
+              (_num(rf.stdout, "menu_frames") or 0) > 0 and
+              (_num(rf.stdout, "flight_ticks") or 0) > 0 and
+              (_num(rf.stdout, "hid_ticks") or 0) > 0,
+              "gl stage4: flight scene render/tick not active")
+    chk.check("RENDER_MODE scene=1 menu=0 screen=flight" in rf.stdout,
+              "gl stage4: flight render mode log missing")
     chk.check(extract_field(rf.stdout, "fc_armed") == "1", "gl stage4: FC not armed")
     chk.check(extract_field(rf.stdout, "ui_texts") not in (None, "0"),
               "gl stage4: UI text not emitted")
@@ -640,6 +691,8 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(okf, f"gl stage4: invalid PNG {flight_png}")
     chk.check(okf and wf == 640 and hf == 360, f"gl stage4: PNG size {wf}x{hf}")
     chk.check(okf and sf > 5000, f"gl stage4: PNG too small ({sf} bytes)")
+    flight_draws = _num(rf.stdout, "draw_calls")
+    flight_tris = _num(rf.stdout, "triangles")
     if okf:
         try:
             # OSD fg палитры (0xFFFAF5F2 -> RGB F2:F5:FA), readable overlay
@@ -648,6 +701,49 @@ def run_gl(chk: Checker, args: argparse.Namespace, work: Path) -> int:
             chk.check(n_osd_px > 100, f"gl stage4: OSD fg pixels={n_osd_px} (want >100)")
         except Exception as exc:  # noqa: BLE001
             chk.check(False, f"gl stage4: OSD pixel check failed: {exc}")
+
+    # T-148: кадр меню паузы (сценарий input, кадр 80 = PAUSE) — сцена уровня не
+    # рендерится (только UI): draw_calls/triangles меньше полётного кадра,
+    # scene_objects=0, PNG с UI-пикселями.
+    pause_png = work / "mt_app_menu_pause.png"
+    if pause_png.exists():
+        pause_png.unlink()
+    rp = run([app, "--scenario", "input", "--frames", "80", "--width", "640",
+              "--height", "360", "--vsync", "0", "--no-save",
+              "--screenshot", str(pause_png), "--force"], work, timeout=240)
+    chk.check(rp.returncode == 0, f"gl menu-pause rc={rp.returncode}: {rp.stderr.strip()}")
+    chk.check("ui_screen=pause" in rp.stdout, "gl menu-pause: not in PAUSE at frame 80")
+    chk.check("RENDER_MODE scene=0 menu=1 screen=pause modal=0" in rp.stdout,
+              "gl menu-pause: pause render mode log missing")
+    chk.check(extract_field(rp.stdout, "frame_scene") == "0" and
+              extract_field(rp.stdout, "scene_objects") == "0" and
+              (_num(rp.stdout, "scene_frames") or 0) > 0 and
+              (_num(rp.stdout, "menu_frames") or 0) > 0 and
+              (_num(rp.stdout, "flight_ticks") or 0) > 0 and
+              (_num(rp.stdout, "menu_skip_ticks") or 0) > 0,
+              "gl menu-pause: menu must not render scene / tick flight "
+              f"(frame_scene={extract_field(rp.stdout, 'frame_scene')} "
+              f"scene_objects={extract_field(rp.stdout, 'scene_objects')})")
+    pause_draws = _num(rp.stdout, "draw_calls")
+    pause_tris = _num(rp.stdout, "triangles")
+    chk.check(pause_draws is not None and pause_tris is not None and
+              (flight_draws or 0) > pause_draws and
+              (flight_tris or 0) > pause_tris,
+              f"gl menu-pause: draw_calls/triangles not reduced "
+              f"(pause={pause_draws}/{pause_tris} flight={flight_draws}/{flight_tris})")
+    okp, wp, hp, sp = check_png(pause_png)
+    chk.check(okp, f"gl menu-pause: invalid PNG {pause_png}")
+    chk.check(okp and wp == 640 and hp == 360, f"gl menu-pause: PNG size {wp}x{hp}")
+    chk.check(okp and sp > 1000, f"gl menu-pause: PNG too small ({sp} bytes)")
+    if okp:
+        try:
+            _, _, pix = parse_png_rgb(pause_png)
+            n_ui = sum(1 for i in range(0, len(pix), 3)
+                       if pix[i] + pix[i + 1] + pix[i + 2] > 90)
+            chk.check(n_ui > 200,
+                      f"gl menu-pause: UI pixels={n_ui} (menu UI not drawn?)")
+        except Exception as exc:  # noqa: BLE001
+            chk.check(False, f"gl menu-pause: pixel check failed: {exc}")
     if chk.failures:
         print(f"mt_app_test: FAIL (gl, {len(chk.failures)}/{chk.checks})", file=sys.stderr)
         return 1
@@ -1240,6 +1336,30 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("drone_5_freestyle.json" in out, "e2e stage4: 5in preset not applied")
     chk.check("nan=0" in out, "e2e stage4: nan != 0")
     chk.check("ui_screen=main" in out, "e2e stage4: did not return to MAIN")
+    # T-148: в меню (MAIN/LEVELS/PAUSE/модалка) сцена не рендерится и полёт не
+    # тикает; в FLIGHT — рендер/тик/управление возобновляются.
+    chk.check(extract_field(out, "frame_scene") == "0" and
+              (_num(out, "menu_frames") or 0) > 0 and
+              (_num(out, "scene_frames") or 0) > 0,
+              f"e2e stage4: scene/menu frames wrong "
+              f"(frame_scene={extract_field(out, 'frame_scene')} "
+              f"scene_frames={extract_field(out, 'scene_frames')} "
+              f"menu_frames={extract_field(out, 'menu_frames')})")
+    st_ticks = _num(out, "ticks")
+    st_fticks = _num(out, "flight_ticks")
+    chk.check((st_ticks or 0) > 0 and st_ticks == st_fticks and
+              st_ticks == _num(out, "hid_ticks") and
+              (_num(out, "menu_skip_ticks") or 0) > 0,
+              f"e2e stage4: ticks={st_ticks} flight_ticks={st_fticks} "
+              f"hid_ticks={_num(out, 'hid_ticks')} "
+              f"menu_skip={_num(out, 'menu_skip_ticks')}")
+    for need in ("RENDER_MODE scene=0 menu=1 screen=main modal=0",
+                 "RENDER_MODE scene=0 menu=1 screen=levels modal=0",
+                 "RENDER_MODE scene=1 menu=0 screen=flight modal=0",
+                 "RENDER_MODE scene=0 menu=1 screen=pause modal=0",
+                 "RENDER_MODE scene=0 menu=1 screen=pause modal=2",
+                 "RENDER_MODE scene=0 menu=1 screen=main modal=0"):
+        chk.check(need in out, f"e2e stage4: missing '{need}'")
     chk.check("ui_dropped=0" in out, "e2e stage4: UI commands dropped")
     chk.check("ui_overflows=0" in out, "e2e stage4: UI overflow")
     chk.check(_num(out, "ui_requests") == 3, f"e2e stage4: ui_requests={_num(out, 'ui_requests')}")
@@ -1292,6 +1412,19 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e stage4-flight rc={r.returncode}: {r.stderr.strip()}")
     chk.check("ui_screen=flight" in out, "e2e stage4-flight: not in FLIGHT at frame 100")
+    chk.check(extract_field(out, "frame_scene") == "1" and
+              (_num(out, "scene_frames") or 0) > 0 and
+              (_num(out, "menu_frames") or 0) > 0 and
+              (_num(out, "flight_ticks") or 0) > 0 and
+              (_num(out, "hid_ticks") or 0) > 0 and
+              _num(out, "ticks") == _num(out, "flight_ticks") and
+              (_num(out, "menu_skip_ticks") or 0) > 0,
+              "e2e stage4-flight: scene/tick mode wrong "
+              f"(frame_scene={extract_field(out, 'frame_scene')} "
+              f"flight_ticks={_num(out, 'flight_ticks')} "
+              f"ticks={_num(out, 'ticks')})")
+    chk.check("RENDER_MODE scene=1 menu=0 screen=flight modal=0" in out,
+              "e2e stage4-flight: flight render mode log missing")
     chk.check(_num(out, "fc_armed") == 1, "e2e stage4-flight: FC not armed")
     chk.check(extract_field(out, "rc_roll_us") == "1500" and
               extract_field(out, "rc_pitch_us") == "1500" and
@@ -1401,6 +1534,12 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("MODAL_CLOSE modal=2 choice=1" in out, "e2e bando: exit modal not confirmed")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e bando: nan/dropped")
     chk.check("ui_screen=main" in out, "e2e bando: did not return to MAIN")
+    chk.check(extract_field(out, "frame_scene") == "0" and
+              (_num(out, "scene_frames") or 0) > 0 and
+              (_num(out, "menu_frames") or 0) > 0 and
+              (_num(out, "flight_ticks") or 0) > 0 and
+              (_num(out, "menu_skip_ticks") or 0) > 0,
+              "e2e bando: T-148 menu/flight render/tick counters wrong")
     chk.check(_num(out, "flight_starts") == 1, "e2e bando: flight_starts != 1")
     chk.check(_num(out, "fc_armed") == 1, "e2e bando: FC not armed in flight")
     log_osd("e2e bando", out, args.fc_backend)
@@ -1473,6 +1612,20 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
              "--settings", str(settings)], work, timeout=60)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e settings save rc={r.returncode}: {r.stderr.strip()}")
+    # T-148: все кадры сценария — в меню настроек: без рендера сцены и тика.
+    chk.check("RENDER_MODE scene=0 menu=1 screen=settings modal=0" in out and
+              "RENDER_MODE scene=1" not in out,
+              "e2e settings: menu render mode log wrong")
+    chk.check(extract_field(out, "ticks") == "0" and
+              extract_field(out, "flight_ticks") == "0" and
+              extract_field(out, "hid_ticks") == "0" and
+              extract_field(out, "scene_frames") == "0" and
+              extract_field(out, "menu_frames") == "70" and
+              extract_field(out, "frame_scene") == "0" and
+              (_num(out, "menu_skip_ticks") or 0) > 0,
+              "e2e settings: menu scene render/flight tick not disabled "
+              f"(ticks={extract_field(out, 'ticks')} "
+              f"scene_frames={extract_field(out, 'scene_frames')})")
     chk.check("SETTINGS_SAVED" in out and "ok=1" in out, "e2e settings: save not ok")
     chk.check("GFX_SAVED path=" in out and "ok=1" in out and "preset=performance" in out,
               "e2e settings: graphics save not ok")
@@ -1845,6 +1998,57 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("ui_screen=pause" in out, "e2e input: final screen != pause")
     chk.check("settings_lang=1" in out, "e2e input: L key did not switch language")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e input: nan/dropped")
+    chk.check(out.count("RENDER_MODE scene=0 menu=1 screen=pause modal=0") >= 2 and
+              "RENDER_MODE scene=1 menu=0 screen=flight modal=0" in out,
+              "e2e input: T-148 pause/flight render mode transitions missing")
+    chk.check(extract_field(out, "frame_scene") == "0" and
+              (_num(out, "scene_frames") or 0) > 0 and
+              (_num(out, "menu_frames") or 0) > 0 and
+              (_num(out, "flight_ticks") or 0) > 0 and
+              (_num(out, "menu_skip_ticks") or 0) > 0,
+              "e2e input: T-148 counters wrong in pause")
+
+    # 4b) T-148: в паузе нет полётного тика/управления и рендера сцены (два
+    #     прогона в одной паузе: кадры 70 и 80 — состояние FC/физики неизменно,
+    #     а меню/UI продолжает работать); после выхода из паузы полёт и рендер
+    #     сцены возобновляются.
+    rp70 = run([app, "--headless", "--scenario", "input", "--frames", "70",
+                "--width", "640", "--height", "360", "--no-save"], work, timeout=120)
+    out70 = rp70.stdout
+    chk.check(rp70.returncode == 0, f"e2e input-pause70 rc={rp70.returncode}: {rp70.stderr.strip()}")
+    chk.check("ui_screen=pause" in out70 and extract_field(out70, "frame_scene") == "0",
+              "e2e input-pause70: not paused / scene rendered")
+    for field in ("ticks", "flight_ticks", "hid_ticks", "cp_hash", "fc_hash",
+                  "scene_frames"):
+        chk.check(extract_field(out70, field) == extract_field(out, field),
+                  f"e2e input-pause: {field} changed while paused "
+                  f"({extract_field(out70, field)} != {extract_field(out, field)})")
+    chk.check(_num(out, "menu_frames") == (_num(out70, "menu_frames") or 0) + 10 and
+              (_num(out, "menu_skip_ticks") or 0) > (_num(out70, "menu_skip_ticks") or 0) and
+              _num(out, "ui_frames") == (_num(out70, "ui_frames") or 0) + 10,
+              "e2e input-pause: menu frames/skips/UI frames did not advance while paused")
+    rp56 = run([app, "--headless", "--scenario", "input", "--frames", "56",
+                "--width", "640", "--height", "360", "--no-save"], work, timeout=120)
+    out56 = rp56.stdout
+    rp62 = run([app, "--headless", "--scenario", "input", "--frames", "62",
+                "--width", "640", "--height", "360", "--no-save"], work, timeout=120)
+    out62 = rp62.stdout
+    chk.check(rp56.returncode == 0 and rp62.returncode == 0,
+              f"e2e input-resume rc={rp56.returncode}/{rp62.returncode}")
+    chk.check("ui_screen=pause" in out56 and extract_field(out56, "frame_scene") == "0",
+              "e2e input-resume: frame 56 not paused")
+    chk.check("ui_screen=flight" in out62 and extract_field(out62, "frame_scene") == "1" and
+              "SCREEN from=pause to=flight" in out62 and "RESUME" in out62,
+              "e2e input-resume: flight did not resume at frame 62")
+    chk.check((_num(out62, "ticks") or 0) > (_num(out56, "ticks") or 0) and
+              (_num(out62, "flight_ticks") or 0) > (_num(out56, "flight_ticks") or 0) and
+              (_num(out62, "hid_ticks") or 0) > (_num(out56, "hid_ticks") or 0) and
+              (_num(out62, "scene_frames") or 0) > (_num(out56, "scene_frames") or 0) and
+              extract_field(out62, "cp_hash") != extract_field(out56, "cp_hash") and
+              extract_field(out62, "fc_hash") != extract_field(out56, "fc_hash"),
+              "e2e input-resume: flight tick/render/hashes did not resume")
+    chk.check(_num(out62, "fc_armed") == 1 and "nan=0" in out62,
+              "e2e input-resume: FC not armed or nan after resume")
 
     # 5) T-099 calib: 6 шагов, удержание краёв, 4 направления (в т.ч. инверсия),
     #    deadzone/trim per-axis, сохранение settings_calibration.json отдельно от
@@ -1892,8 +2096,20 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               "cal_found=1" in out, "e2e calib: T-144 final calibration state wrong")
     chk.check("cal_center_warn=1" in out,
               "e2e calib: T-144 nonzero trim/center warning not reported")
-    chk.check((_num(out, "cal_blocked_ticks") or 0) > 0,
-              "e2e calib: T-144 control was not blocked before calibration")
+    # T-148: калибровка/привязки — экраны меню: полётный тик/управление и
+    # рендер сцены отключены, поэтому blocked-ticks именно полётного тика = 0
+    # (блокировка подтверждена CAL_STATE/cal_blocked=1/FLIGHT_BLOCKED).
+    chk.check(extract_field(out, "ticks") == "0" and
+              extract_field(out, "flight_ticks") == "0" and
+              extract_field(out, "hid_ticks") == "0" and
+              extract_field(out, "scene_frames") == "0" and
+              extract_field(out, "frame_scene") == "0" and
+              "RENDER_MODE scene=0 menu=1 screen=calibration" in out and
+              "RENDER_MODE scene=0 menu=1 screen=bindings" in out and
+              "RENDER_MODE scene=1" not in out,
+              "e2e calib: T-148 menu tick/render not disabled")
+    chk.check(extract_field(out, "cal_blocked_ticks") == "0",
+              "e2e calib: blocked flight ticks while only in menu")
     chk.check(hid_out.exists(), "e2e calib: HID profile file not created")
     chk.check(cal_file.exists(), "e2e calib: settings_calibration.json not created")
     chk.check(not (work / "calibration_settings.json").exists(),
@@ -2038,9 +2254,13 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("cal_required=1" in out and "cal_blocked=1" in out and
               "cal_found=0" in out and "flight_starts=0" in out,
               "e2e calblock: summary blocked state wrong")
-    chk.check((_num(out, "cal_flight_blocked") or 0) >= 1 and
-              (_num(out, "cal_blocked_ticks") or 0) > 0,
-              "e2e calblock: blocked ticks/flight counter not set")
+    chk.check((_num(out, "cal_flight_blocked") or 0) >= 1,
+              "e2e calblock: blocked flight counter not set")
+    chk.check(extract_field(out, "flight_ticks") == "0" and
+              extract_field(out, "hid_ticks") == "0" and
+              extract_field(out, "scene_frames") == "0" and
+              "RENDER_MODE scene=1" not in out,
+              "e2e calblock: T-148 menu tick/render active while blocked")
     # после калибровки (cal_file от сценария calib, test:default) полёт разрешён
     r = run([app, "--headless", "--scenario", "calblock", "--frames", "60",
              "--settings", str(cal_settings), "--calibration", str(cal_file)],
@@ -2326,6 +2546,10 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check((_num(out, "cal_blocked_ticks") or 0) > 0 and
               (_num(out, "cal_flight_blocked") or 0) >= 1,
               "e2e hotplugcal: blocked counters not set")
+    chk.check((_num(out, "flight_ticks") or 0) > 0 and
+              (_num(out, "scene_frames") or 0) > 0 and
+              (_num(out, "menu_skip_ticks") or 0) > 0,
+              "e2e hotplugcal: T-148 flight/menu tick split wrong")
     chk.check(extract_field(out, "rc_roll_us") == "1500" and
               extract_field(out, "rc_pitch_us") == "1500" and
               extract_field(out, "rc_yaw_us") == "1500" and
@@ -2353,6 +2577,10 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               "cal_found=1" in out and "cal_key=serial:HP-B" in out,
               "e2e hotplugcal cal: final calibrated summary wrong")
     chk.check("cal_blocked_ticks=0" in out, "e2e hotplugcal cal: blocked ticks > 0")
+    chk.check(extract_field(out, "frame_scene") == "1" and
+              (_num(out, "flight_ticks") or 0) > 0 and
+              (_num(out, "scene_frames") or 0) > 0,
+              "e2e hotplugcal cal: flight tick/render not active after calibration")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e hotplugcal cal: nan/dropped")
 
     # 6) quit: Esc -> модалка CONFIRM_QUIT_APP -> подтверждение -> UI_REQ_QUIT_APP.

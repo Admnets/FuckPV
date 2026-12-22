@@ -7416,6 +7416,128 @@ mt_status rr_render_frame(const rr_frame_desc* f) {
     return (mt_status)RR_OK;
 }
 
+/* T-148: UI-only frame for menus. No level/scene passes, no sky, no post, no
+ * OSD: just clear the default framebuffer and draw RR_PASS_UI. */
+mt_status rr_render_ui_only(const rr_frame_desc* f) {
+    rr_frame_ctx ctx;
+    rr_status st = RR_OK;
+    rr_gl_enum err;
+    uint32_t i;
+    uint32_t vp[4];
+
+    if (!f || f->struct_size != (uint32_t)sizeof(rr_frame_desc)) {
+        rr__set_error("rr_render_ui_only: invalid frame descriptor");
+        return (mt_status)RR_ERR_INVALID;
+    }
+    if (!g_gl_bound) {
+        rr__set_error("rr_render_ui_only: no GL API table bound");
+        return (mt_status)RR_ERR_GL;
+    }
+    if (!g_initialized) {
+        rr__set_error("rr_render_ui_only: renderer not initialized");
+        return (mt_status)RR_ERR_STATE;
+    }
+    if (g_bb_w == 0u || g_bb_h == 0u) {
+        rr__set_error("rr_render_ui_only: empty backbuffer");
+        return (mt_status)RR_ERR_STATE;
+    }
+    if ((f->flags & ~(RR_FLAG_VSYNC | RR_FLAG_UI | RR_FLAG_CAPTURE)) != 0u) {
+        rr__set_error("rr_render_ui_only: unknown flags 0x%08x",
+                      (unsigned)(f->flags &
+                                 ~(RR_FLAG_VSYNC | RR_FLAG_UI | RR_FLAG_CAPTURE)));
+        return (mt_status)RR_ERR_INVALID;
+    }
+    rr__clear_error();
+    vp[0] = 0u;
+    vp[1] = 0u;
+    vp[2] = g_bb_w;
+    vp[3] = g_bb_h;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.bound_tex[0] = -1;
+    ctx.bound_tex[1] = -1;
+    ctx.bound_tex[2] = -1;
+    ctx.active_unit = -1;
+    g_merge.stamp++;
+    if (g_merge.stamp == 0u) g_merge.stamp = 1u;
+    ctx.emit_stamp = g_merge.stamp;
+
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+    g_gl.viewport((rr_gl_int)vp[0], (rr_gl_int)vp[1], (rr_gl_int)vp[2],
+                  (rr_gl_int)vp[3]);
+    g_gl.disable(RR_GL_DEPTH_TEST);
+    g_gl.depth_mask(RR_GL_FALSE);
+    g_gl.disable(RR_GL_CULL_FACE);
+    g_gl.disable(RR_GL_BLEND);
+    g_gl.blend_func(RR_GL_SRC_ALPHA, RR_GL_ONE_MINUS_SRC_ALPHA);
+    g_gl.color_mask(RR_GL_TRUE, RR_GL_TRUE, RR_GL_TRUE, RR_GL_TRUE);
+    /* UI theme background (#050a0c); the UI screens also draw their own
+     * opaque background where needed. */
+    g_gl.clear_color(0.02f, 0.04f, 0.047f, 1.0f);
+    g_gl.clear_depth(1.0f);
+    g_gl.clear(RR_GL_COLOR_BUFFER_BIT | RR_GL_DEPTH_BUFFER_BIT);
+    for (i = 0u; i < 5u; i++)
+        g_gl.disable_vertex_attrib_array(i);
+    ctx.attrib_mask = 0u;
+    g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+    g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.active_texture((rr_gl_enum)(RR_GL_TEXTURE0 + 1u));
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.active_texture((rr_gl_enum)(RR_GL_TEXTURE0 + 2u));
+    g_gl.bind_texture(RR_GL_TEXTURE_2D, 0u);
+    g_gl.active_texture(RR_GL_TEXTURE0);
+    ctx.bound_tex[0] = 0;
+    ctx.bound_tex[1] = 0;
+    ctx.bound_tex[2] = 0;
+    ctx.active_unit = 0;
+
+    if ((f->flags & RR_FLAG_UI) != 0u && rr__draw_list_ready(RR_PASS_UI))
+        st = frame_emit_ui(&ctx, vp[2], vp[3]);
+    if (st != RR_OK) {
+        frame_disable_all_attribs(&ctx);
+        g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+        return (mt_status)st;
+    }
+    frame_disable_all_attribs(&ctx);
+    g_gl.bind_buffer(RR_GL_ARRAY_BUFFER, 0u);
+    g_gl.bind_buffer(RR_GL_ELEMENT_ARRAY_BUFFER, 0u);
+    ctx.bound_vbo = 0u;
+    ctx.bound_ibo = 0u;
+    g_gl.bind_framebuffer(RR_GL_FRAMEBUFFER, 0u);
+
+    err = g_gl.get_error();
+    if (err != 0u) {
+        g_capture_valid = 0;
+        rr__set_error("rr_render_ui_only: GL error 0x%04x", (unsigned)err);
+        return (mt_status)RR_ERR_GL;
+    }
+    g_frame_vp[0] = vp[0];
+    g_frame_vp[1] = vp[1];
+    g_frame_vp[2] = vp[2];
+    g_frame_vp[3] = vp[3];
+    g_capture_source_post = 1;
+    g_capture_valid = ((f->flags & RR_FLAG_CAPTURE) != 0u) ? 1 : 0;
+    if (g_stats_enabled) {
+        g_stats.draw_calls = ctx.draw_calls;
+        g_stats.triangles = ctx.triangles;
+        g_stats.batches = ctx.batches;
+        g_stats.state_changes = ctx.state_changes;
+        g_stats.pvs_leafs = 0u;
+        g_stats.visible_leafs = 0u;
+        g_stats.objects_culled = 0u;
+        g_stats.objects_drawn = 0u;
+        g_stats.overflow_cmds = g_draw_overflow_pending;
+        g_draw_overflow_pending = 0u;
+        g_stats.gpu_ms_osd = 0.0f;
+        g_stats.cpu_ms_osd = 0.0f;
+    } else {
+        g_draw_overflow_pending = 0u;
+    }
+    rr__clear_error();
+    return (mt_status)RR_OK;
+}
+
 mt_status rr_capture(const rr_image* img) {
     uint32_t bpp;
     uint64_t need;

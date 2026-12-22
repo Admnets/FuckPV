@@ -494,6 +494,11 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   required/shared`, `cal.status_shared_tip`, `cal.status_required_hint`,
   `cal.status_key`, `cal.warn_center`, `cal.warn_center_tip`,
   `cal.warn_center_short`, `cal.hdr_required`, `cal.hdr_shared`.
+- **T-148 (2026-12-22, без изменений `src/ui/*`):** `ui_screen`/`draws_world` в
+  `include/mt_api/ui_layer.h` не менялись; `mt_app` (`app_menu_active`) считает меню
+  любой экран кроме `UI_SCREEN_FLIGHT` и открытую модалку, поэтому в меню/паузе/OSD-меню
+  UI рисуется через `rr_render_ui_only` на чистом фоне без сцены уровня, а полётный тик/FC
+  отключены (подробно — `docs/handoff/mt_app.md`, T-148).
 - **Тесты:** `test_t144_calibration_hints` в `tests/unit/test_ui_layer.c` (required +
   device + center warn, shared fallback, exempt без блокировки, экран калибровки с
   `! КАЛИБРОВКА` и `ЦЕНТР/ТРИМ ≠ 0`); `ui_layer_unit` PASS (953 проверки).
