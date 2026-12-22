@@ -2055,3 +2055,12 @@
 - decisions: CI после T-144/T-145/T-135 исправлен и зелёный; новые задачи T-147 (MSP-мост), T-148 (рендер/управление в меню), T-149 (реальная загрузка уровня) запланированы в L-192; начинать T-147
 - next: Начать T-147 (баги MSP-моста BF Configurator), затем T-148/T-149; e2e обязательны
 - refs: T-144; T-145; T-135; T-147; T-148; T-149; PR #152; cfb5701; CI 50946415979; CI 50946416171; L-192; L-193
+
+## L-195 — 2026-12-22 — T-147 принята: MSP-мост BF Configurator — фоновая работа, вкладки, save/reboot; PR #153
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Принять PR #153 (T-147): фоновый сервис BF Configurator без активного окна, исправление зависания вкладок, save/reboot с NVM-хранением настроек и e2e
+- files: src/app/app_bf_bridge.c; src/app/fc_bridge_io.c; src/app/fc_bridge_io.h; src/app/mt_app.c; src/fc_sitl/bf_host/bf_host.h; src/fc_sitl/bf_host/fc_sitl_ext.h; src/fc_sitl/fc_betaflight.c; src/fc_sitl/patches/0034-host-hal-nvm-bg-msp.patch; CMakeLists.txt; tests/unit/test_app_bf_bridge.c; tests/unit/test_fc_sitl_bf_msp.c; tests/tooling/test_mt_app.py; docs/handoff/mt_app.md; docs/handoff/fc_sitl.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Ревью PR #153: include/mt_api, research, STATUS/log не тронуты; patch 0034 меняет host-HAL EEPROM/NVM и MSP/CLI-фоновое обслуживание; e2e bf-bridge-bg/tabs/save 530 проверок, unit 179/0, 119/0, 53/0; cleanroom ctest 63/63, BF subset 14/14, det_hover_bf PASS; check_deps/flags/symbols/mojibake/diff-check OK; CI по указанию PO не проверялся
+- decisions: T-147 done: PR #153 squash a1d1b6c; настройки BF Configurator хранятся в settings_bf_nvm.bin рядом с settings_ui.json; фоновый сервис работает без фокуса/при свёрнутом окне; вкладки дрейнируются; save/reboot сохраняет и перезагружает
+- next: Запустить T-148 (отключение рендера уровня и управления полётом в меню) + e2e; затем T-149
+- refs: T-147; T-148; T-149; PR #153; a1d1b6c; 4a57be9; L-194
