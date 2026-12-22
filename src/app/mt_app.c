@@ -22,6 +22,9 @@
 #include "camera/camera_profiles.h"
 
 #include "app_bf_bridge.h"
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+#include "fc_sitl_ext.h"
+#endif
 #include "app_hid_device.h"
 #include "app_graphics.h"
 #include "app_level_colliders.h"
@@ -104,6 +107,9 @@ typedef enum {
     SCEN_HOTPLUG,
     SCEN_HOTPLUG_CAL, /* T-145: hot-plug с калибровкой по ключу/блокировкой/безопасным режимом */
     SCEN_BF_BRIDGE,  /* T-102: кнопка Betaflight Configurator в «Дрон/VTX» */
+    SCEN_BF_BRIDGE_BG,   /* T-147: горячий мост при неактивном/свёрнутом окне */
+    SCEN_BF_BRIDGE_TABS, /* T-147: вкладки Configurator (MSP/CLI) без зависаний */
+    SCEN_BF_BRIDGE_SAVE, /* T-147: CLI save/reboot + сохранение NVM BF */
     SCEN_GFX_PRESETS /* T-114: 7 пресетов, Custom, сброс к пресету, Ultra вручную */
 } app_scenario;
 
@@ -306,6 +312,7 @@ typedef struct {
     uint8_t bf_srates[3];
     uint8_t bf_msp_buf[1024];
     size_t bf_msp_len;
+    int sim_minimized; /* T-147: headless-сценарий «окно свёрнуто» */
 } app_ctx;
 
 static void app_hid_safe_rc(mt_rc_frame *rf);
@@ -492,6 +499,12 @@ static size_t app_msp_v1_req(uint8_t cmd, uint8_t out[6]) {
 #endif
 
 static void app_bf_request_info(app_ctx *ctx) {
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+    /* T-147: при запущенном мосте VCP принадлежит Configurator'у; не
+     * подмешиваем служебные MSP_PID/MSP_RC_TUNING в его поток. */
+    if (ctx && ctx->bf_bridge && app_bf_bridge_is_running(ctx->bf_bridge))
+        return;
+#endif
     ctx->bf_have_pid = 0u;
     ctx->bf_have_rates = 0u;
     ctx->bf_pid_str[0] = '\0';
@@ -514,6 +527,8 @@ static void app_bf_poll_info(app_ctx *ctx) {
 #ifdef MT_FC_BACKEND_BETAFLIGHT
     size_t pos = 0u;
     int changed = 0;
+    if (ctx->bf_bridge && app_bf_bridge_is_running(ctx->bf_bridge))
+        return;
     if (!ctx->bf_msp_requested || !ctx->sim.fc)
         return;
     for (;;) {
@@ -589,6 +604,106 @@ static void app_bf_poll_info(app_ctx *ctx) {
     (void)ctx;
 #endif
 }
+
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+/* T-147: NVM BF Configurator в workspace — settings_bf_nvm.bin рядом с
+ * settings_ui.json (атомарная запись .tmp -> rename). Отключается вместе с
+ * настройками приложения (--no-save; headless без явного --settings). */
+#define APP_BF_NVM_FILE "settings_bf_nvm.bin"
+static char g_bf_nvm_path[1100];
+static int g_bf_nvm_enabled;
+
+static int app_bf_nvm_derive_path(const char *settings_path, char *out, size_t cap) {
+    const char *s1;
+    const char *s2;
+    const char *sep;
+    size_t n;
+    if (!out || cap == 0u)
+        return 0;
+    if (!settings_path || settings_path[0] == '\0')
+        settings_path = MT_DEFAULT_SETTINGS;
+    s1 = strrchr(settings_path, '/');
+    s2 = strrchr(settings_path, '\\');
+    sep = (s1 && (!s2 || s1 > s2)) ? s1 : s2;
+    if (!sep)
+        return snprintf(out, cap, "%s", APP_BF_NVM_FILE) < (int)cap;
+    n = (size_t)(sep - settings_path) + 1u;
+    if (n + strlen(APP_BF_NVM_FILE) + 1u > cap)
+        return 0;
+    memcpy(out, settings_path, n);
+    memcpy(out + n, APP_BF_NVM_FILE, strlen(APP_BF_NVM_FILE) + 1u);
+    return 1;
+}
+
+static int app_bf_nvm_load_cb(void *user, uint8_t *out, size_t cap, size_t *out_len) {
+    FILE *f;
+    size_t n;
+    (void)user;
+    if (!g_bf_nvm_enabled || !g_bf_nvm_path[0] || !out || !out_len || cap == 0u)
+        return 0;
+    f = fopen(g_bf_nvm_path, "rb");
+    if (!f)
+        return 0;
+    n = fread(out, 1u, cap, f);
+    if (ferror(f)) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    if (n == 0u)
+        return 0;
+    *out_len = n;
+    printf("mt_app: BF_NVM_LOAD path=%s bytes=%u\n", g_bf_nvm_path, (unsigned)n);
+    return 1;
+}
+
+static int app_bf_nvm_store_cb(void *user, const uint8_t *data, size_t len) {
+    char tmp[1200];
+    FILE *f;
+    int ok = 0;
+    (void)user;
+    if (!g_bf_nvm_enabled || !g_bf_nvm_path[0] || !data || len == 0u)
+        return -1;
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", g_bf_nvm_path) >= (int)sizeof(tmp))
+        return -1;
+    f = fopen(tmp, "wb");
+    if (f) {
+        const int wrote = (fwrite(data, 1u, len, f) == len);
+        const int flushed = (fflush(f) == 0);
+        const int closed = (fclose(f) == 0);
+        if (wrote && flushed && closed) {
+            (void)remove(g_bf_nvm_path);
+            if (rename(tmp, g_bf_nvm_path) == 0)
+                ok = 1;
+        }
+    }
+    if (!ok)
+        (void)remove(tmp);
+    printf("mt_app: BF_NVM_SAVED path=%s bytes=%u ok=%d\n", g_bf_nvm_path, (unsigned)len,
+           ok);
+    return ok ? 0 : -1;
+}
+
+static void app_bf_nvm_configure(const app_options *o) {
+    fc_nvm_backend nb;
+    const int disabled = (o->no_save || (o->headless && !o->settings_explicit)) ? 1 : 0;
+    g_bf_nvm_path[0] = '\0';
+    g_bf_nvm_enabled = 0;
+    memset(&nb, 0, sizeof(nb));
+    if (!disabled && o->settings_path &&
+        app_bf_nvm_derive_path(o->settings_path, g_bf_nvm_path, sizeof(g_bf_nvm_path))) {
+        g_bf_nvm_enabled = 1;
+        nb.user = NULL;
+        nb.load = app_bf_nvm_load_cb;
+        nb.store = app_bf_nvm_store_cb;
+        fc_nvm_set_backend(&nb);
+        printf("mt_app: BF_NVM path=%s enabled=1\n", g_bf_nvm_path);
+    } else {
+        fc_nvm_set_backend(NULL);
+        printf("mt_app: BF_NVM enabled=0\n");
+    }
+}
+#endif
 
 static int app_vis_has_contrast(int mode) {
     return mode == (int)APP_VIS_CONTRAST || mode == (int)APP_VIS_CONTRAST_PRESHARP;
@@ -996,6 +1111,18 @@ static const scen_key g_keys_dblclick[] = {{10, MT_APP_KEY_CONFIRM, 1},
  * на кадре 160 CONFIRM (остановка моста). 180 кадров = 3 с; в headless при
  * активном мосте темп кадров реальный (1/60 с), чтобы клиент (Configurator /
  * e2e-тест) успел подключиться по TCP. */
+static const scen_key g_keys_bf_bridge_start[] = {
+    {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
+    {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_TAB_NEXT, 1}, {13, MT_APP_KEY_TAB_NEXT, 0},
+    {15, MT_APP_KEY_TAB_NEXT, 1}, {16, MT_APP_KEY_TAB_NEXT, 0}, {18, MT_APP_KEY_TAB_NEXT, 1},
+    {19, MT_APP_KEY_TAB_NEXT, 0}, {22, MT_APP_KEY_DOWN, 1},     {23, MT_APP_KEY_DOWN, 0},
+    {25, MT_APP_KEY_DOWN, 1},     {26, MT_APP_KEY_DOWN, 0},     {28, MT_APP_KEY_DOWN, 1},
+    {29, MT_APP_KEY_DOWN, 0},     {31, MT_APP_KEY_DOWN, 1},     {32, MT_APP_KEY_DOWN, 0},
+    {34, MT_APP_KEY_DOWN, 1},     {35, MT_APP_KEY_DOWN, 0},     {37, MT_APP_KEY_DOWN, 1},
+    {38, MT_APP_KEY_DOWN, 0},     {40, MT_APP_KEY_DOWN, 1},     {41, MT_APP_KEY_DOWN, 0},
+    {43, MT_APP_KEY_DOWN, 1},     {44, MT_APP_KEY_DOWN, 0},     {46, MT_APP_KEY_CONFIRM, 1},
+    {47, MT_APP_KEY_CONFIRM, 0}};
+
 static const scen_key g_keys_bf_bridge[] = {
     {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
     {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_TAB_NEXT, 1}, {13, MT_APP_KEY_TAB_NEXT, 0},
@@ -1007,6 +1134,34 @@ static const scen_key g_keys_bf_bridge[] = {
     {38, MT_APP_KEY_DOWN, 0},     {40, MT_APP_KEY_DOWN, 1},     {41, MT_APP_KEY_DOWN, 0},
     {43, MT_APP_KEY_DOWN, 1},     {44, MT_APP_KEY_DOWN, 0},     {46, MT_APP_KEY_CONFIRM, 1},
     {47, MT_APP_KEY_CONFIRM, 0},  {160, MT_APP_KEY_CONFIRM, 1}, {161, MT_APP_KEY_CONFIRM, 0}};
+
+/* T-147: сценарии e2e моста Configurator. bf-bridge-bg: старт, 120 кадров
+ * неактивного окна, 120 свёрнутого, 90 активного, остановка; bf-bridge-tabs:
+ * старт и длинное окно для запросов вкладок/CLI; bf-bridge-save: старт,
+ * CLI set/save/reboot и проверка сохранённого NVM. */
+static const scen_key g_keys_bf_bridge_bg[] = {
+    {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
+    {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_TAB_NEXT, 1}, {13, MT_APP_KEY_TAB_NEXT, 0},
+    {15, MT_APP_KEY_TAB_NEXT, 1}, {16, MT_APP_KEY_TAB_NEXT, 0}, {18, MT_APP_KEY_TAB_NEXT, 1},
+    {19, MT_APP_KEY_TAB_NEXT, 0}, {22, MT_APP_KEY_DOWN, 1},     {23, MT_APP_KEY_DOWN, 0},
+    {25, MT_APP_KEY_DOWN, 1},     {26, MT_APP_KEY_DOWN, 0},     {28, MT_APP_KEY_DOWN, 1},
+    {29, MT_APP_KEY_DOWN, 0},     {31, MT_APP_KEY_DOWN, 1},     {32, MT_APP_KEY_DOWN, 0},
+    {34, MT_APP_KEY_DOWN, 1},     {35, MT_APP_KEY_DOWN, 0},     {37, MT_APP_KEY_DOWN, 1},
+    {38, MT_APP_KEY_DOWN, 0},     {40, MT_APP_KEY_DOWN, 1},     {41, MT_APP_KEY_DOWN, 0},
+    {43, MT_APP_KEY_DOWN, 1},     {44, MT_APP_KEY_DOWN, 0},     {46, MT_APP_KEY_CONFIRM, 1},
+    {47, MT_APP_KEY_CONFIRM, 0},  {390, MT_APP_KEY_CONFIRM, 1}, {391, MT_APP_KEY_CONFIRM, 0}};
+
+static const scen_key g_keys_bf_bridge_tabs[] = {
+    {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
+    {8, MT_APP_KEY_CONFIRM, 0},   {12, MT_APP_KEY_TAB_NEXT, 1}, {13, MT_APP_KEY_TAB_NEXT, 0},
+    {15, MT_APP_KEY_TAB_NEXT, 1}, {16, MT_APP_KEY_TAB_NEXT, 0}, {18, MT_APP_KEY_TAB_NEXT, 1},
+    {19, MT_APP_KEY_TAB_NEXT, 0}, {22, MT_APP_KEY_DOWN, 1},     {23, MT_APP_KEY_DOWN, 0},
+    {25, MT_APP_KEY_DOWN, 1},     {26, MT_APP_KEY_DOWN, 0},     {28, MT_APP_KEY_DOWN, 1},
+    {29, MT_APP_KEY_DOWN, 0},     {31, MT_APP_KEY_DOWN, 1},     {32, MT_APP_KEY_DOWN, 0},
+    {34, MT_APP_KEY_DOWN, 1},     {35, MT_APP_KEY_DOWN, 0},     {37, MT_APP_KEY_DOWN, 1},
+    {38, MT_APP_KEY_DOWN, 0},     {40, MT_APP_KEY_DOWN, 1},     {41, MT_APP_KEY_DOWN, 0},
+    {43, MT_APP_KEY_DOWN, 1},     {44, MT_APP_KEY_DOWN, 0},     {46, MT_APP_KEY_CONFIRM, 1},
+    {47, MT_APP_KEY_CONFIRM, 0},  {220, MT_APP_KEY_CONFIRM, 1}, {221, MT_APP_KEY_CONFIRM, 0}};
 
 /* T-101 (PP3): MAIN -> SETTINGS (вкладка «Ввод», строка «Устройство»), затем
  * выбор устройства стрелками RIGHT; присоединения/отключения — по кадрам. */
@@ -1229,6 +1384,12 @@ static const char *scenario_name(app_scenario s) {
         return "hotplugcal";
     case SCEN_BF_BRIDGE:
         return "bf-bridge";
+    case SCEN_BF_BRIDGE_BG:
+        return "bf-bridge-bg";
+    case SCEN_BF_BRIDGE_TABS:
+        return "bf-bridge-tabs";
+    case SCEN_BF_BRIDGE_SAVE:
+        return "bf-bridge-save";
     case SCEN_GFX_PRESETS:
         return "gfx-presets";
     default:
@@ -1272,6 +1433,12 @@ static int scenario_default_frames(app_scenario s) {
         return 220;
     case SCEN_BF_BRIDGE:
         return 180;
+    case SCEN_BF_BRIDGE_BG:
+        return 420;
+    case SCEN_BF_BRIDGE_TABS:
+        return 260;
+    case SCEN_BF_BRIDGE_SAVE:
+        return 220;
     case SCEN_GFX_PRESETS:
         return 100;
     default:
@@ -2440,6 +2607,31 @@ static void app_apply_scenario_hotplug(app_ctx *ctx, int frame_no) {
     }
 }
 
+/* T-147: детерминированная эмуляция неактивного/свёрнутого окна для
+ * headless e2e (реальные события окна в CI недоступны). */
+static void app_apply_scenario_window_state(app_ctx *ctx, int frame_no) {
+    const char *state = NULL;
+    if (!ctx)
+        return;
+    if (ctx->opt.scenario == SCEN_BF_BRIDGE_BG) {
+        if (frame_no == 60) {
+            ctx->focus_lost = 1;
+            ctx->sim_minimized = 0;
+            state = "focus_lost";
+        } else if (frame_no == 180) {
+            ctx->focus_lost = 0;
+            ctx->sim_minimized = 1;
+            state = "minimized";
+        } else if (frame_no == 300) {
+            ctx->focus_lost = 0;
+            ctx->sim_minimized = 0;
+            state = "active";
+        }
+    }
+    if (state)
+        printf("mt_app: WINDOW_STATE state=%s frame=%d\n", state, frame_no);
+}
+
 /* T-144: статус калибровки активного пульта, блокировка и синхронизация UI. */
 static uint8_t app_cal_ui_state(const app_ctx *ctx) {
     if (ctx->hid_cal_blocked)
@@ -2998,9 +3190,14 @@ static void app_bf_bridge_toggle(app_ctx *ctx) {
             printf("mt_app: BF_BRIDGE_CLIENT connected=0 reason=stop\n");
         printf("mt_app: BF_BRIDGE_STOP port=%u\n", (unsigned)old_port);
         notice = (uint8_t)UI_BF_NOTICE_STOPPED;
+        /* T-147: после остановки моста VCP снова свободен для UI-опроса PID. */
+        app_bf_request_info(ctx);
     } else {
         uint16_t port = 0u;
-        const int rc = app_bf_bridge_start(ctx->bf_bridge, ctx->sim.fc, &port);
+        int rc;
+        ctx->bf_msp_requested = 0;
+        ctx->bf_msp_len = 0u;
+        rc = app_bf_bridge_start(ctx->bf_bridge, ctx->sim.fc, &port);
         app_bf_bridge_get_info(ctx->bf_bridge, &bi);
         if (rc == 0) {
             ctx->bf_bridge_port = port;
@@ -3109,6 +3306,29 @@ static void app_bf_bridge_poll(app_ctx *ctx) {
         app_reset_flight(ctx);
         app_bf_bridge_sync_ui(ctx, (uint8_t)UI_BF_NOTICE_NONE);
     }
+}
+
+/* T-147: фоновая обработка моста и FC, когда тик симуляции не идёт
+ * (окно неактивно/свёрнуто/пауза): транспорт + MSP/CLI без fc_step(). */
+static void app_bg_service(app_ctx *ctx, int rounds) {
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+    int i;
+    if (!ctx || !ctx->bf_bridge || !app_bf_bridge_is_running(ctx->bf_bridge))
+        return;
+    for (i = 0; i < rounds; i++) {
+        app_bf_bridge_poll(ctx);
+        if (!app_bf_bridge_is_running(ctx->bf_bridge))
+            break;
+        if (ctx->sim.fc) {
+            if (fc_msp_service(ctx->sim.fc))
+                ctx->sim.fcout.status_flags |= FC_STATUS_REBOOT_REQUIRED;
+        }
+        app_bf_bridge_poll(ctx);
+    }
+#else
+    (void)ctx;
+    (void)rounds;
+#endif
 }
 
 static int app_try_restart(app_ctx *ctx) {
@@ -3379,6 +3599,18 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
         keys = g_keys_bf_bridge;
         n = sizeof(g_keys_bf_bridge) / sizeof(g_keys_bf_bridge[0]);
         break;
+    case SCEN_BF_BRIDGE_BG:
+        keys = g_keys_bf_bridge_bg;
+        n = sizeof(g_keys_bf_bridge_bg) / sizeof(g_keys_bf_bridge_bg[0]);
+        break;
+    case SCEN_BF_BRIDGE_TABS:
+        keys = g_keys_bf_bridge_tabs;
+        n = sizeof(g_keys_bf_bridge_tabs) / sizeof(g_keys_bf_bridge_tabs[0]);
+        break;
+    case SCEN_BF_BRIDGE_SAVE:
+        keys = g_keys_bf_bridge_start;
+        n = sizeof(g_keys_bf_bridge_start) / sizeof(g_keys_bf_bridge_start[0]);
+        break;
     case SCEN_GFX_PRESETS:
         keys = g_keys_gfx_presets;
         n = sizeof(g_keys_gfx_presets) / sizeof(g_keys_gfx_presets[0]);
@@ -3485,7 +3717,7 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         g_cpu_prof.t_pre_ns += pt - pq;
         pq = pt;
     }
-    sim_running = (!ctx->focus_lost && ctx->uist.screen != UI_SCREEN_PAUSE);
+    sim_running = (!ctx->focus_lost && !ctx->sim_minimized && ctx->uist.screen != UI_SCREEN_PAUSE);
     hid_enabled =
         !(ctx->uist.screen == UI_SCREEN_CALIBRATION || ctx->uist.screen == UI_SCREEN_BINDINGS);
     for (k = 0u; k < steps; k++) {
@@ -3497,7 +3729,12 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         pt = mt_app_now_ns();
         pq = pt;
     }
-    app_bf_bridge_poll(ctx);
+    /* T-147: активный тик FC обслуживает MSP внутри fc_step; при паузе/
+     * неактивном/свёрнутом окне дрейним VCP-мост фоново. */
+    if (sim_running && steps > 0u && ctx->sim.world && ctx->sim.fc)
+        app_bf_bridge_poll(ctx);
+    else
+        app_bg_service(ctx, 4);
     app_bf_poll_info(ctx);
     if (g_cpu_prof.enabled) {
         pt = mt_app_now_ns();
@@ -3571,7 +3808,7 @@ static void usage(FILE *out) {
             "              [--scenario "
             "none|stage4|stage4-bando|settings|settings-gfx|gfx-presets|calib|input|quit|"
             "select|snr|restart|dblclick|calreset|calblock|bindings|hotplug|hotplugcal|"
-            "bf-bridge]\n"
+            "bf-bridge|bf-bridge-bg|bf-bridge-tabs|bf-bridge-save]\n"
             "              [--settings <file>] [--calibration <file>] [--no-save] [--snr <dB>]\n"
             "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
             "              [--input auto|synthetic|keyboard]\n"
@@ -3720,6 +3957,12 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_HOTPLUG_CAL;
     else if (strcmp(s, "bf-bridge") == 0)
         *out = SCEN_BF_BRIDGE;
+    else if (strcmp(s, "bf-bridge-bg") == 0)
+        *out = SCEN_BF_BRIDGE_BG;
+    else if (strcmp(s, "bf-bridge-tabs") == 0)
+        *out = SCEN_BF_BRIDGE_TABS;
+    else if (strcmp(s, "bf-bridge-save") == 0)
+        *out = SCEN_BF_BRIDGE_SAVE;
     else if (strcmp(s, "gfx-presets") == 0)
         *out = SCEN_GFX_PRESETS;
     else
@@ -4282,6 +4525,9 @@ int main(int argc, char **argv) {
     }
 
     mt_fp_env_init();
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+    app_bf_nvm_configure(o);
+#endif
     rc = setup_scene_all(&ctx);
     if (rc != 0)
         goto done;
@@ -4329,6 +4575,17 @@ int main(int argc, char **argv) {
                 uint64_t steps;
                 rr_frame_desc fd;
                 app_profile_frame(&prof, mt_app_now_ns());
+                app_apply_scenario_window_state(&ctx, f + 1);
+                if (ctx.sim_minimized) {
+                    /* T-147: свёрнутое окно — кадр не строится, но мост/FC
+                     * обслуживаются фоново (как в оконном цикле). */
+                    app_bg_service(&ctx, 8);
+                    mt_app_sleep_ms(10u);
+                    executed++;
+                    if (ctx.quit_requested)
+                        break;
+                    continue;
+                }
                 acc += APP_FRAME_NS_DEFAULT;
                 steps = acc / APP_TICK_NS;
                 acc %= APP_TICK_NS;
@@ -4575,7 +4832,10 @@ int main(int argc, char **argv) {
                     height = dh;
                 }
             }
-            if (minimized) {
+            app_apply_scenario_window_state(&ctx, (int)(rendered + 1u));
+            if (minimized || ctx.sim_minimized) {
+                /* T-147: в свёрнутом окне продолжаем обслуживать мост и FC. */
+                app_bg_service(&ctx, 8);
                 mt_app_sleep_ms(10u);
                 continue;
             }

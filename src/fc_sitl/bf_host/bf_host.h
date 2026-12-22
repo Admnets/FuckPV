@@ -410,6 +410,8 @@ size_t bf_host_msp_tx_pending(void);
 void bf_host_msp_disconnect(void);
 int bf_host_reboot_required(void);
 int bf_host_msp_connected(void);
+/* T-147: фоновая обработка VCP MSP/CLI (аналог TASK_SERIAL) без scheduler(). */
+int bf_host_msp_service(void);
 
 /* T-013: тестовые хуки (вне тика). */
 int bf_host_uart2_rx_push(const uint8_t *data, size_t len);

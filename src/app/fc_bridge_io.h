@@ -49,6 +49,10 @@ int fc_bridge_io_service(fc_bridge_io *io, int timeout_ms);
 /* Сбрасывает недосланные очереди (например, после эмуляции reboot FC). */
 void fc_bridge_io_drop_pending(fc_bridge_io *io);
 
+/* T-147: сбрасывает только принятые, но ещё не отданные в FC байты;
+ * исходящий буфер (хвост ответа перед reboot) сохраняется. */
+void fc_bridge_io_drop_input(fc_bridge_io *io);
+
 #ifdef __cplusplus
 }
 #endif

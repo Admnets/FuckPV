@@ -1082,3 +1082,49 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `check_deps` (14), `check_flags` (32/141), `check_symbols` (9/77 723 и 10/146 249),
   `check_mojibake` (706), `py_compile`, `git diff --check` — PASS. CI в GitHub не
   проверялся по указанию PO (один прогон после T-144/T-145/T-135).
+
+### T-147 (2026-12-22): MSP-мост BF Configurator — фоновый сервис, вкладки, save/reboot
+
+- **Причины багов.** (1) `app_process_frame` вызывал `fc_step` только при активном окне/сцене
+  (`sim_running`), поэтому при потере фокуса или свёртывании окна планировщик BF не выполнял
+  `TASK_SERIAL` и MSP/CLI Configurator переставали отвечать. (2) Вкладки (режимы/моторы/приёмник/CLI)
+  зависали по той же причине (нет обслуживания MSP/CLI в фоне) и из-за того, что часть длинных
+  ответов/переход в CLI не дрейнилась без тика симуляции. (3) `save` в host-HAL был пустой заглушкой
+  (`loadEEPROM`/`writeConfigToEEPROM`), поэтому настройки не сохранялись и терялись после reboot/restart.
+- **Фоновый сервис (`app_bg_service(ctx, rounds)`).** При `focus_lost`/`sim_minimized` или паузе
+  вместо `fc_step` вызывается `app_bf_bridge_poll` + `fc_msp_service()` (BF: `bf_host_msp_service` —
+  два прохода `mspSerialProcess`, второй с временным виртуальным сдвигом +110 мс для отложенного
+  выхода в CLI, после чего тик восстанавливается; либо `cliProcess()` в `cliMode`). В оконном цикле
+  при свёрнутом окне и в headless-цикле при `sim_minimized` также крутится фоновый сервис (с
+  `mt_app_sleep_ms(10)`), без рендера. `app_bf_request_info`/`app_bf_poll_info` при запущенном мосте
+  не трогают VCP.
+- **Reboot/save.** `app_bf_bridge` при `FC_STATUS_REBOOT_REQUIRED` сбрасывает только входной буфер
+  (`fc_bridge_io_drop_input`), чтобы недоставленный хвост ответа «saving/Rebooting» ушёл клиенту;
+  после остановки моста перезапрашивается `MSP_API_VERSION`/инфо. Для обновления настроек VCP
+  используется `fc_msp_service()`.
+- **Хранение настроек BF Configurator.** Снимок PG-реестра BF (формат `MTBF`: 16-байтовый заголовок
+  с версией `EEPROM_CONF_VERSION`, записи `[u16 pgn, u8 version, u8 flags, u16 size, data]`,
+  CRC16-CCITT) хранится в `fc_betaflight.c` (кэш переживает `bf_mem_reset`/reboot через `fc_reset`),
+  а `mt_app` регистрирует файловый backend `settings_bf_nvm.bin` рядом с `settings_ui.json`
+  (атомарная запись `.tmp`→rename; логи `BF_NVM path=... enabled=`, `BF_NVM_SAVED ... bytes= ok=`).
+  Backend отключается при `--no-save` и в headless без `--settings`; каталог настроек должен
+  существовать. Пишется только явное пользовательское сохранение (CLI `save`/`defaults` или
+  `MSP_EEPROM_WRITE`/`MSP_SET_OSD_CANVAS`), служебные `writeEEPROM()` при инициализации датчиков
+  не создают файл и не меняют `size: 0` (транскрипт/фикстура T-146 не изменились).
+- **Сценарии и проверки.** Новые сценарии `bf-bridge-bg` (420 кадров: фон при `focus_lost`,
+  `sim_minimized`, затем снова active), `bf-bridge-tabs` (260 кадров: MSP_API_VERSION/STATUS/CLI),
+  `bf-bridge-save` (220 кадров: save/reboot и повторный запуск с тем же `--settings` для проверки
+  персистентности). `tests/tooling/test_mt_app.py`: `run_bf_bridge_bg_e2e`, `run_bf_bridge_tabs_e2e`,
+  `run_bf_bridge_save_e2e` (проверяет `settings_bf_nvm.bin` и сохранённый `p_pitch` между
+  перезапусками); ручной прогон betaflight: `mt_app_test: PASS (e2e, 530 проверок)`. Unit:
+  `test_fc_sitl_bf_msp` (`test_bg_service_no_step`, `test_save_reboot_persist`) — 179/0;
+  `test_fc_sitl_bf_bridge` — 119/0; `test_app_bf_bridge` — 53/0 (включая фон без `env_step`).
+- **Локальные гейты T-147 (Windows x64, clang-cl 20.1.8 + lld-link, Release/Ninja).**
+  Cleanroom `ctest -LE "slow|level"` — 63/63 PASS (2 skipped по дизайну: `mt_app_gl_smoke` без SDL
+  и `flight_control_parity_compare_fast` без peer); betaflight `ctest` (bf/app/e2e subset) 14/14
+  (1 skipped); `det_hover_bf` PASS (golden не изменились); `check_deps` OK (14), `check_flags` OK
+  (cleanroom 32 / BF 141), `check_symbols --platform windows` OK (cleanroom 9/77723, BF 10/146654),
+  `check_mojibake` OK (706), `git diff --check` чисто.
+- **Границы:** `include/mt_api/*`, `research/`, `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md` не
+  менялись. Не проверялись: реальное GUI-окно/сворачивание с SDL и живой BF Configurator (headless
+  протокольный harness), CI в GitHub (по указанию PO).

@@ -9,6 +9,7 @@
  * по спецификации Betaflight MSP v1 (реальный Configurator не запускается).
  */
 #include "mt_api/fc_sitl.h"
+#include "fc_sitl_ext.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -961,6 +962,188 @@ static void test_configurator_e2e(const char* fixture_path, int emit) {
     fc_destroy(c);
 }
 
+/* --- T-147: фоновая обработка MSP/CLI без тика fc_step --- */
+static void test_bg_service_no_step(void) {
+    printf("-- T-147: фоновая обработка MSP/CLI без fc_step --\n");
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "bg: fc_create");
+    if (!c) return;
+    uint64_t t = 0u;
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    run_ticks(c, &t, &rc, 200u, &out);
+
+    uint8_t req[16];
+    size_t rlen = msp_v1_request(1u, NULL, 0u, req);
+    CHECK(fc_msp_rx(c, req, rlen) == rlen, "bg: MSP_API_VERSION rx");
+    uint8_t rx[1024];
+    size_t rxlen = 0u;
+    msp_reply rep;
+    memset(&rep, 0, sizeof(rep));
+    int got = 0;
+    for (int i = 0; i < 8 && !got; i++) {
+        (void)fc_msp_service(c);
+        poll_all(c, rx, sizeof(rx), &rxlen);
+        const int pr = msp_parse_v1(rx, rxlen, &rep);
+        if (pr > 0 && rep.cmd == 1u) got = 1;
+    }
+    CHECK(got && rep.len == 3u && rep.payload[1] == FC_SITL_API_MAJOR,
+          "bg: MSP reply without fc_step");
+
+    CHECK(fc_msp_rx(c, (const uint8_t*)"#", 1u) == 1u, "bg: CLI '#' rx");
+    char text[8192];
+    size_t textlen = 0u;
+    uint8_t chunk[1024];
+    for (int i = 0; i < 20; i++) {
+        (void)fc_msp_service(c);
+        for (;;) {
+            const size_t n = fc_msp_poll(c, chunk, sizeof(chunk));
+            if (n == 0u) break;
+            if (textlen + n < sizeof(text) - 1u) {
+                memcpy(text + textlen, chunk, n);
+                textlen += n;
+            }
+        }
+    }
+    text[textlen] = '\0';
+    CHECK(contains(text, "Entering CLI Mode"), "bg: CLI entered without fc_step");
+    const char* vcmd = "version\r\n";
+    CHECK(fc_msp_rx(c, (const uint8_t*)vcmd, strlen(vcmd)) == strlen(vcmd),
+          "bg: CLI version tx");
+    textlen = 0u;
+    for (int i = 0; i < 30; i++) {
+        (void)fc_msp_service(c);
+        for (;;) {
+            const size_t n = fc_msp_poll(c, chunk, sizeof(chunk));
+            if (n == 0u) break;
+            if (textlen + n < sizeof(text) - 1u) {
+                memcpy(text + textlen, chunk, n);
+                textlen += n;
+            }
+        }
+    }
+    text[textlen] = '\0';
+    CHECK(contains(text, "Betaflight") && contains(text, "4.5.1"),
+          "bg: CLI version without fc_step");
+    fc_destroy(c);
+}
+
+/* --- T-147: CLI save/reboot и сохранение настроек BF Configurator --- */
+typedef struct {
+    uint8_t data[32768];
+    size_t len;
+    int valid;
+} test_nvm_store;
+
+static int test_nvm_load_cb(void* user, uint8_t* out, size_t cap, size_t* out_len) {
+    test_nvm_store* s = (test_nvm_store*)user;
+    if (!s || !s->valid || !out || !out_len || s->len > cap) return 0;
+    memcpy(out, s->data, s->len);
+    *out_len = s->len;
+    return 1;
+}
+
+static int test_nvm_store_cb(void* user, const uint8_t* data, size_t len) {
+    test_nvm_store* s = (test_nvm_store*)user;
+    if (!s || !data || len == 0u || len > sizeof(s->data)) return -1;
+    memcpy(s->data, data, len);
+    s->len = len;
+    s->valid = 1;
+    return 0;
+}
+
+static size_t cli_cmd(fc_ctx* c, uint64_t* t, const char* cmd, uint8_t* out, size_t cap) {
+    if (cmd && cmd[0]) {
+        const size_t n = strlen(cmd);
+        if (fc_msp_rx(c, (const uint8_t*)cmd, n) != n) return 0u;
+    }
+    return cli_collect(c, t, out, cap, 100, 25);
+}
+
+static void test_save_reboot_persist(void) {
+    printf("-- T-147: CLI save/reboot и сохранение NVM (reboot/restart) --\n");
+    test_nvm_store store;
+    memset(&store, 0, sizeof(store));
+    fc_nvm_backend be;
+    be.user = &store;
+    be.load = test_nvm_load_cb;
+    be.store = test_nvm_store_cb;
+    fc_nvm_set_backend(&be);
+
+    fc_config cfg = make_cfg();
+    fc_ctx* c = fc_create(&cfg, NULL);
+    CHECK(c != NULL, "nvm: fc_create");
+    if (!c) {
+        fc_nvm_set_backend(NULL);
+        return;
+    }
+    uint64_t t = 0u;
+    fc_outputs out;
+    memset(&out, 0, sizeof(out));
+    fc_rc_input rc = make_rc(1000u, 1500u, 1500u, 1500u, 1000u);
+    run_ticks(c, &t, &rc, 400u, &out);
+
+    uint8_t text[16384];
+    size_t n = cli_cmd(c, &t, "#", text, sizeof(text));
+    CHECK(n > 0u && contains((char*)text, "Entering CLI Mode"), "nvm: CLI entered");
+    n = cli_cmd(c, &t, "set p_pitch = 77\r\n", text, sizeof(text));
+    CHECK(n > 0u, "nvm: CLI set p_pitch");
+    n = cli_cmd(c, &t, "save\r\n", text, sizeof(text));
+    CHECK(n > 0u && (contains((char*)text, "saving") ||
+                     contains((char*)text, "Rebooting")),
+          "nvm: CLI save acknowledged");
+    run_ticks(c, &t, &rc, 50u, &out);
+    CHECK((out.status_flags & FC_STATUS_REBOOT_REQUIRED) != 0u,
+          "nvm: save requests reboot");
+    CHECK(store.valid && store.len > 0u, "nvm: backend snapshot stored on save");
+
+    /* Reboot FC (fc_reset) — настройка должна подняться из NVM. */
+    t = 0u;
+    fc_reset(c, &cfg);
+    run_ticks(c, &t, &rc, 400u, &out);
+    n = cli_cmd(c, &t, "#", text, sizeof(text));
+    CHECK(n > 0u && contains((char*)text, "Entering CLI Mode"), "nvm: CLI after reboot");
+    n = cli_cmd(c, &t, "get p_pitch\r\n", text, sizeof(text));
+    CHECK(n > 0u && contains((char*)text, "p_pitch") && contains((char*)text, "77"),
+          "nvm: p_pitch persisted across reboot");
+    fc_destroy(c);
+
+    /* Перезапуск приложения (новый fc_ctx, cold boot) с тем же backend. */
+    fc_ctx* c2 = fc_create(&cfg, NULL);
+    CHECK(c2 != NULL, "nvm: fc_create after restart");
+    if (c2) {
+        t = 0u;
+        memset(&out, 0, sizeof(out));
+        run_ticks(c2, &t, &rc, 400u, &out);
+        n = cli_cmd(c2, &t, "#", text, sizeof(text));
+        CHECK(n > 0u && contains((char*)text, "Entering CLI Mode"),
+              "nvm: CLI after restart");
+        n = cli_cmd(c2, &t, "get p_pitch\r\n", text, sizeof(text));
+        CHECK(n > 0u && contains((char*)text, "p_pitch") && contains((char*)text, "77"),
+              "nvm: p_pitch persisted across restart");
+        fc_destroy(c2);
+    }
+    fc_nvm_set_backend(NULL);
+    {
+        fc_ctx* c3 = fc_create(&cfg, NULL);
+        CHECK(c3 != NULL, "nvm: fc_create after backend clear");
+        if (c3) {
+            t = 0u;
+            memset(&out, 0, sizeof(out));
+            run_ticks(c3, &t, &rc, 400u, &out);
+            n = cli_cmd(c3, &t, "#", text, sizeof(text));
+            CHECK(n > 0u && contains((char*)text, "Entering CLI Mode"),
+                  "nvm: CLI after backend clear");
+            n = cli_cmd(c3, &t, "get p_pitch\r\n", text, sizeof(text));
+            CHECK(contains((char*)text, "p_pitch") && !contains((char*)text, "77"),
+                  "nvm: defaults restored after backend clear");
+            fc_destroy(c3);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     const char* arg = argc > 1 ? argv[1] : NULL;
@@ -972,6 +1155,8 @@ int main(int argc, char** argv) {
     test_crsf_rx();
     test_dshot_telemetry();
     test_msp_hash_invariant();
+    test_bg_service_no_step();
+    test_save_reboot_persist();
     if (emit && fixture == NULL) {
         printf("FAIL: --emit requires output path\n");
         return 2;

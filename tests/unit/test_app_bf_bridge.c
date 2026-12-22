@@ -17,6 +17,7 @@
 #ifdef MT_FC_BACKEND_BETAFLIGHT
 #include "mt_api/fc_sitl.h"
 #include "mt_api/core_physics.h"
+#include "fc_sitl_ext.h"
 #include "mt_default_desc.h"
 #include "mt_sim_fc.h"
 
@@ -313,6 +314,35 @@ static void test_betaflight_bridge(void) {
     CHECK(pump_for_event(&env, b, &events, APP_BF_BRIDGE_EV_CONNECTED), "server accepts client");
     app_bf_bridge_get_info(b, &info);
     CHECK(info.clients == 1u && info.client_connected == 1u, "client counted/connected");
+
+    /* T-147: ответ моста через фоновый fc_msp_service без тика симмуляции. */
+    {
+        uint8_t breq[8];
+        uint8_t bpayload[256];
+        size_t bplen = 0u;
+        const size_t brlen = msp_v1_request(1u, breq);
+        int bg_ok = 0;
+        uint8_t bg_buf[1024];
+        size_t bg_kept = 0u;
+        CHECK(send_all(&env, b, &events, c, breq, brlen) == 0, "bg: send API");
+        for (int round = 0; round < 200 && !bg_ok; round++) {
+            (void)fc_msp_service(env.fc);
+            (void)app_bf_bridge_service(b, env.fc);
+            while (bg_kept < sizeof(bg_buf)) {
+                const int n =
+                    recv(c, (char*)(bg_buf + bg_kept), (int)(sizeof(bg_buf) - bg_kept), 0);
+                if (n > 0) {
+                    bg_kept += (size_t)n;
+                    continue;
+                }
+                break;
+            }
+            uint8_t got_cmd = 0u;
+            if (msp_find_reply(bg_buf, bg_kept, &got_cmd, bpayload, &bplen) && got_cmd == 1u)
+                bg_ok = (bplen == 3u && bpayload[1] == FC_SITL_API_MAJOR);
+        }
+        CHECK(bg_ok, "bg: reply via fc_msp_service without env_step");
+    }
 
     uint8_t req[8];
     uint8_t payload[256];

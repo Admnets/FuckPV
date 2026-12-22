@@ -1,0 +1,286 @@
+diff --git a/src/main/target/SITL/fc_host.c b/src/main/target/SITL/fc_host.c
+--- a/src/main/target/SITL/fc_host.c
++++ b/src/main/target/SITL/fc_host.c
+@@ -93,6 +93,7 @@
+ #include "fc_rc_parity.h"
+ #include "rx/rx.h"
+ #include "rx/msp.h"
++#include "fc_sitl_ext.h"
+ 
+ #include "scheduler/scheduler.h"
+ 
+@@ -1012,26 +1013,169 @@
+ /* --------------------------------------------------------------------- */
+ 
+ /* --------------------------------------------------------------------- */
+-/* EEPROM: RAM-заглушка (CONFIG_IN_RAM; персистентность — отдельная задача) */
+-/* --------------------------------------------------------------------- */
++/* T-147: EEPROM/NVM — сериализованный снимок PG-реестра BF.              */
++/* Host-HAL хранит снимок через fc_nvm_load()/fc_nvm_store() (память       */
++/* процесса + файловый backend в workspace, если зарегистрирован).        */
++/* Формат: "MTBF", u16 версия формата, u16 EEPROM_CONF_VERSION, u32 длина  */
++/* payload, u32 число записей, записи [u16 pgn, u8 version, u8 flags,      */
++/* u16 size, data[size]], u16 CRC16-CCITT (0xFFFF) по заголовку+payload.   */
++/* --------------------------------------------------------------------- */
++
++#define HOST_NVM_MAGIC "MTBF"
++#define HOST_NVM_FORMAT_VERSION 1u
++#define HOST_NVM_HEADER_SIZE 16u
++#define HOST_NVM_REC_HEADER_SIZE 6u
++#define HOST_NVM_CRC_SIZE 2u
++#define HOST_NVM_CAP ((size_t)EEPROM_SIZE)
++
++static uint8_t host_nvm_buf[HOST_NVM_CAP];
++static uint16_t host_nvm_config_size;
++static uint8_t host_nvm_valid;
++/* T-147: запись NVM в workspace выполняется только по явному сохранению
++ * пользователя (CLI save/defaults или MSP_EEPROM_WRITE/OSD canvas), а не по
++ * служебным writeEEPROM при автокалибровке/инициализации датчиков. */
++int bf_host_nvm_user_save = 0;
++
++static void host_nvm_put_u16(uint8_t *p, uint16_t v) {
++    p[0] = (uint8_t)(v & 0xFFu);
++    p[1] = (uint8_t)((v >> 8) & 0xFFu);
++}
++
++static uint16_t host_nvm_get_u16(const uint8_t *p) {
++    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
++}
++
++static void host_nvm_put_u32(uint8_t *p, uint32_t v) {
++    p[0] = (uint8_t)(v & 0xFFu);
++    p[1] = (uint8_t)((v >> 8) & 0xFFu);
++    p[2] = (uint8_t)((v >> 16) & 0xFFu);
++    p[3] = (uint8_t)((v >> 24) & 0xFFu);
++}
++
++static uint32_t host_nvm_get_u32(const uint8_t *p) {
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
++           ((uint32_t)p[3] << 24);
++}
++
++static int host_nvm_validate(const uint8_t *buf, size_t len, size_t *payload_end) {
++    uint32_t plen;
++    size_t pos;
++    size_t end;
++    uint16_t crc;
++    if (!buf || len < HOST_NVM_HEADER_SIZE + HOST_NVM_REC_HEADER_SIZE + HOST_NVM_CRC_SIZE)
++        return 0;
++    if (memcmp(buf, HOST_NVM_MAGIC, 4u) != 0)
++        return 0;
++    if (host_nvm_get_u16(buf + 4u) != HOST_NVM_FORMAT_VERSION)
++        return 0;
++    if (host_nvm_get_u16(buf + 6u) != EEPROM_CONF_VERSION)
++        return 0;
++    plen = host_nvm_get_u32(buf + 8u);
++    if ((size_t)plen + HOST_NVM_HEADER_SIZE + HOST_NVM_CRC_SIZE != len)
++        return 0;
++    end = HOST_NVM_HEADER_SIZE + (size_t)plen;
++    pos = HOST_NVM_HEADER_SIZE;
++    while (pos + HOST_NVM_REC_HEADER_SIZE <= end) {
++        const uint16_t size = host_nvm_get_u16(buf + pos + 4u);
++        if (pos + HOST_NVM_REC_HEADER_SIZE + (size_t)size > end)
++            return 0;
++        pos += HOST_NVM_REC_HEADER_SIZE + (size_t)size;
++    }
++    if (pos != end || pos == HOST_NVM_HEADER_SIZE)
++        return 0;
++    crc = crc16_ccitt_update(0xFFFFu, buf, (uint32_t)(len - HOST_NVM_CRC_SIZE));
++    if (crc != host_nvm_get_u16(buf + len - HOST_NVM_CRC_SIZE))
++        return 0;
++    if (payload_end)
++        *payload_end = end;
++    return 1;
++}
+ 
+ bool isEEPROMStructureValid(void) {
+-    return false;
++    return host_nvm_valid ? true : false;
+ }
+ 
+ bool isEEPROMVersionValid(void) {
+-    return false;
++    return host_nvm_valid ? true : false;
+ }
+ 
+ bool loadEEPROM(void) {
+-    return false;
++    size_t len = 0u;
++    size_t payload_end = 0u;
++    uint32_t count;
++    uint32_t applied = 0u;
++    size_t pos;
++    host_nvm_valid = 0u;
++    host_nvm_config_size = 0u;
++    if (fc_nvm_load(host_nvm_buf, sizeof(host_nvm_buf), &len) != 1)
++        return false;
++    if (!host_nvm_validate(host_nvm_buf, len, &payload_end))
++        return false;
++    count = host_nvm_get_u32(host_nvm_buf + 12u);
++    pos = HOST_NVM_HEADER_SIZE;
++    for (uint32_t i = 0u; i < count && pos + HOST_NVM_REC_HEADER_SIZE <= payload_end; i++) {
++        const uint16_t pgn = host_nvm_get_u16(host_nvm_buf + pos);
++        const uint8_t version = host_nvm_buf[pos + 2u];
++        const uint16_t size = host_nvm_get_u16(host_nvm_buf + pos + 4u);
++        pos += HOST_NVM_REC_HEADER_SIZE;
++        if (pos + (size_t)size > payload_end)
++            break;
++        {
++            const pgRegistry_t *reg = pgFind(pgn);
++            if (reg && version == pgVersion(reg)) {
++                if (pgLoad(reg, host_nvm_buf + pos, (int)size, (int)version))
++                    applied++;
++            }
++        }
++        pos += (size_t)size;
++    }
++    if (applied == 0u)
++        return false;
++    host_nvm_valid = 1u;
++    host_nvm_config_size = (uint16_t)len;
++    return true;
+ }
+ 
+ void writeConfigToEEPROM(void) {
++    size_t pos = HOST_NVM_HEADER_SIZE;
++    uint32_t count = 0u;
++    uint16_t crc;
++    if (!bf_host_nvm_user_save) {
++#ifdef USE_CLI
++        if (!cliMode)
++            return;
++#else
++        return;
++#endif
++    }
++    PG_FOREACH(reg) {
++        const uint16_t reg_size = pgSize(reg);
++        if (pos + HOST_NVM_REC_HEADER_SIZE + (size_t)reg_size + HOST_NVM_CRC_SIZE >
++            sizeof(host_nvm_buf))
++            return;
++        host_nvm_put_u16(host_nvm_buf + pos, pgN(reg));
++        host_nvm_buf[pos + 2u] = pgVersion(reg);
++        host_nvm_buf[pos + 3u] = 0u;
++        host_nvm_put_u16(host_nvm_buf + pos + 4u, reg_size);
++        if (reg_size > 0u)
++            memcpy(host_nvm_buf + pos + HOST_NVM_REC_HEADER_SIZE, reg->address, reg_size);
++        pos += HOST_NVM_REC_HEADER_SIZE + (size_t)reg_size;
++        count++;
++    }
++    memcpy(host_nvm_buf, HOST_NVM_MAGIC, 4u);
++    host_nvm_put_u16(host_nvm_buf + 4u, HOST_NVM_FORMAT_VERSION);
++    host_nvm_put_u16(host_nvm_buf + 6u, EEPROM_CONF_VERSION);
++    host_nvm_put_u32(host_nvm_buf + 8u, (uint32_t)(pos - HOST_NVM_HEADER_SIZE));
++    host_nvm_put_u32(host_nvm_buf + 12u, count);
++    crc = crc16_ccitt_update(0xFFFFu, host_nvm_buf, (uint32_t)pos);
++    host_nvm_put_u16(host_nvm_buf + pos, crc);
++    pos += HOST_NVM_CRC_SIZE;
++    if (fc_nvm_store(host_nvm_buf, pos) == 0)
++        host_nvm_valid = 1u;
+ }
+ 
+ uint16_t getEEPROMConfigSize(void) {
+-    return 0u;
++    return host_nvm_config_size;
+ }
+ 
+ size_t getEEPROMStorageSize(void) {
+@@ -1157,6 +1301,30 @@
+ 
+ int bf_host_msp_connected(void) {
+     return host_msp_connected ? 1 : 0;
++}
++
++/* T-147: фоновая обработка VCP MSP/CLI без scheduler()/fc_step(). Нужна,
++ * когда окно/симуляция на паузе или неактивны: TASK_SERIAL не успевает
++ * выполняться, а Configurator ждёт ответы на запросы вкладок и CLI. */
++int bf_host_msp_service(void) {
++    const uint64_t saved_tick = bf_host_tick();
++#ifdef USE_CLI
++    if (cliMode) {
++        cliProcess();
++        return 1;
++    }
++#endif
++    /* Первый проход читает байты (lastActivityMs = millis()), второй — с
++     * временным сдвигом виртуальных часов на 110 мс — обрабатывает
++     * отложенный запрос (вход в CLI ждёт 100 мс после '#'), не меняя
++     * реальный тик симуляции: часы восстанавливаются после обслуживания. */
++    mspSerialProcess(ARMING_FLAG(ARMED) ? MSP_SKIP_NON_MSP_DATA : MSP_EVALUATE_NON_MSP_DATA,
++                     mspFcProcessCommand, mspFcProcessReply);
++    bf_host_set_tick(saved_tick + 880u);
++    mspSerialProcess(ARMING_FLAG(ARMED) ? MSP_SKIP_NON_MSP_DATA : MSP_EVALUATE_NON_MSP_DATA,
++                     mspFcProcessCommand, mspFcProcessReply);
++    bf_host_set_tick(saved_tick);
++    return 1;
+ }
+ 
+ int bf_host_uart2_rx_push(const uint8_t* data, size_t len) {
+@@ -1209,6 +1377,7 @@
+     host_msp_tx_cap_cfg = cfg->msp_tx_ring;
+     host_rx_frames = 0u;
+     host_reboot_required = 0u;
++    bf_host_nvm_user_save = 0;
+     host_msp_connected = 0u;
+     host_dshot_frames = 0u;
+     host_dshot_temp_phase = 0u;
+@@ -1393,11 +1562,21 @@
+ 
+     tasksInitData();
+ 
+-    readEEPROM();
+-    /* T-131: после activateConfig() (currentPidProfile/currentControlRateProfile
+-     * уже валидны), но до mixerInit/pidInit/gyroInitFilters — реальные PG
+-     * получают канонический профиль ADR-040. */
+-    bf_host_parity_apply(&cfg->parity);
++    {
++        /* T-147: если Configurator сохранил настройки (NVM), применяем его
++         * снимок как есть (PID/рейты/фильтры и прочие PG) и только читаем
++         * host_parity для CRSF-маппинга; иначе — штатный профиль ADR-040. */
++        const bool eeprom_loaded = readEEPROM();
++        if (eeprom_loaded) {
++            host_parity = cfg->parity;
++            bf_host_parity_readback(&host_parity);
++        } else {
++            /* T-131: после activateConfig() (currentPidProfile/currentControlRateProfile
++             * уже валидны), но до mixerInit/pidInit/gyroInitFilters — реальные PG
++             * получают канонический профиль ADR-040. */
++            bf_host_parity_apply(&cfg->parity);
++        }
++    }
+     /* T-133: явное отключение air mode для паритетных прогонов (ADR-040:
+      * cleanroom работает в режиме airmode-off mix scaling). Штатный дефолт BF
+      * (FEATURE_AIRMODE включён) не меняется, пока disable_airmode == 0. */
+diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
+--- a/src/main/msp/msp.c
++++ b/src/main/msp/msp.c
+@@ -410,6 +410,9 @@
+     mspReboot, 0, NULL, false
+ };
+ 
++/* T-147: host-HAL marker of explicit user save (MSP_EEPROM_WRITE). */
++extern int bf_host_nvm_user_save;
++
+ void writeReadEeprom(dispatchEntry_t* self)
+ {
+     UNUSED(self);
+@@ -418,7 +421,9 @@
+         return;
+     }
+ 
++    bf_host_nvm_user_save = 1;
+     writeEEPROM();
++    bf_host_nvm_user_save = 0;
+     readEEPROM();
+ 
+ #ifdef USE_VTX_TABLE
+@@ -4337,7 +4342,9 @@
+                 osdConfigMutable()->displayPortDevice = OSD_DISPLAYPORT_DEVICE_MSP;
+ 
+                 // Save settings and reboot or the user won't see the effect and will have to manually save
++                bf_host_nvm_user_save = 1;
+                 writeEEPROM();
++                bf_host_nvm_user_save = 0;
+                 systemReset();
+             }
+         }

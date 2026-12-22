@@ -30,6 +30,7 @@
 
 #include "bf_host/bf_host.h"
 #include "bf_host/fc_parity_bf_defaults.h"
+#include "bf_host/fc_sitl_ext.h"
 #include "fc_parity_test_hooks.h"
 #include "fonts/fc_osd_font_data.h"
 
@@ -59,6 +60,65 @@ static int g_bf_snap_ready;
 /* T-133: тестовый переключатель air mode (0 = штатный BF, 1 = выключить).
  * Меняется только через fc_parity_bf_set_airmode() до fc_create/fc_reset. */
 static uint8_t g_parity_disable_airmode;
+
+/* T-147: NVM BF Configurator (снимок PG-реестра). Хранится в fc_betaflight.c
+ * (секция модуля fc_sitl, не bf_data/bf_bss), поэтому переживает bf_mem_reset()
+ * при fc_reset()/reboot; файловый backend переживает перезапуск приложения. */
+#define FC_NVM_CACHE_MAX 32768u
+static uint8_t g_nvm_cache[FC_NVM_CACHE_MAX];
+static size_t g_nvm_cache_len;
+static int g_nvm_cache_valid;
+static fc_nvm_backend g_nvm_backend;
+
+void fc_nvm_set_backend(const fc_nvm_backend *be) {
+    if (be && be->load && be->store) {
+        g_nvm_backend = *be;
+    } else {
+        memset(&g_nvm_backend, 0, sizeof(g_nvm_backend));
+    }
+    g_nvm_cache_len = 0u;
+    g_nvm_cache_valid = 0;
+}
+
+int fc_nvm_load(uint8_t *out, size_t cap, size_t *out_len) {
+    if (!out || !out_len || cap == 0u)
+        return 0;
+    *out_len = 0u;
+    if (g_nvm_backend.load) {
+        size_t n = 0u;
+        const int rc = g_nvm_backend.load(g_nvm_backend.user, out, cap, &n);
+        if (rc == 1 && n > 0u && n <= cap) {
+            *out_len = n;
+            return 1;
+        }
+        if (rc < 0)
+            return -1;
+    }
+    if (g_nvm_cache_valid && g_nvm_cache_len > 0u && g_nvm_cache_len <= cap) {
+        memcpy(out, g_nvm_cache, g_nvm_cache_len);
+        *out_len = g_nvm_cache_len;
+        return 1;
+    }
+    return 0;
+}
+
+int fc_nvm_store(const uint8_t *data, size_t len) {
+    if (!data || len == 0u || len > sizeof(g_nvm_cache))
+        return -1;
+    memcpy(g_nvm_cache, data, len);
+    g_nvm_cache_len = len;
+    g_nvm_cache_valid = 1;
+    if (g_nvm_backend.store)
+        (void)g_nvm_backend.store(g_nvm_backend.user, data, len);
+    return 0;
+}
+
+static void bf_nvm_cold_boot(void) {
+    /* Холодный старт fc_create: без файла снимок из памяти прошлого
+     * экземпляра не подхватываем (изоляция тестов/новых прогонов). */
+    g_nvm_cache_len = 0u;
+    g_nvm_cache_valid = 0;
+}
 
 typedef struct {
     fc_rc_input rc;
@@ -457,6 +517,7 @@ fc_ctx *fc_create(const fc_config *cfg, const mt_alloc *alloc) {
         c->alloc = *alloc;
         c->has_alloc = 1u;
     }
+    bf_nvm_cold_boot();
     if (bf_boot(c) != 0) {
         if (c->has_alloc) {
             if (c->alloc.free)
@@ -826,6 +887,17 @@ void fc_msp_disconnect(fc_ctx *c) {
     if (!c)
         return;
     bf_host_msp_disconnect();
+}
+
+int fc_msp_service(fc_ctx *c) {
+    if (!c || !c->cfg.msp.enabled)
+        return 0;
+    (void)bf_host_msp_service();
+    if (bf_host_reboot_required()) {
+        c->st.status_flags |= FC_STATUS_REBOOT_REQUIRED;
+        return 1;
+    }
+    return 0;
 }
 
 size_t fc_blackbox_read(fc_ctx *c, uint8_t *out, size_t cap) {

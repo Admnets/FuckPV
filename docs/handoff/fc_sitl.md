@@ -3050,3 +3050,28 @@ build-каталоги вне репозитория):**
 - Не проверялось: CI в GitHub (по указанию PO — один прогон после T-144/T-145/T-135);
   WASM/MSVC/Linux-сборки локально (покрываются CI); живой HIDAPI-пульт и hot-plug на
   железе (T-144/T-145, среда без пульта).
+
+### T-147 (2026-12-22): host-HAL NVM, фоновый MSP/CLI
+
+- Патч `0034-host-hal-nvm-bg-msp.patch` (`fc_host.c`, `msp.c`): убраны RAM-заглушки NVM.
+  `writeConfigToEEPROM()` сериализует PG-реестр в формат `MTBF` (заголовок 16 Б: magic, версия
+  формата, `EEPROM_CONF_VERSION`, длина, число записей; записи `[u16 pgn, u8 version, u8 flags,
+  u16 size, data]`; CRC16-CCITT 0xFFFF) и вызывает `fc_nvm_store()`; `loadEEPROM()` читает снимок
+  через `fc_nvm_load()` и восстанавливает PG (`pgLoad` по `pgFind`); `getEEPROMStorageSize()` =
+  `EEPROM_SIZE` (32768). `writeConfigToEEPROM` пишет только при явном пользовательском сохранении
+  (флаг `bf_host_nvm_user_save` для `MSP_EEPROM_WRITE`/`MSP_SET_OSD_CANVAS` или `cliMode` для CLI
+  `save`/`defaults`), служебные автосохранения датчиков игнорируются (транскрипт 2432 Б не
+  изменился).
+- `bf_host_msp_service()`: обслуживание MSP/CLI вне тика симуляции с временным виртуальным сдвигом
+  +110 мс на втором проходе `mspSerialProcess` (ожидание 100 мс для pending CLI), затем тик
+  восстанавливается; `fc_msp_service()` в `fc_betaflight.c` вызывает его и выставляет
+  `FC_STATUS_REBOOT_REQUIRED`; в `bf_boot` при загруженном NVM применяется сохранённая parity-конфигурация
+  (`bf_host_parity_readback`), иначе штатный `bf_host_parity_apply` (golden/parity не изменились).
+- Приватный контракт NVM/сервиса — `src/fc_sitl/bf_host/fc_sitl_ext.h` (публичный `include/mt_api/fc_sitl.h`
+  не менялся): `fc_nvm_backend{user,load,store}`, `fc_nvm_set_backend`, `fc_nvm_load/store`,
+  `fc_msp_service`. Кэш снимка в `fc_betaflight.c` переживает `bf_mem_reset`; файловый backend
+  `settings_bf_nvm.bin` регистрирует `mt_app.c` (см. `docs/handoff/mt_app.md`, T-147).
+- Тесты: `tests/unit/test_fc_sitl_bf_msp.c` — `test_bg_service_no_step` (MSP_API_VERSION + CLI
+  `#`/`version` без `fc_step`) и `test_save_reboot_persist` (CLI `set p_pitch = 77`/`save`, reboot,
+  `get p_pitch` = 77; после сброса backend — дефолты), 179/0; `tests/unit/test_app_bf_bridge.c` —
+  фон без `env_step`, 53/0; `test_fc_sitl_bf_bridge` 119/0; `det_hover_bf` PASS.

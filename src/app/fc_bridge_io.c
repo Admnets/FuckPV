@@ -130,6 +130,14 @@ void fc_bridge_io_drop_pending(fc_bridge_io *io) {
     io->out_len = 0u;
 }
 
+void fc_bridge_io_drop_input(fc_bridge_io *io) {
+    if (!io)
+        return;
+    /* T-147: при reboot FC сбрасываем только входной буфер; недосланный
+     * ответ («saving/Rebooting») остаётся в out_buf и уйдёт клиенту. */
+    io->in_len = 0u;
+}
+
 int fc_bridge_io_service(fc_bridge_io *io, int timeout_ms) {
     if (!io || !io->transport || !io->recv || !io->poll)
         return FC_IO_EV_ERROR;

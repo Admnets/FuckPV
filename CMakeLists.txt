@@ -1125,7 +1125,7 @@ if(MT_BUILD_TESTS)
     tests/unit/test_app_bf_bridge.c
     src/app/app_bf_bridge.c)
   target_include_directories(test_app_bf_bridge PRIVATE src/app src/core/math
-    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    src/fc_sitl/bf_host "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_link_libraries(test_app_bf_bridge PRIVATE core_math core_physics fc_sitl mt_api)
   if(MT_FC_BACKEND STREQUAL "betaflight")
     target_sources(test_app_bf_bridge PRIVATE

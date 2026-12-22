@@ -764,6 +764,337 @@ def msp_exchange(chk: Checker, sock: socket.socket, cmd: int, want: bytes,
     chk.check(want in data, f"{tag}: expected {want!r} in reply (got {data[:48]!r})")
 
 
+def sock_read_until(sock: socket.socket, needles: bytes | tuple[bytes, ...],
+                    timeout: float = 4.0, start: bytes = b"") -> bytes:
+    """Читает из сокета до появления одного из needles (или таймаута)."""
+    if isinstance(needles, bytes):
+        needles = (needles,)
+    data = bytearray(start)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if any(n in data for n in needles):
+            break
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            continue
+        if not chunk:
+            break
+        data += chunk
+    return bytes(data)
+
+
+def msp_wait_reply(sock: socket.socket, cmd: int, timeout: float = 4.0) -> tuple[int, bytes] | None:
+    """Отправляет MSP v1 запрос и ждёт ответ ($M> или $M!) на cmd."""
+    sock.sendall(msp_v1_request(cmd))
+    buf = bytearray()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        while len(buf) >= 6:
+            idx = buf.find(b"$M")
+            if idx < 0:
+                buf.clear()
+                break
+            if idx > 0:
+                del buf[:idx]
+            if len(buf) < 6:
+                break
+            typ = buf[2]
+            if typ not in (0x3E, 0x21):
+                del buf[:1]
+                continue
+            n = buf[3]
+            flen = 6 + n
+            if len(buf) < flen:
+                break
+            frame = bytes(buf[:flen])
+            del buf[:flen]
+            rcmd = frame[4]
+            payload = frame[5:5 + n]
+            crc = 0
+            for b in frame[3:5 + n]:
+                crc ^= b
+            if crc != frame[5 + n]:
+                continue
+            if rcmd == cmd:
+                return typ, payload
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            continue
+        if not chunk:
+            break
+        buf += chunk
+    return None
+
+
+def msp_collect_burst(sock: socket.socket, cmds: list[int], timeout: float = 5.0) -> dict[int, tuple[int, bytes]]:
+    """Отправляет пакет MSP-запросов (как вкладка Configurator) и собирает ответы."""
+    sock.sendall(b"".join(msp_v1_request(c) for c in cmds))
+    got: dict[int, tuple[int, bytes]] = {}
+    buf = bytearray()
+    deadline = time.time() + timeout
+    while time.time() < deadline and len(got) < len(cmds):
+        while len(buf) >= 6:
+            idx = buf.find(b"$M")
+            if idx < 0:
+                buf.clear()
+                break
+            if idx > 0:
+                del buf[:idx]
+            if len(buf) < 6:
+                break
+            typ = buf[2]
+            if typ not in (0x3E, 0x21):
+                del buf[:1]
+                continue
+            n = buf[3]
+            flen = 6 + n
+            if len(buf) < flen:
+                break
+            frame = bytes(buf[:flen])
+            del buf[:flen]
+            rcmd = frame[4]
+            payload = frame[5:5 + n]
+            crc = 0
+            for b in frame[3:5 + n]:
+                crc ^= b
+            if crc != frame[5 + n]:
+                continue
+            if rcmd not in got:
+                got[rcmd] = (typ, payload)
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            continue
+        if not chunk:
+            break
+        buf += chunk
+    return got
+
+
+def bf_bridge_extract_port(out: str, timeout: float = 20.0, sp: StreamProc | None = None) -> int:
+    if sp is not None:
+        if not sp.wait_for("BF_BRIDGE_START host=127.0.0.1 port=", timeout):
+            return 0
+        out = sp.seen
+    m = re.search(r"BF_BRIDGE_START host=127\.0\.0\.1 port=(\d+)", out)
+    return int(m.group(1)) if m else 0
+
+
+def run_bf_bridge_bg_e2e(chk: Checker, app: str, work: Path) -> None:
+    """T-147: горячее подключение работает при неактивном/свёрнутом окне."""
+    sub = work / "bf_bridge_bg"
+    sub.mkdir(parents=True, exist_ok=True)
+    sp = StreamProc([app, "--headless", "--scenario", "bf-bridge-bg",
+                     "--width", "640", "--height", "360", "--no-save",
+                     "--bf-bridge-port", "0"], sub)
+    port = bf_bridge_extract_port("", 20.0, sp)
+    chk.check(port > 0, f"bf-bridge-bg: start not logged (port={port})")
+    if port <= 0:
+        sp.finish(timeout=10.0)
+        return
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        sock.settimeout(0.2)
+        r = msp_wait_reply(sock, 1)
+        chk.check(r is not None and r[0] == 0x3E and r[1][:1] == b"\x00",
+                  f"bf-bridge-bg active: no API reply ({r!r})")
+        chk.check(sp.wait_for("WINDOW_STATE state=focus_lost", 8.0),
+                  "bf-bridge-bg: focus_lost state not logged")
+        r = msp_wait_reply(sock, 101)
+        chk.check(r is not None and r[0] == 0x3E and len(r[1]) >= 8,
+                  f"bf-bridge-bg focus_lost: MSP_STATUS failed/hung ({r!r})")
+        r = msp_wait_reply(sock, 2)
+        chk.check(r is not None and r[0] == 0x3E and r[1] == b"BTFL",
+                  f"bf-bridge-bg focus_lost: MSP_FC_VARIANT failed/hung ({r!r})")
+        chk.check(sp.wait_for("WINDOW_STATE state=minimized", 8.0),
+                  "bf-bridge-bg: minimized state not logged")
+        r = msp_wait_reply(sock, 105)
+        chk.check(r is not None and r[0] == 0x3E and len(r[1]) >= 16,
+                  f"bf-bridge-bg minimized: MSP_RC failed/hung ({r!r})")
+        got = msp_collect_burst(sock, [1, 2, 101, 112], timeout=4.0)
+        chk.check(all(c in got and got[c][0] == 0x3E for c in [1, 2, 101, 112]),
+                  f"bf-bridge-bg minimized: burst MSP failed ({sorted(got)})")
+        chk.check(sp.wait_for("WINDOW_STATE state=active", 8.0),
+                  "bf-bridge-bg: active state not logged")
+        r = msp_wait_reply(sock, 3)
+        chk.check(r is not None and r[0] == 0x3E and r[1] == b"\x04\x05\x01",
+                  f"bf-bridge-bg active restored: MSP_FC_VERSION failed ({r!r})")
+        chk.check(sp.wait_for("BF_BRIDGE_STOP", 8.0),
+                  "bf-bridge-bg: bridge stop not logged")
+        closed = False
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            try:
+                if not sock.recv(1024):
+                    closed = True
+                    break
+            except socket.timeout:
+                continue
+        chk.check(closed, "bf-bridge-bg: client socket not closed on stop")
+        sock.close()
+    except OSError as exc:
+        chk.check(False, f"bf-bridge-bg: TCP failed: {exc}")
+    rc, out = sp.finish(timeout=30.0)
+    chk.check(rc == 0, f"bf-bridge-bg rc={rc}")
+    chk.check("SCENARIO name=bf-bridge-bg" in out, "bf-bridge-bg: scenario log missing")
+    chk.check("BF_BRIDGE_ERROR" not in out, "bf-bridge-bg: unexpected bridge error")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "bf-bridge-bg: nan/dropped")
+    chk.check(extract_field(out, "bf_bridge") == "stopped",
+              f"bf-bridge-bg: bf_bridge={extract_field(out, 'bf_bridge')} (want stopped)")
+
+
+def run_bf_bridge_tabs_e2e(chk: Checker, app: str, work: Path) -> None:
+    """T-147: вкладки Configurator (режимы/моторы/приёмник/CLI) не зависают."""
+    sub = work / "bf_bridge_tabs"
+    sub.mkdir(parents=True, exist_ok=True)
+    sp = StreamProc([app, "--headless", "--scenario", "bf-bridge-tabs",
+                     "--width", "640", "--height", "360", "--no-save",
+                     "--bf-bridge-port", "0"], sub)
+    port = bf_bridge_extract_port("", 20.0, sp)
+    chk.check(port > 0, f"bf-bridge-tabs: start not logged (port={port})")
+    if port <= 0:
+        sp.finish(timeout=10.0)
+        return
+    cmds = [1, 2, 3, 4, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+            113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
+            127, 128, 129, 130, 131, 132, 133]
+    must_ok = [1, 2, 3, 4, 101, 104, 105, 111, 112, 116, 117, 119, 124, 125, 126, 128, 129, 130, 131]
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        sock.settimeout(0.2)
+        got = msp_collect_burst(sock, cmds, timeout=6.0)
+        chk.check(len(got) >= len(cmds),
+                  f"bf-bridge-tabs: not all tab requests answered ({len(got)}/{len(cmds)})")
+        missing = [c for c in cmds if c not in got]
+        chk.check(not missing, f"bf-bridge-tabs: unanswered commands {missing}")
+        bad = [c for c in must_ok if c not in got or got[c][0] != 0x3E]
+        chk.check(not bad, f"bf-bridge-tabs: expected MSP replies missing/error {bad}")
+        chk.check(101 in got and len(got[101][1]) >= 8, "bf-bridge-tabs: MSP_STATUS payload")
+        # CLI-вкладка: вход, version, diff all (длинный ответ).
+        sock.sendall(b"#")
+        data = sock_read_until(sock, b"Entering CLI Mode", timeout=4.0)
+        chk.check(b"Entering CLI Mode" in data, f"bf-bridge-tabs: CLI not entered ({data[:64]!r})")
+        data = sock_read_until(sock, b"# ", timeout=4.0, start=data)
+        chk.check(b"# " in data, f"bf-bridge-tabs: CLI prompt missing ({data[:120]!r})")
+        sock.sendall(b"version\r\n")
+        data = sock_read_until(sock, b"# ", timeout=4.0)
+        chk.check(b"Betaflight" in data and b"4.5.1" in data,
+                  f"bf-bridge-tabs: CLI version failed ({data[:120]!r})")
+        sock.sendall(b"diff all\r\n")
+        data = sock_read_until(sock, b"# ", timeout=6.0)
+        chk.check(b"board_name SITL" in data and b"save" in data,
+                  f"bf-bridge-tabs: CLI diff all failed ({data[:120]!r})")
+        # Пока CLI активен, MSP-вкладки не должны блокировать процесс.
+        sock.sendall(b"exit\r\n")
+        data = sock_read_until(sock, b"Rebooting", timeout=4.0)
+        chk.check(b"Rebooting" in data or sp.wait_for("BF_BRIDGE_REBOOT", 4.0),
+                  "bf-bridge-tabs: CLI exit/reboot not acknowledged")
+        chk.check(sp.wait_for("BF_BRIDGE_STOP", 10.0),
+                  "bf-bridge-tabs: bridge stop not logged")
+        sock.close()
+    except OSError as exc:
+        chk.check(False, f"bf-bridge-tabs: TCP failed: {exc}")
+    rc, out = sp.finish(timeout=30.0)
+    chk.check(rc == 0, f"bf-bridge-tabs rc={rc}")
+    chk.check("SCENARIO name=bf-bridge-tabs" in out, "bf-bridge-tabs: scenario log missing")
+    chk.check("BF_BRIDGE_ERROR" not in out, "bf-bridge-tabs: unexpected bridge error")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "bf-bridge-tabs: nan/dropped")
+
+
+def bf_bridge_save_verify_pitch(chk: Checker, sock: socket.socket, tag: str) -> bytes:
+    sock.sendall(b"#")
+    data = sock_read_until(sock, b"Entering CLI Mode", timeout=4.0)
+    chk.check(b"Entering CLI Mode" in data, f"{tag}: CLI not entered ({data[:64]!r})")
+    data = sock_read_until(sock, b"# ", timeout=4.0, start=data)
+    chk.check(b"# " in data, f"{tag}: CLI prompt missing ({data[:120]!r})")
+    sock.sendall(b"get p_pitch\r\n")
+    data = sock_read_until(sock, b"# ", timeout=4.0)
+    chk.check(b"p_pitch" in data and b"77" in data,
+              f"{tag}: p_pitch=77 not persisted ({data[:160]!r})")
+    return data
+
+
+def run_bf_bridge_save_e2e(chk: Checker, app: str, work: Path) -> None:
+    """T-147: CLI set/save/reboot + NVM BF Configurator (reboot и restart)."""
+    sub = work / "bf_bridge_save"
+    sub.mkdir(parents=True, exist_ok=True)
+    settings = sub / "settings_ui.json"
+    nvm = sub / "settings_bf_nvm.bin"
+    if nvm.exists():
+        nvm.unlink()
+    sp = StreamProc([app, "--headless", "--scenario", "bf-bridge-save",
+                     "--width", "640", "--height", "360",
+                     "--settings", str(settings), "--bf-bridge-port", "0"], sub)
+    port = bf_bridge_extract_port("", 20.0, sp)
+    chk.check(port > 0, f"bf-bridge-save: start not logged (port={port})")
+    chk.check("BF_NVM path=" in sp.seen and "enabled=1" in sp.seen,
+              f"bf-bridge-save: NVM not enabled in log: {sp.seen[:200]!r}")
+    if port <= 0:
+        sp.finish(timeout=10.0)
+        return
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        sock.settimeout(0.2)
+        r = msp_wait_reply(sock, 1)
+        chk.check(r is not None and r[0] == 0x3E, f"bf-bridge-save: API before save ({r!r})")
+        sock.sendall(b"#")
+        data = sock_read_until(sock, b"Entering CLI Mode", timeout=4.0)
+        chk.check(b"Entering CLI Mode" in data, f"bf-bridge-save: CLI not entered ({data[:64]!r})")
+        data = sock_read_until(sock, b"# ", timeout=4.0, start=data)
+        chk.check(b"# " in data, f"bf-bridge-save: CLI prompt missing ({data[:120]!r})")
+        sock.sendall(b"set p_pitch = 77\r\n")
+        data = sock_read_until(sock, b"# ", timeout=4.0)
+        chk.check(b"# " in data, f"bf-bridge-save: set not completed ({data[:120]!r})")
+        sock.sendall(b"save\r\n")
+        data = sock_read_until(sock, b"Rebooting", timeout=4.0)
+        chk.check(b"Rebooting" in data or b"# saving" in data,
+                  f"bf-bridge-save: save not acknowledged ({data[:160]!r})")
+        chk.check(sp.wait_for("BF_BRIDGE_REBOOT requested=1", 6.0),
+                  "bf-bridge-save: reboot not logged")
+        chk.check(sp.wait_for("BF_NVM_SAVED", 6.0),
+                  "bf-bridge-save: NVM snapshot not stored")
+        chk.check(sp.wait_for("BF_NVM_LOAD", 6.0),
+                  "bf-bridge-save: NVM not reloaded after reboot")
+        time.sleep(0.2)
+        r = msp_wait_reply(sock, 1, timeout=5.0)
+        chk.check(r is not None and r[0] == 0x3E,
+                  f"bf-bridge-save: no MSP reply after reboot (hang?) ({r!r})")
+        bf_bridge_save_verify_pitch(chk, sock, "bf-bridge-save reboot")
+        sock.close()
+    except OSError as exc:
+        chk.check(False, f"bf-bridge-save: TCP failed: {exc}")
+    rc, out = sp.finish(timeout=30.0)
+    chk.check(rc == 0, f"bf-bridge-save rc={rc}")
+    chk.check("SCENARIO name=bf-bridge-save" in out, "bf-bridge-save: scenario log missing")
+    chk.check("BF_BRIDGE_ERROR" not in out, "bf-bridge-save: unexpected bridge error")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "bf-bridge-save: nan/dropped")
+    chk.check(nvm.is_file() and nvm.stat().st_size > 0,
+              f"bf-bridge-save: NVM file missing/empty: {nvm}")
+
+    # Второй запуск приложения с тем же workspace: настройки переживают restart.
+    sp2 = StreamProc([app, "--headless", "--scenario", "bf-bridge-save", "--frames", "150",
+                      "--width", "640", "--height", "360",
+                      "--settings", str(settings), "--bf-bridge-port", "0"], sub)
+    port2 = bf_bridge_extract_port("", 20.0, sp2)
+    chk.check(port2 > 0, f"bf-bridge-save restart: start not logged (port={port2})")
+    if port2 > 0:
+        try:
+            sock2 = socket.create_connection(("127.0.0.1", port2), timeout=3.0)
+            sock2.settimeout(0.2)
+            r = msp_wait_reply(sock2, 1)
+            chk.check(r is not None and r[0] == 0x3E,
+                      f"bf-bridge-save restart: API failed ({r!r})")
+            bf_bridge_save_verify_pitch(chk, sock2, "bf-bridge-save restart")
+            sock2.close()
+        except OSError as exc:
+            chk.check(False, f"bf-bridge-save restart: TCP failed: {exc}")
+    rc2, out2 = sp2.finish(timeout=30.0)
+    chk.check("BF_NVM_LOAD" in out2, "bf-bridge-save restart: NVM not loaded")
+    chk.check(rc2 == 0, f"bf-bridge-save restart rc={rc2}")
+
+
 def run_bf_bridge_e2e(chk: Checker, app: str, args: argparse.Namespace, work: Path) -> None:
     """T-102 (PP5, Q9): кнопка «Подключить/Отключить» Betaflight Configurator."""
     backend = args.fc_backend
@@ -874,6 +1205,10 @@ def run_bf_bridge_e2e(chk: Checker, app: str, args: argparse.Namespace, work: Pa
               f"bf-bridge busy: summary bf_bridge={extract_field(out, 'bf_bridge')} "
               f"errors={extract_field(out, 'bf_bridge_errors')} "
               f"starts={extract_field(out, 'bf_bridge_starts')} (want error/1/0)")
+
+    run_bf_bridge_bg_e2e(chk, app, work)
+    run_bf_bridge_tabs_e2e(chk, app, work)
+    run_bf_bridge_save_e2e(chk, app, work)
 
 
 def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:

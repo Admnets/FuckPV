@@ -212,7 +212,7 @@ void app_bf_bridge_on_fc_reset(app_bf_bridge *b, fc_ctx *fc) {
     if (!b)
         return;
     if (b->io)
-        fc_bridge_io_drop_pending(b->io);
+        fc_bridge_io_drop_input(b->io);
     if (fc)
         fc_msp_disconnect(fc);
     else if (b->fc)
