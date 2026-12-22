@@ -2010,3 +2010,12 @@
 - decisions: T-134 проверена и принята окончательно; golden hover_fc перегенерирован по процедуре и подтверждён det_hover_fc; CI на main зелёный; новых субагентов не запускали
 - next: Ждать указаний PO по следующим задачам (T-144/T-145/HR-003/T-122/T-135/T-136)
 - refs: T-134; T-146; PR #147; dc26b9d; 620d674; CI 50837560881; CI 50837560892; L-188
+
+## L-001-hy4-graphics-research — 2026-12-22 — Ветка `hy4-graphics-research`; запущен глубокий ресерч по низкомасштабному качеству и цветовым оптимизациям
+- actor: orchestrator (hy4/hy4-flash-free; не-main родительская ветка `hy4-graphics-research`, §0)
+- task: По указанию PO создать ветку от актуального `main`, запланировать и запустить глубокий ресерч по графике с тремя вопросами (a — качество при 25 %/Performance, b — прирост FPS через битность/индексированные цвета и отдельные настройки, c — оценка влияния обоих направлений на FPS)
+- files: ветка/worktree `hy4-graphics-research` (`wt_hy4_graphics_research`) от `main` `71f7ca2` (main обновлён fetch+pull до L-189); docs/STATUS.md; docs/ORCHESTRATOR_LOG.md; отчёт исследователя — только в своей папке `docs/current_research/10_lowscale_quality_fps-hy4-graphics-research/`
+- checks: `git fetch origin` + `pull --ff-only` в worktree main → `71f7ca2` (= `origin/main`); `git worktree add -b hy4-graphics-research … main` → HEAD `71f7ca2`; docs-only правка, `git diff --check` перед коммитом
+- decisions: локальный ID `RESEARCH-10-hy4-graphics-research` (№10 — следующий свободный в индексе `docs/current_research/README.md`; 01…09 заняты); номер `10` и каталог получают суффикс `-hy4-graphics-research` по §0; глобальный номер ресёрчу не присваивается до слияния с `main`; субагент-исследователь T3 работает в ветке `research/10-lowscale-quality-fps-hy4-graphics-research` от родительской, открывает docs-only PR в `hy4-graphics-research`, свой PR не сливает; `main` не изменяется; CI не чинится, `check_mojibake` не запускается (указание PO)
+- next: дождаться отчёта/PR Deep Researcher, проверить соответствие `DEEP_RESEARCHER.md`/TEMPLATE и DoD, принять и слить в `hy4-graphics-research`, доложить PO выводы и предлагаемые планы внедрения (решения об ADR/задачах — за PO/оркестратором)
+- refs: docs/DEEP_RESEARCHER.md; docs/current_research/TEMPLATE-report.md; RESEARCH-09; T-114…T-122; T-137; 71f7ca2; L-189
