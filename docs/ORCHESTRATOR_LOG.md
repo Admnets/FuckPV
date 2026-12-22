@@ -2064,3 +2064,12 @@
 - decisions: T-147 done: PR #153 squash a1d1b6c; настройки BF Configurator хранятся в settings_bf_nvm.bin рядом с settings_ui.json; фоновый сервис работает без фокуса/при свёрнутом окне; вкладки дрейнируются; save/reboot сохраняет и перезагружает
 - next: Запустить T-148 (отключение рендера уровня и управления полётом в меню) + e2e; затем T-149
 - refs: T-147; T-148; T-149; PR #153; a1d1b6c; 4a57be9; L-194
+
+## L-196 — 2026-12-22 — T-148 принята: в меню отключены рендер сцены уровня и полётный тик/управление; PR #154
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Принять PR #154 (T-148): отключение рендера уровня и управления полётом при открытом меню/модалке, корректный возврат в полёт, e2e
+- files: src/app/mt_app.c; src/render/rr_core.c; src/render/rr_core.h; tests/unit/test_rr_core.c; tests/tooling/test_mt_app.py; docs/handoff/mt_app.md; docs/handoff/render_retro.md; docs/handoff/ui_layer.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Ревью PR #154: include/mt_api, research, STATUS/log не тронуты; app_menu_active покрывает все экраны кроме FLIGHT и модалки; rr_render_ui_only рисует только UI без сцены; sim_step_tick/HID/FC не вызываются в меню; unit test_render_ui_only_t148, e2e mt_app_e2e 493 PASS (сцена/тик только в FLIGHT, RESUME), cleanroom ctest 65/65, check_deps/flags/symbols/mojibake/diff-check OK; CI по указанию PO не проверялся
+- decisions: T-148 done: PR #154 squash a692dbf; в меню сцена уровня не рендерится и полётный тик/управление остановлены; возврат в полёт без потери состояния; далее T-149
+- next: Запустить T-149 (реальная индикация загрузки уровня) + e2e; после T-149 проверить CI
+- refs: T-148; T-149; PR #154; a692dbf; fe049a3; 4bf636d; L-195
