@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando_night/weeds",
+  "type": "weeds",
+  "seed": 6015,
+  "lod": 3,
+  "params": {
+    "width_m": 0.9,
+    "height_m": 0.6,
+    "cards": 2
+  }
+}

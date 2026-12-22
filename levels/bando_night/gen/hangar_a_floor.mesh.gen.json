@@ -1,0 +1,23 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando_night/hangar_a_floor",
+  "type": "quad",
+  "seed": 4110,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      36.0,
+      22.0
+    ],
+    "axis": "xz",
+    "tile_m": 4.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      -40.0,
+      0.16,
+      -24.0
+    ]
+  }
+}

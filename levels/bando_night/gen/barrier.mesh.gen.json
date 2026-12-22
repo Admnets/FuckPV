@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando_night/barrier",
+  "type": "barrier",
+  "seed": 6007,
+  "lod": 3,
+  "params": {
+    "width_m": 1.5,
+    "height_m": 0.8,
+    "depth_m": 0.3
+  }
+}

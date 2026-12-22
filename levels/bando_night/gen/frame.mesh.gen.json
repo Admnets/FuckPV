@@ -1,0 +1,30 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando_night/frame",
+  "type": "frame",
+  "seed": 4103,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      18.0,
+      14.0,
+      14.0
+    ],
+    "floors": 4,
+    "columns_x": 5,
+    "columns_z": 4,
+    "column_size_m": 0.4,
+    "slab_thickness_m": 0.2,
+    "slab_opening_m": 2.0,
+    "beams": true,
+    "tile_m": 2.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      50.0,
+      0.0,
+      18.0
+    ]
+  }
+}
