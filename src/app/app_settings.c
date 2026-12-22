@@ -17,6 +17,21 @@ static void set_err(char *err, size_t cap, const char *msg) {
     snprintf(err, cap, "%s", msg ? msg : "");
 }
 
+static void copy_bounded(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (!dst || cap == 0u)
+        return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= cap)
+        n = cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static uint8_t *read_file(const char *path, size_t *out_len) {
     FILE *f = fopen(path, "rb");
     long sz;
@@ -873,19 +888,19 @@ void app_settings_calibration_update_key(app_settings_state *ss) {
 }
 
 static void cal_store_key(app_settings_state *ss, const hid_device_key_info *ki) {
-    snprintf(ss->calibration_key, sizeof(ss->calibration_key), "%s", ki->key);
-    snprintf(ss->calibration_kind, sizeof(ss->calibration_kind), "%s",
-             hid__device_key_kind_name(ki->kind));
+    copy_bounded(ss->calibration_key, sizeof(ss->calibration_key), ki->key);
+    copy_bounded(ss->calibration_kind, sizeof(ss->calibration_kind),
+                 hid__device_key_kind_name(ki->kind));
     ss->calibration_shared = ki->shared ? 1 : 0;
     ss->calibration_key_valid = 1;
     if (ki->kind == (uint8_t)HID_DEVICE_KEY_TEST) {
-        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", "Test/synthetic");
+        copy_bounded(ss->calibration_device, sizeof(ss->calibration_device), "Test/synthetic");
     } else if (ki->serial[0] != '\0') {
-        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", ki->serial);
+        copy_bounded(ss->calibration_device, sizeof(ss->calibration_device), ki->serial);
     } else if (ki->path[0] != '\0') {
-        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", ki->path);
+        copy_bounded(ss->calibration_device, sizeof(ss->calibration_device), ki->path);
     } else {
-        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", ki->key);
+        copy_bounded(ss->calibration_device, sizeof(ss->calibration_device), ki->key);
     }
 }
 
