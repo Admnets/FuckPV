@@ -42,6 +42,16 @@ void ui_bf_bridge_set_state(struct ui_ctx *ctx, uint8_t available, uint8_t runni
 void ui_cal_state_set(struct ui_ctx *ctx, uint8_t state, uint8_t center_warn, uint8_t shared,
                       const char *device_label, const char *device_key);
 
+/* T-145: статус подключения HID-пульта (hot-plug) и баннер безопасного режима
+ * (приватный канал app->UI, не входит в ui_state_hash). */
+#define UI_HID_LINK_NONE 0u         /* не управляется/обычный режим без баннера */
+#define UI_HID_LINK_CONNECTED 1u    /* пульт подключён и принимает ввод */
+#define UI_HID_LINK_FALLBACK 2u     /* пульт отключён -> авто-клавиатура (safe) */
+#define UI_HID_LINK_DISCONNECTED 3u /* пульт отключён/ожидание (RC нейтраль) */
+#define UI_HID_LINK_BLOCKED 4u      /* неоткалиброванный пульт -> блокировка */
+
+void ui_hid_link_set(struct ui_ctx *ctx, uint8_t state, const char *label);
+
 #ifdef __cplusplus
 }
 #endif

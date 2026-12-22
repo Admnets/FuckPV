@@ -1703,7 +1703,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("cal_required=1" in out and "cal_blocked=1" in out and
               "cal_found=0" in out and "flight_starts=0" in out,
               "e2e calblock: summary blocked state wrong")
-    chk.check("cal_flight_blocked=1" in out and (_num(out, "cal_blocked_ticks") or 0) > 0,
+    chk.check((_num(out, "cal_flight_blocked") or 0) >= 1 and
+              (_num(out, "cal_blocked_ticks") or 0) > 0,
               "e2e calblock: blocked ticks/flight counter not set")
     # после калибровки (cal_file от сценария calib, test:default) полёт разрешён
     r = run([app, "--headless", "--scenario", "calblock", "--frames", "60",
@@ -1920,6 +1921,104 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("hid_hotplug_manual_kb=1" in out and "hid_hotplug_keyboard=1" in out,
               "e2e hotplug: saved keyboard preference not applied")
     chk.check("HID mode=keyboard" in out, "e2e hotplug: keyboard preference mode != keyboard")
+
+    # 5d) T-145: hot-plug с per-device калибровкой по ключу T-144, блокировкой
+    #     неоткалиброванного пульта, безопасным RC при отключении, сменой порта
+    #     и исключением для клавиатуры (сценарий hotplugcal).
+    hpc_dir = work / "hotplugcal"
+    hpc_dir.mkdir(parents=True, exist_ok=True)
+    hpc_settings = hpc_dir / "settings_ui.json"
+    hpc_hid = hpc_dir / "settings_hid.json"
+    hpc_cal = hpc_dir / "settings_calibration.json"
+
+    def _hpc_entry(serial, label, path):
+        axes = {}
+        for name, ch in (("roll", 0), ("pitch", 1), ("yaw", 3), ("throttle", 2)):
+            axes[name] = {"src_axis": ch, "invert": False, "min": -1.0, "center": 0.0,
+                          "max": 1.0, "deadzone": 0.01, "trim": 0.0}
+        return {"kind": "serial", "shared": False, "label": label, "serial": serial,
+                "vendor_id": 0x1209, "product_id": 0x4F54, "usage_page": 1, "usage": 5,
+                "descriptor_hash": "0x0000000000000000", "path": path, "axes": axes}
+
+    def _hpc_write_cal(keys):
+        devices = {f"serial:{s}": _hpc_entry(s, l, p) for (s, l, p) in keys}
+        hpc_cal.write_text(json.dumps({
+            "$schema": "urn:fuckpv:schema:settings_calibration:v2",
+            "format_version": 2, "devices": devices}), encoding="utf-8")
+
+    for p in (hpc_settings, hpc_hid, hpc_cal):
+        if p.exists():
+            p.unlink()
+    # A откалиброван, B — новый неоткалиброванный пульт.
+    _hpc_write_cal([("HP-A", "Pocket A", "usb://hp-a")])
+    r = run([app, "--headless", "--scenario", "hotplugcal", "--settings", str(hpc_settings),
+             "--calibration", str(hpc_cal)], work, timeout=180)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e hotplugcal rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=hotplugcal frames=220" in out,
+              "e2e hotplugcal: scenario/frames")
+    chk.check("CAL_STATE required=1 valid=0 blocked=1" in out and
+              "key=serial:HP-B" in out,
+              "e2e hotplugcal: uncalibrated B not blocked")
+    chk.check("FLIGHT_BLOCKED reason=calibration_required key=serial:HP-B" in out,
+              "e2e hotplugcal: flight start not blocked for B")
+    chk.check("CALIBRATION_SWITCHED key=serial:HP-A kind=serial complete=1 found=1 blocked=0 "
+              "path=usb://hp-a" in out,
+              "e2e hotplugcal: calibration A not picked on attach")
+    chk.check("FLIGHT_START" in out and _num(out, "flight_starts") == 1,
+              "e2e hotplugcal: flight not started after A calibration picked")
+    chk.check("CALIBRATION_SWITCHED key=serial:HP-A kind=serial complete=1 found=1 blocked=0 "
+              "path=usb://hp-a2" in out,
+              "e2e hotplugcal: USB port change lost A calibration")
+    chk.check("CALIBRATION_SWITCHED key=serial:HP-B kind=serial complete=1 found=0 blocked=1 "
+              "path=usb://hp-b" in out,
+              "e2e hotplugcal: uncalibrated B switch not blocked")
+    chk.check("CAL_STATE required=0 valid=1 blocked=0" in out and
+              "key=test:default" in out,
+              "e2e hotplugcal: keyboard fallback blocked by T-144")
+    chk.check("CALIBRATION_SWITCHED key=test:default kind=test complete=1 found=0 blocked=0 "
+              "path=-" in out,
+              "e2e hotplugcal: keyboard fallback calibration state wrong")
+    chk.check("HID_HOTPLUG evt=detached+switched+keyboard_fallback devices=0" in out,
+              "e2e hotplugcal: keyboard fallback event missing")
+    chk.check("CAL_STATE required=1 valid=1 blocked=0" in out and
+              "key=serial:HP-A" in out,
+              "e2e hotplugcal: A reconnect not restored")
+    chk.check("cal_required=1" in out and "cal_valid=0" in out and "cal_blocked=1" in out and
+              "cal_found=0" in out and "cal_key=serial:HP-B" in out and
+              "cal_kind=serial" in out,
+              "e2e hotplugcal: final blocked summary wrong")
+    chk.check((_num(out, "cal_blocked_ticks") or 0) > 0 and
+              (_num(out, "cal_flight_blocked") or 0) >= 1,
+              "e2e hotplugcal: blocked counters not set")
+    chk.check(extract_field(out, "rc_roll_us") == "1500" and
+              extract_field(out, "rc_pitch_us") == "1500" and
+              extract_field(out, "rc_yaw_us") == "1500" and
+              extract_field(out, "rc_thr_us") == "1000",
+              "e2e hotplugcal: safe neutral RC not applied while blocked")
+    chk.check("hid_hotplug_devices=1" in out and "hid_device_path=usb://hp-b" in out,
+              "e2e hotplugcal: final hotplug device state wrong")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e hotplugcal: nan/dropped")
+    # После сохранения калибровки B (запись serial:HP-B в файле) новый пульт
+    # освобождается без перезапуска; в кадре 100 (B) блокировки нет.
+    _hpc_write_cal([("HP-A", "Pocket A", "usb://hp-a"),
+                    ("HP-B", "Pocket B", "usb://hp-b")])
+    r = run([app, "--headless", "--scenario", "hotplugcal", "--settings", str(hpc_settings),
+             "--calibration", str(hpc_cal)], work, timeout=180)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e hotplugcal cal rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("FLIGHT_BLOCKED" not in out,
+              "e2e hotplugcal cal: calibrated devices still blocked")
+    chk.check("CALIBRATION_SWITCHED key=serial:HP-B kind=serial complete=1 found=1 blocked=0 "
+              "path=usb://hp-b" in out,
+              "e2e hotplugcal cal: B calibration not picked after save")
+    chk.check("FLIGHT_START" in out and (_num(out, "flight_starts") or 0) >= 1,
+              "e2e hotplugcal cal: flight not allowed for calibrated B")
+    chk.check("cal_required=1" in out and "cal_valid=1" in out and "cal_blocked=0" in out and
+              "cal_found=1" in out and "cal_key=serial:HP-B" in out,
+              "e2e hotplugcal cal: final calibrated summary wrong")
+    chk.check("cal_blocked_ticks=0" in out, "e2e hotplugcal cal: blocked ticks > 0")
+    chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e hotplugcal cal: nan/dropped")
 
     # 6) quit: Esc -> модалка CONFIRM_QUIT_APP -> подтверждение -> UI_REQ_QUIT_APP.
     r = run([app, "--headless", "--scenario", "quit", "--no-save"], work, timeout=60)

@@ -204,3 +204,36 @@
   (serial/generic/дубликат, descriptor- и path-fallback, общий ключ, test key,
   классификация required для HIDAPI/SDL/web/keyboard/REPLAY/virtual). `platform_hid_unit`
   PASS.
+
+## 9. T-145 — HID hot plug: смена устройства/порта, переподключение и безопасное состояние (2026-12-22)
+
+- **Идентичность устройства в hot-plug (`platform_hid.c`):** кроме `path` кэш/снимок
+  отслеживает подпись устройства (`hid_hp_identity`: path + serial + product + VID:PID +
+  usage + backend + release/interface). Замена устройства на том же USB-порту (тот же
+  path, другой serial/VID:PID) даёт события `attached+detached+switched` и переоткрытие;
+  `hid_hotplug_reconcile` проверяет активное устройство по path+идентичности.
+  `platform_hid_backend_desktop.c` (`hid_device_same`) также сравнивает serial/версию/
+  интерфейс/шину, поэтому watcher обновляет снимок при подмене на том же порту.
+- **Переподключение на другом порту / выбор по ключу T-144:** `hid__hotplug_set_preference`
+  и `hid__hotplug_select` запоминают стабильный ключ предпочитаемого устройства
+  (`hp_pref_key`); `hid_hotplug_pref_index()` ищет сначала по path, затем по ключу
+  (`serial:`/`desc:`), поэтому пульт, вернувшийся на другой USB-порт, автоматически
+  выбирается снова; `hp_pref_path` обновляется на фактический path. Для десктопного
+  HIDAPI-потока `hid_reopen_hidapi()` при пустом VID/PID в конфиге берёт VID/PID из
+  открытого `info`.
+- **Безопасное состояние:** при отключении активного пульта без альтернативы и без
+  keyboard-fallback устройство закрывается (`device_open=0`), `hid_tick_begin` отдаёт
+  `VALID|FAILSAFE|DISCONNECTED`, `hid_to_rc` — нейтральный кадр (roll/pitch/yaw 1500,
+  газ 1000). При `HID_OPEN_KEYBOARD_FALLBACK` включается клавиатурный backend; его газ
+  по умолчанию теперь в минимуме (-1 → 1000 мкс, Shift поднимает, Ctrl снижает), поэтому
+  отключение пульта не оставляет «висящий» газ в центре. Клавиатура/virtual:// остаются
+  исключениями T-144 (`hid__device_calibration_required()==0`).
+- **Тестовый хук:** `hid__hotplug_debug_set_calibration_required(1)` эмулирует физический
+  пульт для debug-устройств (`HID_BACKEND_REPLAY` с не-`virtual://` path) — нужен для
+  сценария/тестов hotplugcal без реального устройства; клавиатура и `virtual://`
+  исключены.
+- **Тесты:** `test_t145_hotplug_flow` в `tests/unit/test_platform_hid.c` — замена на
+  том же порту, смена порта с возвратом по `serial:`-ключу, отключение → keyboard
+  fallback с газом 1000 (исключение T-144), ручная клавиатура не перехватывается,
+  отключение без fallback → failsafe/нейтраль → переподключение, `virtual://`-исключение.
+  `platform_hid_unit` PASS (5585 проверок в headless/virtual-only сборке).

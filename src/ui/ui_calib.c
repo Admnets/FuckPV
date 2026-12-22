@@ -37,6 +37,16 @@ void ui_cal_state_set(struct ui_ctx *ctx, uint8_t state, uint8_t center_warn, ui
         ctx->hid_cal_key[0] = '\0';
 }
 
+void ui_hid_link_set(struct ui_ctx *ctx, uint8_t state, const char *label) {
+    if (!ctx)
+        return;
+    ctx->hid_link_state = state;
+    if (label)
+        snprintf(ctx->hid_link_label, sizeof(ctx->hid_link_label), "%s", label);
+    else
+        ctx->hid_link_label[0] = '\0';
+}
+
 /* ------------------------------------------------------------------ device name */
 
 static void ui_cal_cat(char *dst, size_t cap, const char *src) {
@@ -137,6 +147,23 @@ void ui_hid_name_refresh(struct ui_ctx *ctx, mt_tick_t tick) {
                 best = i;
                 break;
             }
+        }
+    }
+    if (best < 0) {
+        /* T-145: hot-plug — активное устройство первым в списке hid_enumerate;
+         * показываем его, даже если профиль не совпал по VID:PID/usage. */
+        for (i = 0; i < n; i++) {
+            if (st.backend == (uint8_t)HID_BACKEND_HIDAPI &&
+                devs[i].backend != (uint8_t)HID_BACKEND_HIDAPI)
+                continue;
+            if (st.backend == (uint8_t)HID_BACKEND_SDL_JOYSTICK &&
+                devs[i].backend != (uint8_t)HID_BACKEND_SDL_JOYSTICK)
+                continue;
+            if (st.backend == (uint8_t)HID_BACKEND_REPLAY &&
+                devs[i].backend != (uint8_t)HID_BACKEND_REPLAY)
+                continue;
+            best = i;
+            break;
         }
     }
     if (best < 0)

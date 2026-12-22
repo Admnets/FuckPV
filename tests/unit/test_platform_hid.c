@@ -1517,6 +1517,163 @@ static void test_t144_device_keys_and_policy(void) {
     hid_shutdown();
 }
 
+/* T-145: hot-plug — замена на том же порту, смена порта с выбором по ключу,
+ * безопасное состояние при отключении, клавиатурный fallback и политика T-144. */
+static void test_t145_hotplug_flow(void) {
+    hid_device_info a;
+    hid_device_info b;
+    hid_device_info c;
+    hid_device_info ab[2];
+    hid_device_info one[1];
+    hid_device_info none;
+    hid_device_config cfg;
+    hid_hotplug_status hs;
+    hid_device_key_info k;
+    hid_raw_sample r;
+    mt_input_tick_sample s;
+    mt_rc_frame rc;
+    uint32_t ev;
+    int i;
+
+    memset(&none, 0, sizeof(none));
+    memset(&r, 0, sizeof(r));
+    r.axis_count = 8u;
+    for (i = 0; i < 8; i++)
+        r.axis_raw[i] = 1024;
+
+    CHECK(hid_init() == 0);
+    hid__hotplug_debug_set_calibration_required(1);
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://port1", "HP-A", (uint8_t)HID_BACKEND_REPLAY);
+    t144_make_dev(&b, 0x1209u, 0x4F54u, "usb://port2", "HP-B", (uint8_t)HID_BACKEND_REPLAY);
+    t144_make_dev(&c, 0x1209u, 0x4F54u, "usb://port1", "HP-C", (uint8_t)HID_BACKEND_REPLAY);
+    ab[0] = a;
+    ab[1] = b;
+    hp_cfg_auto(&cfg, HID_OPEN_KEYBOARD_FALLBACK | HID_OPEN_AUTO_RECONNECT);
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    hid__hotplug_enable(&cfg);
+    hid__hotplug_set_preference(NULL, 0);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "usb://port1") == 0);
+    CHECK(hid__device_calibration_required() == 1);
+    CHECK(hid__device_key_active(&k) == 0 && strcmp(k.key, "serial:HP-A") == 0);
+    CHECK(k.calibration_required == 1u);
+    CHECK(hid__hotplug_select_path("usb://port1") == 0);
+    CHECK(hid__hotplug_poll() != 0u);
+
+    /* Замена устройства на том же USB-порту (другой serial) — новое устройство. */
+    one[0] = c;
+    CHECK(hid__hotplug_debug_set_devices(one, 1) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK(hid__device_key_active(&k) == 0 && strcmp(k.key, "serial:HP-C") == 0);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "usb://port1") == 0);
+
+    /* Возврат A+B, выбор A по пути, отключение A -> B, переподключение A на
+     * новом порту -> автопереход по стабильному ключу serial:HP-A. */
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    CHECK(hid__hotplug_poll() != 0u);
+    CHECK(hid__hotplug_select_path("usb://port1") == 0);
+    CHECK(hid__hotplug_poll() != 0u);
+    CHECK(hid__hotplug_debug_set_devices(&b, 1) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "usb://port2") == 0);
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://port3", "HP-A", (uint8_t)HID_BACKEND_REPLAY);
+    ab[0] = b;
+    ab[1] = a;
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(strcmp(hs.active_path, "usb://port3") == 0);
+    CHECK(strcmp(hs.selected_path, "usb://port3") == 0);
+    CHECK(hid__device_key_active(&k) == 0 && strcmp(k.key, "serial:HP-A") == 0);
+    CHECK(hid__device_calibration_required() == 1);
+
+    /* Отключение последнего устройства -> клавиатурный fallback: исключение T-144
+     * и безопасный нейтральный RC (газ 1000). */
+    CHECK(hid__hotplug_debug_set_devices(&none, 0) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_FALLBACK) != 0u);
+    CHECK(hid__device_calibration_required() == 0);
+    CHECK(hid__device_key_active(&k) < 0);
+    CHECK(hid_tick_begin(7000, &s) == 0);
+    CHECK((s.flags & HID_TICK_VALID) != 0u);
+    hid_to_rc(&s, &rc);
+    CHECK(rc.rc_us[0] == 1500u && rc.rc_us[1] == 1500u && rc.rc_us[2] == 1500u);
+    CHECK(rc.rc_us[3] == 1000u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.keyboard_fallback == 1u && hs.manual_keyboard == 0u);
+    CHECK(hid__hotplug_select(-1) == 0);
+    CHECK(hid__hotplug_poll() != 0u);
+    /* Подключение устройства при ручной клавиатуре не перехватывает ввод. */
+    ab[0] = a;
+    ab[1] = b;
+    CHECK(hid__hotplug_debug_set_devices(ab, 2) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) == 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.manual_keyboard == 1u && hs.keyboard_fallback == 1u);
+    hid_shutdown();
+
+    /* Без HID_OPEN_KEYBOARD_FALLBACK: отключение -> safe failsafe (RC нейтраль),
+     * переподключение -> восстановление приёма. */
+    CHECK(hid_init() == 0);
+    hid__hotplug_debug_set_calibration_required(1);
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://port1", "HP-A", (uint8_t)HID_BACKEND_REPLAY);
+    hp_cfg_auto(&cfg, HID_OPEN_AUTO_RECONNECT);
+    CHECK(hid__hotplug_debug_set_devices(&a, 1) == 0);
+    hid__hotplug_enable(&cfg);
+    hid__hotplug_set_preference(NULL, 0);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    CHECK(hid__hotplug_poll() == 0u);
+    CHECK(hid__hotplug_debug_set_devices(&none, 0) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_DETACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_KEYBOARD_FALLBACK) == 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.device_open == 0u && hs.device_count == 0 && hs.active_index == -1);
+    CHECK(hid_tick_begin(7100, &s) == 0);
+    CHECK((s.flags & (HID_TICK_VALID | HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED)) ==
+          (HID_TICK_VALID | HID_TICK_FAILSAFE | HID_TICK_DISCONNECTED));
+    hid_to_rc(&s, &rc);
+    CHECK(rc.rc_us[0] == 1500u && rc.rc_us[1] == 1500u && rc.rc_us[2] == 1500u);
+    CHECK(rc.rc_us[3] == 1000u);
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://port9", "HP-A", (uint8_t)HID_BACKEND_REPLAY);
+    CHECK(hid__hotplug_debug_set_devices(&a, 1) == 0);
+    ev = hid__hotplug_poll();
+    CHECK((ev & HID_HOTPLUG_EVT_ATTACHED) != 0u);
+    CHECK((ev & HID_HOTPLUG_EVT_SWITCHED) != 0u);
+    CHECK(hid_inject_sample(&r) == 0);
+    CHECK(hid_tick_begin(7101, &s) == 0);
+    CHECK((s.flags & HID_TICK_NEW) != 0u);
+    hid__hotplug_status_get(&hs);
+    CHECK(hs.connected == 1u && strcmp(hs.active_path, "usb://port9") == 0);
+    hid_shutdown();
+
+    /* virtual:// и клавиатура остаются исключениями T-144 даже с тестовым хуком. */
+    CHECK(hid_init() == 0);
+    hid__hotplug_debug_set_calibration_required(1);
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "virtual://vradio", "V-1", (uint8_t)HID_BACKEND_REPLAY);
+    CHECK(hid__hotplug_debug_set_devices(&a, 1) == 0);
+    CHECK(hid__hotplug_device_key(0, &k) == 0);
+    CHECK(k.calibration_required == 0u && strcmp(k.key, "serial:V-1") == 0);
+    hp_cfg_auto(&cfg, HID_OPEN_KEYBOARD_FALLBACK | HID_OPEN_AUTO_RECONNECT);
+    hid__hotplug_enable(&cfg);
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    CHECK(hid__device_calibration_required() == 0);
+    hid_shutdown();
+}
+
 int main(void) {
     test_profile_json();
     test_pure_math();
@@ -1532,6 +1689,7 @@ int main(void) {
     test_hotplug_debug_hook();
     test_hotplug_preference_and_no_fallback();
     test_t144_device_keys_and_policy();
+    test_t145_hotplug_flow();
 #ifdef MT_HID_TEST_VIRTUAL
     test_hotplug_virtual_backend();
 #endif

@@ -498,3 +498,29 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   device + center warn, shared fallback, exempt без блокировки, экран калибровки с
   `! КАЛИБРОВКА` и `ЦЕНТР/ТРИМ ≠ 0`); `ui_layer_unit` PASS (953 проверки).
   `include/mt_api/ui_layer.h` не менялся.
+
+## 13. T-145 — UI-индикация hot-plug подключения и безопасного режима (2026-12-22)
+
+- **Приватный канал (`ui_ext.h`):** `ui_hid_link_set(ctx, state, label)` с состояниями
+  `UI_HID_LINK_NONE/CONNECTED/FALLBACK/DISCONNECTED/BLOCKED`; поля `hid_link_state`,
+  `hid_link_label` в `ui_ctx` (UI-local, не входят в `ui_state_hash`). Значение по
+  умолчанию `NONE` — обычные сценарии и golden-хеши не меняются.
+- **Баннер статуса (`ui_draw_screens2.c`):** на MAIN/LEVELS/FLIGHT/PAUSE/SETTINGS (кроме
+  экранов калибровки/привязок) при нештатном состоянии рисуется узкая плашка:
+  - `BLOCKED` → «ТРЕБУЕТСЯ КАЛИБРОВКА ПУЛЬТА — УПРАВЛЕНИЕ ЗАБЛОКИРОВАНО (ВВОД → МАСТЕР
+    КАЛИБРОВКИ)»;
+  - `FALLBACK` (авто-отключение пульта) → «ПУЛЬТ ОТКЛЮЧЁН — КЛАВИАТУРА (БЕЗОПАСНЫЙ
+    РЕЖИМ; RC НЕЙТРАЛЬ)»;
+  - `DISCONNECTED` → «ПУЛЬТ ОТКЛЮЧЁН — ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ (RC НЕЙТРАЛЬ)»;
+  - `CONNECTED`/`NONE` → баннер не рисуется (подключённый пульт отображается в
+    «Ввод»/строке устройства).
+- **Имя устройства:** `ui_hid_name_refresh()` по-прежнему обновляет имя один раз на
+  подключение (по `HID_EVT_ATTACHED/DETACHED` и смене backend); добавлен fallback на
+  первое устройство активного backend (hot-plug список ставит активное первым), чтобы
+  имя обновлялось при переключении пультов даже без совпадения VID:PID профиля.
+- **Строки RU/EN (`ui_text.c`):** `hid.link_blocked`, `hid.link_fallback`,
+  `hid.link_disconnected`.
+- **Тесты:** `test_t145_hotplug_link_banner` в `tests/unit/test_ui_layer.c` — отсутствие
+  баннера в NONE/CONNECTED (golden неизменны), баннер блокировки на MAIN и FLIGHT с
+  подсказкой калибровки, fallback/disconnected, английские строки; `ui_layer_unit`
+  PASS (975 проверок). `include/mt_api/ui_layer.h` не менялся.

@@ -240,6 +240,9 @@ struct ui_ctx {
     uint8_t hid_cal_shared;
     char hid_cal_label[96];
     char hid_cal_key[192];
+    /* T-145: статус подключения hot-plug пульта (UI-local, не в ui_state_hash). */
+    uint8_t hid_link_state;
+    char hid_link_label[96];
 
     /* bindings / auto-detect */
     ui_binding bindings[UI_BINDING_COUNT];

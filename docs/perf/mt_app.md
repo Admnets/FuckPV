@@ -339,3 +339,18 @@ GPU/present-bound (см. RESEARCH-09, T-115…T-120/T-122).
   `mt_app_e2e`); `check_deps` OK (14), `check_flags` OK (30 clean / 140 BF),
   `check_symbols` OK (9 библиотек / 74 144 инстр. clean, 10 / 144 847 BF),
   `check_mojibake` OK (673 файла, 140 бинарных), `git diff --check` чисто.
+
+## 10. T-145 (2026-12-22): HID hot-plug в кадре приложения
+
+- `app_hid_hotplug_poll()` уже вызывался раз в кадр (T-101); T-145 добавляет к нему
+  только сравнение пути активного устройства и проверку битов событий. При смене
+  устройства/порта выполняется однократный `app_hid_calibration_reload()` (чтение
+  `settings_calibration.json` v2, разбор JSON и `hid_set_profile`) — вне горячего тика
+  8 кГц и только на событие attach/detach/switch, не на каждом кадре.
+- `app_hid_refresh_state()` читает `hid__hotplug_status_get()` без аллокаций;
+  `app_ui_link_sync()` обновляет два поля `ui_ctx` и плашку UI (0/1 квад + текст).
+  `sim_step_tick` в блокировке/сбое HID-тика использует прежний безопасный кадр
+  `app_hid_safe_rc` (без новых вычислений/аллокаций).
+- Отдельных замеров производительности T-145 не требовалось: headless `mt_app_e2e`
+  (включая `hotplug`/`hotplugcal`) проходит за 8.3 с набора; бюджеты FPS/кадра не
+  изменились. Реальный hot-plug HIDAPI-пульта в среде без пульта не замерялся.

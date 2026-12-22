@@ -157,6 +157,10 @@ int hid__hotplug_select_path(const char *path);
  * детерминированным набором (backend записей HID_BACKEND_REPLAY). После вызова
  * hid__hotplug_poll() видит изменение поколения. 0 = успех. */
 int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count);
+/* T-145: тестовый хук — эмулировать физический пульт для debug-устройств
+ * (backend REPLAY с не-virtual:// path): такие устройства требуют калибровку
+ * по T-144 (клавиатура и virtual:// остаются исключениями). */
+void hid__hotplug_debug_set_calibration_required(int required);
 /* Диагностика для тестов «нет enumerate на каждом кадре»: число обновлений
  * кэша устройств в hid__hotplug_poll(). */
 uint32_t hid__hotplug_refresh_count(void);

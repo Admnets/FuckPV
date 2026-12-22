@@ -206,9 +206,12 @@ typedef struct {
     int hp_manual_keyboard;
     int hp_prefer_keyboard;
     int hp_debug_override;
+    int hp_debug_cal_required;
     uint32_t hp_debug_gen;
     char hp_pref_path[256];
+    char hp_pref_key[HID_DEVICE_KEY_MAX];
     char hp_prev_paths[HID_INTERNAL_MAX_DEVICES][256];
+    uint64_t hp_prev_ids[HID_INTERNAL_MAX_DEVICES];
     int hp_prev_count;
     hid_device_config hp_cfg;
 
@@ -853,12 +856,14 @@ static void hid_keyboard_tick(mt_tick_t tick) {
     (void)hid__be_keyboard_state(keys);
     target[0] = (keys[HID_KB_ROLL_R] ? 1.0f : 0.0f) - (keys[HID_KB_ROLL_L] ? 1.0f : 0.0f);
     target[1] = (keys[HID_KB_PITCH_FWD] ? 1.0f : 0.0f) - (keys[HID_KB_PITCH_BACK] ? 1.0f : 0.0f);
-    target[2] = (keys[HID_KB_THR_UP] ? 1.0f : 0.0f) - (keys[HID_KB_THR_DOWN] ? 1.0f : 0.0f);
+    /* T-145: безопасный fallback — без Shift газ в минимуме (-1 -> 1000 мкс),
+     * а не в центре 1500 мкс (иначе отключение пульта даёт «висящий» газ). */
+    target[2] = (keys[HID_KB_THR_UP] && !keys[HID_KB_THR_DOWN]) ? 1.0f : -1.0f;
     target[3] = (keys[HID_KB_YAW_R] ? 1.0f : 0.0f) - (keys[HID_KB_YAW_L] ? 1.0f : 0.0f);
     delta = 4.0f * MT_DT_S;
     if (!g_hid.kb_have) {
         for (i = 0; i < 4; i++) {
-            g_hid.kb_ch[i] = 0.0f;
+            g_hid.kb_ch[i] = (i == 2) ? -1.0f : 0.0f;
         }
         g_hid.kb_have = 1;
         changed = 1;
@@ -1604,6 +1609,8 @@ static void hid_apply_open_cfg(const hid_profile *p, const hid_device_config *cf
     }
 }
 
+static void hid_hotplug_remember_pref_key(void);
+
 static int hid_open_impl(mt_id_t device_id, const hid_device_config *cfg, int internal) {
     const hid_profile *p;
     hid_device_config eff;
@@ -1879,6 +1886,9 @@ static int hid_open_impl(mt_id_t device_id, const hid_device_config *cfg, int in
         g_hid.hp_enabled = 1;
     }
     hid_active_first_reorder();
+    if (!internal) {
+        hid_hotplug_remember_pref_key();
+    }
     hid__backend_event(HID_EVT_ATTACHED);
     return 0;
 }
@@ -1921,6 +1931,57 @@ static void hid_hp_copy(char *dst, size_t cap, const char *src) {
     dst[n] = '\0';
 }
 
+static uint64_t hid_hp_hash_bytes(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    size_t i;
+    for (i = 0u; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/* T-145: стабильная подпись устройства в кэше hot-plug (path + serial + VID:PID +
+ * usage/backend/product). Позволяет отличить замену устройства на том же порту
+ * (одинаковый path, другой serial/VID:PID) от неизменного списка. */
+static uint64_t hid_hp_identity(const hid_device_info *d) {
+    uint64_t h = 1469598103934665603ull;
+    if (!d) {
+        return 0u;
+    }
+    h = hid_hp_hash_bytes(h, d->path, strlen(d->path) + 1u);
+    h = hid_hp_hash_bytes(h, d->serial, strlen(d->serial) + 1u);
+    h = hid_hp_hash_bytes(h, d->product, strlen(d->product) + 1u);
+    h = hid_hp_hash_bytes(h, &d->vendor_id, sizeof(d->vendor_id));
+    h = hid_hp_hash_bytes(h, &d->product_id, sizeof(d->product_id));
+    h = hid_hp_hash_bytes(h, &d->usage_page, sizeof(d->usage_page));
+    h = hid_hp_hash_bytes(h, &d->usage, sizeof(d->usage));
+    h = hid_hp_hash_bytes(h, &d->backend, sizeof(d->backend));
+    h = hid_hp_hash_bytes(h, &d->release_number, sizeof(d->release_number));
+    h = hid_hp_hash_bytes(h, &d->interface_number, sizeof(d->interface_number));
+    return h;
+}
+
+static int hid_hotplug_same_dev(const hid_device_info *a, const hid_device_info *b) {
+    if (!a || !b) {
+        return 0;
+    }
+    if (strcmp(a->path, b->path) != 0) {
+        return 0;
+    }
+    if (strcmp(a->serial, b->serial) != 0) {
+        return 0;
+    }
+    if (strcmp(a->product, b->product) != 0) {
+        return 0;
+    }
+    if (a->vendor_id != b->vendor_id || a->product_id != b->product_id ||
+        a->usage_page != b->usage_page || a->usage != b->usage || a->backend != b->backend) {
+        return 0;
+    }
+    return 1;
+}
+
 static int hid_hotplug_find_path(const char *path) {
     int i;
     if (!path || path[0] == '\0') {
@@ -1932,6 +1993,69 @@ static int hid_hotplug_find_path(const char *path) {
         }
     }
     return -1;
+}
+
+/* T-145: индекс активного устройства (совпадение path И идентичности, а не только
+ * path — замена устройства на том же USB-порту считается новым устройством). */
+static int hid_hotplug_active_index(void) {
+    int i;
+    if (!g_hid.device_open || g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD) {
+        return -1;
+    }
+    if (g_hid.open_info.path[0] == '\0') {
+        return -1;
+    }
+    for (i = 0; i < g_hid.device_count; i++) {
+        if (hid_hotplug_same_dev(&g_hid.devices[i], &g_hid.open_info)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* T-145: предпочитаемое устройство по path, а если путь сменился (другой USB-порт) —
+ * по стабильному ключу T-144 (serial/descriptor). */
+static int hid_hotplug_pref_index(void) {
+    int i;
+    int idx;
+    if (g_hid.hp_pref_path[0] != '\0') {
+        idx = hid_hotplug_find_path(g_hid.hp_pref_path);
+        if (idx >= 0) {
+            return idx;
+        }
+    }
+    if (g_hid.hp_pref_key[0] != '\0') {
+        for (i = 0; i < g_hid.device_count; i++) {
+            hid_device_key_info ki;
+            hid_backend b = (hid_backend)g_hid.devices[i].backend;
+            if (!hid__be_supported(b)) {
+                continue;
+            }
+            if (hid__hotplug_device_key(i, &ki) == 0 && strcmp(ki.key, g_hid.hp_pref_key) == 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+/* T-145: запомнить ключ активного устройства, если оно предпочитаемое (для
+ * восстановления выбора при переподключении на другом порту). */
+static void hid_hotplug_remember_pref_key(void) {
+    hid_device_key_info ki;
+    if (!g_hid.device_open || g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD) {
+        return;
+    }
+    if (g_hid.open_info.path[0] == '\0') {
+        return;
+    }
+    if (g_hid.hp_pref_path[0] == '\0' ||
+        strcmp(g_hid.open_info.path, g_hid.hp_pref_path) != 0) {
+        return;
+    }
+    if (hid__device_key_active(&ki) == 0) {
+        hid_hp_copy(g_hid.hp_pref_key, sizeof(g_hid.hp_pref_key), ki.key);
+    }
 }
 
 static int hid_hotplug_open_index(int idx) {
@@ -1962,11 +2086,9 @@ static int hid_hotplug_pick_index(void) {
     const hid_profile *p = hid_get_profile();
     hid_device_config mcfg;
     int i;
-    if (g_hid.hp_pref_path[0] != '\0') {
-        i = hid_hotplug_find_path(g_hid.hp_pref_path);
-        if (i >= 0) {
-            return i;
-        }
+    i = hid_hotplug_pref_index();
+    if (i >= 0) {
+        return i;
     }
     memset(&mcfg, 0, sizeof(mcfg));
     mcfg.struct_size = (uint32_t)sizeof(mcfg);
@@ -2005,8 +2127,9 @@ static void hid_hotplug_reconcile(uint32_t *events) {
     int active_kb;
     int active_real;
     int active_exists = 0;
+    int active_idx = -1;
+    int pref_idx;
     int idx;
-    int i;
 
     if (!g_hid.hp_enabled) {
         return;
@@ -2017,12 +2140,11 @@ static void hid_hotplug_reconcile(uint32_t *events) {
         if (g_hid.open_info.path[0] == '\0') {
             active_exists = 1;
         } else {
-            for (i = 0; i < g_hid.device_count; i++) {
-                if (strcmp(g_hid.devices[i].path, g_hid.open_info.path) == 0) {
-                    active_exists = 1;
-                    break;
-                }
-            }
+            active_idx = hid_hotplug_active_index();
+            active_exists = (active_idx >= 0) ? 1 : 0;
+        }
+        if (active_exists) {
+            hid_hotplug_remember_pref_key();
         }
     }
 
@@ -2038,16 +2160,24 @@ static void hid_hotplug_reconcile(uint32_t *events) {
     }
 
     if (active_real && active_exists) {
-        if (g_hid.hp_pref_path[0] != '\0' &&
-            strcmp(g_hid.hp_pref_path, g_hid.open_info.path) != 0) {
-            idx = hid_hotplug_find_path(g_hid.hp_pref_path);
-            if (idx >= 0) {
-                if (hid_hotplug_open_index(idx) == 0) {
-                    *events |= HID_HOTPLUG_EVT_SWITCHED;
-                } else {
-                    *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
+        pref_idx = hid_hotplug_pref_index();
+        if (pref_idx >= 0 && pref_idx != active_idx) {
+            if (hid_hotplug_open_index(pref_idx) == 0) {
+                *events |= HID_HOTPLUG_EVT_SWITCHED;
+                hid_hotplug_remember_pref_key();
+                if (g_hid.hp_pref_key[0] != '\0') {
+                    hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path),
+                                g_hid.open_info.path);
                 }
+            } else {
+                *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
             }
+        } else if (pref_idx >= 0 && pref_idx == active_idx) {
+            if (g_hid.hp_pref_path[0] != '\0' &&
+                strcmp(g_hid.hp_pref_path, g_hid.open_info.path) != 0) {
+                hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path), g_hid.open_info.path);
+            }
+            hid_hotplug_remember_pref_key();
         }
         return;
     }
@@ -2059,6 +2189,16 @@ static void hid_hotplug_reconcile(uint32_t *events) {
             if (active_kb) {
                 *events |= HID_HOTPLUG_EVT_KEYBOARD_LEFT;
             }
+            /* T-145: если предпочитаемое устройство нашлось по стабильному ключу на
+             * новом USB-порту — обновляем сохранённый путь на фактический. */
+            if (g_hid.hp_pref_key[0] != '\0') {
+                hid_device_key_info ki;
+                if (hid__device_key_active(&ki) == 0 && strcmp(ki.key, g_hid.hp_pref_key) == 0) {
+                    hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path),
+                                g_hid.open_info.path);
+                }
+            }
+            hid_hotplug_remember_pref_key();
         } else {
             *events |= HID_HOTPLUG_EVT_OPEN_FAILED;
         }
@@ -2111,12 +2251,22 @@ void hid__hotplug_set_preference(const char *path, int prefer_keyboard) {
         g_hid.hp_prefer_keyboard = 1;
         g_hid.hp_manual_keyboard = 1;
         g_hid.hp_pref_path[0] = '\0';
+        g_hid.hp_pref_key[0] = '\0';
         return;
     }
     g_hid.hp_prefer_keyboard = 0;
     g_hid.hp_manual_keyboard = 0;
+    g_hid.hp_pref_key[0] = '\0';
     if (path && path[0] != '\0') {
+        int idx;
         hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path), path);
+        idx = hid_hotplug_find_path(path);
+        if (idx >= 0) {
+            hid_device_key_info ki;
+            if (hid__hotplug_device_key(idx, &ki) == 0) {
+                hid_hp_copy(g_hid.hp_pref_key, sizeof(g_hid.hp_pref_key), ki.key);
+            }
+        }
     } else {
         g_hid.hp_pref_path[0] = '\0';
     }
@@ -2156,6 +2306,11 @@ uint32_t hid__hotplug_poll(void) {
             }
         }
         if (n >= 0) {
+            uint64_t nids[HID_INTERNAL_MAX_DEVICES];
+            memset(nids, 0, sizeof(nids));
+            for (i = 0; i < n; i++) {
+                nids[i] = hid_hp_identity(&ndevs[i]);
+            }
             if (!g_hid.hp_prev_ready) {
                 int oldc = g_hid.device_count;
                 if (oldc > (int)HID_INTERNAL_MAX_DEVICES) {
@@ -2165,6 +2320,7 @@ uint32_t hid__hotplug_poll(void) {
                 for (i = 0; i < oldc; i++) {
                     hid_hp_copy(g_hid.hp_prev_paths[i], sizeof(g_hid.hp_prev_paths[i]),
                                 g_hid.devices[i].path);
+                    g_hid.hp_prev_ids[i] = hid_hp_identity(&g_hid.devices[i]);
                 }
                 g_hid.hp_prev_ready = 1;
             }
@@ -2172,7 +2328,8 @@ uint32_t hid__hotplug_poll(void) {
                 int j;
                 int found = 0;
                 for (j = 0; j < g_hid.hp_prev_count; j++) {
-                    if (strcmp(ndevs[i].path, g_hid.hp_prev_paths[j]) == 0) {
+                    if (strcmp(ndevs[i].path, g_hid.hp_prev_paths[j]) == 0 &&
+                        nids[i] == g_hid.hp_prev_ids[j]) {
                         found = 1;
                         break;
                     }
@@ -2185,7 +2342,8 @@ uint32_t hid__hotplug_poll(void) {
                 int j;
                 int found = 0;
                 for (j = 0; j < n; j++) {
-                    if (strcmp(g_hid.hp_prev_paths[i], ndevs[j].path) == 0) {
+                    if (strcmp(g_hid.hp_prev_paths[i], ndevs[j].path) == 0 &&
+                        g_hid.hp_prev_ids[i] == nids[j]) {
                         found = 1;
                         break;
                     }
@@ -2196,6 +2354,11 @@ uint32_t hid__hotplug_poll(void) {
             }
             for (i = 0; i < n; i++) {
                 hid_hp_copy(g_hid.hp_prev_paths[i], sizeof(g_hid.hp_prev_paths[i]), ndevs[i].path);
+                g_hid.hp_prev_ids[i] = nids[i];
+            }
+            for (i = n; i < g_hid.hp_prev_count; i++) {
+                g_hid.hp_prev_ids[i] = 0u;
+                g_hid.hp_prev_paths[i][0] = '\0';
             }
             g_hid.hp_prev_count = n;
             if (gen != g_hid.hp_generation) {
@@ -2307,6 +2470,7 @@ int hid__hotplug_select(int index) {
         g_hid.hp_manual_keyboard = 1;
         g_hid.hp_prefer_keyboard = 1;
         g_hid.hp_pref_path[0] = '\0';
+        g_hid.hp_pref_key[0] = '\0';
         rc = hid_hotplug_open_keyboard();
         if (rc == 0) {
             g_hid.hp_events_pending |= HID_HOTPLUG_EVT_SWITCHED | HID_HOTPLUG_EVT_KEYBOARD_FALLBACK;
@@ -2328,7 +2492,9 @@ int hid__hotplug_select(int index) {
         g_hid.hp_manual_keyboard = 0;
         g_hid.hp_prefer_keyboard = 0;
         hid_hp_copy(g_hid.hp_pref_path, sizeof(g_hid.hp_pref_path), target_path);
+        g_hid.hp_pref_key[0] = '\0';
         hid_active_first_reorder();
+        hid_hotplug_remember_pref_key();
         g_hid.hp_events_pending |= HID_HOTPLUG_EVT_SWITCHED;
         if (was_kb) {
             g_hid.hp_events_pending |= HID_HOTPLUG_EVT_KEYBOARD_LEFT;
@@ -2369,8 +2535,10 @@ int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count) {
         for (i = 0; i < count; i++) {
             int j;
             int found = 0;
+            uint64_t id = hid_hp_identity(&devs[i]);
             for (j = 0; j < g_hid.hp_prev_count; j++) {
-                if (strcmp(devs[i].path, g_hid.hp_prev_paths[j]) == 0) {
+                if (strcmp(devs[i].path, g_hid.hp_prev_paths[j]) == 0 &&
+                    id == g_hid.hp_prev_ids[j]) {
                     found = 1;
                     break;
                 }
@@ -2383,7 +2551,9 @@ int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count) {
             int j;
             int found = 0;
             for (j = 0; j < count; j++) {
-                if (strcmp(g_hid.hp_prev_paths[i], devs[j].path) == 0) {
+                uint64_t id = hid_hp_identity(&devs[j]);
+                if (strcmp(g_hid.hp_prev_paths[i], devs[j].path) == 0 &&
+                    g_hid.hp_prev_ids[i] == id) {
                     found = 1;
                     break;
                 }
@@ -2408,6 +2578,10 @@ int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count) {
         hid__backend_event(HID_EVT_DETACHED);
     }
     return 0;
+}
+
+void hid__hotplug_debug_set_calibration_required(int required) {
+    g_hid.hp_debug_cal_required = required ? 1 : 0;
 }
 
 uint32_t hid__hotplug_refresh_count(void) {
@@ -2526,6 +2700,10 @@ static int hid_dev_key_required(const hid_device_info *dev, hid_backend active) 
         /* реальный физический HIDAPI-пульт */
     } else if (active == HID_BACKEND_SDL_JOYSTICK) {
         /* физический геймпад/пульт через SDL Joystick */
+    } else if (active == HID_BACKEND_REPLAY && g_hid.hp_debug_cal_required && dev &&
+               dev->path[0] != '\0' && strncmp(dev->path, "virtual://", 10) != 0) {
+        /* T-145: тестовый хук эмуляции физического пульта (debug-устройство с
+         * USB-путём); клавиатура и virtual:// остаются исключениями T-144. */
     } else {
         return 0; /* клавиатура, веб-HID/Gamepad, replay/виртуальный, тест */
     }

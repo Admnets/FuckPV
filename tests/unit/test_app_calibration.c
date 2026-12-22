@@ -231,6 +231,74 @@ int main(void) {
     remove(path_v1);
     remove(path_multi);
 
+    /* T-145: hot-plug — ключ T-144 выбирает свою калибровку без перезапуска,
+     * смена USB-порта сохраняет ключ serial, неоткалиброванное устройство
+     * сбрасывает профиль к базовому, клавиатура освобождена от калибровки. */
+    {
+        app_settings_state ss2;
+        const char *t145_path = "test_app_cal_t145.json";
+        remove(t145_path);
+        hid__hotplug_debug_set_calibration_required(1);
+        mk_dev(&devs[0], 0x1209u, 0x4F54u, "usb://port1", "HP-A");
+        mk_dev(&devs[1], 0x1209u, 0x4F54u, "usb://port2", "HP-B");
+        CHECK(hid__hotplug_debug_set_devices(devs, 2) == 0);
+        CHECK(hid__hotplug_select_path("usb://port1") == 0);
+        CHECK(hid__device_calibration_required() == 1);
+        app_settings_init(&ss2, "test_app_cal_t145_ui.json", "test_app_cal_t145_profile.json", 0);
+        app_settings_set_calibration_path(&ss2, t145_path);
+        p = make_profile(0.0f, 0.0f, 0.0f, 0.0f);
+        CHECK(hid_set_profile(&p) == 0);
+        err[0] = '\0';
+        CHECK(app_settings_load_calibration(&ss2, err, sizeof(err)) == 0);
+        CHECK(strcmp(ss2.calibration_key, "serial:HP-A") == 0);
+        CHECK(ss2.calibration_found == 0 && ss2.calibration_complete == 0);
+        /* Калибровка A сохраняется под serial:HP-A. */
+        p = make_profile(-0.9f, 0.0f, 0.95f, 0.0f);
+        CHECK(hid_set_profile(&p) == 0);
+        err[0] = '\0';
+        CHECK(app_settings_save_calibration(&ss2, err, sizeof(err)) == 0);
+        /* Переключение на B без перезапуска: своя запись отсутствует -> блок. */
+        CHECK(hid__hotplug_select_path("usb://port2") == 0);
+        err[0] = '\0';
+        CHECK(app_settings_load_calibration(&ss2, err, sizeof(err)) == 0);
+        CHECK(strcmp(ss2.calibration_key, "serial:HP-B") == 0);
+        CHECK(ss2.calibration_found == 0 && ss2.calibration_complete == 0);
+        cur = hid_get_profile();
+        CHECK(cur != NULL && cur->min[0] == 0.0f && cur->max[0] == 0.0f);
+        /* Калибруем B и сохраняем — обе записи в одном файле v2. */
+        p = make_profile(-0.75f, 0.0f, 0.85f, 0.0f);
+        CHECK(hid_set_profile(&p) == 0);
+        err[0] = '\0';
+        CHECK(app_settings_save_calibration(&ss2, err, sizeof(err)) == 0);
+        CHECK(read_text(t145_path, buf, sizeof(buf)) != NULL);
+        CHECK(strstr(buf, "\"serial:HP-A\"") != NULL && strstr(buf, "\"serial:HP-B\"") != NULL);
+        /* Возврат на A: подхвачена калибровка A без перезапуска. */
+        CHECK(hid__hotplug_select_path("usb://port1") == 0);
+        err[0] = '\0';
+        CHECK(app_settings_load_calibration(&ss2, err, sizeof(err)) == 1);
+        CHECK(strcmp(ss2.calibration_key, "serial:HP-A") == 0);
+        CHECK(ss2.calibration_found == 1 && ss2.calibration_complete == 1);
+        cur = hid_get_profile();
+        CHECK(cur != NULL && cur->min[0] > -0.91f && cur->min[0] < -0.89f);
+        CHECK(cur != NULL && cur->max[0] > 0.94f && cur->max[0] < 0.96f);
+        /* Смена USB-порта (новый path, тот же serial) — ключ и калибровка те же. */
+        mk_dev(&devs[0], 0x1209u, 0x4F54u, "usb://port9", "HP-A");
+        CHECK(hid__hotplug_debug_set_devices(devs, 1) == 0);
+        CHECK(hid__hotplug_select_path("usb://port9") == 0);
+        err[0] = '\0';
+        CHECK(app_settings_load_calibration(&ss2, err, sizeof(err)) == 1);
+        CHECK(strcmp(ss2.calibration_key, "serial:HP-A") == 0);
+        CHECK(ss2.calibration_found == 1 && ss2.calibration_complete == 1);
+        cur = hid_get_profile();
+        CHECK(cur != NULL && cur->min[0] > -0.91f && cur->min[0] < -0.89f);
+        /* Клавиатурный fallback — исключение T-144, калибровка не требуется. */
+        CHECK(hid__hotplug_select(-1) == 0);
+        CHECK(hid__device_calibration_required() == 0);
+        app_settings_calibration_update_key(&ss2);
+        CHECK(strcmp(ss2.calibration_key, "test:default") == 0);
+        remove(t145_path);
+    }
+
     CHECK(hid_close() == 0);
     hid_shutdown();
     printf("app_calibration_unit: %d checks, %d failures\n", g_checks, g_fails);

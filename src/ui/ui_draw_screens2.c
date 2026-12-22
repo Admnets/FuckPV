@@ -905,6 +905,53 @@ static float ui_s2_draw_cal_status(struct ui_ctx *ctx, float xv, float yv, float
     return h;
 }
 
+/* T-145: баннер статуса подключения hot-plug пульта (блокировка калибровки,
+ * отключение/безопасный режим, клавиатурный fallback). Рисуется только при
+ * ненулевом/нештатном состоянии — обычные сценарии/золотые хеши не меняются. */
+static void ui_s2_draw_hid_link_banner(struct ui_ctx *ctx, const ui_state *st) {
+    const char *key;
+    uint32_t col;
+    float x = 64.0f;
+    float w = 1152.0f;
+    float y;
+    float h;
+    if (!ctx || !st)
+        return;
+    if (ctx->hid_link_state == UI_HID_LINK_NONE ||
+        ctx->hid_link_state == UI_HID_LINK_CONNECTED)
+        return;
+    if (st->screen == UI_SCREEN_CALIBRATION || st->screen == UI_SCREEN_BINDINGS)
+        return;
+    switch (ctx->hid_link_state) {
+    case UI_HID_LINK_BLOCKED:
+        key = "hid.link_blocked";
+        col = UI_COL_ERR;
+        break;
+    case UI_HID_LINK_FALLBACK:
+        key = "hid.link_fallback";
+        col = UI_COL_WARN;
+        break;
+    case UI_HID_LINK_DISCONNECTED:
+        key = "hid.link_disconnected";
+        col = UI_COL_WARN;
+        break;
+    default:
+        return;
+    }
+    if (st->screen == UI_SCREEN_FLIGHT) {
+        y = 48.0f;
+        h = 22.0f;
+    } else {
+        y = 78.0f;
+        h = 18.0f;
+    }
+    ui_d_quad(ctx, x, y, w, h, ui_d_col_alpha(UI_COL_BG2, 0xE0), UI_LAYER_HINT - 4u);
+    ui_d_outline(ctx, x, y, w, h, 1.0f, col, UI_LAYER_HINT - 3u);
+    ui_d_text_clip_align(ctx, x + 8.0f, y + (st->screen == UI_SCREEN_FLIGHT ? 2.0f : 0.0f),
+                         w - 16.0f, w - 16.0f, ui_tr(ctx, key), 1, col, UI_LAYER_HINT - 2u, 0, 1,
+                         0u, NULL);
+}
+
 /* ------------------------------------------------------------------ SETTINGS */
 
 void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
@@ -1770,6 +1817,7 @@ void ui_draw_frame(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in
     default:
         break;
     }
+    ui_s2_draw_hid_link_banner(ctx, st);
     ui_d_cms_banner(ctx, st);
     ui_d_modal(ctx, st, in);
     ui_d_debug(ctx, st, in);

@@ -4467,6 +4467,85 @@ static void test_t144_calibration_hints(void) {
     ui_destroy(ctx);
 }
 
+static void test_t145_hotplug_link_banner(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_frame_in fi;
+    mt_tick_t t = 2000;
+    reset_stubs();
+    ctx = new_ctx_with_defaults(&st);
+    ui_state_init(ctx, &st);
+    /* Обычное состояние/подключённый пульт — баннера нет (golden не меняются). */
+    ui_hid_link_set(ctx, UI_HID_LINK_NONE, NULL);
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build main normal");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit main normal");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ТРЕБУЕТСЯ КАЛИБРОВКА ПУЛЬТА") == NULL,
+          "T-145 no banner in normal state");
+    ui_hid_link_set(ctx, UI_HID_LINK_CONNECTED, "usb://hp-a");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build connected");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit connected");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ПУЛЬТ ОТКЛЮЧЁН") == NULL &&
+              strstr(g_dl.text_buf, "ТРЕБУЕТСЯ КАЛИБРОВКА ПУЛЬТА") == NULL,
+          "T-145 no banner for connected radio");
+    /* Блокировка неоткалиброванного пульта — баннер на MAIN/FLIGHT + подсказка. */
+    ui_hid_link_set(ctx, UI_HID_LINK_BLOCKED, "usb://hp-b");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build blocked main");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit blocked main");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ТРЕБУЕТСЯ КАЛИБРОВКА ПУЛЬТА") != NULL &&
+              strstr(g_dl.text_buf, "УПРАВЛЕНИЕ ЗАБЛОКИРОВАНО") != NULL &&
+              strstr(g_dl.text_buf, "МАСТЕР КАЛИБРОВКИ") != NULL,
+          "T-145 blocked banner guides to calibration");
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, t += 10);
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build blocked flight");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit blocked flight");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ТРЕБУЕТСЯ КАЛИБРОВКА ПУЛЬТА") != NULL,
+          "T-145 blocked banner shown in flight");
+    /* Клавиатурный fallback и ожидание отключения. */
+    ui_hid_link_set(ctx, UI_HID_LINK_FALLBACK, "");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build fallback");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit fallback");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ПУЛЬТ ОТКЛЮЧЁН — КЛАВИАТУРА") != NULL &&
+              strstr(g_dl.text_buf, "БЕЗОПАСНЫЙ РЕЖИМ") != NULL,
+          "T-145 keyboard fallback safe-mode banner");
+    ui_hid_link_set(ctx, UI_HID_LINK_DISCONNECTED, "");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build disconnected");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit disconnected");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ") != NULL &&
+              strstr(g_dl.text_buf, "RC НЕЙТРАЛЬ") != NULL,
+          "T-145 disconnected waiting banner");
+    /* Английский язык строк. */
+    ui_hid_link_set(ctx, UI_HID_LINK_BLOCKED, "usb://hp-b");
+    CHECK(ui_set_lang(ctx, &st, UI_LANG_EN) == UI_OK, "T-145 set EN lang");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-145 build blocked EN");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-145 emit blocked EN");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "RADIO CALIBRATION REQUIRED") != NULL &&
+              strstr(g_dl.text_buf, "CONTROL BLOCKED") != NULL,
+          "T-145 EN blocked banner");
+    ui_destroy(ctx);
+}
+
 int main(void) {
     reset_stubs();
     test_header_contract();
@@ -4491,6 +4570,7 @@ int main(void) {
     test_t100_bindings_aux_bars_scroll();
     test_t100_bindings_range_editor();
     test_t144_calibration_hints();
+    test_t145_hotplug_link_banner();
     test_tips_and_pointer();
     test_sticks_and_switches();
     test_build_all_screens_and_golden();

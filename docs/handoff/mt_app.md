@@ -1000,3 +1000,54 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `platform_hid_internal.h`, приватный UI-канал `ui_ext.h`). Реальный Radiomaster
   Pocket/живой HIDAPI-путь в среде без пульта не проверялся; одинаковые пульты без
   уникального serial делят запись калибровки.
+
+### T-145 (2026-12-22): HID hot plug с per-device калибровкой, блокировкой и безопасным режимом
+
+- **Подхват калибровки по ключу без перезапуска:** `app_hid_hotplug_poll()` реагирует на
+  смену активного устройства/пути/события `SWITCHED|KEYBOARD_FALLBACK|KEYBOARD_LEFT|DETACHED`
+  и вызывает `app_hid_calibration_reload()`: ключ T-144 (`serial:`/`desc:`/`path:`)
+  вычисляется заново, `settings_calibration.json` v2 перечитывается, профиль
+  применяется/сбрасывается к базовому, затем `app_hid_calibration_apply_state()` сразу
+  пересчитывает `cal_valid/cal_blocked` и обновляет UI. Лог `CALIBRATION_SWITCHED`
+  содержит `key/kind/complete/found/blocked/path`.
+- **Новый неоткалиброванный пульт:** при подключении пульта без записи калибровки
+  управление и старт/возобновление полёта блокируются (безопасный нейтральный RC:
+  roll/pitch/yaw 1500, газ 1000); на попытку старта — `FLIGHT_BLOCKED`, экран остаётся
+  на выборе уровня (не уходит в полёт), UI показывает баннер «ТРЕБУЕТСЯ КАЛИБРОВКА
+  ПУЛЬТА — УПРАВЛЕНИЕ ЗАБЛОКИРОВАНО (ВВОД → МАСТЕР КАЛИБРОВКИ)»; мастер калибровки
+  доступен. После появления записи калибровки для ключа устройства блокировка снимается
+  без перезапуска (в т.ч. при переключении устройства/порта).
+- **Отключение/безопасное состояние:** отключение активного пульта переводит HID в
+  безопасное состояние: при наличии других устройств — переключение на подходящее
+  (сначала сохранённый path, затем стабильный ключ T-144 при смене порта), иначе
+  keyboard fallback (исключение T-144, газ в минимуме 1000) или закрытие устройства
+  (`hid_tick_begin` failsafe). В `sim_step_tick` добавлена страховка: ошибка
+  `hid_tick_begin` тоже отправляет в FC безопасный нейтральный кадр.
+- **Сценарий `hotplugcal` (220 кадров):** debug-устройства A (`usb://hp-a`, serial
+  `HP-A`) и B (`usb://hp-b`, serial `HP-B`) с хуком
+  `hid__hotplug_debug_set_calibration_required(1)`: старт с B без калибровки →
+  `FLIGHT_BLOCKED`; A (запись `serial:HP-A` в файле) → `CALIBRATION_SWITCHED ... found=1
+  blocked=0` и `FLIGHT_START`; смена порта A (`usb://hp-a2`) → та же калибровка;
+  B → блокировка/безопасный RC; нет устройств → keyboard fallback (`required=0
+  blocked=0`, `test:default`); возврат A → восстановление; снова B → блокировка.
+  Сценарий `hotplug` (T-101) расширен логом `CALIBRATION_SWITCHED` для виртуальных
+  устройств (без блокировки — исключение T-144).
+- **Тесты:** `tests/tooling/test_mt_app.py`: новый e2e-блок `hotplugcal` (2 прогона:
+  A откалиброван / A+B откалиброваны — проверка освобождения после сохранения B),
+  проверки безопасного RC (`rc_roll/pitch/yaw_us=1500`, `rc_thr_us=1000`), смены порта,
+  keyboard fallback и счётчиков блокировки; `tests/unit/test_app_calibration.c`
+  расширен hot-plug сценарием (ключ при смене устройства/порта, сброс к базовому
+  профилю, сохранение обеих записей, исключение клавиатуры) — `app_calibration_unit`
+  95 проверок PASS. `mt_app_e2e` PASS (460 проверок).
+- **Проверки T-145 (Windows x64, clang-cl 20.1.8 + lld-link, headless `MT_ENABLE_SDL=OFF`,
+  `MT_FC_BACKEND=cleanroom`):** полный `ctest -LE "slow|level"` — **63/63 PASS**
+  (2 skipped по дизайну: `mt_app_gl_smoke` без SDL и
+  `flight_control_parity_compare_fast` без peer); `check_deps` OK (14),
+  `check_flags` OK (32, clang-cl), `check_symbols` OK (9 библиотек, 77723 инструкции),
+  `check_mojibake` OK (706 файлов), `git diff --check` чисто. Betaflight-сборка
+  локально не запускалась: submodule `third_party/betaflight`/`third_party/SDL` в
+  worktree не инициализированы; CI не проверялся по указанию PO (один прогон после
+  T-144/T-145/T-135). Реальный HIDAPI-путь и живой hot-plug на железе в среде без
+  пульта не проверялись.
+- **Границы:** `include/mt_api/*`, `research/`, `docs/STATUS.md`,
+  `docs/ORCHESTRATOR_LOG.md` не менялись; ADR не требовался.

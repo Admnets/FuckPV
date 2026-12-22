@@ -279,6 +279,15 @@ static int hid_device_same(const hid_device_info *a, const hid_device_info *b) {
     if (strcmp(a->product, b->product) != 0) {
         return 0;
     }
+    /* T-145: замена устройства на том же USB-порту (другой serial/версия/интерфейс)
+     * должна обновлять снимок и перезапускать проверку калибровки. */
+    if (strcmp(a->serial, b->serial) != 0) {
+        return 0;
+    }
+    if (a->release_number != b->release_number || a->interface_number != b->interface_number ||
+        a->bus != b->bus) {
+        return 0;
+    }
     return 1;
 }
 
@@ -545,8 +554,9 @@ static SDL_hid_device *hid_reopen_hidapi(void) {
         }
     }
     {
-        SDL_hid_device_info *list = SDL_hid_enumerate((unsigned short)g_be.cfg.vendor_id,
-                                                      (unsigned short)g_be.cfg.product_id);
+        uint16_t vid = g_be.cfg.vendor_id ? g_be.cfg.vendor_id : g_be.info.vendor_id;
+        uint16_t pid = g_be.cfg.product_id ? g_be.cfg.product_id : g_be.info.product_id;
+        SDL_hid_device_info *list = SDL_hid_enumerate((unsigned short)vid, (unsigned short)pid);
         SDL_hid_device_info *dev;
         for (dev = list; dev != NULL; dev = dev->next) {
             if (g_be.info.usage_page != 0u && dev->usage_page != 0u &&
