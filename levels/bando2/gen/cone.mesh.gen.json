@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/cone",
+  "type": "cone",
+  "seed": 6006,
+  "lod": 3,
+  "params": {
+    "radius_m": 0.18,
+    "height_m": 0.6,
+    "sides": 8
+  }
+}

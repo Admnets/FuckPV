@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/metal_painted_rust",
+  "type": "metal_painted_rust",
+  "seed": 17398,
+  "w": 512,
+  "h": 512,
+  "format": "dxt1",
+  "params": {}
+}

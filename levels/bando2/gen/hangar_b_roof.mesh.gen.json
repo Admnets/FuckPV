@@ -1,0 +1,23 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/hangar_b_roof",
+  "type": "quad",
+  "seed": 4111,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      28.0,
+      18.0
+    ],
+    "axis": "xz",
+    "tile_m": 4.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      34.0,
+      12.01,
+      -30.0
+    ]
+  }
+}

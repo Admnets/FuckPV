@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/arrow_decal",
+  "type": "arrow_decal",
+  "seed": 17602,
+  "w": 128,
+  "h": 128,
+  "format": "rgba8",
+  "params": {}
+}

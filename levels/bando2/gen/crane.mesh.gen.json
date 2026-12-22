@@ -1,0 +1,24 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/crane",
+  "type": "tower_crane",
+  "seed": 4107,
+  "lod": 3,
+  "params": {
+    "mast_size_m": 2.0,
+    "mast_height_m": 34.0,
+    "jib_length_m": 20.0,
+    "counter_jib_m": 6.0,
+    "jib_y_m": 32.5,
+    "tile_m": 2.0
+  },
+  "vertex_format": "world",
+  "placement": {
+    "position_m": [
+      62.0,
+      0.0,
+      -12.0
+    ],
+    "yaw_deg": 180.0
+  }
+}

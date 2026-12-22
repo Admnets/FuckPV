@@ -1,0 +1,22 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/hoop_marker",
+  "type": "gate",
+  "seed": 6001,
+  "lod": 3,
+  "params": {
+    "shape": "hoop",
+    "inner_size": {
+      "width_m": 3.0,
+      "height_m": 3.0
+    },
+    "thickness_m": 0.12,
+    "depth_m": 0.25,
+    "feet": "none",
+    "arrow": false,
+    "lights": false,
+    "number_plate": false,
+    "banner": false,
+    "hoop_segments": 12
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/banner",
+  "type": "banner",
+  "seed": 6004,
+  "lod": 3,
+  "params": {
+    "width_m": 2.0,
+    "height_m": 0.5,
+    "rods": true
+  }
+}

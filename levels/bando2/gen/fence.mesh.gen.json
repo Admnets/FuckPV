@@ -1,0 +1,18 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/fence",
+  "type": "fence",
+  "seed": 4109,
+  "lod": 3,
+  "params": {
+    "size_m": [
+      144.0,
+      104.0
+    ],
+    "height_m": 4.0,
+    "section_m": 4.0,
+    "post_size_m": 0.14,
+    "tile_m": 2.0
+  },
+  "vertex_format": "world"
+}

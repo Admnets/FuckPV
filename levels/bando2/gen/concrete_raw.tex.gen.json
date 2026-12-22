@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/concrete_raw",
+  "type": "concrete_raw",
+  "seed": 17432,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "params": {}
+}

@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/brick_old",
+  "type": "brick_old",
+  "seed": 17466,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "params": {}
+}

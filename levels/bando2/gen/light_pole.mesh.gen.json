@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/bando2/light_pole",
+  "type": "light_pole",
+  "seed": 6011,
+  "lod": 3,
+  "params": {
+    "height_m": 9.0,
+    "radius_m": 0.08,
+    "arm_m": 1.2
+  }
+}

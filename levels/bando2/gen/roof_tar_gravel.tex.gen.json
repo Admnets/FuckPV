@@ -1,0 +1,10 @@
+{
+  "schema": "mt_texgen-1.0",
+  "id": "shared/roof_tar_gravel",
+  "type": "roof_tar_gravel",
+  "seed": 17517,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "params": {}
+}
