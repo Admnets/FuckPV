@@ -2010,3 +2010,12 @@
 - decisions: T-134 проверена и принята окончательно; golden hover_fc перегенерирован по процедуре и подтверждён det_hover_fc; CI на main зелёный; новых субагентов не запускали
 - next: Ждать указаний PO по следующим задачам (T-144/T-145/HR-003/T-122/T-135/T-136)
 - refs: T-134; T-146; PR #147; dc26b9d; 620d674; CI 50837560881; CI 50837560892; L-188
+
+## L-190 — 2026-12-22 — T-144 принята: HID-калибровка по устройствам и запрет неоткалиброванного пульта; PR #148
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Принять PR #148 (T-144): per-device settings_calibration.json v2, стабильный ключ HID-устройства, блокировка неоткалиброванного пульта, UI-подсказки и тесты
+- files: src/platform/hid/platform_hid.c; src/platform/hid/platform_hid_internal.h; src/app/app_settings.c; src/app/app_settings.h; src/app/mt_app.c; src/ui/ui_ext.h; src/ui/ui_internal.h; src/ui/ui_calib.c; src/ui/ui_draw_screens2.c; src/ui/ui_text.c; tests/unit/test_app_calibration.c; tests/unit/test_platform_hid.c; tests/unit/test_ui_layer.c; tests/tooling/test_mt_app.py; CMakeLists.txt; docs/handoff/platform_hid.md; docs/handoff/mt_app.md; docs/handoff/ui_layer.md; docs/perf/platform_hid.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Ревью PR #148: изменены только app/HID/UI/tests/docs; include/mt_api и research не тронуты; формат v2 с миграцией v1; ключ serial→descriptor hash→path; блокировка физического HID до калибровки и исключения для keyboard/virtual/web/test; локальные тесты субагента: cleanroom headless ctest 63/63 PASS (2 skip), app_calibration_unit 62, platform_hid_unit, ui_layer_unit 953, mt_app_e2e PASS, check_deps/flags/symbols/mojibake/diff-check OK; CI по указанию PO не проверялся
+- decisions: T-144 done: PR #148 squash 10a5598; единая запись калибровки для одинаковых пультов без serial помечается shared и предупреждается; горячий hot plug/переподключение — следующая T-145; CI не проверялся до завершения T-144/T-145/T-135
+- next: Запустить T-145 (HID hot plug) от обновлённого main; затем T-135; CI проверить один раз после всех трёх
+- refs: T-144; T-145; T-135; PR #148; 10a5598; d910f92; L-189
