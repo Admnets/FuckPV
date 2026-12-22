@@ -2046,3 +2046,12 @@
 - decisions: T-135 done: PR #151 squash f8b7669; документация паритета приведена к фактическому состоянию после T-146/T-134/T-144/T-145; локальные гейты зелёные; после этого — один раз проверить CI на main и починить при необходимости; новые задачи T-147/T-148/T-149 запланированы (L-192)
 - next: Проверить CI на main после всех T-144/T-145/T-135 (один раз); при необходимости починить; затем приступить к T-147/T-148/T-149
 - refs: T-135; PR #151; f8b7669; 5784b41; T-144; T-145; T-147; T-148; T-149; L-192
+
+## L-194 — 2026-12-22 — CI на main после T-144/T-145/T-135 исправлен и зелёный (format-truncation fix)
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Проверить CI один раз после T-144/T-145/T-135; исправить падение GCC format-truncation в app_settings.c и подтвердить зелёный CI
+- files: src/app/app_settings.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Первый финальный CI (22e7e56) падал: betaflight-desktop Linux, linux-x64, linux-arm64, linux-x64 slow — GCC -Werror=format-truncation app_settings.c:886/888; фикс PR #152 squash cfb5701 (copy_bounded в cal_store_key; gcc -Wformat-truncation=2 syntax OK, cleanroom ctest 63/63 PASS); после фикса на main: ci run 50946415979 success (7 success, 1 skipped linux-x64-sdl), betaflight-desktop run 50946416171 success (2/2)
+- decisions: CI после T-144/T-145/T-135 исправлен и зелёный; новые задачи T-147 (MSP-мост), T-148 (рендер/управление в меню), T-149 (реальная загрузка уровня) запланированы в L-192; начинать T-147
+- next: Начать T-147 (баги MSP-моста BF Configurator), затем T-148/T-149; e2e обязательны
+- refs: T-144; T-145; T-135; T-147; T-148; T-149; PR #152; cfb5701; CI 50946415979; CI 50946416171; L-192; L-193
