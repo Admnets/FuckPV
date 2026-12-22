@@ -2019,3 +2019,12 @@
 - decisions: T-144 done: PR #148 squash 10a5598; единая запись калибровки для одинаковых пультов без serial помечается shared и предупреждается; горячий hot plug/переподключение — следующая T-145; CI не проверялся до завершения T-144/T-145/T-135
 - next: Запустить T-145 (HID hot plug) от обновлённого main; затем T-135; CI проверить один раз после всех трёх
 - refs: T-144; T-145; T-135; PR #148; 10a5598; d910f92; L-189
+
+## L-191 — 2026-12-22 — T-145 принята: HID hot plug с per-device калибровкой, блокировкой и безопасным состоянием; PR #150
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Принять PR #150 (T-145): горячее подключение/отключение/переподключение HID-пультов, выбор калибровки по ключу T-144, блокировка и безопасное состояние, UI-индикация, тесты и документация
+- files: src/platform/hid/platform_hid.c; src/platform/hid/platform_hid_internal.h; src/platform/hid/platform_hid_backend_desktop.c; src/app/mt_app.c; src/ui/ui_ext.h; src/ui/ui_internal.h; src/ui/ui_calib.c; src/ui/ui_draw_screens2.c; src/ui/ui_text.c; tests/unit/test_platform_hid.c; tests/unit/test_app_calibration.c; tests/unit/test_ui_layer.c; tests/tooling/test_mt_app.py; docs/handoff/platform_hid.md; docs/handoff/mt_app.md; docs/handoff/ui_layer.md; docs/perf/platform_hid.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Ревью PR #150: изменения только HID/app/UI/tests/docs; include/mt_api, research, STATUS/log не тронуты; локальные тесты субагента: cleanroom headless ctest 63/63 PASS (2 skip), platform_hid_unit 5585, app_calibration_unit 95, ui_layer_unit 975, mt_app_e2e 460, check_deps/flags/symbols/mojibake/diff-check OK; betaflight/SDL локально не собирались — проверка CI один раз после T-144/T-145/T-135
+- decisions: T-145 done: PR #150 squash 96f83f3; hotplug использует стабильный ключ T-144, при отключении keyboard fallback/безопасный RC, при подключении неоткалиброванного пульта блокировка до калибровки; CI отложен до завершения всех трёх задач
+- next: Запустить T-135 (фиксация паритета, golden/fixtures, документация, полный прогон локальных гейтов); после всех трёх — один раз проверить/починить CI
+- refs: T-145; T-144; T-135; PR #150; 96f83f3; bd6ddbc; L-190
