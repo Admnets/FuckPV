@@ -2,8 +2,11 @@
 #include "app_settings.h"
 
 #include "app_graphics.h"
+#include "fc_rc_parity.h"
 #include "mt_api/platform_hid.h"
+#include "platform_hid_internal.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -256,56 +259,451 @@ static float clamp_unit_f(float v) {
     return v;
 }
 
-static int calibration_build_json(const hid_profile *p, char *buf, size_t cap, size_t *out_len) {
-    size_t pos = 0u;
-    int i;
-#define CAL_APPEND(...)                                                                            \
-    do {                                                                                           \
-        int _n = snprintf(buf + pos, cap - pos, __VA_ARGS__);                                      \
-        if (_n < 0 || (size_t)_n >= cap - pos)                                                     \
-            return -1;                                                                             \
-        pos += (size_t)_n;                                                                         \
-    } while (0)
-    if (!p || !buf || cap == 0u)
+/* ---------------------------------------------------- JSON scanning/escape */
+
+static const char *js_skip_ws(const char *p) {
+    while (p && *p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+        p++;
+    return p;
+}
+
+static const char *js_skip_string(const char *p) {
+    if (!p || *p != '"')
+        return NULL;
+    p++;
+    while (*p) {
+        if (*p == '\\') {
+            p++;
+            if (*p)
+                p++;
+        } else if (*p == '"') {
+            return p + 1;
+        } else {
+            p++;
+        }
+    }
+    return NULL;
+}
+
+static const char *js_skip_value(const char *p) {
+    p = js_skip_ws(p);
+    if (!p || !*p)
+        return NULL;
+    if (*p == '"')
+        return js_skip_string(p);
+    if (*p == '{' || *p == '[') {
+        int depth = 0;
+        while (*p) {
+            if (*p == '"') {
+                p = js_skip_string(p);
+                if (!p)
+                    return NULL;
+                continue;
+            }
+            if (*p == '{' || *p == '[')
+                depth++;
+            else if (*p == '}' || *p == ']') {
+                depth--;
+                if (depth == 0)
+                    return p + 1;
+            }
+            p++;
+        }
+        return NULL;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' && *p != '\r' &&
+           *p != '\n')
+        p++;
+    return p;
+}
+
+static int js_parse_string(const char **pp, char *out, size_t cap) {
+    const char *p;
+    size_t n = 0u;
+    if (!pp || !(p = *pp) || *p != '"')
+        return 0;
+    p++;
+    while (*p && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && *p) {
+            char e = *p++;
+            switch (e) {
+            case '\\':
+                c = '\\';
+                break;
+            case '"':
+                c = '"';
+                break;
+            case '/':
+                c = '/';
+                break;
+            case 'n':
+                c = '\n';
+                break;
+            case 'r':
+                c = '\r';
+                break;
+            case 't':
+                c = '\t';
+                break;
+            case 'b':
+                c = '\b';
+                break;
+            case 'f':
+                c = '\f';
+                break;
+            default:
+                c = e;
+                break;
+            }
+        }
+        if (out && cap > 0u && n + 1u < cap)
+            out[n++] = c;
+    }
+    if (*p != '"')
+        return 0;
+    if (out && cap > 0u)
+        out[n] = '\0';
+    *pp = p + 1;
+    return 1;
+}
+
+static int js_find_member(const char *obj, const char *key, const char **val_start,
+                          const char **val_end) {
+    const char *p = js_skip_ws(obj);
+    char kbuf[APP_CAL_KEY_MAX];
+    if (!p || *p != '{' || !key)
+        return 0;
+    p++;
+    for (;;) {
+        p = js_skip_ws(p);
+        if (!p || *p == '\0' || *p == '}')
+            return 0;
+        if (*p != '"')
+            return 0;
+        if (!js_parse_string(&p, kbuf, sizeof(kbuf)))
+            return 0;
+        p = js_skip_ws(p);
+        if (!p || *p != ':')
+            return 0;
+        p++;
+        p = js_skip_ws(p);
+        {
+            const char *end = js_skip_value(p);
+            if (!end)
+                return 0;
+            if (strcmp(kbuf, key) == 0) {
+                if (val_start)
+                    *val_start = p;
+                if (val_end)
+                    *val_end = end;
+                return 1;
+            }
+            p = js_skip_ws(end);
+        }
+        if (!p)
+            return 0;
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        return 0;
+    }
+}
+
+static int js_append_escaped(char *buf, size_t cap, size_t *pos, const char *src) {
+    const unsigned char *p = (const unsigned char *)(src ? src : "");
+    static const char hex[] = "0123456789abcdef";
+    while (*p) {
+        unsigned char c = *p++;
+        char tmp[8];
+        const char *add = NULL;
+        size_t add_len = 0u;
+        if (c == '\\') {
+            add = "\\\\";
+            add_len = 2u;
+        } else if (c == '"') {
+            add = "\\\"";
+            add_len = 2u;
+        } else if (c == '\n') {
+            add = "\\n";
+            add_len = 2u;
+        } else if (c == '\r') {
+            add = "\\r";
+            add_len = 2u;
+        } else if (c == '\t') {
+            add = "\\t";
+            add_len = 2u;
+        } else if (c < 0x20u) {
+            tmp[0] = '\\';
+            tmp[1] = 'u';
+            tmp[2] = '0';
+            tmp[3] = '0';
+            tmp[4] = hex[(c >> 4) & 0xFu];
+            tmp[5] = hex[c & 0xFu];
+            tmp[6] = '\0';
+            add = tmp;
+            add_len = 6u;
+        } else {
+            tmp[0] = (char)c;
+            tmp[1] = '\0';
+            add = tmp;
+            add_len = 1u;
+        }
+        if (*pos + add_len >= cap)
+            return -1;
+        memcpy(buf + *pos, add, add_len);
+        *pos += add_len;
+    }
+    buf[*pos] = '\0';
+    return 0;
+}
+
+static int cal_appendf(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
+    va_list ap;
+    int n;
+    if (!buf || *pos >= cap)
         return -1;
-    CAL_APPEND("{\n  \"$schema\": \"urn:fuckpv:schema:settings_calibration:v1\",\n");
-    CAL_APPEND("  \"format_version\": 1,\n  \"axes\": {\n");
+    va_start(ap, fmt);
+    n = vsnprintf(buf + *pos, cap - *pos, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= cap - *pos)
+        return -1;
+    *pos += (size_t)n;
+    return 0;
+}
+
+static int cal_append_str(char *buf, size_t cap, size_t *pos, const char *s) {
+    return js_append_escaped(buf, cap, pos, s);
+}
+
+/* ---------------------------------------------------------- v2 JSON build */
+
+#define APP_CAL_MAX_DEVICES 32
+#define APP_CAL_ENTRY_CAP 2048
+
+typedef struct {
+    char key[APP_CAL_KEY_MAX];
+    char entry[APP_CAL_ENTRY_CAP];
+} cal_entry_raw;
+
+static int cal_axes_to_json(const hid_profile *p, char *buf, size_t cap, size_t *pos,
+                            const char *indent) {
+    int i;
+    if (cal_appendf(buf, cap, pos, "%s\"axes\": {\n", indent) != 0)
+        return -1;
     for (i = 0; i < 4; i++) {
         int ch = g_app_cal_axes[i].ch;
-        CAL_APPEND(
-            "    \"%s\": {\"src_axis\": %d, \"invert\": %s, \"min\": %.6f, \"center\": %.6f, "
-            "\"max\": %.6f, \"deadzone\": %.6f, \"trim\": %.6f}%s\n",
-            g_app_cal_axes[i].name, (int)p->src_axis[ch], p->invert[ch] ? "true" : "false",
-            (double)clamp_unit_f(p->min[ch]), (double)clamp_unit_f(p->center[ch]),
-            (double)clamp_unit_f(p->max[ch]), (double)clampf_local(p->deadband[ch], 0.0f, 0.5f),
-            (double)clampf_local(p->trim[ch], -0.5f, 0.5f), (i < 3) ? "," : "");
+        if (cal_appendf(buf, cap, pos,
+                        "%s  \"%s\": {\"src_axis\": %d, \"invert\": %s, \"min\": %.6f, "
+                        "\"center\": %.6f, \"max\": %.6f, \"deadzone\": %.6f, \"trim\": %.6f}%s\n",
+                        indent, g_app_cal_axes[i].name, (int)p->src_axis[ch],
+                        p->invert[ch] ? "true" : "false", (double)clamp_unit_f(p->min[ch]),
+                        (double)clamp_unit_f(p->center[ch]), (double)clamp_unit_f(p->max[ch]),
+                        (double)clampf_local(p->deadband[ch], 0.0f, 0.5f),
+                        (double)clampf_local(p->trim[ch], -0.5f, 0.5f), (i < 3) ? "," : "") != 0)
+            return -1;
     }
-    CAL_APPEND("  }\n}\n");
-#undef CAL_APPEND
+    if (cal_appendf(buf, cap, pos, "%s}\n", indent) != 0)
+        return -1;
+    return 0;
+}
+
+static int cal_entry_build(const hid_profile *p, const hid_device_key_info *ki, const char *label,
+                           char *buf, size_t cap, size_t *out_len) {
+    size_t pos = 0u;
+    if (!p || !ki || !buf || cap == 0u)
+        return -1;
+    if (cal_appendf(buf, cap, &pos, "    {\n      \"kind\": \"%s\",\n      \"shared\": %s,\n",
+                    hid__device_key_kind_name(ki->kind), ki->shared ? "true" : "false") != 0)
+        return -1;
+    if (cal_appendf(buf, cap, &pos, "      \"label\": \"") != 0 ||
+        cal_append_str(buf, cap, &pos, label ? label : "") != 0 ||
+        cal_appendf(buf, cap, &pos, "\",\n      \"serial\": \"") != 0 ||
+        cal_append_str(buf, cap, &pos, ki->serial) != 0 ||
+        cal_appendf(buf, cap, &pos, "\",\n") != 0)
+        return -1;
+    if (cal_appendf(buf, cap, &pos,
+                    "      \"vendor_id\": %u,\n      \"product_id\": %u,\n"
+                    "      \"usage_page\": %u,\n      \"usage\": %u,\n"
+                    "      \"descriptor_hash\": \"0x%016llx\",\n      \"path\": \"",
+                    (unsigned)ki->vendor_id, (unsigned)ki->product_id, (unsigned)ki->usage_page,
+                    (unsigned)ki->usage, (unsigned long long)ki->descriptor_hash) != 0)
+        return -1;
+    if (cal_append_str(buf, cap, &pos, ki->path) != 0 || cal_appendf(buf, cap, &pos, "\",\n") != 0)
+        return -1;
+    if (cal_axes_to_json(p, buf, cap, &pos, "      ") != 0)
+        return -1;
+    if (cal_appendf(buf, cap, &pos, "    }") != 0)
+        return -1;
     if (out_len)
         *out_len = pos;
     return 0;
 }
 
-static int calibration_apply_json(const char *json, hid_profile *p, int *legacy, char *err,
-                                  size_t cap) {
+static int cal_build_file_v2(const hid_profile *p, const hid_device_key_info *ki, const char *label,
+                             const cal_entry_raw *others, int other_count, char *buf, size_t cap,
+                             size_t *out_len) {
+    size_t pos = 0u;
+    int i;
+    if (cal_appendf(buf, cap, &pos,
+                    "{\n  \"$schema\": \"urn:fuckpv:schema:settings_calibration:v2\",\n"
+                    "  \"format_version\": 2,\n  \"devices\": {\n") != 0)
+        return -1;
+    for (i = 0; i < other_count; i++) {
+        if (cal_appendf(buf, cap, &pos, "    \"") != 0 ||
+            cal_append_str(buf, cap, &pos, others[i].key) != 0 ||
+            cal_appendf(buf, cap, &pos, "\": %s,\n", others[i].entry) != 0)
+            return -1;
+    }
+    if (cal_appendf(buf, cap, &pos, "    \"") != 0 ||
+        cal_append_str(buf, cap, &pos, ki->key) != 0 || cal_appendf(buf, cap, &pos, "\": ") != 0)
+        return -1;
+    {
+        size_t elen = 0u;
+        if (cal_entry_build(p, ki, label, buf + pos, cap - pos, &elen) != 0)
+            return -1;
+        pos += elen;
+    }
+    if (cal_appendf(buf, cap, &pos, "\n  }\n}\n") != 0)
+        return -1;
+    if (out_len)
+        *out_len = pos;
+    return 0;
+}
+
+static int cal_find_device_entry(const char *json, const char *key, char *out, size_t cap) {
+    const char *ds = NULL;
+    const char *de = NULL;
+    const char *p;
+    if (!js_find_member(json, "devices", &ds, &de)) {
+        return -1;
+    }
+    p = js_skip_ws(ds);
+    if (!p || *p != '{')
+        return -1;
+    p++;
+    for (;;) {
+        char kbuf[APP_CAL_KEY_MAX];
+        const char *vs;
+        const char *ve;
+        size_t n;
+        p = js_skip_ws(p);
+        if (!p || *p == '\0')
+            return -1;
+        if (*p == '}')
+            return 0;
+        if (*p != '"')
+            return -1;
+        if (!js_parse_string(&p, kbuf, sizeof(kbuf)))
+            return -1;
+        p = js_skip_ws(p);
+        if (!p || *p != ':')
+            return -1;
+        p++;
+        vs = js_skip_ws(p);
+        ve = js_skip_value(vs);
+        if (!ve)
+            return -1;
+        if (strcmp(kbuf, key) == 0) {
+            p = js_skip_ws(vs);
+            if (!p || *p != '{')
+                return -1;
+            n = (size_t)(ve - vs);
+            if (n + 1u > cap)
+                return -1;
+            memcpy(out, vs, n);
+            out[n] = '\0';
+            return 1;
+        }
+        p = js_skip_ws(ve);
+        if (!p)
+            return -1;
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == '}')
+            return 0;
+        return -1;
+    }
+}
+
+static int cal_collect_other_entries(const char *json, const char *skip_key, cal_entry_raw *others,
+                                     int max, int *count) {
+    const char *ds = NULL;
+    const char *de = NULL;
+    const char *p;
+    int fv = 0;
+    *count = 0;
+    if (!json || !json_get_int(json, "format_version", &fv) || fv != 2)
+        return 0; /* v1/legacy: других устройств нет */
+    if (!js_find_member(json, "devices", &ds, &de))
+        return 0;
+    p = js_skip_ws(ds);
+    if (!p || *p != '{')
+        return -1;
+    p++;
+    for (;;) {
+        char kbuf[APP_CAL_KEY_MAX];
+        const char *vs;
+        const char *ve;
+        size_t n;
+        p = js_skip_ws(p);
+        if (!p || *p == '\0')
+            return -1;
+        if (*p == '}')
+            return 0;
+        if (*p != '"')
+            return -1;
+        if (!js_parse_string(&p, kbuf, sizeof(kbuf)))
+            return -1;
+        p = js_skip_ws(p);
+        if (!p || *p != ':')
+            return -1;
+        p++;
+        vs = js_skip_ws(p);
+        ve = js_skip_value(vs);
+        if (!ve)
+            return -1;
+        if (strcmp(kbuf, skip_key) != 0) {
+            if (*count >= max)
+                return -1;
+            p = js_skip_ws(vs);
+            if (!p || *p != '{')
+                return -1;
+            n = (size_t)(ve - vs);
+            if (n + 1u > sizeof(others[*count].entry))
+                return -1;
+            snprintf(others[*count].key, sizeof(others[*count].key), "%s", kbuf);
+            memcpy(others[*count].entry, vs, n);
+            others[*count].entry[n] = '\0';
+            (*count)++;
+        }
+        p = js_skip_ws(ve);
+        if (!p)
+            return -1;
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == '}')
+            return 0;
+        return -1;
+    }
+}
+
+/* ---------------------------------------------------------- v2 JSON parse */
+
+static int cal_apply_axes(const char *json, hid_profile *p, char *err, size_t cap) {
     char axes[4096];
     char obj[1024];
     hid_profile tmp;
     uint8_t used_mask = 0u;
-    int fv;
     int i;
     if (!json || !p)
         return -1;
     tmp = *p;
-    if (json_get_int(json, "format_version", &fv)) {
-        if (fv != 1) {
-            set_err(err, cap, "calibration: unsupported format_version");
-            return -1;
-        }
-    } else if (legacy) {
-        *legacy = 1;
-    }
     if (!json_get_object(json, "axes", axes, sizeof(axes))) {
         set_err(err, cap, "calibration: missing axes object");
         return -1;
@@ -374,6 +772,72 @@ static int calibration_apply_json(const char *json, hid_profile *p, int *legacy,
     return 0;
 }
 
+static int cal_finite_f(float v) {
+    return (v == v) && v > -1e6f && v < 1e6f;
+}
+
+int app_settings_calibration_profile_complete(const hid_profile *p) {
+    int i;
+    static const int chs[4] = {0, 1, 3, 2};
+    if (!p)
+        return 0;
+    for (i = 0; i < 4; i++) {
+        int ch = chs[i];
+        float mn = p->min[ch];
+        float mx = p->max[ch];
+        float ce = p->center[ch];
+        if (p->src_axis[ch] == 0xFFu || p->src_axis[ch] >= HID_MAX_AXES)
+            return 0;
+        if (!cal_finite_f(mn) || !cal_finite_f(mx) || !cal_finite_f(ce))
+            return 0;
+        if (!(mn < mx))
+            return 0;
+        if ((mx - mn) < 0.05f)
+            return 0;
+        if (ce < mn - 1e-4f || ce > mx + 1e-4f)
+            return 0;
+        if (!cal_finite_f(p->deadband[ch]) || !cal_finite_f(p->trim[ch]))
+            return 0;
+        if (p->deadband[ch] < 0.0f || p->deadband[ch] > 0.5f)
+            return 0;
+        if (p->trim[ch] < -0.5f || p->trim[ch] > 0.5f)
+            return 0;
+    }
+    return 1;
+}
+
+int app_settings_calibration_center_nonzero(const hid_profile *p) {
+    static const int chs[3] = {0, 1, 3}; /* roll, pitch, yaw */
+    int i;
+    if (!p)
+        return 0;
+    for (i = 0; i < 3; i++) {
+        int ch = chs[i];
+        float tr = clampf_local(p->trim[ch], -0.5f, 0.5f);
+        int dev = (int)(tr * 500.0f + (tr >= 0.0f ? 0.5f : -0.5f));
+        int us = 1500 + dev;
+        if (us < 1000)
+            us = 1000;
+        if (us > 2000)
+            us = 2000;
+        if (fc_parity_center_nonzero((uint16_t)us))
+            return 1;
+        if (p->min[ch] < p->max[ch]) {
+            float mid = (p->min[ch] + p->max[ch]) * 0.5f;
+            float d = (p->center[ch] - mid) * 500.0f;
+            int ddev = (int)(d + (d >= 0.0f ? 0.5f : -0.5f));
+            int cus = 1500 + ddev;
+            if (cus < 1000)
+                cus = 1000;
+            if (cus > 2000)
+                cus = 2000;
+            if (fc_parity_center_nonzero((uint16_t)cus))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 static int sibling_calibration_path(const char *path, const char *file, char *out, size_t cap) {
     const char *s1 = strrchr(path, '/');
     const char *s2 = strrchr(path, '\\');
@@ -392,12 +856,67 @@ static int sibling_calibration_path(const char *path, const char *file, char *ou
     return 1;
 }
 
+static void cal_resolve_key(hid_device_key_info *ki) {
+    if (hid__device_key_active(ki) != 0) {
+        (void)hid__device_test_key(ki);
+    }
+}
+
+static void cal_store_key(app_settings_state *ss, const hid_device_key_info *ki);
+
+void app_settings_calibration_update_key(app_settings_state *ss) {
+    hid_device_key_info ki;
+    if (!ss)
+        return;
+    cal_resolve_key(&ki);
+    cal_store_key(ss, &ki);
+}
+
+static void cal_store_key(app_settings_state *ss, const hid_device_key_info *ki) {
+    snprintf(ss->calibration_key, sizeof(ss->calibration_key), "%s", ki->key);
+    snprintf(ss->calibration_kind, sizeof(ss->calibration_kind), "%s",
+             hid__device_key_kind_name(ki->kind));
+    ss->calibration_shared = ki->shared ? 1 : 0;
+    ss->calibration_key_valid = 1;
+    if (ki->kind == (uint8_t)HID_DEVICE_KEY_TEST) {
+        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", "Test/synthetic");
+    } else if (ki->serial[0] != '\0') {
+        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", ki->serial);
+    } else if (ki->path[0] != '\0') {
+        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", ki->path);
+    } else {
+        snprintf(ss->calibration_device, sizeof(ss->calibration_device), "%s", ki->key);
+    }
+}
+
+static int cal_write_v2_single(app_settings_state *ss, const hid_profile *prof,
+                               const hid_device_key_info *ki, const char *label, char *err,
+                               size_t cap) {
+    char *out = (char *)malloc(65536u);
+    size_t olen = 0u;
+    if (!out) {
+        set_err(err, cap, "calibration: out of memory");
+        return -1;
+    }
+    if (cal_build_file_v2(prof, ki, label, NULL, 0, out, 65536u, &olen) != 0 ||
+        write_atomic(ss->calibration_path, out, olen) != 0) {
+        free(out);
+        set_err(err, cap, "calibration: legacy migration write failed");
+        return -1;
+    }
+    free(out);
+    return 0;
+}
+
 int app_settings_load_calibration(app_settings_state *ss, char *err, size_t cap) {
-    uint8_t *buf;
+    uint8_t *buf = NULL;
     size_t len = 0u;
     const hid_profile *cur;
     hid_profile prof;
-    int legacy = 0;
+    hid_device_key_info ki;
+    int migrated = 0;
+    int found = 0;
+    char entry[APP_CAL_ENTRY_CAP];
     if (!ss || ss->disabled || !ss->calibration_path[0])
         return 0;
     cur = hid_get_profile();
@@ -405,55 +924,94 @@ int app_settings_load_calibration(app_settings_state *ss, char *err, size_t cap)
         set_err(err, cap, "calibration: no active HID profile");
         return -1;
     }
-    prof = *cur;
-    buf = read_file(ss->calibration_path, &len);
-    if (buf) {
-        int rc = calibration_apply_json((const char *)buf, &prof, &legacy, err, cap);
-        free(buf);
-        if (rc != 0)
-            return -1;
-        if (hid_set_profile(&prof) != 0) {
-            set_err(err, cap, "calibration: hid_set_profile failed");
-            return -1;
-        }
-        ss->calibration_loaded = 1;
-        ss->calibration_migrated = legacy;
-        return 1;
+    if (!ss->cal_base_valid) {
+        ss->cal_base_profile = *cur;
+        ss->cal_base_valid = 1;
     }
-    {
+    cal_resolve_key(&ki);
+    cal_store_key(ss, &ki);
+    ss->calibration_loaded = 0;
+    ss->calibration_migrated = 0;
+    ss->calibration_found = 0;
+    ss->calibration_complete = 0;
+    prof = ss->cal_base_profile;
+    buf = read_file(ss->calibration_path, &len);
+    if (!buf) {
         char legacy_path[1100];
         if (sibling_calibration_path(ss->calibration_path, APP_LEGACY_CALIBRATION_FILE, legacy_path,
                                      sizeof(legacy_path))) {
             buf = read_file(legacy_path, &len);
-            if (buf) {
-                char json[4096];
-                size_t jlen = 0u;
-                int rc = calibration_apply_json((const char *)buf, &prof, &legacy, err, cap);
-                free(buf);
-                if (rc != 0)
-                    return -1;
-                if (calibration_build_json(&prof, json, sizeof(json), &jlen) != 0 ||
-                    write_atomic(ss->calibration_path, json, jlen) != 0) {
-                    set_err(err, cap, "calibration: legacy migration write failed");
-                    return -1;
-                }
-                if (hid_set_profile(&prof) != 0) {
-                    set_err(err, cap, "calibration: hid_set_profile failed");
-                    return -1;
-                }
-                ss->calibration_loaded = 1;
-                ss->calibration_migrated = 1;
-                return 1;
-            }
+            if (buf)
+                migrated = 2; /* старое имя файла */
         }
     }
-    return 0;
+    if (!buf) {
+        ss->calibration_loaded = 0;
+        ss->calibration_migrated = 0;
+        ss->calibration_found = 0;
+        ss->calibration_complete = app_settings_calibration_profile_complete(&prof);
+        if (memcmp(cur, &prof, sizeof(prof)) != 0)
+            (void)hid_set_profile(&prof);
+        return 0;
+    }
+    {
+        int fv = 0;
+        int have_fv = json_get_int((const char *)buf, "format_version", &fv);
+        int rc;
+        if (!have_fv || fv == 1) {
+            rc = cal_apply_axes((const char *)buf, &prof, err, cap);
+            if (rc != 0) {
+                free(buf);
+                return -1;
+            }
+            found = 1;
+            migrated = 1; /* v1 одиночная калибровка -> v2 по ключу устройства */
+        } else if (fv == 2) {
+            int fr = cal_find_device_entry((const char *)buf, ki.key, entry, sizeof(entry));
+            if (fr < 0) {
+                free(buf);
+                set_err(err, cap, "calibration: invalid devices object");
+                return -1;
+            }
+            if (fr == 1) {
+                rc = cal_apply_axes(entry, &prof, err, cap);
+                if (rc != 0) {
+                    free(buf);
+                    return -1;
+                }
+                found = 1;
+            }
+        } else {
+            free(buf);
+            set_err(err, cap, "calibration: unsupported format_version");
+            return -1;
+        }
+    }
+    free(buf);
+    if (found && migrated != 0) {
+        if (cal_write_v2_single(ss, &prof, &ki, ss->calibration_device, err, cap) != 0)
+            return -1;
+    }
+    if (hid_set_profile(&prof) != 0) {
+        set_err(err, cap, "calibration: hid_set_profile failed");
+        return -1;
+    }
+    ss->calibration_loaded = found ? 1 : 0;
+    ss->calibration_migrated = migrated != 0 ? 1 : 0;
+    ss->calibration_found = found;
+    ss->calibration_complete = app_settings_calibration_profile_complete(&prof);
+    return found ? 1 : 0;
 }
 
 int app_settings_save_calibration(app_settings_state *ss, char *err, size_t cap) {
     const hid_profile *p;
+    hid_device_key_info ki;
+    hid_device_info di;
+    cal_entry_raw *others;
+    int other_count = 0;
     char *buf;
     size_t len = 0u;
+    const char *label = "";
     if (!ss)
         return -1;
     if (ss->disabled)
@@ -467,22 +1025,53 @@ int app_settings_save_calibration(app_settings_state *ss, char *err, size_t cap)
         set_err(err, cap, "calibration: no active HID profile");
         return -1;
     }
-    buf = (char *)malloc(8192u);
-    if (!buf) {
+    cal_resolve_key(&ki);
+    cal_store_key(ss, &ki);
+    if (hid__device_active_info(&di) && di.product[0] != '\0')
+        label = di.product;
+    else
+        label = ss->calibration_device;
+    others = (cal_entry_raw *)malloc((size_t)APP_CAL_MAX_DEVICES * sizeof(cal_entry_raw));
+    if (!others) {
         set_err(err, cap, "calibration: out of memory");
         return -1;
     }
-    if (calibration_build_json(p, buf, 8192u, &len) != 0) {
+    {
+        uint8_t *old = read_file(ss->calibration_path, &len);
+        if (old) {
+            int rc = cal_collect_other_entries((const char *)old, ki.key, others,
+                                               APP_CAL_MAX_DEVICES, &other_count);
+            free(old);
+            if (rc < 0) {
+                free(others);
+                set_err(err, cap, "calibration: cannot parse existing devices");
+                return -1;
+            }
+        }
+    }
+    buf = (char *)malloc(65536u);
+    if (!buf) {
+        free(others);
+        set_err(err, cap, "calibration: out of memory");
+        return -1;
+    }
+    if (cal_build_file_v2(p, &ki, label, others, other_count, buf, 65536u, &len) != 0) {
+        free(others);
         free(buf);
         set_err(err, cap, "calibration: JSON too large");
         return -1;
     }
+    free(others);
     if (write_atomic(ss->calibration_path, buf, len) != 0) {
         free(buf);
         set_err(err, cap, "calibration: cannot write file");
         return -1;
     }
     free(buf);
+    ss->calibration_loaded = 1;
+    ss->calibration_migrated = 0;
+    ss->calibration_found = 1;
+    ss->calibration_complete = app_settings_calibration_profile_complete(p);
     ss->calibration_saves++;
     return 0;
 }

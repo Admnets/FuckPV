@@ -234,6 +234,12 @@ struct ui_ctx {
     char hid_device_name[96];
     uint8_t hid_name_resolved;
     uint8_t hid_name_backend;
+    /* T-144: статус калибровки активного устройства (UI-local, не в ui_state_hash). */
+    uint8_t hid_cal_state;
+    uint8_t hid_center_warn;
+    uint8_t hid_cal_shared;
+    char hid_cal_label[96];
+    char hid_cal_key[192];
 
     /* bindings / auto-detect */
     ui_binding bindings[UI_BINDING_COUNT];

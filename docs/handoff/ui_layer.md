@@ -473,3 +473,28 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   поля хранятся приватно и зеркалируются в `settings_graphics.json` через
   `app_settings`/`mt_app`; реальный рендер/окно проверяются e2e/GL-smoke (в headless
   GL smoke SKIP).
+
+## 12. T-144 — подсказки о статусе калибровки и центре/триме (2026-12-21)
+
+- **Приватный канал (`ui_ext.h`, не `include/mt_api`):**
+  `ui_cal_state_set(ctx, state, center_warn, shared, device_label, device_key)` с
+  состояниями `UI_CAL_STATE_EXEMPT/OK/REQUIRED/SHARED`; поля `hid_cal_state`,
+  `hid_center_warn`, `hid_cal_shared`, `hid_cal_label`, `hid_cal_key` добавлены в
+  `ui_ctx` (UI-local, не входят в `ui_state_hash`).
+- **Вкладка «Ввод» (настройки):** под note box рисуется блок «СТАТУС КАЛИБРОВКИ»:
+  статус активного устройства («КАЛИБРОВКА: ОК» / «ТРЕБУЕТСЯ КАЛИБРОВКА —
+  УПРАВЛЕНИЕ ЗАБЛОКИРОВАНО» / «ОБЩАЯ ЗАПИСЬ КАЛИБРОВКИ (НЕТ УНИКАЛЬНОГО SERIAL)»),
+  подсказка открыть мастер, имя устройства и предупреждение «ЦЕНТР/ТРИМ НЕ НУЛЕВЫЕ —
+  ВОЗМОЖЕН ДРЕЙФ». Для `EXEMPT` без предупреждений блок не рисуется (golden не
+  изменились).
+- **Экран калибровки:** в заголовке справа добавляется `! КАЛИБРОВКА` / `ОБЩАЯ
+  КАЛИБРОВКА`; в панели проверки — короткое предупреждение `ЦЕНТР/ТРИМ ≠ 0` при
+  `hid_center_warn`.
+- **Строки RU/EN (`ui_text.c`):** `set.cal_status_title`, `cal.status_exempt/ok/
+  required/shared`, `cal.status_shared_tip`, `cal.status_required_hint`,
+  `cal.status_key`, `cal.warn_center`, `cal.warn_center_tip`,
+  `cal.warn_center_short`, `cal.hdr_required`, `cal.hdr_shared`.
+- **Тесты:** `test_t144_calibration_hints` в `tests/unit/test_ui_layer.c` (required +
+  device + center warn, shared fallback, exempt без блокировки, экран калибровки с
+  `! КАЛИБРОВКА` и `ЦЕНТР/ТРИМ ≠ 0`); `ui_layer_unit` PASS (953 проверки).
+  `include/mt_api/ui_layer.h` не менялся.

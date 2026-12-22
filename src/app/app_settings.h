@@ -20,6 +20,8 @@ extern "C" {
 
 #define APP_DEFAULT_CALIBRATION_FILE "settings_calibration.json"
 #define APP_LEGACY_CALIBRATION_FILE "calibration_settings.json"
+#define APP_CAL_KEY_MAX 192
+#define APP_CAL_DEVICE_LABEL_MAX 128
 
 typedef struct {
     ui_settings s;
@@ -42,6 +44,16 @@ typedef struct {
     int graphics_first_run;
     int calibration_loaded;
     int calibration_migrated;
+    /* T-144: калибровка по устройствам (settings_calibration.json v2). */
+    char calibration_key[APP_CAL_KEY_MAX];
+    char calibration_kind[16];
+    char calibration_device[APP_CAL_DEVICE_LABEL_MAX];
+    int calibration_shared;
+    int calibration_found;
+    int calibration_complete;
+    int calibration_key_valid;
+    hid_profile cal_base_profile; /* профиль до применения калибровки */
+    int cal_base_valid;
     uint32_t saves;             /* успешных записей settings_ui.json */
     uint32_t graphics_saves;    /* успешных записей settings_graphics.json */
     uint32_t hid_saves;         /* успешных записей профиля HID */
@@ -51,11 +63,21 @@ typedef struct {
 void app_settings_init(app_settings_state *ss, const char *path, const char *hid_out, int disabled);
 /* T-099: отдельный файл калибровки settings_calibration.json. */
 void app_settings_set_calibration_path(app_settings_state *ss, const char *path);
-/* Загрузка/применение калибровки к активному профилю HID: 1 загружено, 0 нет файла,
- * -1 ошибка (профиль не изменён). Поддерживает миграцию старого имени. */
+/* Загрузка/применение калибровки активного устройства к профилю HID:
+ * 1 — запись найдена и применена, 0 — записи нет/файла нет (профиль сброшен к
+ * базовому), -1 — ошибка (профиль не изменён). Поддерживает v1→v2 миграцию
+ * одиночной калибровки и старого имени файла. */
 int app_settings_load_calibration(app_settings_state *ss, char *err, size_t cap);
-/* Сохранение калибровки активного профиля HID (атомарно через .tmp). */
+/* Сохранение калибровки активного устройства в settings_calibration.json v2
+ * (слияние с другими устройствами, атомарно через .tmp). */
 int app_settings_save_calibration(app_settings_state *ss, char *err, size_t cap);
+/* T-144: обновить ключ активного устройства в состоянии настроек (без чтения
+ * файла) — для UI/логов и disabled-режима. */
+void app_settings_calibration_update_key(app_settings_state *ss);
+/* T-144: полная/валидная калибровка 4 основных каналов (roll/pitch/yaw/thr). */
+int app_settings_calibration_profile_complete(const hid_profile *p);
+/* T-144: предупреждение о ненулевом центре/триме (через fc_parity_center_nonzero). */
+int app_settings_calibration_center_nonzero(const hid_profile *p);
 /* Загрузка: 0 — файла нет/дефолты, 1 — загружено и применено, -1 — ошибка
  * (дефолты остаются). */
 int app_settings_load(app_settings_state *ss, ui_ctx *ui, ui_state *st, char *err, size_t cap);

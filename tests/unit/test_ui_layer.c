@@ -4411,6 +4411,62 @@ static void test_t100_bindings_range_editor(void) {
     ui_destroy(ctx);
 }
 
+static void test_t144_calibration_hints(void) {
+    ui_state st;
+    ui_ctx *ctx = new_ctx_with_defaults(&st);
+    ui_frame_in fi;
+    mt_tick_t t = 1000;
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_SETTINGS, t);
+    st.tab = 2u;
+    st.focus = 0u;
+    st.scroll = 0u;
+    /* Требуется калибровка: статус + недоступность управления на вкладке «Ввод». */
+    ui_cal_state_set(ctx, UI_CAL_STATE_REQUIRED, 1u, 0u, "Test Radio", "serial:TR-1");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-144 build required status");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-144 emit required status");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ТРЕБУЕТСЯ КАЛИБРОВКА") != NULL,
+          "T-144 settings INPUT shows calibration required");
+    CHECK(strstr(g_dl.text_buf, "Test Radio") != NULL, "T-144 settings INPUT shows active device");
+    CHECK(strstr(g_dl.text_buf, "ЦЕНТР/ТРИМ НЕ НУЛЕВЫЕ") != NULL,
+          "T-144 settings INPUT shows center/trim warning");
+    /* OK + общая запись fallback. */
+    ui_cal_state_set(ctx, UI_CAL_STATE_SHARED, 0u, 1u, "Pocket", "desc:1209:4f54:0001:0005:0");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-144 build shared status");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-144 emit shared status");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ОБЩАЯ ЗАПИСЬ КАЛИБРОВКИ") != NULL,
+          "T-144 settings INPUT shows shared fallback warning");
+    /* Клавиатура/тест (exempt) не рисует блок статуса. */
+    ui_cal_state_set(ctx, UI_CAL_STATE_EXEMPT, 0u, 0u, "Keyboard", "test:default");
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-144 build exempt status");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-144 emit exempt status");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ТРЕБУЕТСЯ КАЛИБРОВКА") == NULL,
+          "T-144 exempt input has no blocking status");
+    /* Экран калибровки: статус в заголовке и предупреждение о центре/триме. */
+    ui_cal_state_set(ctx, UI_CAL_STATE_REQUIRED, 1u, 0u, "Test Radio", "serial:TR-1");
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_CALIBRATION, t += 10);
+    make_frame(&fi, t += 10, 1280, 720);
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-144 build calibration status");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    CHECK(ui_emit(ctx, &g_dl) == UI_OK, "T-144 emit calibration status");
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "! КАЛИБРОВКА") != NULL,
+          "T-144 calibration header shows required status");
+    CHECK(strstr(g_dl.text_buf, "ЦЕНТР/ТРИМ ≠ 0") != NULL,
+          "T-144 calibration shows center/trim warning");
+    ui_destroy(ctx);
+}
+
 int main(void) {
     reset_stubs();
     test_header_contract();
@@ -4434,6 +4490,7 @@ int main(void) {
     test_t100_bindings_cancel_button();
     test_t100_bindings_aux_bars_scroll();
     test_t100_bindings_range_editor();
+    test_t144_calibration_hints();
     test_tips_and_pointer();
     test_sticks_and_switches();
     test_build_all_screens_and_golden();

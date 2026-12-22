@@ -616,6 +616,32 @@ static const ui_tr_entry g_tr[] = {
      "The edge is captured by holding any axis in any direction; if an axis does not reach the "
      "edge, check MIXES on the radio and retry."},
     {"cal.saved", "Профиль сохранён", "Profile saved"},
+    {"set.cal_status_title", "СТАТУС КАЛИБРОВКИ", "CALIBRATION STATUS"},
+    {"cal.status_exempt", "КЛАВИАТУРА/ТЕСТ — КАЛИБРОВКА НЕ ТРЕБУЕТСЯ",
+     "KEYBOARD/TEST — CALIBRATION NOT REQUIRED"},
+    {"cal.status_ok", "КАЛИБРОВКА: ОК", "CALIBRATION: OK"},
+    {"cal.status_required", "ТРЕБУЕТСЯ КАЛИБРОВКА — УПРАВЛЕНИЕ ЗАБЛОКИРОВАНО",
+     "CALIBRATION REQUIRED — CONTROLS BLOCKED"},
+    {"cal.status_shared", "ОБЩАЯ ЗАПИСЬ КАЛИБРОВКИ (НЕТ УНИКАЛЬНОГО SERIAL)",
+     "SHARED CALIBRATION RECORD (NO UNIQUE SERIAL)"},
+    {"cal.status_shared_tip",
+     "Устройство без уникального serial использует общую запись по VID:PID/usage/"
+     "дескриптору; одинаковые пульты делят калибровку.",
+     "A device without a unique serial uses a shared record by VID:PID/usage/descriptor; "
+     "identical radios share the calibration."},
+    {"cal.status_required_hint", "Откройте «Ввод → Мастер калибровки».",
+     "Open Input → Calibration wizard."},
+    {"cal.status_key", "Ключ", "Key"},
+    {"cal.warn_center", "ЦЕНТР/ТРИМ НЕ НУЛЕВЫЕ — ВОЗМОЖЕН ДРЕЙФ",
+     "CENTER/TRIM NONZERO — DRIFT POSSIBLE"},
+    {"cal.warn_center_tip",
+     "После калибровки центр/трим дают отклонение RC сверх ±2 мкс (fc_parity_center_nonzero); "
+     "повторите шаг «Центр стиков» или обнулите трим.",
+     "After calibration the center/trim still puts RC outside ±2 µs (fc_parity_center_nonzero); "
+     "repeat Center sticks or zero the trim."},
+    {"cal.warn_center_short", "ЦЕНТР/ТРИМ ≠ 0", "CENTER/TRIM ≠ 0"},
+    {"cal.hdr_required", "! КАЛИБРОВКА", "! CALIBRATION"},
+    {"cal.hdr_shared", "ОБЩАЯ КАЛИБРОВКА", "SHARED CALIBRATION"},
     {"bind.title", "НАСТРОЙКИ ПУЛЬТА", "REMOTE SETTINGS"},
     {"bind.subtitle", "ПРИВЯЗКИ ФУНКЦИЙ · АВТООПРЕДЕЛЕНИЕ ТУМБЛЕРА",
      "FUNCTION BINDINGS · SWITCH AUTO-DETECT"},

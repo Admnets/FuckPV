@@ -174,3 +174,33 @@
 - **Отклонения:** живой HIDAPI-путь (реальный дескриптор Radiomaster Pocket) в среде без
   пульта не проверялся; приоритет дескриптора покрыт разбором дескриптора и unit-тестами
   профиля/override, но не интеграционным тестом с реальным устройством.
+
+## 8. T-144 — стабильный ключ HID-устройства для калибровок (2026-12-21)
+
+- **Внутреннее API (`platform_hid_internal.h`, публичный `include/mt_api/platform_hid.h`
+  не менялся):** `hid_device_key_info` (`key`, `kind`, `shared`, `serial_unique`,
+  `calibration_required`, VID/PID/usage/hash/path) и функции
+  `hid__device_key_compute`, `hid__device_key_active`, `hid__device_test_key`,
+  `hid__hotplug_device_key`, `hid__device_active_info`,
+  `hid__device_calibration_required`, `hid__device_key_kind_name`.
+- **Правила ключа:** уникальный непустой `serial` (generic-значения вроде `0000`/`none`/
+  `unknown` и дублирующийся serial отвергаются) → `serial:<serial>` (`shared=0`);
+  иначе fallback `desc:<vid>:<pid>:<usage_page>:<usage>:<fnv1a64 report descriptor>`
+  (`shared=1`), а при отсутствии descriptor hash — `path:<vid>:<pid>:<usage_page>:
+  <usage>:<fnv1a64 path>` (`shared=1`). Hash реального report descriptor считается в
+  `hid_open()` для HIDAPI и кэшируется по path (до 32 записей) для T-145/hot-plug.
+- **Ограничение одинаковых пультов:** без уникального serial и при одинаковом
+  дескрипторе/VID:PID они получают общий ключ и общую запись калибровки (`shared=1`),
+  что явно показывается в UI предупреждением.
+- **Политика калибровки:** `hid__device_calibration_required()` возвращает 1 только для
+  физического HIDAPI/SDL-joystick устройства (path не `virtual://`); клавиатура,
+  виртуальный/REPLAY, WebHID/Gamepad и тестовый/синтетический ввод не требуют
+  калибровки. Клавиатурный backend исключён из ключей (`hid__device_key_active()<0`,
+  приложение использует `test:default`). Тестовый/синтетический источник —
+  `test:default` (kind `test`, `shared=0`).
+- **Перф/тик:** расчёт ключа и hash — только на open/refresh вне горячего тика; в тике
+  добавлена лишь проверка флага блокировки в `mt_app`.
+- **Тесты:** `test_t144_device_keys_and_policy` в `tests/unit/test_platform_hid.c`
+  (serial/generic/дубликат, descriptor- и path-fallback, общий ключ, test key,
+  классификация required для HIDAPI/SDL/web/keyboard/REPLAY/virtual). `platform_hid_unit`
+  PASS.

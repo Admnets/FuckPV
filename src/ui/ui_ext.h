@@ -32,6 +32,16 @@ typedef enum {
 void ui_bf_bridge_set_state(struct ui_ctx *ctx, uint8_t available, uint8_t running,
                             uint8_t error_code, uint16_t port, uint8_t notice);
 
+/* T-144: статус калибровки активного HID-устройства (приватный канал app->UI,
+ * не входит в ui_state_hash). */
+#define UI_CAL_STATE_EXEMPT 0u   /* клавиатура/виртуальный/тест — не требуется */
+#define UI_CAL_STATE_OK 1u       /* калибровка активного пульта валидна */
+#define UI_CAL_STATE_REQUIRED 2u /* требуется калибровка, управление заблокировано */
+#define UI_CAL_STATE_SHARED 3u   /* калибровка ok, но общая запись fallback */
+
+void ui_cal_state_set(struct ui_ctx *ctx, uint8_t state, uint8_t center_warn, uint8_t shared,
+                      const char *device_label, const char *device_key);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6,6 +6,7 @@
  */
 #include "platform_hid_internal.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #if defined(_MSC_VER)
@@ -210,6 +211,15 @@ typedef struct {
     char hp_prev_paths[HID_INTERNAL_MAX_DEVICES][256];
     int hp_prev_count;
     hid_device_config hp_cfg;
+
+    /* T-144: descriptor hash активного устройства и кэш по path. */
+    uint64_t open_desc_hash;
+    int open_desc_valid;
+    struct {
+        char path[256];
+        uint64_t hash;
+    } desc_cache[32];
+    int desc_cache_count;
 } hid_state;
 
 static hid_state g_hid;
@@ -1606,6 +1616,8 @@ static int hid_open_impl(mt_id_t device_id, const hid_device_config *cfg, int in
     memset(&layout, 0, sizeof(layout));
     uint32_t report_id;
     uint32_t report_size;
+    uint64_t desc_hash = 0u;
+    int desc_hash_valid = 0;
     int rc;
     int i;
 
@@ -1771,6 +1783,17 @@ static int hid_open_impl(mt_id_t device_id, const hid_device_config *cfg, int in
         uint8_t desc[4096];
         int dlen = hid__be_get_report_descriptor(desc, (int)sizeof(desc));
         hid_report_layout parsed;
+        if (dlen > 0) {
+            /* T-144: hash реального HID report descriptor для fallback-ключа. */
+            uint64_t h = 1469598103934665603ull;
+            int di;
+            for (di = 0; di < dlen; di++) {
+                h ^= (uint64_t)desc[di];
+                h *= 1099511628211ull;
+            }
+            desc_hash = h;
+            desc_hash_valid = 1;
+        }
         if (dlen > 0 && hid__parse_report_descriptor(desc, (size_t)dlen, &parsed) == 0 &&
             parsed.axis_count > 0u) {
             layout = parsed;
@@ -1815,6 +1838,31 @@ static int hid_open_impl(mt_id_t device_id, const hid_device_config *cfg, int in
     g_hid.open_flags = eff.flags;
     g_hid.wallclock_enabled = (eff.flags & HID_OPEN_STATS_WALLCLOCK) ? 1 : 0;
     g_hid.active_backend = (uint32_t)backend;
+    g_hid.open_desc_hash = desc_hash;
+    g_hid.open_desc_valid = desc_hash_valid;
+    if (desc_hash_valid) {
+        int ci;
+        int found = 0;
+        for (ci = 0; ci < g_hid.desc_cache_count; ci++) {
+            if (strcmp(g_hid.desc_cache[ci].path, info.path) == 0) {
+                g_hid.desc_cache[ci].hash = desc_hash;
+                found = 1;
+                break;
+            }
+        }
+        if (!found && g_hid.desc_cache_count <
+                          (int)(sizeof(g_hid.desc_cache) / sizeof(g_hid.desc_cache[0]))) {
+            {
+                size_t plen = strlen(info.path);
+                if (plen >= sizeof(g_hid.desc_cache[g_hid.desc_cache_count].path))
+                    plen = sizeof(g_hid.desc_cache[g_hid.desc_cache_count].path) - 1u;
+                memcpy(g_hid.desc_cache[g_hid.desc_cache_count].path, info.path, plen);
+                g_hid.desc_cache[g_hid.desc_cache_count].path[plen] = '\0';
+            }
+            g_hid.desc_cache[g_hid.desc_cache_count].hash = desc_hash;
+            g_hid.desc_cache_count++;
+        }
+    }
     g_hid.in_failsafe = 1;
     g_hid.have_sample = 0;
     g_hid.have_seq = 0;
@@ -2364,6 +2412,270 @@ int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count) {
 
 uint32_t hid__hotplug_refresh_count(void) {
     return g_hid.hp_refresh_count;
+}
+
+/* ------------------------------------------------------------------------- */
+/* T-144: стабильный идентификатор устройства для settings_calibration.json  */
+/* ------------------------------------------------------------------------- */
+
+static uint64_t hid_dev_fnv1a64(const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t h = 1469598103934665603ull;
+    size_t i;
+    for (i = 0u; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void hid_dev_copy(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (!dst || cap == 0u) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1u;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int hid_dev_serial_is_generic(const char *s) {
+    static const char *const bad[] = {"0",          "none",    "null",    "unknown", "n/a",
+                                      "na",         "default", "generic", "serial",  "1234567890",
+                                      "0123456789", "xx",      "xxx"};
+    size_t i;
+    size_t len;
+    int all_same = 1;
+    if (!s || s[0] == '\0') {
+        return 1;
+    }
+    len = strlen(s);
+    /* все символы одинаковые (0000, 1111, ----, ???? и т.п.) */
+    for (i = 1u; i < len; i++) {
+        if (s[i] != s[0]) {
+            all_same = 0;
+            break;
+        }
+    }
+    if (all_same) {
+        return 1;
+    }
+    for (i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        if (strcmp(s, bad[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int hid_dev_serial_encode(const char *serial, char *out, size_t cap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t pos = 0u;
+    size_t i;
+    const char *prefix = "serial:";
+    for (i = 0u; prefix[i] != '\0'; i++) {
+        if (pos + 1u >= cap) {
+            return -1;
+        }
+        out[pos++] = prefix[i];
+    }
+    for (i = 0u; serial[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)serial[i];
+        int plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                    c == '.' || c == '_' || c == '-';
+        if (plain) {
+            if (pos + 1u >= cap) {
+                return -1;
+            }
+            out[pos++] = (char)c;
+        } else {
+            if (pos + 3u >= cap) {
+                return -1;
+            }
+            out[pos++] = '%';
+            out[pos++] = hex[(c >> 4) & 0xFu];
+            out[pos++] = hex[c & 0xFu];
+        }
+    }
+    out[pos] = '\0';
+    return 0;
+}
+
+static uint64_t hid_dev_desc_lookup(const char *path) {
+    int i;
+    if (!path || path[0] == '\0') {
+        return 0u;
+    }
+    for (i = 0; i < g_hid.desc_cache_count; i++) {
+        if (strcmp(g_hid.desc_cache[i].path, path) == 0) {
+            return g_hid.desc_cache[i].hash;
+        }
+    }
+    return 0u;
+}
+
+static int hid_dev_key_required(const hid_device_info *dev, hid_backend active) {
+    if (active == HID_BACKEND_HIDAPI) {
+        /* реальный физический HIDAPI-пульт */
+    } else if (active == HID_BACKEND_SDL_JOYSTICK) {
+        /* физический геймпад/пульт через SDL Joystick */
+    } else {
+        return 0; /* клавиатура, веб-HID/Gamepad, replay/виртуальный, тест */
+    }
+    if (dev && strncmp(dev->path, "virtual://", 10) == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+int hid__device_key_compute(const hid_device_info *dev, const hid_device_info *all, int count,
+                            uint64_t descriptor_hash, hid_device_key_info *out) {
+    int matches = 0;
+    int i;
+    int unique;
+    if (!dev || !out) {
+        return -(int)MT_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(*out);
+    hid_dev_copy(out->serial, sizeof(out->serial), dev->serial);
+    out->vendor_id = dev->vendor_id;
+    out->product_id = dev->product_id;
+    out->usage_page = dev->usage_page;
+    out->usage = dev->usage;
+    hid_dev_copy(out->path, sizeof(out->path), dev->path);
+    out->descriptor_hash = descriptor_hash;
+    if (all && count > 0) {
+        for (i = 0; i < count; i++) {
+            if (strcmp(all[i].serial, out->serial) == 0) {
+                matches++;
+            }
+        }
+    }
+    unique = (out->serial[0] != '\0' && !hid_dev_serial_is_generic(out->serial) && matches <= 1);
+    if (unique) {
+        if (hid_dev_serial_encode(out->serial, out->key, sizeof(out->key)) == 0) {
+            out->kind = (uint8_t)HID_DEVICE_KEY_SERIAL;
+            out->shared = 0u;
+            out->serial_unique = 1u;
+            return 0;
+        }
+    }
+    out->shared = 1u;
+    out->serial_unique = 0u;
+    if (descriptor_hash != 0u) {
+        char buf[96];
+        int n =
+            snprintf(buf, sizeof(buf), "desc:%04x:%04x:%04x:%04x:%016llx", (unsigned)out->vendor_id,
+                     (unsigned)out->product_id, (unsigned)out->usage_page, (unsigned)out->usage,
+                     (unsigned long long)descriptor_hash);
+        if (n <= 0 || (size_t)n >= sizeof(buf)) {
+            return -(int)MT_ERR_INVALID;
+        }
+        hid_dev_copy(out->key, sizeof(out->key), buf);
+        out->kind = (uint8_t)HID_DEVICE_KEY_DESCRIPTOR;
+        return 0;
+    }
+    {
+        uint64_t ph = hid_dev_fnv1a64(out->path, strlen(out->path));
+        char buf[96];
+        int n = snprintf(buf, sizeof(buf), "path:%04x:%04x:%04x:%04x:%016llx",
+                         (unsigned)out->vendor_id, (unsigned)out->product_id,
+                         (unsigned)out->usage_page, (unsigned)out->usage, (unsigned long long)ph);
+        if (n <= 0 || (size_t)n >= sizeof(buf)) {
+            return -(int)MT_ERR_INVALID;
+        }
+        hid_dev_copy(out->key, sizeof(out->key), buf);
+        out->kind = (uint8_t)HID_DEVICE_KEY_PATH;
+    }
+    return 0;
+}
+
+int hid__device_test_key(hid_device_key_info *out) {
+    if (!out) {
+        return -(int)MT_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(*out);
+    hid_dev_copy(out->key, sizeof(out->key), "test:default");
+    out->kind = (uint8_t)HID_DEVICE_KEY_TEST;
+    out->shared = 0u;
+    out->serial_unique = 0u;
+    out->calibration_required = 0u;
+    return 0;
+}
+
+int hid__device_key_active(hid_device_key_info *out) {
+    uint64_t dh;
+    if (!out) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (!g_hid.initialized || !g_hid.device_open) {
+        return -(int)MT_ERR_INVALID;
+    }
+    if (g_hid.active_backend == (uint32_t)HID_BACKEND_KEYBOARD) {
+        return -(int)MT_ERR_CONFIG; /* клавиатура исключена из калибровки */
+    }
+    dh = g_hid.open_desc_valid ? g_hid.open_desc_hash : hid_dev_desc_lookup(g_hid.open_info.path);
+    if (hid__device_key_compute(&g_hid.open_info, g_hid.devices, g_hid.device_count, dh, out) !=
+        0) {
+        return -(int)MT_ERR_INVALID;
+    }
+    out->calibration_required =
+        (uint8_t)hid_dev_key_required(&g_hid.open_info, (hid_backend)g_hid.active_backend);
+    return 0;
+}
+
+int hid__hotplug_device_key(int index, hid_device_key_info *out) {
+    uint64_t dh;
+    if (!out || !g_hid.initialized || index < 0 || index >= g_hid.device_count) {
+        return -(int)MT_ERR_INVALID;
+    }
+    dh = hid_dev_desc_lookup(g_hid.devices[index].path);
+    if (hid__device_key_compute(&g_hid.devices[index], g_hid.devices, g_hid.device_count, dh,
+                                out) != 0) {
+        return -(int)MT_ERR_INVALID;
+    }
+    out->calibration_required = (uint8_t)hid_dev_key_required(
+        &g_hid.devices[index], (hid_backend)g_hid.devices[index].backend);
+    return 0;
+}
+
+int hid__device_active_info(hid_device_info *out) {
+    if (!out || !g_hid.initialized || !g_hid.device_open) {
+        return 0;
+    }
+    *out = g_hid.open_info;
+    return 1;
+}
+
+int hid__device_calibration_required(void) {
+    if (!g_hid.initialized || !g_hid.device_open) {
+        return 0;
+    }
+    return hid_dev_key_required(&g_hid.open_info, (hid_backend)g_hid.active_backend);
+}
+
+const char *hid__device_key_kind_name(uint8_t kind) {
+    switch (kind) {
+    case HID_DEVICE_KEY_SERIAL:
+        return "serial";
+    case HID_DEVICE_KEY_DESCRIPTOR:
+        return "descriptor";
+    case HID_DEVICE_KEY_PATH:
+        return "path";
+    case HID_DEVICE_KEY_TEST:
+        return "test";
+    default:
+        return "unknown";
+    }
 }
 
 /* ------------------------------------------------------------------------- */

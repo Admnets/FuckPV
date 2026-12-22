@@ -915,6 +915,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               "e2e stage4: ui_hash missing/zero")
     chk.check(_num(out, "fc_armed") == 1, "e2e stage4: FC not armed in flight")
     chk.check(extract_field(out, "hid_connected") == "1", "e2e stage4: HID not connected")
+    chk.check("cal_required=0" in out and "cal_blocked=0" in out,
+              "e2e stage4: T-144 blocked synthetic/test input")
     chk.check(_num(out, "flight_starts") == 1, "e2e stage4: flight_starts != 1")
     chk.check(_num(out, "respawns") == 0, "e2e stage4: respawn happened")
     log_osd("e2e stage4", out, args.fc_backend)
@@ -1536,6 +1538,10 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               "e2e calib: step 1 error (center lost after 1->2)")
     chk.check("CAL_STEP step=2 status=2" not in out, "e2e calib: step 2 error")
     chk.check("CAL_STEP step=5 status=2" not in out, "e2e calib: finish error")
+    chk.check("CAL_STATE required=1 valid=0 blocked=1" in out,
+              "e2e calib: T-144 uncalibrated state not reported (must block)")
+    chk.check("CAL_STATE required=1 valid=1 blocked=0" in out,
+              "e2e calib: T-144 calibration did not unblock without restart")
     chk.check("CAL_COMPLETED result=0" in out, "e2e calib: wizard did not complete ok")
     chk.check("REQUEST bits=0x000a0000" in out, "e2e calib: SAVE|SAVE_HID_PROFILE req")
     chk.check("HID_PROFILE_SAVED" in out and "ok=1" in out, "e2e calib: profile save failed")
@@ -1547,6 +1553,12 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("SCREEN from=bindings to=settings" in out, "e2e calib: bindings back")
     chk.check("hid_profile_saved=1" in out, "e2e calib: summary profile saved != 1")
     chk.check("calibration_saved=1" in out, "e2e calib: summary calibration saved != 1")
+    chk.check("cal_required=1" in out and "cal_valid=1" in out and "cal_blocked=0" in out and
+              "cal_found=1" in out, "e2e calib: T-144 final calibration state wrong")
+    chk.check("cal_center_warn=1" in out,
+              "e2e calib: T-144 nonzero trim/center warning not reported")
+    chk.check((_num(out, "cal_blocked_ticks") or 0) > 0,
+              "e2e calib: T-144 control was not blocked before calibration")
     chk.check(hid_out.exists(), "e2e calib: HID profile file not created")
     chk.check(cal_file.exists(), "e2e calib: settings_calibration.json not created")
     chk.check(not (work / "calibration_settings.json").exists(),
@@ -1580,14 +1592,21 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               abs(float(by_ch.get(0, {}).get("trim", 0)) - 0.01) < 1e-6,
               "e2e calib: step 4 deadzone/trim exported")
     cj = {}
+    cdev = {}
+    axes = {}
     try:
         cj = json.loads(cal_file.read_text(encoding="utf-8"))
-        axes = cj["axes"]
+        cdev = cj["devices"]
+        centry = cdev.get("test:default") or next(iter(cdev.values()))
+        axes = centry["axes"]
     except Exception as exc:  # noqa: BLE001
         axes = {}
         chk.check(False, f"e2e calib: calibration JSON invalid: {exc}")
-    chk.check(isinstance(cj, dict) and cj.get("format_version") == 1,
-              "e2e calib: calibration format_version")
+    chk.check(isinstance(cj, dict) and cj.get("format_version") == 2,
+              "e2e calib: calibration format_version (v2)")
+    chk.check(isinstance(cdev, dict) and "test:default" in cdev and
+              centry.get("kind") == "test" and centry.get("shared") is False,
+              "e2e calib: T-144 device entry key/kind")
     for name, ch_idx, inv in (("roll", 0, False), ("pitch", 1, True),
                               ("yaw", 3, False), ("throttle", 2, False)):
         ax = axes.get(name, {})
@@ -1636,6 +1655,74 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(r.returncode == 0, f"e2e calib: legacy migration rc={r.returncode}: {r.stderr.strip()}")
     chk.check("ok=1 migrated=1" in r.stdout, "e2e calib: legacy migration not logged")
     chk.check(leg_new.exists(), "e2e calib: migrated settings_calibration.json missing")
+    # T-144: миграция старого одиночного JSON v1 -> v2 по ключу устройства.
+    v1_dir = work / "v1_migrate"
+    v1_dir.mkdir(parents=True, exist_ok=True)
+    v1_file = v1_dir / "settings_calibration.json"
+    v1_file.write_text(json.dumps({
+        "format_version": 1,
+        "axes": {
+            "roll": {"src_axis": 0, "invert": False, "min": -1.0, "center": 0.0, "max": 1.0,
+                     "deadzone": 0.01, "trim": 0.0},
+            "pitch": {"src_axis": 1, "invert": False, "min": -1.0, "center": 0.0, "max": 1.0,
+                      "deadzone": 0.01, "trim": 0.0},
+            "yaw": {"src_axis": 3, "invert": False, "min": -1.0, "center": 0.0, "max": 1.0,
+                    "deadzone": 0.01, "trim": 0.0},
+            "throttle": {"src_axis": 2, "invert": False, "min": -1.0, "center": 0.0, "max": 1.0,
+                         "deadzone": 0.01, "trim": 0.0},
+        },
+    }), encoding="utf-8")
+    r = run([app, "--headless", "--frames", "2", "--settings", str(v1_dir / "settings_ui.json"),
+             "--calibration", str(v1_file), "--hid-profile", str(hid_out)], work, timeout=60)
+    chk.check(r.returncode == 0, f"e2e calib: v1 migration rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("ok=1 migrated=1" in r.stdout, "e2e calib: v1 JSON migration not logged")
+    try:
+        vj = json.loads(v1_file.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        vj = {}
+        chk.check(False, f"e2e calib: migrated v1 JSON invalid: {exc}")
+    chk.check(vj.get("format_version") == 2 and
+              "test:default" in vj.get("devices", {}),
+              "e2e calib: v1 calibration not migrated to v2 device entry")
+    chk.check("calibration_loaded=1" in r.stdout,
+              "e2e calib: v1 calibration not applied")
+    # T-144: блокировка неоткалиброванного пульта и разрешение после калибровки.
+    cb_dir = work / "calblock_fresh"
+    cb_dir.mkdir(parents=True, exist_ok=True)
+    r = run([app, "--headless", "--scenario", "calblock", "--frames", "60",
+             "--settings", str(cb_dir / "settings_ui.json"),
+             "--calibration", str(cb_dir / "settings_calibration.json")],
+            work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e calblock fresh rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("CAL_STATE required=1 valid=0 blocked=1" in out,
+              "e2e calblock: uncalibrated device not blocked")
+    chk.check("FLIGHT_BLOCKED reason=calibration_required" in out,
+              "e2e calblock: flight start not blocked")
+    chk.check("FLIGHT_START" not in out, "e2e calblock: flight started while blocked")
+    chk.check("cal_required=1" in out and "cal_blocked=1" in out and
+              "cal_found=0" in out and "flight_starts=0" in out,
+              "e2e calblock: summary blocked state wrong")
+    chk.check("cal_flight_blocked=1" in out and (_num(out, "cal_blocked_ticks") or 0) > 0,
+              "e2e calblock: blocked ticks/flight counter not set")
+    # после калибровки (cal_file от сценария calib, test:default) полёт разрешён
+    r = run([app, "--headless", "--scenario", "calblock", "--frames", "60",
+             "--settings", str(cal_settings), "--calibration", str(cal_file)],
+            work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e calblock cal rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("CAL_STATE required=1 valid=1 blocked=0" in out,
+              "e2e calblock: calibrated device still blocked")
+    chk.check("FLIGHT_START" in out and "flight_starts=1" in out,
+              "e2e calblock: flight not allowed after calibration")
+    chk.check("cal_blocked=0" in out and "cal_found=1" in out and "cal_valid=1" in out,
+              "e2e calblock: calibrated summary state wrong")
+    # Исключения T-144: клавиатура/виртуальный/тестовый ввод не блокируются.
+    r = run([app, "--headless", "--frames", "2", "--input", "keyboard", "--no-save"],
+            work, timeout=60)
+    chk.check(r.returncode == 0, f"e2e keyboard exception rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("cal_required=0" in r.stdout and "cal_blocked=0" in r.stdout,
+              "e2e keyboard: T-144 blocked keyboard input")
     # separate reset of calibration (settings_calibration.json) vs settings_ui.json
     reset_out = work / "input_profile_reset.json"
     if reset_out.exists():
@@ -1654,8 +1741,11 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check(settings.read_text(encoding="utf-8") == settings_before,
               "e2e calreset: settings_ui.json changed by calibration reset")
     cj = json.loads(cal_file.read_text(encoding="utf-8"))
+    cdev = cj.get("devices", {})
+    centry = cdev.get("test:default") or next(iter(cdev.values()), {})
+    caxes = centry.get("axes", {})
     for name in ("roll", "pitch", "yaw", "throttle"):
-        ax = cj["axes"].get(name, {})
+        ax = caxes.get(name, {})
         chk.check(ax.get("invert") is False and float(ax.get("min", 1)) == 0.0 and
                   float(ax.get("center", 1)) == 0.0 and float(ax.get("max", 1)) == 0.0 and
                   float(ax.get("deadzone", 1)) == 0.0 and float(ax.get("trim", 1)) == 0.0,
@@ -1793,6 +1883,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     chk.check("hid_device_loaded=0" in out and "hid_device_saved=3" in out,
               "e2e hotplug: device settings summary wrong")
     chk.check("hid_mode=keyboard" in out, "e2e hotplug: final HID mode != keyboard")
+    chk.check("cal_required=0" in out and "cal_blocked=0" in out,
+              "e2e hotplug: T-144 blocked virtual HID input")
     chk.check("nan=0" in out and "ui_dropped=0" in out, "e2e hotplug: nan/dropped")
     chk.check(hp_hid.exists(), "e2e hotplug: settings_hid.json not created")
     hcontent = hp_hid.read_text(encoding="utf-8") if hp_hid.exists() else ""

@@ -1401,6 +1401,122 @@ static void test_hotplug_virtual_backend(void) {
 }
 #endif
 
+static void t144_make_dev(hid_device_info *d, uint16_t vid, uint16_t pid, const char *path,
+                          const char *serial, uint8_t backend) {
+    memset(d, 0, sizeof(*d));
+    d->vendor_id = vid;
+    d->product_id = pid;
+    snprintf(d->path, sizeof(d->path), "%s", path);
+    snprintf(d->serial, sizeof(d->serial), "%s", serial);
+    snprintf(d->product, sizeof(d->product), "%s", "Pocket");
+    d->usage_page = 1u;
+    d->usage = 5u;
+    d->backend = backend;
+}
+
+static void test_t144_device_keys_and_policy(void) {
+    hid_device_info a;
+    hid_device_info b;
+    hid_device_info list[2];
+    hid_device_key_info k1;
+    hid_device_key_info k2;
+    hid_device_key_info k3;
+    hid_device_info di;
+    hid_device_config cfg;
+    hid_device_info devs[2];
+    uint64_t dh = 0x1122334455667788ull;
+
+    /* Уникальный непустой serial — основной ключ. */
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://radio-a", "RM-POCKET-1234",
+                  (uint8_t)HID_BACKEND_HIDAPI);
+    list[0] = a;
+    CHECK(hid__device_key_compute(&a, list, 1, dh, &k1) == 0);
+    CHECK(k1.kind == HID_DEVICE_KEY_SERIAL && k1.shared == 0u && k1.serial_unique == 1u);
+    CHECK(strcmp(k1.key, "serial:RM-POCKET-1234") == 0);
+    CHECK(k1.descriptor_hash == dh);
+
+    /* Пустой/общий/дублирующийся serial -> fallback по descriptor hash. */
+    t144_make_dev(&b, 0x1209u, 0x4F54u, "usb://radio-b", "0000", (uint8_t)HID_BACKEND_HIDAPI);
+    list[0] = b;
+    CHECK(hid__device_key_compute(&b, list, 1, dh, &k1) == 0);
+    CHECK(k1.kind == HID_DEVICE_KEY_DESCRIPTOR && k1.shared == 1u);
+    CHECK(strncmp(k1.key, "desc:1209:4f54:0001:0005:", 25) == 0);
+    /* одинаковые пульты без уникального serial делят запись (общий ключ) */
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://radio-c", "none", (uint8_t)HID_BACKEND_HIDAPI);
+    CHECK(hid__device_key_compute(&a, &a, 1, dh, &k2) == 0);
+    CHECK(strcmp(k1.key, k2.key) == 0 && k2.shared == 1u);
+    /* дублирующийся serial не считается уникальным */
+    t144_make_dev(&a, 0x1209u, 0x4F54u, "usb://dup-a", "SAME-SER", (uint8_t)HID_BACKEND_HIDAPI);
+    t144_make_dev(&b, 0x1209u, 0x4F54u, "usb://dup-b", "SAME-SER", (uint8_t)HID_BACKEND_HIDAPI);
+    list[0] = a;
+    list[1] = b;
+    CHECK(hid__device_key_compute(&a, list, 2, dh, &k1) == 0);
+    CHECK(k1.kind == HID_DEVICE_KEY_DESCRIPTOR && k1.shared == 1u && k1.serial_unique == 0u);
+
+    /* Без descriptor hash — fallback по стабильному device path. */
+    CHECK(hid__device_key_compute(&a, list, 2, 0u, &k1) == 0);
+    CHECK(k1.kind == HID_DEVICE_KEY_PATH && k1.shared == 1u);
+    CHECK(strncmp(k1.key, "path:1209:4f54:0001:0005:", 25) == 0);
+    CHECK(hid__device_key_compute(&b, list, 2, 0u, &k2) == 0);
+    CHECK(strcmp(k1.key, k2.key) != 0);
+
+    /* Тестовый/синтетический ключ. */
+    CHECK(hid__device_test_key(&k3) == 0);
+    CHECK(k3.kind == HID_DEVICE_KEY_TEST && k3.shared == 0u);
+    CHECK(strcmp(k3.key, "test:default") == 0);
+
+    /* Политика required: физические HID/joystick требуют калибровку;
+     * клавиатура/веб-HID/виртуальный/тест — нет. */
+    CHECK(hid_init() == 0);
+    {
+        static const struct {
+            uint8_t backend;
+            const char *path;
+            int want;
+        } cases[] = {
+            {(uint8_t)HID_BACKEND_HIDAPI, "usb://real", 1},
+            {(uint8_t)HID_BACKEND_HIDAPI, "virtual://vradio", 0},
+            {(uint8_t)HID_BACKEND_SDL_JOYSTICK, "sdl://pad", 1},
+            {(uint8_t)HID_BACKEND_KEYBOARD, "virtual://keyboard", 0},
+            {(uint8_t)HID_BACKEND_WEBHID, "web://hid", 0},
+            {(uint8_t)HID_BACKEND_GAMEPAD, "web://pad", 0},
+            {(uint8_t)HID_BACKEND_REPLAY, "virtual://replay", 0},
+        };
+        size_t i;
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            t144_make_dev(&devs[0], 0x1209u, 0x4F54u, cases[i].path, "", cases[i].backend);
+            CHECK(hid__hotplug_debug_set_devices(devs, 1) == 0);
+            CHECK(hid__hotplug_device_key(0, &k1) == 0);
+            CHECK((int)k1.calibration_required == cases[i].want);
+        }
+    }
+    /* Клавиатурный backend и replay не требуют калибровки, keyboard исключён из key. */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.backend = HID_BACKEND_KEYBOARD;
+    cfg.channels = 16u;
+    cfg.poll_hz = 1000u;
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    CHECK(hid__device_calibration_required() == 0);
+    CHECK(hid__device_key_active(&k1) < 0);
+    CHECK(hid__device_active_info(&di) == 1);
+    CHECK(hid_close() == 0);
+    t144_make_dev(&devs[0], 0x1209u, 0x4F54u, "virtual://replay-test", "SER-R1",
+                  (uint8_t)HID_BACKEND_REPLAY);
+    CHECK(hid__hotplug_debug_set_devices(devs, 1) == 0);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.backend = HID_BACKEND_REPLAY;
+    cfg.channels = 16u;
+    cfg.poll_hz = 1000u;
+    CHECK(hid_open(HID_DEVICE_ANY, &cfg) == 0);
+    CHECK(hid__device_calibration_required() == 0);
+    CHECK(hid__device_key_active(&k1) == 0);
+    CHECK(k1.kind == HID_DEVICE_KEY_SERIAL && k1.calibration_required == 0u);
+    CHECK(hid_close() == 0);
+    hid_shutdown();
+}
+
 int main(void) {
     test_profile_json();
     test_pure_math();
@@ -1415,6 +1531,7 @@ int main(void) {
     test_enumerate_and_lifecycle();
     test_hotplug_debug_hook();
     test_hotplug_preference_and_no_fallback();
+    test_t144_device_keys_and_policy();
 #ifdef MT_HID_TEST_VIRTUAL
     test_hotplug_virtual_backend();
 #endif

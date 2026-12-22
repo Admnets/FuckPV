@@ -161,6 +161,52 @@ int hid__hotplug_debug_set_devices(const hid_device_info *devs, int count);
  * кэша устройств в hid__hotplug_poll(). */
 uint32_t hid__hotplug_refresh_count(void);
 
+/* ------------------------------------------------------------------------- */
+/* T-144: стабильный идентификатор HID-устройства для калибровок             */
+/* ------------------------------------------------------------------------- */
+
+#define HID_DEVICE_KEY_MAX 192
+#define HID_DEVICE_KEY_SERIAL 1u     /* уникальный непустой serial */
+#define HID_DEVICE_KEY_DESCRIPTOR 2u /* VID:PID + usage + hash report descriptor */
+#define HID_DEVICE_KEY_PATH 3u       /* VID:PID + usage + hash device path */
+#define HID_DEVICE_KEY_TEST 4u       /* синтетический/тестовый источник */
+
+typedef struct {
+    uint32_t struct_size;
+    char key[HID_DEVICE_KEY_MAX]; /* стабильный ASCII-ключ для JSON */
+    uint8_t kind;                 /* HID_DEVICE_KEY_* */
+    uint8_t shared;               /* 1: fallback; одинаковые пульты без serial
+                                   *    делят запись (предупреждение в UI) */
+    uint8_t serial_unique;        /* 1: ключ построен по уникальному serial */
+    uint8_t calibration_required; /* 1: физический HID-пульт (не клавиатура/
+                                   *    виртуальный/веб-HID/тест/симуляция) */
+    char serial[64];
+    uint16_t vendor_id, product_id;
+    uint16_t usage_page, usage;
+    uint64_t descriptor_hash; /* FNV-1a 64 report descriptor; 0 = недоступен */
+    char path[256];
+} hid_device_key_info;
+
+/* Чистый расчёт ключа по описанию устройства (и, при наличии, хэшу report
+ * descriptor). all/count — список для проверки уникальности serial (NULL/0 —
+ * активное устройство единственное). 0 = успех. */
+int hid__device_key_compute(const hid_device_info *dev, const hid_device_info *all, int count,
+                            uint64_t descriptor_hash, hid_device_key_info *out);
+/* Ключ активного открытого устройства: 0 ok; <0 если устройства нет или это
+ * клавиатурный backend (приложение использует hid__device_test_key()). */
+int hid__device_key_active(hid_device_key_info *out);
+/* Ключ синтетического/тестового источника (key="test:default"). 0 = успех. */
+int hid__device_test_key(hid_device_key_info *out);
+/* Ключ устройства из кэша hot-plug (для T-145; descriptor hash — из кэша
+ * путей, если устройство уже открывалось, иначе fallback по path). 0 = успех. */
+int hid__hotplug_device_key(int index, hid_device_key_info *out);
+/* Описание активного устройства: 1 — открыто (out заполнен), 0 — нет. */
+int hid__device_active_info(hid_device_info *out);
+/* 1 — активный физический пульт требует калибровки (HIDAPI/SDL joystick, не
+ * virtual://); 0 — клавиатура/виртуальный/веб-HID/тест/симуляция/нет ввода. */
+int hid__device_calibration_required(void);
+const char *hid__device_key_kind_name(uint8_t kind);
+
 #ifdef __cplusplus
 }
 #endif

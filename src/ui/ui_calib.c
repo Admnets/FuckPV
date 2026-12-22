@@ -2,6 +2,7 @@
 #include "ui_internal.h"
 #include "mt_api/platform_hid.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Axis order used by the calibration/settings rows: roll, pitch, yaw, throttle ->
@@ -16,6 +17,24 @@ static void ui_return_from_sub(struct ui_ctx *ctx, ui_state *st, mt_tick_t tick)
         target = UI_SCREEN_SETTINGS;
     }
     (void)ui_go(ctx, st, target, tick);
+}
+
+/* T-144: статус калибровки активного устройства для подсказок UI. */
+void ui_cal_state_set(struct ui_ctx *ctx, uint8_t state, uint8_t center_warn, uint8_t shared,
+                      const char *device_label, const char *device_key) {
+    if (!ctx)
+        return;
+    ctx->hid_cal_state = state;
+    ctx->hid_center_warn = center_warn ? 1u : 0u;
+    ctx->hid_cal_shared = shared ? 1u : 0u;
+    if (device_label)
+        snprintf(ctx->hid_cal_label, sizeof(ctx->hid_cal_label), "%s", device_label);
+    else
+        ctx->hid_cal_label[0] = '\0';
+    if (device_key)
+        snprintf(ctx->hid_cal_key, sizeof(ctx->hid_cal_key), "%s", device_key);
+    else
+        ctx->hid_cal_key[0] = '\0';
 }
 
 /* ------------------------------------------------------------------ device name */

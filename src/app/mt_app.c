@@ -99,6 +99,7 @@ typedef enum {
     SCEN_DBLCLICK,
     SCEN_SETTINGS_GFX, /* T-098: настройки графики/окна/OSD/HUD/VTX */
     SCEN_CALRESET,
+    SCEN_CALBLOCK, /* T-144: блокировка неоткалиброванного пульта / повтор после калибровки */
     SCEN_BINDINGS,
     SCEN_HOTPLUG,
     SCEN_BF_BRIDGE,  /* T-102: кнопка Betaflight Configurator в «Дрон/VTX» */
@@ -230,6 +231,17 @@ typedef struct {
     int hid_keyboard_backend;
     int hid_connected_flag;
     int hid_profile_loaded;
+    /* T-144: калибровка по устройствам и блокировка управления. */
+    int hid_cal_required;
+    int hid_cal_valid;
+    int hid_cal_blocked;
+    int hid_cal_shared;
+    int hid_cal_center_warn;
+    int hid_cal_force_required;
+    int hid_cal_state_logged;
+    uint32_t hid_cal_blocked_ticks;
+    uint32_t hid_cal_flight_blocked;
+    char hid_cal_active_path[256];
     /* T-101: hot-plug HID и выбор устройства */
     app_hid_device_state hid_dev;
     int hid_hotplug_active;
@@ -294,6 +306,9 @@ typedef struct {
     uint8_t bf_msp_buf[1024];
     size_t bf_msp_len;
 } app_ctx;
+
+static void app_hid_safe_rc(mt_rc_frame *rf);
+static void app_hid_calibration_reload(app_ctx *ctx, int log_loaded);
 
 /* ------------------------------------------------------------- utilities */
 
@@ -900,6 +915,13 @@ static const scen_key g_keys_calib[] = {
     {184, MT_APP_KEY_BACK, 1},
     {185, MT_APP_KEY_BACK, 0}};
 
+/* T-144: попытка старта полёта при неоткалиброванном пульте (MAIN -> LEVELS ->
+ * CONFIRM): управление/старт блокируются, доступ к мастеру калибровки остаётся. */
+static const scen_key g_keys_calblock[] = {
+    {10, MT_APP_KEY_CONFIRM, 1}, {11, MT_APP_KEY_CONFIRM, 0}, {16, MT_APP_KEY_RIGHT, 1},
+    {17, MT_APP_KEY_RIGHT, 0},   {20, MT_APP_KEY_LEFT, 1},    {21, MT_APP_KEY_LEFT, 0},
+    {32, MT_APP_KEY_CONFIRM, 1}, {33, MT_APP_KEY_CONFIRM, 0}};
+
 /* T-099: settings -> INPUT -> «Сбросить калибровку» (row 16) -> сохранить/назад. */
 static const scen_key g_keys_calreset[] = {
     {5, MT_APP_KEY_DOWN, 1},      {6, MT_APP_KEY_DOWN, 0},      {7, MT_APP_KEY_CONFIRM, 1},
@@ -1186,6 +1208,8 @@ static const char *scenario_name(app_scenario s) {
         return "settings-gfx";
     case SCEN_CALRESET:
         return "calreset";
+    case SCEN_CALBLOCK:
+        return "calblock";
     case SCEN_BINDINGS:
         return "bindings";
     case SCEN_HOTPLUG:
@@ -1225,6 +1249,8 @@ static int scenario_default_frames(app_scenario s) {
         return 160;
     case SCEN_CALRESET:
         return 80;
+    case SCEN_CALBLOCK:
+        return 60;
     case SCEN_BINDINGS:
         return 160;
     case SCEN_HOTPLUG:
@@ -1437,9 +1463,17 @@ static void sim_step_tick(app_ctx *ctx, int hid_tick_enabled) {
         memset(&ts, 0, sizeof(ts));
         memset(&rf, 0, sizeof(rf));
         if (hid_tick_begin((mt_tick_t)ctx->app_tick, &ts) == 0) {
-            hid_to_rc(&ts, &rf);
-            app_apply_stick_mode(ctx, &rf);
-            rc_frame_to_fc(&rf, &s->rc);
+            if (ctx->hid_cal_blocked) {
+                /* T-144: неоткалиброванный пульт — стики/ARM заблокированы,
+                 * в FC уходит безопасный нейтральный кадр. */
+                app_hid_safe_rc(&rf);
+                rc_frame_to_fc(&rf, &s->rc);
+                ctx->hid_cal_blocked_ticks++;
+            } else {
+                hid_to_rc(&ts, &rf);
+                app_apply_stick_mode(ctx, &rf);
+                rc_frame_to_fc(&rf, &s->rc);
+            }
         }
     }
     if (g_cpu_prof.enabled) {
@@ -2144,6 +2178,19 @@ static void app_hid_hotplug_poll(app_ctx *ctx) {
     if (ctx->hid_hotplug_active)
         ev = hid__hotplug_poll();
     app_hid_refresh_state(ctx);
+    if (ctx->hid_cal_state_logged != 0 &&
+        (strcmp(ctx->hid_cal_active_path, ctx->hid_device_path) != 0 ||
+         (ev & (HID_HOTPLUG_EVT_SWITCHED | HID_HOTPLUG_EVT_KEYBOARD_FALLBACK |
+                HID_HOTPLUG_EVT_KEYBOARD_LEFT | HID_HOTPLUG_EVT_DETACHED)) != 0u)) {
+        snprintf(ctx->hid_cal_active_path, sizeof(ctx->hid_cal_active_path), "%s",
+                 ctx->hid_device_path);
+        /* T-145 использует этот же путь перезагрузки калибровки по ключу. */
+        app_hid_calibration_reload(ctx, 0);
+        printf("mt_app: CALIBRATION_SWITCHED key=%s kind=%s complete=%d blocked=%d\n",
+               ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-",
+               ctx->settings.calibration_kind[0] ? ctx->settings.calibration_kind : "-",
+               ctx->settings.calibration_complete, ctx->hid_cal_blocked);
+    }
     if (ev == 0u)
         return;
     ctx->hid_hotplug_events++;
@@ -2303,6 +2350,105 @@ static void app_apply_scenario_hotplug(app_ctx *ctx, int frame_no) {
     }
 }
 
+/* T-144: статус калибровки активного пульта, блокировка и синхронизация UI. */
+static uint8_t app_cal_ui_state(const app_ctx *ctx) {
+    if (ctx->hid_cal_blocked)
+        return (uint8_t)UI_CAL_STATE_REQUIRED;
+    if (!ctx->hid_cal_required)
+        return (uint8_t)UI_CAL_STATE_EXEMPT;
+    if (ctx->hid_cal_shared)
+        return (uint8_t)UI_CAL_STATE_SHARED;
+    return (uint8_t)UI_CAL_STATE_OK;
+}
+
+static void app_ui_cal_sync(app_ctx *ctx) {
+    char label[APP_CAL_DEVICE_LABEL_MAX];
+    if (!ctx || !ctx->ui)
+        return;
+    if (ctx->settings.calibration_device[0] != '\0')
+        snprintf(label, sizeof(label), "%s", ctx->settings.calibration_device);
+    else
+        snprintf(label, sizeof(label), "%s", "-");
+    ui_cal_state_set(ctx->ui, app_cal_ui_state(ctx), (uint8_t)ctx->hid_cal_center_warn,
+                     (uint8_t)ctx->hid_cal_shared, label,
+                     ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-");
+}
+
+static void app_hid_calibration_apply_state(app_ctx *ctx, int log_changes) {
+    const hid_profile *p;
+    int complete;
+    int req;
+    int packed;
+    if (!ctx)
+        return;
+    p = hid_get_profile();
+    complete = (p && app_settings_calibration_profile_complete(p)) ? 1 : 0;
+    req = (hid__device_calibration_required() || ctx->hid_cal_force_required) ? 1 : 0;
+    ctx->hid_cal_required = req;
+    /* Для физического пульта калибровка действительна только если профиль
+     * полный И есть запись/калибровка для активного ключа устройства. */
+    ctx->hid_cal_valid = (complete && (!req || ctx->settings.calibration_found)) ? 1 : 0;
+    ctx->hid_cal_blocked = (req && !ctx->hid_cal_valid) ? 1 : 0;
+    ctx->hid_cal_shared = (ctx->settings.calibration_shared && req) ? 1 : 0;
+    ctx->hid_cal_center_warn = p ? app_settings_calibration_center_nonzero(p) : 0;
+    ctx->settings.calibration_complete = complete;
+    app_ui_cal_sync(ctx);
+    packed = (ctx->hid_cal_required ? 1 : 0) | (ctx->hid_cal_valid ? 2 : 0) |
+             (ctx->hid_cal_blocked ? 4 : 0) | (ctx->hid_cal_shared ? 8 : 0) |
+             (ctx->hid_cal_center_warn ? 16 : 0);
+    if (log_changes && packed + 1 != ctx->hid_cal_state_logged) {
+        ctx->hid_cal_state_logged = packed + 1;
+        printf("mt_app: CAL_STATE required=%d valid=%d blocked=%d shared=%d complete=%d found=%d "
+               "center_warn=%d key=%s kind=%s\n",
+               ctx->hid_cal_required, ctx->hid_cal_valid, ctx->hid_cal_blocked, ctx->hid_cal_shared,
+               complete, ctx->settings.calibration_found, ctx->hid_cal_center_warn,
+               ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-",
+               ctx->settings.calibration_kind[0] ? ctx->settings.calibration_kind : "-");
+    }
+}
+
+static void app_hid_calibration_reload(app_ctx *ctx, int log_loaded) {
+    char cerr[256];
+    int crc = 0;
+    if (!ctx)
+        return;
+    app_settings_calibration_update_key(&ctx->settings);
+    if (!ctx->settings.disabled) {
+        cerr[0] = '\0';
+        crc = app_settings_load_calibration(&ctx->settings, cerr, sizeof(cerr));
+        if (crc < 0)
+            err_msg("MT-E-CONFIG", "calibration ignored: %s", cerr);
+    } else {
+        ctx->settings.calibration_found = 0;
+    }
+    if (log_loaded) {
+        printf("mt_app: CALIBRATION_LOADED path=%s ok=%d migrated=%d skipped=%d key=%s kind=%s "
+               "shared=%d complete=%d\n",
+               ctx->settings.disabled ? "-" : ctx->settings.calibration_path, crc > 0 ? 1 : 0,
+               ctx->settings.calibration_migrated, ctx->settings.disabled ? 1 : 0,
+               ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-",
+               ctx->settings.calibration_kind[0] ? ctx->settings.calibration_kind : "-",
+               ctx->settings.calibration_shared, ctx->settings.calibration_complete);
+    }
+    app_hid_calibration_apply_state(ctx, 1);
+}
+
+static void app_hid_safe_rc(mt_rc_frame *rf) {
+    int i;
+    if (!rf)
+        return;
+    memset(rf, 0, sizeof(*rf));
+    for (i = 0; i < 16; i++) {
+        rf->rc_us[i] = 1500u;
+        rf->switch_state[i] = 0xFFu;
+    }
+    /* hid_to_rc: rc_us[2]=yaw, rc_us[3]=throttle; aux1..12 = rc_us[4..15]. */
+    rf->rc_us[3] = 1000u;
+    for (i = 4; i < 16; i++)
+        rf->rc_us[i] = 1000u;
+    rf->channel_count = 16u;
+}
+
 static int app_hid_setup(app_ctx *ctx, int window_mode) {
     char err[256];
     uint8_t *json;
@@ -2333,18 +2479,11 @@ static int app_hid_setup(app_ctx *ctx, int window_mode) {
         err_msg("MT-E-CONFIG", "hid_set_profile failed");
         return 1;
     }
-    {
-        char cerr[256];
-        int crc;
-        cerr[0] = '\0';
-        crc = app_settings_load_calibration(&ctx->settings, cerr, sizeof(cerr));
-        printf("mt_app: CALIBRATION_LOADED path=%s ok=%d migrated=%d skipped=%d\n",
-               ctx->settings.disabled ? "-" : ctx->settings.calibration_path, crc > 0 ? 1 : 0,
-               ctx->settings.calibration_migrated, ctx->settings.disabled ? 1 : 0);
-        if (crc < 0)
-            err_msg("MT-E-CONFIG", "calibration ignored: %s", cerr);
-    }
     ctx->hid_profile_loaded = 1;
+    /* T-144: сценарии калибровки/блокировки явно проверяют политику даже для
+     * синтетического ввода (обычные тестовые/виртуальные сценарии освобождены). */
+    ctx->hid_cal_force_required =
+        (ctx->opt.scenario == SCEN_CALIB || ctx->opt.scenario == SCEN_CALBLOCK) ? 1 : 0;
     for (i = 0; i < 16; i++)
         ctx->sim.rc.rc_us[i] = 1500u;
     ctx->sim.rc.rc_us[2] = 1000u;
@@ -2425,6 +2564,9 @@ static int app_hid_setup(app_ctx *ctx, int window_mode) {
         }
     }
     app_hid_hotplug_poll(ctx);
+    snprintf(ctx->hid_cal_active_path, sizeof(ctx->hid_cal_active_path), "%s",
+             ctx->hid_device_path);
+    app_hid_calibration_reload(ctx, 1);
     printf("mt_app: HID mode=%s profile=%s keyboard_fallback=%d\n",
            ctx->hid_synthetic
                ? "synthetic"
@@ -2924,22 +3066,36 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
         }
     }
     if ((req & UI_REQ_START_FLIGHT) && load_ok) {
-        char buf[1024];
-        char err[256];
-        if (resolve_preset_by_id(ctx->uist.drone_preset_id, buf, sizeof(buf)) &&
-            scene_rebind(ctx, buf, err, sizeof(err)) == 0) {
-            ctx->flight_active = 1;
-            ctx->flight_starts++;
-            printf("mt_app: FLIGHT_START level=%s preset=%s seed=0x%016llx\n",
-                   ctx->level_path_storage, ctx->preset_path_storage,
-                   (unsigned long long)ctx->desc.master_seed);
+        if (ctx->hid_cal_blocked) {
+            /* T-144: полёт/ARM заблокированы до калибровки активного пульта;
+             * UI остаётся доступен (в т.ч. мастер калибровки). */
+            ctx->hid_cal_flight_blocked++;
+            printf("mt_app: FLIGHT_BLOCKED reason=calibration_required key=%s\n",
+                   ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-");
         } else {
-            app_fail_flight_start(ctx);
+            char buf[1024];
+            char err[256];
+            if (resolve_preset_by_id(ctx->uist.drone_preset_id, buf, sizeof(buf)) &&
+                scene_rebind(ctx, buf, err, sizeof(err)) == 0) {
+                ctx->flight_active = 1;
+                ctx->flight_starts++;
+                printf("mt_app: FLIGHT_START level=%s preset=%s seed=0x%016llx\n",
+                       ctx->level_path_storage, ctx->preset_path_storage,
+                       (unsigned long long)ctx->desc.master_seed);
+            } else {
+                app_fail_flight_start(ctx);
+            }
         }
     }
     if (req & UI_REQ_RESUME_FLIGHT) {
-        ctx->flight_active = 1;
-        printf("mt_app: RESUME\n");
+        if (ctx->hid_cal_blocked) {
+            ctx->hid_cal_flight_blocked++;
+            printf("mt_app: FLIGHT_BLOCKED reason=calibration_required key=%s\n",
+                   ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-");
+        } else {
+            ctx->flight_active = 1;
+            printf("mt_app: RESUME\n");
+        }
     }
     if (req & (UI_REQ_RESTART_FLIGHT | UI_REQ_QUICK_RESTART)) {
         if (ctx->sim.world && ctx->sim.fc) {
@@ -3004,11 +3160,19 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
             if (!cal_ok)
                 err_msg("MT-E-IO-WRITE", "calibration save failed: %s", herr);
         }
+        if ((cal_ok || ctx->settings.disabled) && hid_get_profile()) {
+            ctx->settings.calibration_found =
+                app_settings_calibration_profile_complete(hid_get_profile()) ? 1 : 0;
+            ctx->settings.calibration_loaded = ctx->settings.calibration_found;
+        }
         printf("mt_app: HID_PROFILE_SAVED path=%s ok=%d skipped=%d\n", ctx->settings.hid_out, ok,
                ctx->settings.disabled ? 1 : 0);
         printf("mt_app: CALIBRATION_SAVED path=%s ok=%d skipped=%d\n",
                ctx->settings.disabled ? "-" : ctx->settings.calibration_path, cal_ok,
                ctx->settings.disabled ? 1 : 0);
+        /* T-144: после успешной калибровки/сохранения разрешаем управление без
+         * перезапуска (и наоборот, сброс калибровки снова блокирует пульт). */
+        app_hid_calibration_apply_state(ctx, 1);
     }
     if (req & (UI_REQ_SAVE_PRESET | UI_REQ_DELETE_PRESET | UI_REQ_OPEN_REPLAY | UI_REQ_SAVE_RESULT |
                UI_REQ_SFX_UI)) {
@@ -3070,6 +3234,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
     case SCEN_CALRESET:
         keys = g_keys_calreset;
         n = sizeof(g_keys_calreset) / sizeof(g_keys_calreset[0]);
+        break;
+    case SCEN_CALBLOCK:
+        keys = g_keys_calblock;
+        n = sizeof(g_keys_calblock) / sizeof(g_keys_calblock[0]);
         break;
     case SCEN_BINDINGS:
         keys = g_keys_bindings;
@@ -3246,6 +3414,7 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
         pq = pt;
     }
 
+    app_hid_calibration_apply_state(ctx, 1);
     if (!app_build_ui_frame(ctx, width, height, gl_ready, &ui_present))
         return 0;
     if (g_cpu_prof.enabled) {
@@ -3273,7 +3442,7 @@ static void usage(FILE *out) {
             "              [--headless | --smoke]\n"
             "              [--scenario "
             "none|stage4|stage4-bando|settings|settings-gfx|gfx-presets|calib|input|quit|"
-            "select|snr|restart|dblclick|calreset|bindings|hotplug|bf-bridge]\n"
+            "select|snr|restart|dblclick|calreset|calblock|bindings|hotplug|bf-bridge]\n"
             "              [--settings <file>] [--calibration <file>] [--no-save] [--snr <dB>]\n"
             "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
             "              [--input auto|synthetic|keyboard]\n"
@@ -3412,6 +3581,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_SETTINGS_GFX;
     else if (strcmp(s, "calreset") == 0)
         *out = SCEN_CALRESET;
+    else if (strcmp(s, "calblock") == 0)
+        *out = SCEN_CALBLOCK;
     else if (strcmp(s, "bindings") == 0)
         *out = SCEN_BINDINGS;
     else if (strcmp(s, "hotplug") == 0)
@@ -3672,7 +3843,10 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
         "asset_vram=%u settings_source=%s settings_lang=%u settings_units=%u "
         "settings_hud=%u settings_osd=%u settings_stick_mode=%u settings_indicators=%u "
         "settings_saved=%u hid_profile_saved=%u hid_profile_loaded=%u "
-        "calibration_loaded=%d calibration_saved=%u hid_mode=%s "
+        "calibration_loaded=%d calibration_saved=%u "
+        "cal_required=%d cal_valid=%d cal_blocked=%d cal_found=%d cal_shared=%d "
+        "cal_center_warn=%d cal_blocked_ticks=%u cal_flight_blocked=%u cal_key=%s cal_kind=%s "
+        "hid_mode=%s "
         "hid_connected=%d fc_armed=%d rc_thr_us=%u rc_arm_us=%u "
         "hid_hotplug_devices=%d hid_hotplug_selected=%d hid_hotplug_keyboard=%d "
         "hid_hotplug_manual_kb=%d hid_hotplug_events=%u hid_hotplug_switches=%u "
@@ -3700,6 +3874,11 @@ static void print_summary(app_ctx *ctx, const char *mode, int width, int height,
         (unsigned)ctx->settings.s.stick_mode, (unsigned)ctx->settings.s.show_stick_indicators,
         (unsigned)ctx->settings.saves, (unsigned)ctx->settings.hid_saves, ctx->hid_profile_loaded,
         ctx->settings.calibration_loaded, (unsigned)ctx->settings.calibration_saves,
+        ctx->hid_cal_required, ctx->hid_cal_valid, ctx->hid_cal_blocked,
+        ctx->settings.calibration_found, ctx->hid_cal_shared, ctx->hid_cal_center_warn,
+        (unsigned)ctx->hid_cal_blocked_ticks, (unsigned)ctx->hid_cal_flight_blocked,
+        ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-",
+        ctx->settings.calibration_kind[0] ? ctx->settings.calibration_kind : "-",
         hid_mode_name(ctx), hid_connected, (ctx->sim.fcout.status_flags & FC_STATUS_ARMED) ? 1 : 0,
         (unsigned)ctx->sim.rc.rc_us[2], (unsigned)ctx->sim.rc.rc_us[4], ctx->hid_hotplug_devices,
         ctx->hid_hotplug_selected, ctx->hid_hotplug_keyboard, ctx->hid_hotplug_manual_kb,

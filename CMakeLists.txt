@@ -616,7 +616,7 @@ if(NOT EMSCRIPTEN)
     src/app/app_level_colliders.c
     src/app/app_bf_bridge.c)
   target_include_directories(mt_app PRIVATE src/app src/render src/platform src/ui
-    src/platform/hid src/core/physics)
+    src/platform/hid src/core/physics src/fc_sitl/bf_host)
   target_link_libraries(mt_app PRIVATE render_retro video_link camera
     core_physics fc_sitl core_math mt_api mt_window_sdl ui_layer platform_hid)
   target_compile_definitions(mt_app PRIVATE
@@ -1105,6 +1105,20 @@ if(MT_BUILD_TESTS)
     target_compile_options(test_app_graphics PRIVATE ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME app_graphics_unit COMMAND test_app_graphics)
+  # T-144: settings_calibration.json v2 по устройствам, миграция v1, ключи и политика.
+  add_executable(test_app_calibration
+    tests/unit/test_app_calibration.c
+    src/app/app_settings.c
+    src/app/app_graphics.c)
+  target_include_directories(test_app_calibration PRIVATE src/app src/ui src/platform/hid
+    src/fc_sitl/bf_host "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(test_app_calibration PRIVATE ui_layer core_math platform_hid)
+  set_target_properties(test_app_calibration PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_app_calibration PRIVATE ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME app_calibration_unit COMMAND test_app_calibration)
   # T-102: горячий TCP/MSP-мост Betaflight Configurator (app_bf_bridge):
   # cleanroom/stub — недоступен; betaflight — реальный loopback TCP + MSP.
   add_executable(test_app_bf_bridge

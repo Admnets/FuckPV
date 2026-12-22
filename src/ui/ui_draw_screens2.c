@@ -811,6 +811,100 @@ static float ui_s2_draw_gfx_notes(struct ui_ctx *ctx, float xv, float yv, float 
     return h;
 }
 
+/* T-144: статус калибровки активного пульта + предупреждение о центре/триме. */
+static float ui_s2_draw_cal_status(struct ui_ctx *ctx, float xv, float yv, float wv) {
+    const char *st_key = "cal.status_exempt";
+    uint32_t st_col = UI_COL_DIM;
+    float inner_w = wv - 24.0f;
+    float h;
+    float y;
+    int sl;
+    int cl = 0;
+    int hl = 0;
+    int shl = 0;
+    if (ctx->hid_cal_state == UI_CAL_STATE_EXEMPT && !ctx->hid_center_warn && !ctx->hid_cal_shared)
+        return 0.0f;
+    switch (ctx->hid_cal_state) {
+    case UI_CAL_STATE_REQUIRED:
+        st_key = "cal.status_required";
+        st_col = UI_COL_ERR;
+        break;
+    case UI_CAL_STATE_OK:
+        st_key = "cal.status_ok";
+        st_col = UI_COL_OK;
+        break;
+    case UI_CAL_STATE_SHARED:
+        st_key = "cal.status_shared";
+        st_col = UI_COL_WARN;
+        break;
+    default:
+        st_key = "cal.status_exempt";
+        st_col = UI_COL_DIM;
+        break;
+    }
+    sl = ui_d_wrap_count(ctx, ui_tr(ctx, st_key), inner_w, 1);
+    if (sl < 1)
+        sl = 1;
+    if (ctx->hid_center_warn) {
+        cl = ui_d_wrap_count(ctx, ui_tr(ctx, "cal.warn_center"), inner_w, 1);
+        if (cl < 1)
+            cl = 1;
+    }
+    if (ctx->hid_cal_state == UI_CAL_STATE_REQUIRED) {
+        hl = ui_d_wrap_count(ctx, ui_tr(ctx, "cal.status_required_hint"), inner_w, 1);
+        if (hl < 1)
+            hl = 1;
+    }
+    if (ctx->hid_cal_state == UI_CAL_STATE_SHARED) {
+        shl = ui_d_wrap_count(ctx, ui_tr(ctx, "cal.status_shared_tip"), inner_w, 1);
+        if (shl < 1)
+            shl = 1;
+    }
+    h = 8.0f + 18.0f + 4.0f + (float)sl * 18.0f;
+    if (cl > 0)
+        h += (float)cl * 18.0f;
+    if (shl > 0)
+        h += (float)shl * 18.0f + 2.0f;
+    if (hl > 0)
+        h += (float)hl * 18.0f;
+    if (ctx->hid_cal_label[0] != '\0')
+        h += 16.0f;
+    h += 8.0f;
+    if (yv + h > 618.0f)
+        h = 618.0f - yv;
+    if (h < 30.0f)
+        return 0.0f;
+    ui_d_well(ctx, xv, yv, wv, h);
+    ui_d_text(ctx, xv + 12.0f, yv + 8.0f, ui_tr(ctx, "set.cal_status_title"), 1, UI_COL_CYAN,
+              UI_LAYER_CONTENT, 0);
+    y = yv + 30.0f;
+    y += ui_d_text_wrap(ctx, xv + 12.0f, y, inner_w, ui_tr(ctx, st_key), 1, st_col,
+                        UI_LAYER_CONTENT, 0);
+    if (ctx->hid_center_warn && y + 18.0f <= yv + h) {
+        y += ui_d_text_wrap(ctx, xv + 12.0f, y, inner_w, ui_tr(ctx, "cal.warn_center"), 1,
+                            UI_COL_WARN, UI_LAYER_CONTENT, 0);
+    }
+    if (ctx->hid_cal_state == UI_CAL_STATE_SHARED && y + 18.0f <= yv + h) {
+        y += ui_d_text_wrap(ctx, xv + 12.0f, y, inner_w, ui_tr(ctx, "cal.status_shared_tip"), 1,
+                            UI_COL_WARN, UI_LAYER_CONTENT, 0) +
+             2.0f;
+    }
+    if (ctx->hid_cal_state == UI_CAL_STATE_REQUIRED && y + 18.0f <= yv + h) {
+        y += ui_d_text_wrap(ctx, xv + 12.0f, y, inner_w, ui_tr(ctx, "cal.status_required_hint"), 1,
+                            UI_COL_DIM, UI_LAYER_CONTENT, 0);
+    }
+    if (ctx->hid_cal_label[0] != '\0' && y + 14.0f <= yv + h) {
+        char lab[160];
+        lab[0] = '\0';
+        ui_s2_cat(lab, sizeof(lab), ui_tr(ctx, "cal.device"));
+        ui_s2_cat(lab, sizeof(lab), ": ");
+        ui_s2_cat(lab, sizeof(lab), ctx->hid_cal_label);
+        ui_d_text_clip(ctx, xv + 12.0f, y, inner_w, lab, 1, UI_COL_DIM, UI_LAYER_CONTENT, 0, 0u,
+                       NULL);
+    }
+    return h;
+}
+
 /* ------------------------------------------------------------------ SETTINGS */
 
 void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
@@ -905,8 +999,14 @@ void ui_d_screen_settings(struct ui_ctx *ctx, const ui_state *st, const ui_frame
             ui_d_text_clip(ctx, x + 12.0f + kw + 8.0f, yy + 2.0f, w - 24.0f - kw - 12.0f,
                            ui_tr(ctx, bl[i]), 1, UI_COL_HI, UI_LAYER_CONTENT, 0, 0u, NULL);
         }
-        ui_d_note_box(ctx, 740.0f, y + hbox + 12.0f, 452.0f, ui_tr(ctx, "set.input_note_title"),
-                      ui_tr(ctx, "set.input_note"));
+        {
+            float nh2 =
+                ui_d_note_box(ctx, 740.0f, y + hbox + 12.0f, 452.0f,
+                              ui_tr(ctx, "set.input_note_title"), ui_tr(ctx, "set.input_note"));
+            float sy = y + hbox + 12.0f + nh2 + 8.0f;
+            if (sy < 600.0f)
+                (void)ui_s2_draw_cal_status(ctx, 740.0f, sy, 452.0f);
+        }
     } else {
         float nh = ui_d_note_box(ctx, 740.0f, 146.0f, 452.0f, ui_tr(ctx, note_titles[tab]),
                                  ui_tr(ctx, note_bodies[tab]));
@@ -961,7 +1061,7 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
     const char *inst_key = inst_keys[step];
     hid_profile prof;
     int have_prof;
-    char buf[96], right[96];
+    char buf[96], right[160];
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
     int mode = st->stick_mode;
     if (step == 3) {
@@ -998,6 +1098,13 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
     ui_s2_cat(right, sizeof(right), ui_s2_device_label(ctx, st));
     ui_s2_cat(right, sizeof(right), " · ");
     ui_s2_cat(right, sizeof(right), ui_mode_str(st->stick_mode));
+    if (ctx->hid_cal_state == UI_CAL_STATE_REQUIRED) {
+        ui_s2_cat(right, sizeof(right), " · ");
+        ui_s2_cat(right, sizeof(right), ui_tr(ctx, "cal.hdr_required"));
+    } else if (ctx->hid_cal_state == UI_CAL_STATE_SHARED) {
+        ui_s2_cat(right, sizeof(right), " · ");
+        ui_s2_cat(right, sizeof(right), ui_tr(ctx, "cal.hdr_shared"));
+    }
     ui_d_header(ctx, st, "cal.title", step_keys[step], right);
     ui_d_panel(ctx, 64.0f, 98.0f, 340.0f, 524.0f);
     ui_d_text(ctx, 92.0f, 116.0f, ui_tr(ctx, "cal.steps"), 1, UI_COL_OK, UI_LAYER_CONTENT, 0);
@@ -1224,6 +1331,9 @@ void ui_d_screen_calibration(struct ui_ctx *ctx, const ui_state *st, const ui_fr
     }
     ui_d_kv(ctx, 960.0f, 288.0f, 232.0f, ui_tr(ctx, "cal.save_file"),
             ui_tr(ctx, "cal.save_file_value"), UI_COL_HI, 1);
+    if (ctx->hid_center_warn)
+        (void)ui_d_text_wrap(ctx, 960.0f, 308.0f, 232.0f, ui_tr(ctx, "cal.warn_center_short"), 1,
+                             UI_COL_WARN, UI_LAYER_CONTENT, 0);
     for (i = 0; i < 4; i++) {
         float y = 340.0f + (float)i * 46.0f;
         ui_d_button(ctx, 956.0f, y, 240.0f, 38.0f, ui_tr(ctx, btn_keys[i]),

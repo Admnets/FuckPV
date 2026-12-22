@@ -937,3 +937,66 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `docs/STATUS.md`, `docs/ORCHESTRATOR_LOG.md`, `include/mt_api/*`, `research/`
   не менялись; новых ADR не потребовалось (использованы приватные механизмы
   ADR-040).
+
+### T-144 (2026-12-21): калибровка HID по устройствам и блокировка неоткалиброванного пульта
+
+- **Формат `settings_calibration.json` v2 (`app_settings.c/.h`):**
+  `$schema="urn:fuckpv:schema:settings_calibration:v2"`, `format_version: 2`,
+  `devices: { "<key>": { kind, shared, label, serial, vendor_id, product_id,
+  usage_page, usage, descriptor_hash, path, axes: { roll|pitch|yaw|throttle: {...} } } }`.
+  Сохранение сливает запись активного устройства с записями других устройств
+  (до 32, атомарно `.tmp`); ключ — из `hid__device_key_active`/`hid__device_test_key`.
+  Старые одиночные файлы v1 (root `axes`) читаются и мигрируют в v2 под ключ
+  активного устройства; миграция старого имени `calibration_settings.json` сохранена.
+  Битый/неподдерживаемый JSON — ошибка без изменения профиля (`calibration ignored`).
+- **Ключ устройства:** уникальный `serial`; иначе fallback VID:PID+usage+hash HID
+  report descriptor; без дескриптора — VID:PID+usage+hash device path (см.
+  `platform_hid.md` §8). Одинаковые пульты без уникального serial делят запись
+  (`shared=true`) — UI показывает предупреждение; это осознанное ограничение.
+- **Блокировка до калибровки (`mt_app.c`):** для физического HID-пульта
+  (`hid__device_calibration_required()`) управление разрешено только при полной
+  калибровке активного ключа (`app_settings_calibration_profile_complete` +
+  найденная запись/калибровка сессии). Иначе `sim_step_tick` подставляет безопасный
+  нейтральный RC-кадр (центр, газ 1000, aux 1000), а `UI_REQ_START_FLIGHT`/
+  `UI_REQ_RESUME_FLIGHT` блокируются (`FLIGHT_BLOCKED reason=calibration_required`).
+  UI (включая мастер калибровки) остаётся доступен; после сохранения калибровки
+  блокировка снимается без перезапуска (`CAL_STATE ... blocked=0`). Сброс калибровки
+  снова блокирует пульт.
+- **Исключения:** клавиатура, виртуальный/REPLAY, WebHID/Gamepad и
+  синтетический/тестовый ввод не блокируются (`cal_required=0`, `cal_blocked=0`);
+  существующие e2e остаются зелёными. Для проверки политики без реального пульта
+  сценарии `calib`/`calblock` явно включают `hid_cal_force_required` (тестовый режим,
+  ключ `test:default`); обычные сценарии не затронуты.
+- **T-145:** при hot-plug переключении/отключении активного устройства приложение
+  перезагружает калибровку по ключу (`app_hid_calibration_reload`, лог
+  `CALIBRATION_SWITCHED`), используя `hid__hotplug_device_key`/кэш descriptor hash.
+  Полный hot plug/переподключение не реализовывался (T-145).
+- **Предупреждение о центре/триме:** `app_settings_calibration_center_nonzero()`
+  использует `fc_parity_center_nonzero()` (отклонение центра/трима RC > ±2 мкс, либо
+  калиброванный центр смещён от середины диапазона) и передаётся в UI через
+  `ui_cal_state_set(..., center_warn, ...)`; в логе/сводке — `cal_center_warn=1`.
+- **Сценарии/сводка:** новый `--scenario calblock` (60 кадров): попытка старта полёта
+  на неоткалиброванном пульте → `FLIGHT_BLOCKED`; на откалиброванном (тот же
+  `settings_calibration.json`) → `FLIGHT_START`. В сводке `mt_app: OK` добавлены
+  `cal_required`, `cal_valid`, `cal_blocked`, `cal_found`, `cal_shared`,
+  `cal_center_warn`, `cal_blocked_ticks`, `cal_flight_blocked`, `cal_key`, `cal_kind`;
+  лог `CALIBRATION_LOADED` дополнен `key/kind/shared/complete`.
+- **Тесты:** новый `tests/unit/test_app_calibration.c` (ctest
+  `app_calibration_unit`, 62 проверки: запись/чтение нескольких устройств по serial,
+  fallback shared, миграция v1→v2, полнота/неполнота, предупреждение центра/трима,
+  битый JSON). `tests/tooling/test_mt_app.py`: обновлены проверки формата v2 +
+  добавлены calib unblock, v1-миграция, calblock fresh/calibrated, исключения
+  keyboard/stage4/hotplug (e2e PASS). `platform_hid_unit`, `ui_layer_unit` PASS.
+- **Проверки (Windows x64, clang-cl 20.1.8 + lld-link, headless `MT_ENABLE_SDL=OFF`,
+  `MT_FC_BACKEND=cleanroom`):** полный `ctest -LE "slow|level"` — **63/63 PASS**
+  (2 skipped по дизайну: `mt_app_gl_smoke` без SDL и
+  `flight_control_parity_compare_fast` без peer); `check_deps` OK (14),
+  `check_flags` OK (32, clang-cl), `check_symbols` OK (9 библиотек, 77723 инструкции),
+  `check_mojibake` OK (705 файлов), `git diff --check` чисто. Betaflight-сборка
+  локально не запускалась: submodule `third_party/betaflight` в worktree не
+  инициализирован; CI не проверялся по указанию PO (один прогон после T-144/T-145/T-135).
+- **Границы:** `include/mt_api/*`, `research/`, `docs/STATUS.md`,
+  `docs/ORCHESTRATOR_LOG.md` не менялись; ADR не требовался (внутреннее API
+  `platform_hid_internal.h`, приватный UI-канал `ui_ext.h`). Реальный Radiomaster
+  Pocket/живой HIDAPI-путь в среде без пульта не проверялся; одинаковые пульты без
+  уникального serial делят запись калибровки.
