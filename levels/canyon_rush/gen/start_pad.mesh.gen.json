@@ -1,0 +1,25 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "terrain",
+  "id": "levels/canyon_rush/meshes/start_pad",
+  "seed": 18400,
+  "vertex_format": "world",
+  "lod": 1,
+  "params": {
+    "origin_m": [
+      -94.0,
+      20.0
+    ],
+    "size_m": [
+      20.0,
+      20.0
+    ],
+    "base_y_m": 0.02,
+    "amp_m": 0.0,
+    "cells": [
+      1,
+      1
+    ],
+    "tile_m": 4.0
+  }
+}

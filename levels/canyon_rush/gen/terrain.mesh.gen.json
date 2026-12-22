@@ -1,0 +1,116 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "terrain",
+  "id": "levels/canyon_rush/meshes/terrain",
+  "seed": 20261222,
+  "vertex_format": "world",
+  "lod": 1,
+  "params": {
+    "origin_m": [
+      -100.0,
+      -100.0
+    ],
+    "size_m": [
+      200.0,
+      200.0
+    ],
+    "base_y_m": 0.0,
+    "amp_m": 30.0,
+    "feature_m": 62.0,
+    "freq": 3.1,
+    "octaves": 4,
+    "gain": 0.55,
+    "ridged_mix": 0.62,
+    "flatten": [
+      {
+        "cx_m": -84.0,
+        "cz_m": 30.0,
+        "radius_m": 15.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -64.0,
+        "cz_m": 22.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -46.0,
+        "cz_m": 30.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -32.0,
+        "cz_m": 12.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -14.0,
+        "cz_m": -2.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 6.0,
+        "cz_m": -12.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 22.0,
+        "cz_m": 2.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 36.0,
+        "cz_m": 20.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 54.0,
+        "cz_m": 18.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 66.0,
+        "cz_m": -2.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 78.0,
+        "cz_m": -18.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 92.0,
+        "cz_m": -6.0,
+        "radius_m": 10.0,
+        "blend_m": 9.0,
+        "target_y_m": 0.0
+      }
+    ],
+    "cells": [
+      96,
+      96
+    ],
+    "tile_m": 12.0
+  }
+}

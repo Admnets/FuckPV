@@ -1,0 +1,15 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/canyon_rush/meshes/pole_4m",
+  "type": "pole",
+  "seed": 18302,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 0.06,
+    "height_m": 3.4,
+    "sides": 6,
+    "cap": true,
+    "tile_m": 1.0
+  }
+}

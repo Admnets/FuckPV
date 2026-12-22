@@ -1,0 +1,14 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/canyon_rush/meshes/rubble",
+  "type": "rubble",
+  "seed": 18312,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "count": 6,
+    "radius_m": 1.4,
+    "size_m": 0.5,
+    "seed": 18312
+  }
+}

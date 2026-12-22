@@ -1,0 +1,3058 @@
+{
+  "format_version": "1.1",
+  "meta": {
+    "id": "canyon_rush",
+    "name": "Canyon Rush: Krasnyy Kanon",
+    "mode": "freestyle",
+    "author": "mtool",
+    "license": "CC0-1.0",
+    "description": "Природное ущелье с извилистым коридором в террейне, четырьмя каменными арками, флагами на столбах, деревьями и валунами на склонах. Freestyle, без таймера.",
+    "created": "2026-12-22",
+    "modified": "2026-12-22",
+    "difficulty": 3,
+    "tags": [
+      "freestyle",
+      "canyon",
+      "outdoor",
+      "terrain"
+    ],
+    "class": "5inch_freestyle",
+    "preview_camera": {
+      "position": [
+        -90.0,
+        8.0,
+        38.0
+      ],
+      "yaw_deg": 58.39,
+      "pitch_deg": -9.3,
+      "fov_h_deg": 100.0,
+      "cam_tilt_deg": 0.0
+    },
+    "build": {
+      "lightmap_quality": "normal",
+      "bake_bounce": 1,
+      "detail_props": false,
+      "merge_static_props": false
+    }
+  },
+  "world": {
+    "bounds": {
+      "min": [
+        -100.0,
+        -4.0,
+        -100.0
+      ],
+      "max": [
+        100.0,
+        50.0,
+        100.0
+      ]
+    },
+    "geometry_mode": "grid",
+    "grid": {
+      "cell_size_m": 40.0,
+      "pvs_mode": "none",
+      "pvs_eye_height_m": 1.5
+    },
+    "sky": {
+      "kind": "gradient",
+      "zenith_color": [
+        0.22,
+        0.32,
+        0.55
+      ],
+      "horizon_color": [
+        0.95,
+        0.55,
+        0.3
+      ],
+      "ground_color": [
+        0.4,
+        0.22,
+        0.14
+      ],
+      "sun": {
+        "direction": [
+          -0.557,
+          0.371,
+          0.745
+        ],
+        "color": [
+          1.0,
+          0.72,
+          0.45
+        ],
+        "intensity": 2.2,
+        "angular_radius_deg": 1.0,
+        "disc": true
+      },
+      "clouds": {
+        "coverage": 0.25,
+        "scale": 1.4,
+        "speed_m_s": 2.5,
+        "height_m": 1000.0
+      },
+      "stars": false
+    },
+    "fog": {
+      "mode": "linear",
+      "color": [
+        0.82,
+        0.52,
+        0.36
+      ],
+      "start_m": 70.0,
+      "end_m": 210.0,
+      "density": 0.005,
+      "height_falloff": 0.3,
+      "ground_z": 0.0
+    },
+    "ambient": {
+      "color": [
+        0.28,
+        0.24,
+        0.26
+      ],
+      "intensity": 1.0
+    },
+    "lightmap": {
+      "page_size": 512,
+      "format": "rgb565",
+      "max_pages": 8,
+      "default_luxels_per_meter": 6.0,
+      "overbright_scale": 2.0,
+      "bounce": 1
+    },
+    "out_of_bounds": {
+      "enabled": true,
+      "hard_wall": true,
+      "warning_distance_m": 8.0,
+      "warning_message_key": "oob.return_to_bounds",
+      "respawn_after_s": 8.0,
+      "respawn_point": "sp_respawn"
+    },
+    "detail_props": {
+      "enabled": false
+    },
+    "wind_volumes": []
+  },
+  "static_geometry": [
+    {
+      "id": "sg_terrain",
+      "mesh": "mesh://levels/canyon_rush/meshes/terrain.mtmesh",
+      "material": {
+        "id": "mat://shared/terrain_ground",
+        "variant": "vertexlit",
+        "diffuse": "tex://shared/terrain_atlas.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          0.9,
+          0.56,
+          0.4,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "vertex",
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_start_pad",
+      "mesh": "mesh://levels/canyon_rush/meshes/start_pad.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/start_slab",
+        "variant": "lightmap",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          0.86,
+          0.68,
+          0.52,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "bake",
+        "luxels_per_meter": 6.0,
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_arch_1",
+      "mesh": "mesh://levels/canyon_rush/meshes/arch_1.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "vertexlit",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          0.86,
+          0.62,
+          0.45,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "vertex",
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_arch_2",
+      "mesh": "mesh://levels/canyon_rush/meshes/arch_2.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "vertexlit",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          0.86,
+          0.62,
+          0.45,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "vertex",
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_arch_3",
+      "mesh": "mesh://levels/canyon_rush/meshes/arch_3.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "vertexlit",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          0.86,
+          0.62,
+          0.45,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "vertex",
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    },
+    {
+      "id": "sg_arch_4",
+      "mesh": "mesh://levels/canyon_rush/meshes/arch_4.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "vertexlit",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "detail": "tex://shared/detail_noise.mttex",
+        "tint": [
+          0.86,
+          0.62,
+          0.45,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "lightmap": {
+        "mode": "vertex",
+        "cast_shadow": true,
+        "receive_shadow": true
+      },
+      "collision": "none",
+      "flags": []
+    }
+  ],
+  "props": [
+    {
+      "id": "pr_pole_01",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -64.0,
+          0.0,
+          12.4
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865476,
+          0.0,
+          0.7071067811865476
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_01",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -64.0,
+          2.55,
+          12.4
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865476,
+          0.0,
+          0.7071067811865476
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_02",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -64.0,
+          0.0,
+          31.6
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865476,
+          0.0,
+          0.7071067811865476
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_02",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -64.0,
+          2.55,
+          31.6
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865476,
+          0.0,
+          0.7071067811865476
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_03",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -19.126,
+          0.0,
+          -10.117
+        ],
+        "rotation": [
+          0.0,
+          0.8757833611653003,
+          0.0,
+          0.4827043653272769
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_03",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -19.126,
+          2.55,
+          -10.117
+        ],
+        "rotation": [
+          0.0,
+          0.8757833611653003,
+          0.0,
+          0.4827043653272769
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_04",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -8.874,
+          0.0,
+          6.117
+        ],
+        "rotation": [
+          0.0,
+          0.8757833611653003,
+          0.0,
+          0.4827043653272769
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_04",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -8.874,
+          2.55,
+          6.117
+        ],
+        "rotation": [
+          0.0,
+          0.8757833611653003,
+          0.0,
+          0.4827043653272769
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_05",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          40.293,
+          0.0,
+          11.413
+        ],
+        "rotation": [
+          0.0,
+          0.5257311121191336,
+          0.0,
+          0.85065080835204
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_05",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          40.293,
+          2.55,
+          11.413
+        ],
+        "rotation": [
+          0.0,
+          0.5257311121191336,
+          0.0,
+          0.85065080835204
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_06",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          31.707,
+          0.0,
+          28.587
+        ],
+        "rotation": [
+          0.0,
+          0.5257311121191336,
+          0.0,
+          0.85065080835204
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_06",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          31.707,
+          2.55,
+          28.587
+        ],
+        "rotation": [
+          0.0,
+          0.5257311121191336,
+          0.0,
+          0.85065080835204
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_07",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          76.54,
+          0.0,
+          -27.488
+        ],
+        "rotation": [
+          0.0,
+          0.7589654749242356,
+          0.0,
+          0.6511308684688735
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_07",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          76.54,
+          2.55,
+          -27.488
+        ],
+        "rotation": [
+          0.0,
+          0.7589654749242356,
+          0.0,
+          0.6511308684688735
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_pole_08",
+      "mesh": "mesh://levels/canyon_rush/meshes/pole_4m.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/wood",
+        "variant": "prop",
+        "diffuse": "tex://shared/wood_planks.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          79.46,
+          0.0,
+          -8.512
+        ],
+        "rotation": [
+          0.0,
+          0.7589654749242356,
+          0.0,
+          0.6511308684688735
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_flag_08",
+      "mesh": "mesh://levels/canyon_rush/meshes/flag.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/flag",
+        "variant": "prop",
+        "diffuse": "tex://shared/flag_cloth_red.mttex",
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          79.46,
+          2.55,
+          -8.512
+        ],
+        "rotation": [
+          0.0,
+          0.7589654749242356,
+          0.0,
+          0.6511308684688735
+        ]
+      },
+      "static": false,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      },
+      "animation": {
+        "kind": "flag",
+        "amplitude_m": 0.1,
+        "frequency_hz": 1.3
+      }
+    },
+    {
+      "id": "pr_tree_01",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -86.971,
+          2.11,
+          11.802
+        ],
+        "rotation": [
+          0.0,
+          0.8280603346224944,
+          0.0,
+          0.5606389945632417
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_02",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -70.63,
+          16.993,
+          52.655
+        ],
+        "rotation": [
+          0.0,
+          0.8280603346224944,
+          0.0,
+          0.5606389945632417
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_03",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -60.0,
+          6.364,
+          40.0
+        ],
+        "rotation": [
+          0.0,
+          0.8949343616020251,
+          0.0,
+          0.4461978131098087
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_04",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -60.0,
+          8.178,
+          -12.0
+        ],
+        "rotation": [
+          0.0,
+          0.8949343616020251,
+          0.0,
+          0.4461978131098087
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_05",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -36.813,
+          5.439,
+          45.988
+        ],
+        "rotation": [
+          0.0,
+          0.999925369660452,
+          0.0,
+          -0.012217000835247235
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_06",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -52.323,
+          13.657,
+          -3.645
+        ],
+        "rotation": [
+          0.0,
+          0.999925369660452,
+          0.0,
+          -0.012217000835247235
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_07",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -16.444,
+          16.163,
+          21.899
+        ],
+        "rotation": [
+          0.0,
+          0.838670567945424,
+          0.0,
+          -0.5446390350150271
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_08",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -53.213,
+          9.006,
+          -14.87
+        ],
+        "rotation": [
+          0.0,
+          0.838670567945424,
+          0.0,
+          -0.5446390350150271
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_09",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -1.006,
+          13.238,
+          11.083
+        ],
+        "rotation": [
+          0.0,
+          0.7052531588616175,
+          0.0,
+          -0.7089555570807735
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_10",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -28.774,
+          15.054,
+          -32.883
+        ],
+        "rotation": [
+          0.0,
+          0.7052531588616175,
+          0.0,
+          -0.7089555570807735
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_11",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          12.847,
+          16.584,
+          -37.399
+        ],
+        "rotation": [
+          0.0,
+          0.7150829789516675,
+          0.0,
+          -0.6990395791467097
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_12",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          6.221,
+          12.276,
+          22.234
+        ],
+        "rotation": [
+          0.0,
+          0.7150829789516675,
+          0.0,
+          -0.6990395791467097
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_13",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          43.704,
+          13.104,
+          -12.864
+        ],
+        "rotation": [
+          0.0,
+          0.7360970871197344,
+          0.0,
+          -0.6768759696826606
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_tree_14",
+      "mesh": "mesh://levels/canyon_rush/meshes/tree.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -0.069,
+          10.763,
+          28.172
+        ],
+        "rotation": [
+          0.0,
+          0.7360970871197344,
+          0.0,
+          -0.6768759696826606
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_01",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -71.101,
+          7.864,
+          43.727
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_02",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -57.5,
+          14.814,
+          2.5
+        ],
+        "rotation": [
+          0.0,
+          0.44619781310980877,
+          0.0,
+          0.8949343616020251
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_03",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -57.5,
+          9.095,
+          -13.5
+        ],
+        "rotation": [
+          0.0,
+          0.44619781310980877,
+          0.0,
+          0.8949343616020251
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_04",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -47.437,
+          17.282,
+          2.49
+        ],
+        "rotation": [
+          0.0,
+          0.7986355100472928,
+          0.0,
+          0.6018150231520484
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_05",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -39.399,
+          14.667,
+          -5.056
+        ],
+        "rotation": [
+          0.0,
+          0.9832549075639546,
+          0.0,
+          0.18223552549214744
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_06",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -50.713,
+          8.542,
+          -16.37
+        ],
+        "rotation": [
+          0.0,
+          0.9832549075639546,
+          0.0,
+          0.18223552549214744
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_07",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -22.002,
+          15.118,
+          -27.619
+        ],
+        "rotation": [
+          0.0,
+          0.9612616959383189,
+          0.0,
+          -0.27563735581699905
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_08",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          14.463,
+          15.573,
+          -30.948
+        ],
+        "rotation": [
+          0.0,
+          0.7372773368101241,
+          0.0,
+          -0.6755902076156602
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_09",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          8.721,
+          11.592,
+          20.734
+        ],
+        "rotation": [
+          0.0,
+          0.7372773368101241,
+          0.0,
+          -0.6755902076156602
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_10",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          8.268,
+          11.602,
+          21.201
+        ],
+        "rotation": [
+          0.0,
+          0.3583679495453002,
+          0.0,
+          -0.9335804264972017
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_11",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          30.45,
+          8.885,
+          43.544
+        ],
+        "rotation": [
+          0.0,
+          0.09584575252022398,
+          0.0,
+          0.9953961983671789
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_12",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          44.35,
+          12.148,
+          -6.832
+        ],
+        "rotation": [
+          0.0,
+          0.5299192642332049,
+          0.0,
+          0.848048096156426
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_13",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          49.085,
+          12.463,
+          -21.25
+        ],
+        "rotation": [
+          0.0,
+          0.8526401643540922,
+          0.0,
+          0.5224985647159489
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_bush_14",
+      "mesh": "mesh://levels/canyon_rush/meshes/bush.mtmesh",
+      "material": {
+        "id": "mat://shared/foliage_atlas",
+        "variant": "masked",
+        "diffuse": "tex://shared/foliage_atlas.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          80.5,
+          18.36,
+          -45.806
+        ],
+        "rotation": [
+          0.0,
+          0.9961946980917455,
+          0.0,
+          0.08715574274765814
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_01",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -48.327,
+          0.0,
+          22.555
+        ],
+        "rotation": [
+          0.0,
+          0.9993908270190958,
+          0.0,
+          -0.034899496702500955
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_01",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -48.744,
+          0.0,
+          21.219
+        ],
+        "rotation": [
+          0.0,
+          0.8746197071393957,
+          0.0,
+          0.4848096202463371
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_02",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -43.673,
+          0.0,
+          37.445
+        ],
+        "rotation": [
+          0.0,
+          0.7313537016191705,
+          0.0,
+          0.6819983600624985
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_02",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -43.256,
+          0.0,
+          38.781
+        ],
+        "rotation": [
+          0.0,
+          0.8746197071393957,
+          0.0,
+          0.4848096202463371
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_03",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -37.515,
+          0.0,
+          6.485
+        ],
+        "rotation": [
+          0.0,
+          0.9025852843498607,
+          0.0,
+          -0.4305110968082949
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_03",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -38.505,
+          0.0,
+          5.495
+        ],
+        "rotation": [
+          0.0,
+          0.9996573249755573,
+          0.0,
+          -0.026176948307873017
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_04",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -26.485,
+          0.0,
+          17.515
+        ],
+        "rotation": [
+          0.0,
+          0.9426414910921784,
+          0.0,
+          0.3338068592337709
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_04",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          -25.495,
+          0.0,
+          18.505
+        ],
+        "rotation": [
+          0.0,
+          0.9996573249755573,
+          0.0,
+          -0.026176948307873017
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_05",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          6.861,
+          0.0,
+          -19.752
+        ],
+        "rotation": [
+          0.0,
+          0.30070579950427334,
+          0.0,
+          -0.9537169507482268
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_05",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          7.016,
+          0.0,
+          -21.144
+        ],
+        "rotation": [
+          0.0,
+          0.4617486132350339,
+          0.0,
+          -0.8870108331782217
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_06",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          5.139,
+          0.0,
+          -4.248
+        ],
+        "rotation": [
+          0.0,
+          0.8870108331782218,
+          0.0,
+          -0.4617486132350338
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_06",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          4.984,
+          0.0,
+          -2.856
+        ],
+        "rotation": [
+          0.0,
+          0.4617486132350339,
+          0.0,
+          -0.8870108331782217
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_07",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          27.69,
+          0.0,
+          -3.335
+        ],
+        "rotation": [
+          0.0,
+          0.10452846326765347,
+          0.0,
+          0.9945218953682733
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_07",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          28.712,
+          0.0,
+          -4.292
+        ],
+        "rotation": [
+          0.0,
+          0.052335956242943835,
+          0.0,
+          0.9986295347545738
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_08",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          16.31,
+          0.0,
+          7.335
+        ],
+        "rotation": [
+          0.0,
+          0.6293203910498374,
+          0.0,
+          -0.7771459614569709
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_08",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          15.288,
+          0.0,
+          8.292
+        ],
+        "rotation": [
+          0.0,
+          0.052335956242943835,
+          0.0,
+          0.9986295347545738
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_09",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          49.387,
+          0.0,
+          11.71
+        ],
+        "rotation": [
+          0.0,
+          0.7986355100472928,
+          0.0,
+          0.6018150231520484
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_09",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          48.559,
+          0.0,
+          10.581
+        ],
+        "rotation": [
+          0.0,
+          0.898794046299167,
+          0.0,
+          0.43837114678907746
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_10",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          58.613,
+          0.0,
+          24.29
+        ],
+        "rotation": [
+          0.0,
+          0.13917310096006544,
+          0.0,
+          0.9902680687415704
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_10",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          59.441,
+          0.0,
+          25.419
+        ],
+        "rotation": [
+          0.0,
+          0.898794046299167,
+          0.0,
+          0.43837114678907746
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_11",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          59.51,
+          0.0,
+          -6.327
+        ],
+        "rotation": [
+          0.0,
+          0.9723699203976766,
+          0.0,
+          0.23344536385590547
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_11",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          58.345,
+          0.0,
+          -7.103
+        ],
+        "rotation": [
+          0.0,
+          0.996917333733128,
+          0.0,
+          -0.07845909572784487
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_rubble_12",
+      "mesh": "mesh://levels/canyon_rush/meshes/rubble.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/rock",
+        "variant": "prop",
+        "diffuse": "tex://shared/concrete_raw.mttex",
+        "tint": [
+          0.78,
+          0.58,
+          0.44,
+          1.0
+        ],
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          72.49,
+          0.0,
+          2.327
+        ],
+        "rotation": [
+          0.0,
+          0.5224985647159488,
+          0.0,
+          0.8526401643540923
+        ]
+      },
+      "static": true,
+      "shadow": "blob",
+      "collider": {
+        "type": "none"
+      }
+    },
+    {
+      "id": "pr_weeds_12",
+      "mesh": "mesh://levels/canyon_rush/meshes/weeds.mtmesh",
+      "material": {
+        "id": "mat://canyon_rush/weeds",
+        "variant": "masked",
+        "diffuse": "tex://shared/weeds.mttex",
+        "alpha_ref": 0.5,
+        "uv_scale": [
+          1.0,
+          1.0
+        ]
+      },
+      "transform": {
+        "position": [
+          73.655,
+          0.0,
+          3.103
+        ],
+        "rotation": [
+          0.0,
+          0.996917333733128,
+          0.0,
+          -0.07845909572784487
+        ]
+      },
+      "static": true,
+      "shadow": "none",
+      "collider": {
+        "type": "none"
+      }
+    }
+  ],
+  "gates": [],
+  "checkpoints": [],
+  "spawn_points": [
+    {
+      "id": "sp_free_start",
+      "kind": "freestyle",
+      "drone_class": "5inch_freestyle",
+      "transform": {
+        "position": [
+          -84.0,
+          1.2,
+          30.0
+        ],
+        "rotation": [
+          0.0,
+          -0.5606288093051839,
+          0.0,
+          0.8280672304692728
+        ]
+      },
+      "altitude_agl_m": 1.2,
+      "clearance_check": true
+    },
+    {
+      "id": "sp_respawn",
+      "kind": "respawn",
+      "drone_class": "5inch_freestyle",
+      "transform": {
+        "position": [
+          -84.0,
+          2.4,
+          30.0
+        ],
+        "rotation": [
+          0.0,
+          -0.5606288093051839,
+          0.0,
+          0.8280672304692728
+        ]
+      },
+      "altitude_agl_m": 2.4,
+      "clearance_check": true
+    }
+  ],
+  "triggers": [],
+  "colliders": [
+    {
+      "id": "col_ground",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          -0.5,
+          0.0
+        ]
+      },
+      "half_extents": [
+        100.0,
+        0.5,
+        100.0
+      ],
+      "material": {
+        "friction": 0.85,
+        "restitution": 0.08,
+        "surface": "dirt"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_n",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          25.0,
+          -96.0
+        ]
+      },
+      "half_extents": [
+        97.0,
+        25.0,
+        1.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_s",
+      "type": "box",
+      "transform": {
+        "position": [
+          0.0,
+          25.0,
+          96.0
+        ]
+      },
+      "half_extents": [
+        97.0,
+        25.0,
+        1.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_w",
+      "type": "box",
+      "transform": {
+        "position": [
+          -96.0,
+          25.0,
+          0.0
+        ]
+      },
+      "half_extents": [
+        1.0,
+        25.0,
+        95.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    },
+    {
+      "id": "col_wall_e",
+      "type": "box",
+      "transform": {
+        "position": [
+          96.0,
+          25.0,
+          0.0
+        ]
+      },
+      "half_extents": [
+        1.0,
+        25.0,
+        95.0
+      ],
+      "material": {
+        "friction": 0.7,
+        "restitution": 0.1,
+        "surface": "concrete"
+      },
+      "flags": [
+        "solid"
+      ]
+    }
+  ],
+  "audio_emitters": [],
+  "race": {},
+  "track": {
+    "id": "canyon_corridor",
+    "name": "Canyon Rush Corridor",
+    "kind": "corridor",
+    "track_version": "1.0",
+    "closed": false,
+    "route": {
+      "nodes": [
+        {
+          "id": "wp_00",
+          "kind": "waypoint",
+          "position": [
+            -84.0,
+            2.0,
+            30.0
+          ],
+          "pass_direction": [
+            0.9285,
+            0.0,
+            -0.3714
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "start",
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_01",
+          "kind": "waypoint",
+          "position": [
+            -64.0,
+            2.0,
+            22.0
+          ],
+          "pass_direction": [
+            0.9138,
+            0.0,
+            0.4061
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_02",
+          "kind": "waypoint",
+          "position": [
+            -46.0,
+            2.0,
+            30.0
+          ],
+          "pass_direction": [
+            0.6139,
+            0.0,
+            -0.7894
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_03",
+          "kind": "waypoint",
+          "position": [
+            -32.0,
+            2.0,
+            12.0
+          ],
+          "pass_direction": [
+            0.7894,
+            0.0,
+            -0.6139
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_04",
+          "kind": "waypoint",
+          "position": [
+            -14.0,
+            2.0,
+            -2.0
+          ],
+          "pass_direction": [
+            0.8944,
+            0.0,
+            -0.4472
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_05",
+          "kind": "waypoint",
+          "position": [
+            6.0,
+            2.0,
+            -12.0
+          ],
+          "pass_direction": [
+            0.7526,
+            0.0,
+            0.6585
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_06",
+          "kind": "waypoint",
+          "position": [
+            22.0,
+            2.0,
+            2.0
+          ],
+          "pass_direction": [
+            0.6139,
+            0.0,
+            0.7894
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_07",
+          "kind": "waypoint",
+          "position": [
+            36.0,
+            2.0,
+            20.0
+          ],
+          "pass_direction": [
+            0.9939,
+            0.0,
+            -0.1104
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_08",
+          "kind": "waypoint",
+          "position": [
+            54.0,
+            2.0,
+            18.0
+          ],
+          "pass_direction": [
+            0.5145,
+            0.0,
+            -0.8575
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_09",
+          "kind": "waypoint",
+          "position": [
+            66.0,
+            2.0,
+            -2.0
+          ],
+          "pass_direction": [
+            0.6,
+            0.0,
+            -0.8
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_10",
+          "kind": "waypoint",
+          "position": [
+            78.0,
+            2.0,
+            -18.0
+          ],
+          "pass_direction": [
+            0.7593,
+            0.0,
+            0.6508
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        },
+        {
+          "id": "wp_11",
+          "kind": "waypoint",
+          "position": [
+            92.0,
+            2.0,
+            -6.0
+          ],
+          "pass_direction": [
+            0.7593,
+            0.0,
+            0.6508
+          ],
+          "radius_m": 1.2,
+          "tags": [
+            "corridor"
+          ]
+        }
+      ]
+    },
+    "tags": [
+      "canyon",
+      "corridor",
+      "visual_only",
+      "mvp"
+    ]
+  },
+  "editor_hints": {
+    "grid_m": 2.0,
+    "snap_m": 0.25,
+    "notes": "Каньонный коридор вдоль PATH (12 узлов), 4 каменные арки (static_geometry), флаги/растения/валуны — пропы. Тестовые камеры — camera_bookmarks.",
+    "camera_bookmarks": [
+      {
+        "name": "start_gate",
+        "pose": {
+          "position": [
+            -90.0,
+            8.0,
+            38.0
+          ],
+          "yaw_deg": 58.39,
+          "pitch_deg": -9.3,
+          "fov_h_deg": 100.0,
+          "cam_tilt_deg": 0.0
+        }
+      },
+      {
+        "name": "canyon_bend",
+        "pose": {
+          "position": [
+            -40.0,
+            10.0,
+            30.0
+          ],
+          "yaw_deg": 39.09,
+          "pitch_deg": -9.64,
+          "fov_h_deg": 100.0,
+          "cam_tilt_deg": 0.0
+        }
+      },
+      {
+        "name": "arch_mid",
+        "pose": {
+          "position": [
+            10.0,
+            7.0,
+            -14.0
+          ],
+          "yaw_deg": 142.59,
+          "pitch_deg": -4.01,
+          "fov_h_deg": 100.0,
+          "cam_tilt_deg": 0.0
+        }
+      },
+      {
+        "name": "overview",
+        "pose": {
+          "position": [
+            -96.0,
+            40.0,
+            72.0
+          ],
+          "yaw_deg": 53.13,
+          "pitch_deg": -15.82,
+          "fov_h_deg": 95.0,
+          "cam_tilt_deg": 0.0
+        }
+      }
+    ]
+  }
+}

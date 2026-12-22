@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "id": "levels/canyon_rush/meshes/weeds",
+  "type": "weeds",
+  "seed": 18313,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 1.1,
+    "height_m": 0.8,
+    "cards": 2
+  }
+}

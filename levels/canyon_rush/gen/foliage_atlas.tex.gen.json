@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "foliage_atlas",
+  "id": "shared/foliage_atlas",
+  "seed": 18014,
+  "w": 512,
+  "h": 512,
+  "format": "dxt1",
+  "tileable": true,
+  "mips": true,
+  "params": {}
+}
