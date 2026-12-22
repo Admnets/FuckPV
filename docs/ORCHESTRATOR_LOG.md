@@ -2037,3 +2037,12 @@
 - decisions: T-147 P1: MSP-мост BF Configurator — работа при неактивном окне, зависание вкладок, save/reboot с хранением настроек; e2e для всех трёх сценариев. T-148 P1: в меню отключить рендер уровня и управление полётом (не скрывать), e2e. T-149 P2: реальный прогресс загрузки уровня вместо заглушки 64%, e2e. Все три — после T-135 и фикса CI
 - next: Продолжить T-135 строго в session ses_e5d64aec517ffer6hd3lfFQf6NRU; затем проверить/починить CI; затем T-147/T-148/T-149
 - refs: T-147; T-148; T-149; T-135; T-145; T-134; L-191
+
+## L-193 — 2026-12-22 — T-135 принята: фиксация паритета, golden/fixtures и документация; PR #151
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Принять PR #151 (T-135): финальная сверка golden/replays/fixtures и документации паритета после T-146/T-134/T-144/T-145; локальные гейты; CI проверить один раз после всех задач
+- files: docs/adr/ADR-039-t092-flight-control-pitch-rotor-damping.md; docs/adr/ADR-040-fc-flight-control-parity-profile.md; docs/handoff/fc_sitl.md; docs/handoff/mt_app.md; docs/handoff/mt_sim.md; docs/perf/fc_sitl.md; docs/perf/mt_sim.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: PR #151 содержит только docs (7 файлов); include/mt_api, research, STATUS/log не тронуты; golden/replays/fixtures актуальны, перегенерация не требовалась (hover 0x195ddfcff020b547, step 0xd4bd77b9bbf625f1, hover_fc 0x3aa251d1f7b2bc05, hover_bf 0x1de1f2f6b52d129d, fixture fc_sitl_bf_msp 158/0); локально субагент: cleanroom SDL ctest -LE slow 66 (65 PASS/1 SKIP), slow 4 (3 PASS/1 SKIP), BF headless ctest 72 (70 PASS/2 SKIP), parity 58/142 CR и 58/199 BF 0 fails, comparator full 560 PASS 0/0 (fast 133 PASS 0/0), det_* PASS, check_deps/flags/symbols/mojibake/diff-check OK; CI в GitHub не проверялся до этого момента согласно указанию PO
+- decisions: T-135 done: PR #151 squash f8b7669; документация паритета приведена к фактическому состоянию после T-146/T-134/T-144/T-145; локальные гейты зелёные; после этого — один раз проверить CI на main и починить при необходимости; новые задачи T-147/T-148/T-149 запланированы (L-192)
+- next: Проверить CI на main после всех T-144/T-145/T-135 (один раз); при необходимости починить; затем приступить к T-147/T-148/T-149
+- refs: T-135; PR #151; f8b7669; 5784b41; T-144; T-145; T-147; T-148; T-149; L-192
