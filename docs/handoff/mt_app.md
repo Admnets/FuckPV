@@ -1180,3 +1180,38 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `check_mojibake`, `py_compile`, `git diff --check` — OK. Реальный GL/SDL-прогон и
   betaflight-сборка локально не выполнялись (нет SDL submodule; BF — по согласованию
   пре-существующий clang-cl warning), проверяются CI/GL-режимом.
+
+### T-149 (2026-12-22): реальная индикация загрузки уровня
+
+- **Где была заглушка.** `ui_d_boot` рисовал жёсткие `512*0.64` и строку `boot.progress`
+  «ЗАГРУЗКА ГЕОМЕТРИИ И ФИЗИКИ… 64 %» по таймеру `UI_BOOT_TICKS=400 мс`; фактическая
+  загрузка (`scene_load_level_mem` + `scene_rebind`) выполнялась синхронно в одном кадре.
+- **Реальные этапы (`src/app/app_loading.h/.c`, `mt_app.c`).** Подтверждение уровня
+  (`UI_REQ_LOAD_LEVEL|UI_REQ_START_FLIGHT`) запускает пошаговую загрузку: один этап на
+  кадр, проценты монотонны и соответствуют завершённым этапам:
+  `read` slurp `.mtlvl` — 10 %; `parse` `rr_level_load` — 35 %; `upload`
+  `rr_upload_level` (в headless пропускается, `skipped=1`) — 55 %; `preset` пресет/
+  `video_link`/спавн/FC-конфиг — 70 %; `physics` `cp_create`+`app_level_colliders_apply`+
+  `cp_reset`+FC — 85 %; `rebind` замена уровня/мира и сборка сцены/камеры/RC/видео — 95 %;
+  `ready` `flight_active/flight_starts` — 100 %. Логи: `LOAD_BEGIN`,
+  `LOAD_PROGRESS kind=level percent=N stage=<...> active=1 [skipped=1]` (стартовый 0 %
+  + каждый этап), `FLIGHT_START` после 100 %, `LOAD_DONE` на следующем кадре (снятие
+  оверлея). Пока загрузка/100 %-кадр активны, кадр идёт в UI-only режиме T-148 без
+  рендера сцены и полётного тика. Ошибка этапа очищает временные ресурсы, закрывает
+  прогресс и возвращает на LEVELS с error-banner (`app_fail_flight_start`). Сценарии
+  `stage4`/`bando`/`select-start`/`dblclick`/`snr`/`restart`/`hotplugcal` синхронизированы
+  под добавленные кадры загрузки; в `input` события после старта сдвинуты на +8 кадров
+  (пауза 62, возврат 66, язык 70, пауза 74), чтобы окно полёта до паузы сохранило ARM
+  5200 тиков. Новый сценарий `loading` (40 кадров: MAIN→LEVELS→CONFIRM).
+- **Тесты.** `test_app_loading` (`app_loading_unit`, 55 проверок): таблица процентов
+  строго монотонна 0→100 %, нет 64-заглушки, порядок/уникальность этапов, пропуск
+  READ/PARSE/UPLOAD при повторном пресете; `test_ui_layer` — `test_t149_loading_progress_ui`
+  (997 проверок); `tests/tooling/test_mt_app.py` — `validate_load_progress()` в `stage4`
+  и отдельный e2e-блок `loading` (повторный прогон даёт идентичную последовательность
+  прогресса и хеши полёта, `LOAD_PROGRESS` 0→10→35→55→70→85→95→100, `skipped=1` для
+  upload в headless, 100 %→`FLIGHT_START`→`LOAD_DONE`→полёт; `mt_app_e2e` 529 проверок,
+  `mt_app_smoke` 113).
+- **Границы/не проверено:** `include/mt_api/*`, `research/`, `docs/STATUS.md`,
+  `docs/ORCHESTRATOR_LOG.md` не менялись; реальный GL-прогон загрузки (`gl_ready=1`,
+  `rr_upload_level` на GPU) локально не выполнялся (нет SDL submodule), проверены
+  cleanroom headless и сборка; CI/GL-режим проверит GPU-ветку.

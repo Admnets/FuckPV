@@ -389,6 +389,9 @@ ui_result ui_state_init(ui_ctx *ctx, ui_state *st) {
     st->focus = 0u;
     ctx->boot_active = 0u;
     ctx->boot_until_tick = 0u;
+    ctx->load_active = 0u;
+    ctx->load_percent = 0u;
+    ctx->load_stage = 0u;
     ui_tip_hide(ctx, 0u);
     return UI_OK;
 }

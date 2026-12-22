@@ -67,6 +67,62 @@ def extract_field(out: str, name: str) -> str | None:
     return m.group(1) if m else None
 
 
+def parse_load_progress(out: str) -> list[tuple[int, str, int, int]]:
+    """T-149: строки LOAD_PROGRESS kind=level -> (percent, stage, active, skipped)."""
+    res: list[tuple[int, str, int, int]] = []
+    for line in out.splitlines():
+        if "mt_app: LOAD_PROGRESS " not in line:
+            continue
+        m = re.search(
+            r"kind=level percent=(\d+) stage=([a-z]+) active=(\d)(?: skipped=(\d))?", line
+        )
+        if m:
+            res.append((int(m.group(1)), m.group(2), int(m.group(3)), int(m.group(4) or 0)))
+    return res
+
+
+def validate_load_progress(chk: Checker, out: str, label: str,
+                           expect_skipped: bool = False) -> None:
+    """T-149: реальный прогресс загрузки — этапы по порядку, монотонный 0->100%."""
+    expected = ["read", "parse", "upload", "preset", "physics", "rebind", "ready"]
+    prog = parse_load_progress(out)
+    chk.check("mt_app: LOAD_BEGIN kind=level" in out, f"{label}: LOAD_BEGIN missing")
+    chk.check("mt_app: LOAD_DONE kind=level percent=100" in out, f"{label}: LOAD_DONE missing")
+    chk.check(len(prog) >= 8, f"{label}: LOAD_PROGRESS lines={len(prog)} (want >=8)")
+    if len(prog) < 8:
+        return
+    percents = [p[0] for p in prog]
+    stages = [p[1] for p in prog]
+    chk.check(percents[0] == 0 and stages[0] == "read" and prog[0][2] == 1,
+              f"{label}: first progress not 0% read active ({prog[0]})")
+    chk.check(percents[-1] == 100 and stages[-1] == "ready",
+              f"{label}: last progress not 100% ready ({prog[-1]})")
+    chk.check(all(percents[i] < percents[i + 1] for i in range(len(percents) - 1)),
+              f"{label}: progress not strictly increasing {percents}")
+    chk.check(len(set(percents)) >= 7 and len(set(percents)) != 1,
+              f"{label}: progress constant/placeholder {percents}")
+    dedup = [stages[0]]
+    for sname in stages[1:]:
+        if sname != dedup[-1]:
+            dedup.append(sname)
+    chk.check(dedup == expected,
+              f"{label}: stages {dedup} != {expected}")
+    chk.check(all(p[2] == 1 for p in prog), f"{label}: progress active flag lost")
+    if expect_skipped:
+        chk.check(any(p[3] == 1 and p[1] == "upload" for p in prog),
+                  f"{label}: skipped upload stage not reported in headless")
+    chk.check("RENDER_MODE scene=0 menu=1 screen=flight modal=0" in out,
+              f"{label}: loading frame did not render UI-only")
+    chk.check("RENDER_MODE scene=1 menu=0 screen=flight modal=0" in out,
+              f"{label}: flight render did not resume after loading")
+    ready_pos = out.rfind("mt_app: LOAD_PROGRESS kind=level percent=100 stage=ready")
+    flight_pos = out.rfind("mt_app: FLIGHT_START")
+    done_pos = out.rfind("mt_app: LOAD_DONE kind=level percent=100")
+    chk.check(ready_pos >= 0 and flight_pos > ready_pos and done_pos > ready_pos,
+              f"{label}: completion order wrong (ready={ready_pos} flight={flight_pos} "
+              f"done={done_pos})")
+
+
 def extract_float(out: str, name: str) -> float | None:
     v = extract_field(out, name)
     if v is None:
@@ -1403,6 +1459,8 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"tune_zero={extract_field(out, 'fc_tune_zero')})")
     chk.check(extract_field(out, "demo_sticks") == "0",
               "e2e stage4: demo_sticks marker != 0")
+    # T-149: загрузка уровня показывает реальные этапы/прогресс 0->100% и завершается полётом.
+    validate_load_progress(chk, out, "e2e stage4")
 
     # 1a2) T-134: проверочный сценарий в полёте (кадр 100) — стики по центру,
     #      газ висения единый (1234 мкс), без демо-стиков; --demo-sticks явно
@@ -1454,6 +1512,39 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               extract_field(outd, "rc_pitch_us") != "1500" or
               extract_field(outd, "rc_yaw_us") != "1500",
               "e2e stage4-demo: --demo-sticks did not apply demo sticks")
+
+    # 1a3) T-149: выделенная e2e-проверка реального прогресса загрузки уровня:
+    #      не константа-заглушка, этапы read/parse/upload/preset/physics/rebind/ready
+    #      по порядку, строго растущие проценты, 100% -> FLIGHT_START -> полёт;
+    #      повторный запуск даёт идентичную последовательность (детерминизм).
+    r = run([app, "--headless", "--scenario", "loading", "--frames", "40",
+             "--width", "1280", "--height", "720", "--no-save"], work, timeout=120)
+    out = r.stdout
+    chk.check(r.returncode == 0, f"e2e loading rc={r.returncode}: {r.stderr.strip()}")
+    chk.check("SCENARIO name=loading frames=40" in out, "e2e loading: scenario/frames")
+    chk.check("SCREEN from=main to=levels" in out, "e2e loading: main->levels")
+    chk.check("SCREEN from=levels to=flight" in out, "e2e loading: levels->flight")
+    chk.check("ui_screen=flight" in out, "e2e loading: not in FLIGHT after loading")
+    chk.check("FLIGHT_START" in out and _num(out, "flight_starts") == 1,
+              "e2e loading: flight_start count != 1")
+    chk.check((_num(out, "flight_ticks") or 0) > 0 and
+              (_num(out, "scene_frames") or 0) > 0,
+              f"e2e loading: flight did not continue (ticks={_num(out, 'flight_ticks')} "
+              f"scene_frames={_num(out, 'scene_frames')})")
+    chk.check("nan=0" in out and "ui_dropped=0" in out,
+              "e2e loading: nan/dropped")
+    validate_load_progress(chk, out, "e2e loading", expect_skipped=True)
+    prog1 = parse_load_progress(out)
+    r2 = run([app, "--headless", "--scenario", "loading", "--frames", "40",
+              "--width", "1280", "--height", "720", "--no-save"], work, timeout=120)
+    out2 = r2.stdout
+    chk.check(r2.returncode == 0, f"e2e loading repeat rc={r2.returncode}: {r2.stderr.strip()}")
+    prog2 = parse_load_progress(out2)
+    chk.check(prog1 == prog2 and len(prog1) >= 8,
+              f"e2e loading: non-deterministic progress {prog1} != {prog2}")
+    chk.check(extract_field(out, "cp_hash") == extract_field(out2, "cp_hash") and
+              extract_field(out, "fc_hash") == extract_field(out2, "fc_hash"),
+              "e2e loading: final flight hashes differ between identical runs")
 
     # 1b) T-086 (HR-001-01): выбор пресета/уровня клавиатурой без старта полёта.
     r = run([app, "--headless", "--scenario", "select", "--frames", "40",
@@ -1986,7 +2077,9 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               f"(thr mode2={t0}, mode1={t1})")
 
     # 4) input: клавиатурная навигация/пауза/возврат/язык/OSD.
-    r = run([app, "--headless", "--scenario", "input", "--frames", "80", "--no-save"],
+    # T-149: события после старта полёта сдвинуты на +8 кадров под реальную
+    # загрузку (7 этапов + кадр готовности); проверки ниже синхронизированы.
+    r = run([app, "--headless", "--scenario", "input", "--frames", "90", "--no-save"],
             work, timeout=120)
     out = r.stdout
     chk.check(r.returncode == 0, f"e2e input rc={r.returncode}: {r.stderr.strip()}")
@@ -2012,7 +2105,7 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
     #     прогона в одной паузе: кадры 70 и 80 — состояние FC/физики неизменно,
     #     а меню/UI продолжает работать); после выхода из паузы полёт и рендер
     #     сцены возобновляются.
-    rp70 = run([app, "--headless", "--scenario", "input", "--frames", "70",
+    rp70 = run([app, "--headless", "--scenario", "input", "--frames", "80",
                 "--width", "640", "--height", "360", "--no-save"], work, timeout=120)
     out70 = rp70.stdout
     chk.check(rp70.returncode == 0, f"e2e input-pause70 rc={rp70.returncode}: {rp70.stderr.strip()}")
@@ -2027,19 +2120,19 @@ def run_e2e(chk: Checker, args: argparse.Namespace, work: Path) -> int:
               (_num(out, "menu_skip_ticks") or 0) > (_num(out70, "menu_skip_ticks") or 0) and
               _num(out, "ui_frames") == (_num(out70, "ui_frames") or 0) + 10,
               "e2e input-pause: menu frames/skips/UI frames did not advance while paused")
-    rp56 = run([app, "--headless", "--scenario", "input", "--frames", "56",
+    rp56 = run([app, "--headless", "--scenario", "input", "--frames", "64",
                 "--width", "640", "--height", "360", "--no-save"], work, timeout=120)
     out56 = rp56.stdout
-    rp62 = run([app, "--headless", "--scenario", "input", "--frames", "62",
+    rp62 = run([app, "--headless", "--scenario", "input", "--frames", "70",
                 "--width", "640", "--height", "360", "--no-save"], work, timeout=120)
     out62 = rp62.stdout
     chk.check(rp56.returncode == 0 and rp62.returncode == 0,
               f"e2e input-resume rc={rp56.returncode}/{rp62.returncode}")
     chk.check("ui_screen=pause" in out56 and extract_field(out56, "frame_scene") == "0",
-              "e2e input-resume: frame 56 not paused")
+              "e2e input-resume: frame 64 not paused")
     chk.check("ui_screen=flight" in out62 and extract_field(out62, "frame_scene") == "1" and
               "SCREEN from=pause to=flight" in out62 and "RESUME" in out62,
-              "e2e input-resume: flight did not resume at frame 62")
+              "e2e input-resume: flight did not resume at frame 70")
     chk.check((_num(out62, "ticks") or 0) > (_num(out56, "ticks") or 0) and
               (_num(out62, "flight_ticks") or 0) > (_num(out56, "flight_ticks") or 0) and
               (_num(out62, "hid_ticks") or 0) > (_num(out56, "hid_ticks") or 0) and

@@ -1751,7 +1751,8 @@ void ui_draw_frame(struct ui_ctx *ctx, const ui_state *st, const ui_frame_in *in
     const ui_screen_info *info;
     if (!ctx || !st || !in)
         return;
-    if (ctx->boot_active && st->screen == UI_SCREEN_FLIGHT && in->tick < ctx->boot_until_tick) {
+    if (st->screen == UI_SCREEN_FLIGHT &&
+        (ctx->load_active || (ctx->boot_active && in->tick < ctx->boot_until_tick))) {
         ui_d_boot(ctx, st, in);
         ui_d_tooltip(ctx, st);
         return;

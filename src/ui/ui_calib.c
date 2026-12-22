@@ -47,6 +47,22 @@ void ui_hid_link_set(struct ui_ctx *ctx, uint8_t state, const char *label) {
         ctx->hid_link_label[0] = '\0';
 }
 
+/* T-149: реальный прогресс загрузки уровня (app -> UI). При active=0
+ * перекрывающий экран загрузки снимается, в т.ч. старый boot-таймер. */
+void ui_loading_set(struct ui_ctx *ctx, uint8_t active, uint8_t percent, uint8_t stage) {
+    if (!ctx)
+        return;
+    if (percent > 100u)
+        percent = 100u;
+    if (stage >= UI_LOAD_STAGE_COUNT)
+        stage = UI_LOAD_STAGE_READY;
+    ctx->load_active = active ? 1u : 0u;
+    ctx->load_percent = percent;
+    ctx->load_stage = stage;
+    ctx->boot_active = 0u;
+    ctx->boot_until_tick = 0u;
+}
+
 /* ------------------------------------------------------------------ device name */
 
 static void ui_cal_cat(char *dst, size_t cap, const char *src) {

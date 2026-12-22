@@ -200,7 +200,12 @@ ui_result ui_handle_key_press(struct ui_ctx *ctx, ui_state *st, ui_key key, uint
         return UI_OK;
     }
 
-    /* boot overlay skip */
+    /* T-149: реальная загрузка уровня не пропускается клавишами — ввод
+     * игнорируется до завершения этапов. */
+    if (ctx->load_active && st->screen == UI_SCREEN_FLIGHT)
+        return UI_OK;
+
+    /* boot overlay skip (legacy таймер без app-прогресса) */
     if (ctx->boot_active && st->screen == UI_SCREEN_FLIGHT && tick < ctx->boot_until_tick) {
         ctx->boot_active = 0u;
         ctx->boot_until_tick = tick;

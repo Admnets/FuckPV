@@ -1,6 +1,7 @@
 /* ui_draw_core.c — drawing primitives, modal/tooltip/debug/boot overlays. */
 #include "ui_draw_priv.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define UI_LAYER_BG 0u
@@ -1069,8 +1070,16 @@ void ui_d_debug(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
 }
 
 void ui_d_boot(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
-    static const char *keys[2] = {"Esc", "F3"};
-    static const char *labels[2] = {"hint.cancel", "hint.stats"};
+    static const char *keys[1] = {"F3"};
+    static const char *labels[1] = {"hint.stats"};
+    static const char *const stage_keys[UI_LOAD_STAGE_COUNT] = {
+        "boot.stage.read",    "boot.stage.parse",  "boot.stage.upload", "boot.stage.preset",
+        "boot.stage.physics", "boot.stage.rebind", "boot.stage.ready"};
+    uint8_t pct = (ctx->load_percent <= 100u) ? ctx->load_percent : 100u;
+    uint8_t stage = (ctx->load_stage < UI_LOAD_STAGE_COUNT) ? ctx->load_stage : UI_LOAD_STAGE_READY;
+    float fill_w = 512.0f * ((float)pct / 100.0f);
+    char pct_str[16];
+    char line[192];
     (void)in;
     ui_d_quad(ctx, 0.0f, 0.0f, 1280.0f, 720.0f, UI_COL_BG, UI_LAYER_BG);
     ui_d_hline(ctx, 0.0f, 0.0f, 1280.0f, 2.0f, UI_COL_LINE2, UI_LAYER_BG + 1u);
@@ -1080,11 +1089,15 @@ void ui_d_boot(ui_ctx *ctx, const ui_state *st, const ui_frame_in *in) {
     ui_d_text(ctx, 384.0f, 266.0f, ui_tr(ctx, ui_preset_name_key(st->drone_preset_id)), 1,
               UI_COL_HI, UI_LAYER_CONTENT, 0);
     ui_d_well(ctx, 384.0f, 310.0f, 512.0f, 18.0f);
-    ui_d_quad(ctx, 386.0f, 312.0f, 512.0f * 0.64f, 14.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
-    ui_d_text(ctx, 384.0f, 340.0f, ui_tr(ctx, "boot.progress"), 1, UI_COL_HI, UI_LAYER_CONTENT, 0);
+    if (fill_w > 0.0f)
+        ui_d_quad(ctx, 386.0f, 312.0f, fill_w, 14.0f, UI_COL_AMBER, UI_LAYER_CONTENT + 1u);
+    (void)ui_fmt_int(pct_str, sizeof(pct_str), (int32_t)pct);
+    (void)snprintf(line, sizeof(line), ui_tr(ctx, "boot.progress_fmt"),
+                   ui_tr(ctx, stage_keys[stage]), pct_str);
+    ui_d_text(ctx, 384.0f, 340.0f, line, 1, UI_COL_HI, UI_LAYER_CONTENT, 0);
     ui_d_text_align(ctx, 384.0f, 340.0f, 512.0f, ui_tr(ctx, "boot.cancel"), 1, UI_COL_DIM,
                     UI_LAYER_CONTENT, 0, 2);
     ui_d_text_wrap(ctx, 384.0f, 380.0f, 512.0f, ui_tr(ctx, "boot.note"), 1, UI_COL_DIM,
                    UI_LAYER_CONTENT, 0);
-    ui_d_hintbar(ctx, st, in, keys, labels, 2);
+    ui_d_hintbar(ctx, st, in, keys, labels, 1);
 }

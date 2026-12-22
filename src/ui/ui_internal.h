@@ -133,6 +133,10 @@ struct ui_ctx {
     uint8_t debug_overlay;
     uint8_t boot_active;
     mt_tick_t boot_until_tick;
+    /* T-149: реальный прогресс загрузки уровня (UI-local, не в ui_state_hash). */
+    uint8_t load_active;
+    uint8_t load_percent;
+    uint8_t load_stage;
 
     /* input state */
     ui_stick_state stick;

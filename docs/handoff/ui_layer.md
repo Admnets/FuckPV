@@ -40,7 +40,8 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   340/500/280, live-стики, полосы каналов, прогресс, таймаут 20 с), `BINDINGS` (8 функций,
   таблица, автоопределение тумблера: захват 0.3 с, ожидание 10 с, конфликт → подтверждение).
   `BOOT` — внутренний оверлей при входе в `FLIGHT` из `LEVELS`/рестарта/результатов
-  (`UI_BOOT_TICKS=400 мс`, пропуск любым ключом; отдельного `ui_screen` в ADR-038 нет).
+  (`UI_BOOT_TICKS=400 мс` как legacy-fallback; с T-149 реальный прогресс этапов
+  задаёт `ui_loading_set()` из `mt_app`; отдельного `ui_screen` в ADR-038 нет).
 - **Общие компоненты:** 9-slice панели (`theme.panel_texture`, иначе процедурные квады+кант),
   9-slice `ui_panels` (4 ячейки 32×32), `ui_icons` (RGBA4444 128×128, сетка 8×8, 60 иконок,
   включая `★☆◄►` и `●○■□◆◇`), плашки/кнопки/строки настроек/меню, единая типографическая
@@ -529,3 +530,21 @@ v2, ADR-038) и ассетов `assets/ui/` по дизайну PO «night-crt-o
   баннера в NONE/CONNECTED (golden неизменны), баннер блокировки на MAIN и FLIGHT с
   подсказкой калибровки, fallback/disconnected, английские строки; `ui_layer_unit`
   PASS (975 проверок). `include/mt_api/ui_layer.h` не менялся.
+
+## 14. T-149 — реальный прогресс загрузки уровня (2026-12-22)
+
+- **Приватный канал (`ui_ext.h`):** `ui_loading_set(ctx, active, percent, stage)` и этапы
+  `UI_LOAD_STAGE_READ/PARSE/UPLOAD/PRESET/PHYSICS/REBIND/READY`; поля `load_active`,
+  `load_percent`, `load_stage` в `ui_ctx` (UI-local, не входят в `ui_state_hash`).
+  Публичный `include/mt_api/ui_layer.h` не менялся.
+- **Экран загрузки (`ui_draw_core.c`, `ui_draw_screens2.c`):** полоса заполнения и строка
+  прогресса строятся из фактических `load_percent`/`load_stage` (RU/EN ключи
+  `boot.progress_fmt`, `boot.stage.*`), без фиксированных «64 %». Оверлей показывается
+  на `FLIGHT`, пока `load_active=1`, и снимается при `ui_loading_set(ctx, 0, 100, READY)`
+  (переход в полётный HUD). Клавиши во время реальной загрузки игнорируются
+  (`ui_keys.c`); legacy-таймер `UI_BOOT_TICKS` остаётся только для unit-сценариев.
+- **Строки RU/EN (`ui_text.c`):** `boot.progress_fmt`, `boot.stage.read/parse/upload/
+  preset/physics/rebind/ready`, `boot.cancel` («Подождите…»), `boot.note`.
+- **Тесты:** `test_t149_loading_progress_ui` в `tests/unit/test_ui_layer.c` — 0/35/100 %,
+  смена текста/полосы/хеша, детерминизм, RU/EN, игнорирование Pause во время загрузки,
+  завершение в HUD, клэмп процента; `ui_layer_unit` PASS (997 проверок).

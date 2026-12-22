@@ -28,6 +28,7 @@
 #include "app_hid_device.h"
 #include "app_graphics.h"
 #include "app_level_colliders.h"
+#include "app_loading.h"
 #include "app_settings.h"
 #include "app_ui_assets.h"
 #include "platform_hid_internal.h"
@@ -110,7 +111,8 @@ typedef enum {
     SCEN_BF_BRIDGE_BG,   /* T-147: горячий мост при неактивном/свёрнутом окне */
     SCEN_BF_BRIDGE_TABS, /* T-147: вкладки Configurator (MSP/CLI) без зависаний */
     SCEN_BF_BRIDGE_SAVE, /* T-147: CLI save/reboot + сохранение NVM BF */
-    SCEN_GFX_PRESETS /* T-114: 7 пресетов, Custom, сброс к пресету, Ultra вручную */
+    SCEN_GFX_PRESETS, /* T-114: 7 пресетов, Custom, сброс к пресету, Ultra вручную */
+    SCEN_LOADING      /* T-149: реальный прогресс загрузки уровня и переход в полёт */
 } app_scenario;
 
 typedef enum { APP_INPUT_AUTO = 0, APP_INPUT_SYNTHETIC, APP_INPUT_KEYBOARD } app_input_mode;
@@ -286,6 +288,24 @@ typedef struct {
     char level_path_storage[4096];
     char preset_path_storage[4096];
 
+    /* T-149: пошаговая реальная загрузка уровня (один этап на кадр). */
+    app_load_progress load_progress;
+    uint8_t load_need_level;
+    uint8_t load_gl_ready;
+    uint32_t load_level_id;
+    uint32_t load_preset_id;
+    uint32_t load_level_gpu_id;
+    char load_level_path[4096];
+    char load_preset_path[4096];
+    uint8_t *load_bytes;
+    size_t load_size;
+    rr_level_gpu *load_level;
+    cp_desc load_desc;
+    mt_preset_video_link load_pvl;
+    mt_vl_home load_home;
+    fc_config load_fcfg;
+    cp_world *load_world;
+
     /* T-098/T-114: графика/окно/OSD/HUD/VTX и live-применение настроек. */
     mt_app_window *win;
     mt_app_gl *gl;
@@ -328,6 +348,7 @@ typedef struct {
 
 static void app_hid_safe_rc(mt_rc_frame *rf);
 static void app_hid_calibration_reload(app_ctx *ctx, int log_loaded);
+static void app_fail_flight_start(app_ctx *ctx);
 
 /* T-148: «пользователь в меню» — любой экран кроме FLIGHT, а также открытая
  * модалка поверх экрана. В меню полностью отключаются рендер сцены уровня и
@@ -335,6 +356,8 @@ static void app_hid_calibration_reload(app_ctx *ctx, int log_loaded);
 static int app_menu_active(const app_ctx *ctx) {
     if (!ctx || !ctx->ui || !ctx->ui_ready)
         return 0;
+    if (ctx->load_progress.active)
+        return 1;
     if (ctx->uist.screen != UI_SCREEN_FLIGHT)
         return 1;
     if (ctx->uist.modal != (uint8_t)UI_MODAL_NONE)
@@ -1111,15 +1134,25 @@ static const scen_key g_keys_bindings[] = {
     {129, MT_APP_KEY_LEFT, 0},     {134, MT_APP_KEY_BACK, 1},     {135, MT_APP_KEY_BACK, 0},
     {140, MT_APP_KEY_BACK, 1},     {141, MT_APP_KEY_BACK, 0}};
 
+/* T-149: MAIN -> LEVELS -> CONFIRM (LOAD_LEVEL|START_FLIGHT): прогресс
+ * реальной загрузки (этапы по кадрам), 100% и переход в полёт. */
+static const scen_key g_keys_loading[] = {{10, MT_APP_KEY_CONFIRM, 1},
+                                          {11, MT_APP_KEY_CONFIRM, 0},
+                                          {14, MT_APP_KEY_CONFIRM, 1},
+                                          {15, MT_APP_KEY_CONFIRM, 0}};
+
+/* T-149: полёт стартует после 7 кадров реальной загрузки, поэтому события
+ * после старта сдвинуты на 8 кадров (60->62, 58->66 и т.д.): окно полёта до
+ * паузы сохраняет 36+ кадров, нужных таймлайну ARM 5200 тиков (39 кадров). */
 static const scen_key g_keys_input[] = {
     {5, MT_APP_KEY_DOWN, 1},        {6, MT_APP_KEY_DOWN, 0},        {7, MT_APP_KEY_UP, 1},
     {8, MT_APP_KEY_UP, 0},          {9, MT_APP_KEY_CONFIRM, 1},     {10, MT_APP_KEY_CONFIRM, 0},
     {12, MT_APP_KEY_BACK, 1},       {13, MT_APP_KEY_BACK, 0},       {15, MT_APP_KEY_CONFIRM, 1},
     {16, MT_APP_KEY_CONFIRM, 0},    {18, MT_APP_KEY_CONFIRM, 1},    {19, MT_APP_KEY_CONFIRM, 0},
-    {50, MT_APP_KEY_OSD_TOGGLE, 1}, {51, MT_APP_KEY_OSD_TOGGLE, 0}, {54, MT_APP_KEY_PAUSE, 1},
-    {55, MT_APP_KEY_PAUSE, 0},      {58, MT_APP_KEY_BACK, 1},       {59, MT_APP_KEY_BACK, 0},
-    {62, MT_APP_KEY_LANG, 1},       {63, MT_APP_KEY_LANG, 0},       {66, MT_APP_KEY_PAUSE, 1},
-    {67, MT_APP_KEY_PAUSE, 0}};
+    {58, MT_APP_KEY_OSD_TOGGLE, 1}, {59, MT_APP_KEY_OSD_TOGGLE, 0}, {62, MT_APP_KEY_PAUSE, 1},
+    {63, MT_APP_KEY_PAUSE, 0},      {66, MT_APP_KEY_BACK, 1},       {67, MT_APP_KEY_BACK, 0},
+    {70, MT_APP_KEY_LANG, 1},       {71, MT_APP_KEY_LANG, 0},       {74, MT_APP_KEY_PAUSE, 1},
+    {75, MT_APP_KEY_PAUSE, 0}};
 
 static const scen_key g_keys_quit[] = {{5, MT_APP_KEY_BACK, 1},     {6, MT_APP_KEY_BACK, 0},
                                        {9, MT_APP_KEY_RIGHT, 1},    {10, MT_APP_KEY_RIGHT, 0},
@@ -1432,6 +1465,8 @@ static const char *scenario_name(app_scenario s) {
         return "bf-bridge-save";
     case SCEN_GFX_PRESETS:
         return "gfx-presets";
+    case SCEN_LOADING:
+        return "loading";
     default:
         return "none";
     }
@@ -1481,6 +1516,8 @@ static int scenario_default_frames(app_scenario s) {
         return 220;
     case SCEN_GFX_PRESETS:
         return 100;
+    case SCEN_LOADING:
+        return 40;
     default:
         return 60;
     }
@@ -1953,7 +1990,7 @@ static int scene_load_level_mem(app_ctx *ctx, const char *path, int gl_ready) {
  * центр корпуса ставится на высоту опоры под точкой спавна (raycast вниз по
  * COLL уровня, fallback — ground_y_m пресета) + габарит корпуса/пропов.
  * Ориентация (yaw) из SPWN сохраняется. */
-static mt_vec3 app_ground_spawn_pos(const app_ctx *ctx, const cp_desc *desc, mt_vec3 pos) {
+static mt_vec3 app_ground_spawn_pos(const rr_level_gpu *level, const cp_desc *desc, mt_vec3 pos) {
     float rest = desc->body.body_radius_m;
     float support_y = desc->body.ground_y_m;
     float org[3];
@@ -1974,8 +2011,8 @@ static mt_vec3 app_ground_spawn_pos(const app_ctx *ctx, const cp_desc *desc, mt_
     dir[2] = 0.0f;
     memset(&hit, 0, sizeof(hit));
     hit.struct_size = (uint32_t)sizeof(hit);
-    if (ctx->level) {
-        rst = rr_level_raycast(ctx->level, org, dir, 200.0f, &hit);
+    if (level) {
+        rst = rr_level_raycast(level, org, dir, 200.0f, &hit);
         if (rst == MT_OK && hit.normal[1] > 0.9f && hit.t > 1.0e-4f && f32_finite(hit.point[1]) &&
             hit.point[1] <= pos.y + 0.01f)
             support_y = hit.point[1];
@@ -1984,18 +2021,20 @@ static mt_vec3 app_ground_spawn_pos(const app_ctx *ctx, const cp_desc *desc, mt_
     return pos;
 }
 
-static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t err_cap) {
+/* T-149: этап PRESET — чтение/валидация пресета, video_link, спавн, FC-конфиг. */
+static int app_preset_prepare(app_ctx *ctx, const char *preset_path, const uint8_t *level_bytes,
+                              size_t level_size, const rr_level_gpu *level_gpu, cp_desc *out_desc,
+                              mt_preset_video_link *out_pvl, mt_vl_home *out_home,
+                              fc_config *out_fcfg, char *err, size_t err_cap) {
     cp_desc desc;
     cp_desc desc_sp;
     mt_preset_video_link pvl;
     mt_vl_home home;
-    cp_world *nw;
     fc_config fcfg;
     char perr[256];
     char ferr[256];
     mt_status st;
     int have_spawn = 0;
-    int i;
 
     if (!file_exists(preset_path)) {
         err_msg("MT-E-IO-NOTFOUND", "cannot read preset %s", preset_path);
@@ -2013,7 +2052,7 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
         return 1;
     }
     memset(&home, 0, sizeof(home));
-    if (mt_vl_home_from_mtlvl(ctx->level_bytes, ctx->level_size, MT_VL_SPAWN_ANY, &home) == MT_OK) {
+    if (mt_vl_home_from_mtlvl(level_bytes, level_size, MT_VL_SPAWN_ANY, &home) == MT_OK) {
         have_spawn = 1;
     }
     if (!have_spawn) {
@@ -2023,7 +2062,7 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
         }
     }
     {
-        mt_vec3 grounded = app_ground_spawn_pos(ctx, &desc, home.pos);
+        mt_vec3 grounded = app_ground_spawn_pos(level_gpu, &desc, home.pos);
         printf("mt_app: SPAWN level_y=%.3f drone_y=%.3f body_radius=%.3f grounded=1\n",
                (double)home.pos.y, (double)grounded.y, (double)desc.body.body_radius_m);
         home.pos = grounded;
@@ -2058,38 +2097,59 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
         err_msg("MT-E-CONFIG", "fc_validate_config failed: %s", ferr);
         return 1;
     }
-    nw = cp_create(&desc, NULL);
+    if (out_desc)
+        *out_desc = desc;
+    if (out_pvl)
+        *out_pvl = pvl;
+    if (out_home)
+        *out_home = home;
+    if (out_fcfg)
+        *out_fcfg = fcfg;
+    (void)ctx;
+    return 0;
+}
+
+/* T-149: этап PHYSICS — мир, коллайдеры уровня, cp_reset. */
+static cp_world *app_world_prepare(const cp_desc *desc, const rr_level_gpu *level_gpu) {
+    cp_world *nw;
+    uint32_t ncoll = 0u;
+    nw = cp_create(desc, NULL);
     if (!nw) {
         err_msg("MT-E-CONFIG", "cp_create failed (preset/level config)");
-        return 1;
+        return NULL;
     }
-    {
-        uint32_t ncoll = 0u;
-        if (app_level_colliders_apply(nw, ctx->level, &ncoll) < 0) {
-            cp_destroy(nw);
-            err_msg("MT-E-CONFIG", "level colliders failed");
-            return 1;
-        }
-        printf("mt_app: COLLIDERS count=%u\n", (unsigned)ncoll);
+    if (app_level_colliders_apply(nw, level_gpu, &ncoll) < 0) {
+        cp_destroy(nw);
+        err_msg("MT-E-CONFIG", "level colliders failed");
+        return NULL;
     }
-    cp_reset(nw, &desc, desc.master_seed);
+    printf("mt_app: COLLIDERS count=%u\n", (unsigned)ncoll);
+    cp_reset(nw, desc, desc->master_seed);
+    return nw;
+}
+
+/* T-149: этап REBIND — FC и финальная привязка сцены/камеры/видео. */
+static int app_scene_commit(app_ctx *ctx, const char *preset_path, const cp_desc *desc,
+                            const mt_preset_video_link *pvl, const mt_vl_home *home,
+                            const fc_config *fcfg, cp_world *nw) {
+    int i;
     if (!ctx->sim.fc) {
-        ctx->sim.fc = fc_create(&fcfg, NULL);
+        ctx->sim.fc = fc_create(fcfg, NULL);
         if (!ctx->sim.fc) {
             cp_destroy(nw);
             err_msg("MT-E-INTERNAL", "fc_create failed");
             return 4;
         }
     } else {
-        fc_reset(ctx->sim.fc, &fcfg);
+        fc_reset(ctx->sim.fc, fcfg);
     }
     if (ctx->sim.world)
         cp_destroy(ctx->sim.world);
     ctx->sim.world = nw;
-    ctx->desc = desc;
-    ctx->fcfg = fcfg;
-    ctx->scene.pvl = pvl;
-    ctx->scene.home = home;
+    ctx->desc = *desc;
+    ctx->fcfg = *fcfg;
+    ctx->scene.pvl = *pvl;
+    ctx->scene.home = *home;
     ctx->scene.level = ctx->level;
     ctx->sim.rc.channel_count = 16u;
     for (i = 0; i < 16; i++)
@@ -2124,6 +2184,255 @@ static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t
     app_apply_vtx_power(ctx);
     app_bf_request_info(ctx);
     return 0;
+}
+
+static int scene_rebind(app_ctx *ctx, const char *preset_path, char *err, size_t err_cap) {
+    cp_desc desc;
+    mt_preset_video_link pvl;
+    mt_vl_home home;
+    cp_world *nw;
+    fc_config fcfg;
+    int rc;
+
+    rc = app_preset_prepare(ctx, preset_path, ctx->level_bytes, ctx->level_size, ctx->level, &desc,
+                            &pvl, &home, &fcfg, err, err_cap);
+    if (rc != 0)
+        return rc;
+    nw = app_world_prepare(&desc, ctx->level);
+    if (!nw)
+        return 1;
+    return app_scene_commit(ctx, preset_path, &desc, &pvl, &home, &fcfg, nw);
+}
+
+/* T-149: освобождение временных ресурсов незавершённой пошаговой загрузки. */
+static void app_load_cleanup(app_ctx *ctx) {
+    if (!ctx)
+        return;
+    if (ctx->load_world) {
+        cp_destroy(ctx->load_world);
+        ctx->load_world = NULL;
+    }
+    if (ctx->load_level) {
+        rr_level_free(ctx->load_level);
+        ctx->load_level = NULL;
+    }
+    free(ctx->load_bytes);
+    ctx->load_bytes = NULL;
+    ctx->load_size = 0u;
+    ctx->load_level_gpu_id = 0u;
+    ctx->load_need_level = 0u;
+    ctx->load_gl_ready = 0u;
+    ctx->load_level_id = 0u;
+    ctx->load_preset_id = 0u;
+    ctx->load_level_path[0] = '\0';
+    ctx->load_preset_path[0] = '\0';
+}
+
+static int app_load_step_read(app_ctx *ctx) {
+    size_t sz = 0u;
+    uint8_t *bytes = slurp_file(ctx->load_level_path, &sz);
+    if (!bytes) {
+        err_msg("MT-E-IO-NOTFOUND", "cannot read level %s", ctx->load_level_path);
+        return 3;
+    }
+    ctx->load_bytes = bytes;
+    ctx->load_size = sz;
+    return 0;
+}
+
+static int app_load_step_parse(app_ctx *ctx) {
+    rr_status rst = (rr_status)rr_level_load(ctx->load_bytes, ctx->load_size, &ctx->load_level);
+    if (rst != RR_OK) {
+        err_msg("MT-E-FORMAT", "cannot load level %s: %s (%s)", ctx->load_level_path,
+                rr_status_string(rst), rr_last_error());
+        return (rst == RR_ERR_NOMEM) ? 4 : 1;
+    }
+    return 0;
+}
+
+static int app_load_step_upload(app_ctx *ctx, int gl_ready) {
+    rr_status rst;
+    uint32_t nid = 0u;
+    if (!gl_ready)
+        return 0;
+    rst = (rr_status)rr_upload_level(ctx->load_level);
+    if (rst != RR_OK) {
+        err_msg("MT-E-RENDER", "rr_upload_level failed: %s (%s)", rr_status_string(rst),
+                rr_last_error());
+        return 1;
+    }
+    nid = rr_level_id();
+    if (nid == 0u) {
+        err_msg("MT-E-RENDER", "rr_level_id returned 0 after upload");
+        return 1;
+    }
+    ctx->load_level_gpu_id = nid;
+    return 0;
+}
+
+static int app_load_step_preset(app_ctx *ctx, char *err, size_t err_cap) {
+    const uint8_t *bytes = ctx->load_need_level ? ctx->load_bytes : ctx->level_bytes;
+    size_t size = ctx->load_need_level ? ctx->load_size : ctx->level_size;
+    const rr_level_gpu *lvl = ctx->load_need_level ? ctx->load_level : ctx->level;
+    return app_preset_prepare(ctx, ctx->load_preset_path, bytes, size, lvl, &ctx->load_desc,
+                              &ctx->load_pvl, &ctx->load_home, &ctx->load_fcfg, err, err_cap);
+}
+
+static int app_load_step_physics(app_ctx *ctx) {
+    const rr_level_gpu *lvl = ctx->load_need_level ? ctx->load_level : ctx->level;
+    ctx->load_world = app_world_prepare(&ctx->load_desc, lvl);
+    return ctx->load_world ? 0 : 1;
+}
+
+static int app_load_step_rebind(app_ctx *ctx, char *err, size_t err_cap) {
+    int rc;
+    if (ctx->load_need_level) {
+        free(ctx->level_bytes);
+        if (ctx->level)
+            rr_level_free(ctx->level);
+        ctx->level_bytes = ctx->load_bytes;
+        ctx->level_size = ctx->load_size;
+        ctx->level = ctx->load_level;
+        ctx->load_bytes = NULL;
+        ctx->load_size = 0u;
+        ctx->load_level = NULL;
+        ctx->scene.level = ctx->level;
+        if (ctx->load_gl_ready)
+            ctx->scene.level_id = ctx->load_level_gpu_id;
+        snprintf(ctx->level_path_storage, sizeof(ctx->level_path_storage), "%s",
+                 ctx->load_level_path);
+        ctx->opt.level_path = ctx->level_path_storage;
+    }
+    rc = app_scene_commit(ctx, ctx->load_preset_path, &ctx->load_desc, &ctx->load_pvl,
+                          &ctx->load_home, &ctx->load_fcfg, ctx->load_world);
+    ctx->load_world = NULL;
+    if (rc != 0)
+        return rc;
+    (void)err;
+    (void)err_cap;
+    if (ctx->load_need_level) {
+        printf("mt_app: LEVEL path=%s id=%u\n", ctx->level_path_storage,
+               (unsigned)ctx->load_level_id);
+    }
+    return 0;
+}
+
+static int app_load_step_ready(app_ctx *ctx) {
+    ctx->flight_active = 1;
+    ctx->flight_starts++;
+    return 0;
+}
+
+/* T-149: один этап реальной загрузки на кадр; прогресс монотонен 0->100%. */
+static int app_loading_tick(app_ctx *ctx, int gl_ready) {
+    app_load_progress *lp = &ctx->load_progress;
+    app_load_step step;
+    char err[256];
+    int rc = 0;
+    int skipped = 0;
+    if (!lp->active)
+        return 1;
+    if (lp->step >= (uint8_t)APP_LOAD_STEP_COUNT) {
+        printf("mt_app: LOAD_DONE kind=level percent=%u\n", (unsigned)lp->percent);
+        app_load_progress_finish(lp);
+        app_load_cleanup(ctx);
+        if (ctx->ui)
+            ui_loading_set(ctx->ui, 0u, 100u, (uint8_t)UI_LOAD_STAGE_READY);
+        return 1;
+    }
+    step = (app_load_step)lp->step;
+    err[0] = '\0';
+    switch (step) {
+    case APP_LOAD_STEP_READ:
+        rc = app_load_step_read(ctx);
+        break;
+    case APP_LOAD_STEP_PARSE:
+        rc = app_load_step_parse(ctx);
+        break;
+    case APP_LOAD_STEP_UPLOAD:
+        skipped = gl_ready ? 0 : 1;
+        rc = app_load_step_upload(ctx, gl_ready);
+        break;
+    case APP_LOAD_STEP_PRESET:
+        rc = app_load_step_preset(ctx, err, sizeof(err));
+        break;
+    case APP_LOAD_STEP_PHYSICS:
+        rc = app_load_step_physics(ctx);
+        break;
+    case APP_LOAD_STEP_REBIND:
+        rc = app_load_step_rebind(ctx, err, sizeof(err));
+        break;
+    case APP_LOAD_STEP_READY:
+        rc = app_load_step_ready(ctx);
+        break;
+    default:
+        break;
+    }
+    if (rc != 0) {
+        app_load_cleanup(ctx);
+        app_load_progress_reset(lp);
+        if (ctx->ui)
+            ui_loading_set(ctx->ui, 0u, 0u, (uint8_t)UI_LOAD_STAGE_READY);
+        app_fail_flight_start(ctx);
+        return 1;
+    }
+    if (!app_load_progress_advance(lp, step)) {
+        app_load_cleanup(ctx);
+        app_load_progress_reset(lp);
+        if (ctx->ui)
+            ui_loading_set(ctx->ui, 0u, 0u, (uint8_t)UI_LOAD_STAGE_READY);
+        app_fail_flight_start(ctx);
+        return 1;
+    }
+    printf("mt_app: LOAD_PROGRESS kind=level percent=%u stage=%s active=1%s\n",
+           (unsigned)lp->percent, app_load_step_name(step), skipped ? " skipped=1" : "");
+    if (ctx->ui)
+        ui_loading_set(ctx->ui, 1u, lp->percent, app_load_step_ui_stage(step));
+    if (step == APP_LOAD_STEP_READY)
+        printf("mt_app: FLIGHT_START level=%s preset=%s seed=0x%016llx\n", ctx->level_path_storage,
+               ctx->preset_path_storage, (unsigned long long)ctx->desc.master_seed);
+    return 1;
+}
+
+/* T-149: запуск пошаговой загрузки уровня/полёта (один этап на кадр). */
+static int app_loading_start(app_ctx *ctx, uint32_t req) {
+    char lvl_buf[1024];
+    char preset_buf[1024];
+    app_load_step start = APP_LOAD_STEP_READ;
+    uint8_t need_level;
+    if (!ctx->ui || ctx->load_progress.active)
+        return 0;
+    need_level = (uint8_t)(((req & UI_REQ_LOAD_LEVEL) != 0u || !ctx->level) ? 1u : 0u);
+    if (need_level) {
+        if (!resolve_level_by_id(ctx->uist.level_id, lvl_buf, sizeof(lvl_buf))) {
+            err_msg("MT-E-CONFIG", "unknown level_id %u", (unsigned)ctx->uist.level_id);
+            return 0;
+        }
+    } else {
+        lvl_buf[0] = '\0';
+    }
+    if (!resolve_preset_by_id(ctx->uist.drone_preset_id, preset_buf, sizeof(preset_buf))) {
+        err_msg("MT-E-CONFIG", "unknown preset_id %u", (unsigned)ctx->uist.drone_preset_id);
+        return 0;
+    }
+    app_load_cleanup(ctx);
+    ctx->load_need_level = need_level;
+    ctx->load_gl_ready = (uint8_t)(ctx->gl_ready_now ? 1 : 0);
+    ctx->load_level_id = ctx->uist.level_id;
+    ctx->load_preset_id = ctx->uist.drone_preset_id;
+    snprintf(ctx->load_level_path, sizeof(ctx->load_level_path), "%s",
+             need_level ? lvl_buf : ctx->level_path_storage);
+    snprintf(ctx->load_preset_path, sizeof(ctx->load_preset_path), "%s", preset_buf);
+    if (!need_level)
+        start = APP_LOAD_STEP_PRESET;
+    app_load_progress_begin(&ctx->load_progress, start);
+    printf("mt_app: LOAD_BEGIN kind=level level=%s preset=%s need_level=%u\n",
+           ctx->load_level_path[0] ? ctx->load_level_path : "-", ctx->load_preset_path,
+           (unsigned)need_level);
+    printf("mt_app: LOAD_PROGRESS kind=level percent=%u stage=%s active=1\n",
+           (unsigned)ctx->load_progress.percent, app_load_step_name(start));
+    ui_loading_set(ctx->ui, 1u, ctx->load_progress.percent, app_load_step_ui_stage(start));
+    return 1;
 }
 
 /* Контракт T-078: font_rev из fc_osd_get/out.osd -> rr_osd_set_font. */
@@ -3393,6 +3702,8 @@ static void app_bg_service(app_ctx *ctx, int rounds) {
 
 static int app_try_restart(app_ctx *ctx) {
     ui_screen scr = ctx->uist.screen;
+    if (ctx->load_progress.active)
+        return 0;
     if (scr != UI_SCREEN_FLIGHT && scr != UI_SCREEN_PAUSE && scr != UI_SCREEN_OSD_MENU)
         return 0;
     if (!ctx->sim.world || !ctx->sim.fc)
@@ -3409,13 +3720,18 @@ static int app_try_restart(app_ctx *ctx) {
         (void)ui_go(ctx->ui, &ctx->uist, UI_SCREEN_FLIGHT, (mt_tick_t)ctx->app_tick);
     app_reset_flight(ctx);
     ctx->flight_active = 1;
+    if (ctx->ui)
+        ui_loading_set(ctx->ui, 0u, 100u, (uint8_t)UI_LOAD_STAGE_READY);
     printf("mt_app: RESTART quick=1\n");
     return 1;
 }
 
 static void app_fail_flight_start(app_ctx *ctx) {
     ctx->flight_active = 0;
+    app_load_cleanup(ctx);
+    app_load_progress_reset(&ctx->load_progress);
     if (ctx->ui) {
+        ui_loading_set(ctx->ui, 0u, 0u, (uint8_t)UI_LOAD_STAGE_READY);
         (void)ui_go(ctx->ui, &ctx->uist, UI_SCREEN_LEVELS, (mt_tick_t)ctx->app_tick);
         (void)ui_open_modal(ctx->ui, &ctx->uist, UI_MODAL_ERROR_BANNER, (mt_tick_t)ctx->app_tick);
     }
@@ -3434,7 +3750,7 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
     printf("mt_app: REQUEST bits=0x%08x screen=%s\n", (unsigned)req,
            ui_screen_id(ctx->uist.screen));
 
-    if (req & UI_REQ_LOAD_LEVEL) {
+    if ((req & UI_REQ_LOAD_LEVEL) && !(req & UI_REQ_START_FLIGHT)) {
         /* T-086 (HR-001-01): LOAD_LEVEL только загружает/выбирает уровень;
          * полёт не стартует — старт только по явному UI_REQ_START_FLIGHT. */
         char buf[1024];
@@ -3453,7 +3769,7 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
             app_fail_flight_start(ctx);
         }
     }
-    if ((req & UI_REQ_APPLY_PRESET) && load_ok) {
+    if ((req & UI_REQ_APPLY_PRESET) && !(req & UI_REQ_START_FLIGHT) && load_ok) {
         char buf[1024];
         char err[256];
         if (resolve_preset_by_id(ctx->uist.drone_preset_id, buf, sizeof(buf)) &&
@@ -3474,19 +3790,9 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
                    ctx->settings.calibration_key[0] ? ctx->settings.calibration_key : "-");
             if (ctx->ui)
                 (void)ui_go(ctx->ui, &ctx->uist, UI_SCREEN_LEVELS, (mt_tick_t)ctx->app_tick);
-        } else {
-            char buf[1024];
-            char err[256];
-            if (resolve_preset_by_id(ctx->uist.drone_preset_id, buf, sizeof(buf)) &&
-                scene_rebind(ctx, buf, err, sizeof(err)) == 0) {
-                ctx->flight_active = 1;
-                ctx->flight_starts++;
-                printf("mt_app: FLIGHT_START level=%s preset=%s seed=0x%016llx\n",
-                       ctx->level_path_storage, ctx->preset_path_storage,
-                       (unsigned long long)ctx->desc.master_seed);
-            } else {
+        } else if (!ctx->load_progress.active) {
+            if (!app_loading_start(ctx, req))
                 app_fail_flight_start(ctx);
-            }
         }
     }
     if (req & UI_REQ_RESUME_FLIGHT) {
@@ -3505,6 +3811,8 @@ static void app_process_requests(app_ctx *ctx, int gl_ready) {
         if (ctx->sim.world && ctx->sim.fc) {
             app_reset_flight(ctx);
             ctx->flight_active = 1;
+            if (ctx->ui)
+                ui_loading_set(ctx->ui, 0u, 100u, (uint8_t)UI_LOAD_STAGE_READY);
             printf("mt_app: RESTART quick=%d\n", (req & UI_REQ_QUICK_RESTART) ? 1 : 0);
         }
     }
@@ -3675,6 +3983,10 @@ static void app_apply_scenario_keys(app_ctx *ctx, int frame_no) {
         keys = g_keys_gfx_presets;
         n = sizeof(g_keys_gfx_presets) / sizeof(g_keys_gfx_presets[0]);
         break;
+    case SCEN_LOADING:
+        keys = g_keys_loading;
+        n = sizeof(g_keys_loading) / sizeof(g_keys_loading[0]);
+        break;
     default:
         break;
     }
@@ -3761,6 +4073,8 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
     uint64_t pt;
 
     ctx->gl_ready_now = gl_ready;
+    if (!app_loading_tick(ctx, gl_ready))
+        return 0;
     if (ctx->opt.scenario != SCEN_NONE)
         app_apply_scenario_keys(ctx, frame_no);
     app_apply_scenario_pointer(ctx, frame_no);
@@ -3887,7 +4201,7 @@ static void usage(FILE *out) {
             "              [--scenario "
             "none|stage4|stage4-bando|settings|settings-gfx|gfx-presets|calib|input|quit|"
             "select|snr|restart|dblclick|calreset|calblock|bindings|hotplug|hotplugcal|"
-            "bf-bridge|bf-bridge-bg|bf-bridge-tabs|bf-bridge-save]\n"
+            "bf-bridge|bf-bridge-bg|bf-bridge-tabs|bf-bridge-save|loading]\n"
             "              [--settings <file>] [--calibration <file>] [--no-save] [--snr <dB>]\n"
             "              [--hid-profile <file>] [--hid-profile-out <file>]\n"
             "              [--input auto|synthetic|keyboard]\n"
@@ -4044,6 +4358,8 @@ static int parse_scenario(const char *s, app_scenario *out) {
         *out = SCEN_BF_BRIDGE_SAVE;
     else if (strcmp(s, "gfx-presets") == 0)
         *out = SCEN_GFX_PRESETS;
+    else if (strcmp(s, "loading") == 0)
+        *out = SCEN_LOADING;
     else
         return 0;
     return 1;
@@ -5032,6 +5348,7 @@ int main(int argc, char **argv) {
     rc = 0;
 
 done:
+    app_load_cleanup(&ctx);
     if (rr_up)
         rr_shutdown();
     if (bind_up)

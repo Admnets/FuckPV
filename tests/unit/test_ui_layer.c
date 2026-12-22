@@ -4546,6 +4546,94 @@ static void test_t145_hotplug_link_banner(void) {
     ui_destroy(ctx);
 }
 
+static void test_t149_loading_progress_ui(void) {
+    ui_state st;
+    ui_ctx *ctx;
+    ui_frame_in fi;
+    ui_build_stats s0, s1, s2;
+    mt_tick_t t = 2000;
+    reset_stubs();
+    ctx = new_ctx_with_defaults(&st);
+    ui_state_init(ctx, &st);
+    (void)ui_go(ctx, &st, UI_SCREEN_FLIGHT, t);
+    CHECK(ctx->load_active == 0u && ctx->load_percent == 0u, "T-149 load defaults idle");
+
+    /* 0% -> 35% -> 100%: текст этапа/процента и полоса меняются, хеш детерминирован. */
+    ui_loading_set(ctx, 1u, 0u, UI_LOAD_STAGE_READ);
+    make_frame(&fi, t += 10, 1280, 720);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-149 build boot 0%");
+    ui_build_stats_get(ctx, &s0);
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "ЧТЕНИЕ ФАЙЛА") != NULL, "T-149 boot stage read RU");
+    CHECK(strstr(g_dl.text_buf, "0 %") != NULL, "T-149 boot shows 0 %");
+    CHECK(strstr(g_dl.text_buf, "64 %") == NULL, "T-149 boot has no 64% placeholder");
+
+    ui_loading_set(ctx, 1u, 35u, UI_LOAD_STAGE_PARSE);
+    make_frame(&fi, t += 10, 1280, 720);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-149 build boot 35%");
+    ui_build_stats_get(ctx, &s1);
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "РАЗБОР ГЕОМЕТРИИ") != NULL, "T-149 boot stage parse RU");
+    CHECK(strstr(g_dl.text_buf, "35 %") != NULL, "T-149 boot shows 35 %");
+    CHECK(s0.hash != s1.hash, "T-149 loading percent changes UI frame");
+    CHECK(s0.cmds > 0u && s1.cmds >= s0.cmds, "T-149 boot builds commands");
+
+    /* Детерминизм: тот же этап/процент -> тот же хеш. */
+    make_frame(&fi, t += 10, 1280, 720);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-149 build boot 35% repeat");
+    ui_build_stats_get(ctx, &s2);
+    CHECK(s1.hash == s2.hash, "T-149 loading UI deterministic");
+
+    /* EN-локализация этапа и процента. */
+    CHECK(ui_set_lang(ctx, &st, UI_LANG_EN) == UI_OK, "T-149 set EN");
+    make_frame(&fi, t += 10, 1280, 720);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-149 build boot EN");
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "PARSING GEOMETRY") != NULL &&
+              strstr(g_dl.text_buf, "35 %") != NULL,
+          "T-149 boot stage parse EN");
+
+    /* Клавиши во время реальной загрузки игнорируются (не пропускают этапы). */
+    tap_key(ctx, &st, UI_KEY_PAUSE, t += 10);
+    CHECK(st.screen == UI_SCREEN_FLIGHT && (st.pending_request & UI_REQ_TOGGLE_PAUSE) == 0u,
+          "T-149 loading blocks pause key");
+
+    /* 100% READY, затем active=0 завершает экран загрузки переходом в HUD. */
+    ui_loading_set(ctx, 1u, 100u, UI_LOAD_STAGE_READY);
+    make_frame(&fi, t += 10, 1280, 720);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-149 build boot 100%");
+    ui_build_stats_get(ctx, &s1);
+    (void)rr_draw_list_begin(RR_PASS_UI);
+    (void)ui_emit(ctx, &g_dl);
+    rr_draw_list_end(&g_dl);
+    CHECK(strstr(g_dl.text_buf, "READY") != NULL && strstr(g_dl.text_buf, "100 %") != NULL,
+          "T-149 boot 100% READY EN");
+    ui_loading_set(ctx, 0u, 100u, UI_LOAD_STAGE_READY);
+    make_frame(&fi, t += 10, 1280, 720);
+    fi.osd = NULL;
+    CHECK(ui_build(ctx, &st, &fi) == UI_OK, "T-149 build flight after loading");
+    ui_build_stats_get(ctx, &s0);
+    CHECK(s0.hash != s1.hash, "T-149 loading overlay ends into flight HUD");
+    CHECK(ctx->load_active == 0u, "T-149 load inactive at completion");
+    /* Клэмп процента/этапа. */
+    ui_loading_set(ctx, 1u, 250u, 99u);
+    CHECK(ctx->load_percent == 100u && ctx->load_stage == (uint8_t)UI_LOAD_STAGE_READY,
+          "T-149 clamps percent/stage");
+    ui_loading_set(ctx, 0u, 0u, UI_LOAD_STAGE_READ);
+    ui_destroy(ctx);
+}
+
 int main(void) {
     reset_stubs();
     test_header_contract();
@@ -4571,6 +4659,7 @@ int main(void) {
     test_t100_bindings_range_editor();
     test_t144_calibration_hints();
     test_t145_hotplug_link_banner();
+    test_t149_loading_progress_ui();
     test_tips_and_pointer();
     test_sticks_and_switches();
     test_build_all_screens_and_golden();

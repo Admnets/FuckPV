@@ -52,6 +52,19 @@ void ui_cal_state_set(struct ui_ctx *ctx, uint8_t state, uint8_t center_warn, ui
 
 void ui_hid_link_set(struct ui_ctx *ctx, uint8_t state, const char *label);
 
+/* T-149: реальный прогресс загрузки уровня (приватный канал app->UI,
+ * не входит в ui_state_hash). Этапы упорядочены по ходу загрузки. */
+#define UI_LOAD_STAGE_READ 0u    /* чтение .mtlvl */
+#define UI_LOAD_STAGE_PARSE 1u   /* разбор геометрии/секций */
+#define UI_LOAD_STAGE_UPLOAD 2u  /* загрузка мешей/текстур на GPU */
+#define UI_LOAD_STAGE_PRESET 3u  /* пресет, video_link, спавн */
+#define UI_LOAD_STAGE_PHYSICS 4u /* мир, коллайдеры, FC */
+#define UI_LOAD_STAGE_REBIND 5u  /* сборка сцены/камеры */
+#define UI_LOAD_STAGE_READY 6u   /* готово, 100% */
+#define UI_LOAD_STAGE_COUNT 7u
+
+void ui_loading_set(struct ui_ctx *ctx, uint8_t active, uint8_t percent, uint8_t stage);
+
 #ifdef __cplusplus
 }
 #endif

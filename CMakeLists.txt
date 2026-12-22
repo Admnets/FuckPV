@@ -614,6 +614,7 @@ if(NOT EMSCRIPTEN)
     src/app/app_hid_device.c
     src/app/app_ui_assets.c
     src/app/app_level_colliders.c
+    src/app/app_loading.c
     src/app/app_bf_bridge.c)
   target_include_directories(mt_app PRIVATE src/app src/render src/platform src/ui
     src/platform/hid src/core/physics src/fc_sitl/bf_host)
@@ -1092,6 +1093,17 @@ if(MT_BUILD_TESTS)
       ${MT_TEST_WARN_AS_ERROR_FLAGS})
   endif()
   add_test(NAME ui_layer_unit COMMAND test_ui_layer)
+  # T-149: таблица этапов и монотонный прогресс реальной загрузки уровня.
+  add_executable(test_app_loading
+    tests/unit/test_app_loading.c
+    src/app/app_loading.c)
+  target_include_directories(test_app_loading PRIVATE src/app src/ui)
+  set_target_properties(test_app_loading PROPERTIES
+    C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MT_WERROR)
+    target_compile_options(test_app_loading PRIVATE ${MT_TEST_WARN_AS_ERROR_FLAGS})
+  endif()
+  add_test(NAME app_loading_unit COMMAND test_app_loading)
   # T-114: settings_graphics.json (пресеты/Custom/валидация/миграция/GPU).
   add_executable(test_app_graphics
     tests/unit/test_app_graphics.c
