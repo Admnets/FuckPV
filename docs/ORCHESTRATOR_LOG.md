@@ -2082,3 +2082,12 @@
 - decisions: T-149 done: PR #155 squash a066e4a; заглушка 64% удалена, реальный прогресс по этапам; после T-147/T-148/T-149 — проверить CI на main
 - next: Проверить CI на main после T-147/T-148/T-149 и исправить при необходимости
 - refs: T-149; T-148; T-147; PR #155; a066e4a; 3a76231; L-196
+
+## L-198 — 2026-12-22 — Финальный CI после T-147/T-148/T-149: исправлен betaflight mt_app_smoke (BF PID в меню); PR #156
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Проверить CI после T-147/T-148/T-149; исправить падение betaflight mt_app_smoke (bf_pid_valid=0) и подтвердить зелёный CI
+- files: src/app/mt_app.c; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Финальный CI 703f638: ci зелёный, betaflight-windows/betaflight-desktop падали только на mt_app_smoke (headless basic: bf_pid_valid=0 bf_pid=- want BF PID); причина — T-148 отключил FC-тик в меню, T-147 bg service работал только при активном мосте; фикс PR #156 squash 7bad022: app_bf_service_ui_msp() вызывает fc_msp_service при bf_msp_requested в меню/фоне без fc_step/HID/физики/рендера; локально betaflight mt_app_smoke PASS 113 (bf_pid_valid=1, ticks=0, flight_ticks=0, scene_frames=0), mt_app_e2e PASS 599, cleanroom smoke PASS
+- decisions: CI-падение после волны T-147/T-148/T-149 исправлено точечно без возврата полётного тика/рендера в меню; T-147/T-148/T-149 done; финальная проверка CI на main
+- next: Подтвердить зелёный CI на main после 7bad022; новых задач нет, ждать указаний PO
+- refs: T-147; T-148; T-149; PR #156; 7bad022; a1b845d; 703f638; L-197
