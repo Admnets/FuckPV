@@ -2073,3 +2073,12 @@
 - decisions: T-148 done: PR #154 squash a692dbf; в меню сцена уровня не рендерится и полётный тик/управление остановлены; возврат в полёт без потери состояния; далее T-149
 - next: Запустить T-149 (реальная индикация загрузки уровня) + e2e; после T-149 проверить CI
 - refs: T-148; T-149; PR #154; a692dbf; fe049a3; 4bf636d; L-195
+
+## L-197 — 2026-12-22 — T-149 принята: реальная пошаговая индикация загрузки уровня; PR #155
+- actor: orchestrator (deepseek/deepseek-v4.1-flash/high по указанию PO)
+- task: Принять PR #155 (T-149): замена заглушки 64% реальным прогрессом загрузки уровня, UI-локализация, unit/e2e проверки
+- files: src/app/app_loading.c; src/app/app_loading.h; src/app/mt_app.c; src/ui/ui_calib.c; src/ui/ui_core.c; src/ui/ui_draw_core.c; src/ui/ui_draw_screens2.c; src/ui/ui_ext.h; src/ui/ui_internal.h; src/ui/ui_keys.c; src/ui/ui_text.c; tests/unit/test_app_loading.c; tests/unit/test_ui_layer.c; tests/tooling/test_mt_app.py; CMakeLists.txt; docs/handoff/mt_app.md; docs/handoff/ui_layer.md; docs/perf/mt_app.md; docs/STATUS.md; docs/ORCHESTRATOR_LOG.md
+- checks: Ревью PR #155: include/mt_api, research, STATUS/log не тронуты; этапы загрузки 10/35/55/70/85/95/100, один этап на кадр без sleep, UI-only кадры T-148; app_loading_unit 55, ui_layer_unit 997, e2e loading/mt_app_e2e 529/mt_app_smoke 113 PASS, cleanroom ctest 64/64, check_deps/flags/symbols/mojibake/diff-check OK; GL/betaflight локально не проверялись; CI проверяется после всех T-147/T-148/T-149
+- decisions: T-149 done: PR #155 squash a066e4a; заглушка 64% удалена, реальный прогресс по этапам; после T-147/T-148/T-149 — проверить CI на main
+- next: Проверить CI на main после T-147/T-148/T-149 и исправить при необходимости
+- refs: T-149; T-148; T-147; PR #155; a066e4a; 3a76231; L-196
