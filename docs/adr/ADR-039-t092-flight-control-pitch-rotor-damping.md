@@ -1,6 +1,8 @@
 # ADR-039 — T-092: соглашение канала PITCH (Betaflight/FPV) и роторное демпфирование растения
 
-**Дата:** 2026-12-19. **Статус:** принято в рамках T-092 (HR-002-1, 1a–1c, PP4).
+**Дата:** 2026-12-19. **Статус:** принято в рамках T-092 (HR-002-1, 1a–1c, PP4);
+в части дефолтов PID/cleanroom, общего профиля паритета и итоговой фиксации дополнено
+ADR-040 и разделом **T-135** в конце этого файла (2026-12-22).
 
 ## Контекст
 PO (HR-002) сообщил о кривом управлении в обеих сборках: подозрение на инверсию pitch (замечено в
@@ -44,13 +46,18 @@ bf-версии), сильную раскачку roll/pitch/yaw. Решение
    `physics_model.md §5.2`; параметризация в пресете — отдельный пост-MVP ресёрч).
 3. **Betaflight PID:** патч `0019-host-hal-sitl-yaw-pid.patch` удалён из патч-сета; используются штатные
    дефолты Betaflight 4.5.1 (yaw 45/80/0/120). ADR-026 в части yaw PID 20/20 считается перекрытым T-092.
+   *Актуально с T-146 (см. раздел T-135): штатный профиль ADR-040 для обоих FC — yaw
+   45/**20**/0/120, т.е. yaw I=20 — санкционированное отклонение от BF-дефолта 80.*
 4. **Cleanroom defaults:** `kff_def = {0.0, 0.0, 0.02}` (roll/pitch — 0, yaw — 0.02); `kp/ki/kd` без
-   изменений (0.08/0.20/0.0008; yaw 0.12/0.30/0.0005).
+   изменений (0.08/0.20/0.0008; yaw 0.12/0.30/0.0005). *Историческое: с T-129/T-130/T-133/T-146
+   cleanroom использует общий BF-профиль ADR-040 в BF-единицах (P/I/D/FF/D_MIN, rates ACTUAL,
+   RC-smoothing/TPA/AG/iterm relax), а не эти внутренние коэффициенты.*
 5. **Детерминизм/golden:** роторное демпфирование меняет вращательную динамику → перегенерированы
    `tests/replays/{hover,step,hover_fc,hover_bf}.mtreplay` и `tests/determinism/golden/*.hashes` для
    затронутых сценариев (free_fall/terminal/crash не изменились); `hover_fc` финал `0x6a8aa9167f7804fd`,
    `hover_bf` финал `0x9de6277f64abd453`, `hover` `0xc2b1b64a484bc894`, `step` `0x84944aeb40f35a46`
    (исходные 32000 тиков). Фикстура MSP-транскрипта перегенерирована (`diff all` 1313 Б).
+   *Исторические значения T-092; актуальные хеши — раздел T-135.*
 6. **Тест PP4:** `tests/unit/test_flight_control_e2e.c` (`flight_control_e2e`) — стики → желаемые по рейтам
    (cleanroom 8/8/5 рад/с; Betaflight default ACTUAL rates 70 dps + 600 dps², max 670 dps) vs фактические
    угловые скорости/наклон; 75 проверок в cleanroom и betaflight, знаки осей/pitch, rms установившегося
@@ -84,4 +91,87 @@ bf-версии), сильную раскачку roll/pitch/yaw. Решение
 - **Golden:** изменение физики затронуло `hover`, `step`, `hover_fc`, `hover_bf`; все
   перегенерированы по процедуре `docs/perf/mt_sim.md` (двойная генерация + 3 replay);
   `free_fall`/`terminal`/`crash` не изменились. Хеши и доказательства — `docs/perf/mt_sim.md`
-  (T-146), `docs/handoff/fc_sitl.md` (T-146).
+  (T-146), `docs/handoff/fc_sitl.md` (T-146). *Актуальный `hover_fc` после T-134 —
+  `0x3aa251d1f7b2bc05`; `hover_bf` `0x1de1f2f6b52d129d` совпал с T-146.*
+
+---
+
+## T-135 — фиксация паритета: дефолты PID BF, принятое определение паритета и границы (2026-12-22)
+
+**Статус:** профиль паритета v1 заморожен; golden/replays/fixtures перегенерировать не
+требовалось. Раздел фиксирует итоговые значения после T-125…T-134, T-146, T-144, T-145.
+
+### Дефолты PID/рейтов/фильтров BF 4.5.1 в общем профиле ADR-040 (cleanroom = BF host-HAL)
+
+- **Rates:** `rates_type=ACTUAL`, `rc_rate={7,7,7}`, `rate={67,67,67}`, `expo={0,0,0}`,
+  `rate_limit={2000,2000,2000}` (в PG BF ограничивается CLI-максимумом 1998 dps, −0.1 %);
+  полный стик — 670 dps (11.694 рад/с).
+- **PID:** roll P/I/D/FF = 45/80/40/120, pitch = 47/**84**/46/125, yaw = 45/**20**/0/120
+  (yaw I=20 — санкционированное T-146 отклонение: при исправленном физическом
+  демпфировании yaw 2 1/с BF-дефолт I=80 давал автоколебание ~2 Гц; P=45/FF=120 без
+  изменений).
+- **D_MIN:** roll/pitch/yaw = 30/34/0; `d_min_gain=37`, `d_min_advance=20`, `use_d_min=default`.
+- **Фильтры:** gyro LPF 250…500 Гц (expo 5) + LPF2 500 Гц; dterm LPF 75…150 Гц (expo 5) +
+  LPF2 150 Гц; `yaw_lpf_hz=100`; dynamic LPF default; D_MIN LPF 35…85 Гц; RC smoothing
+  auto (factor 30), feedforward smooth 25 %/jitter 7/boost 15/max-rate 90 %.
+- **Прочее:** iterm relax RP (setpoint, 15 Гц), TPA D 65 %/1350 мкс (+low 20 %/1050 мкс),
+  anti-gravity on (gain 80, cutoff 5 Гц, P 100), airmode-off mix scaling default;
+  `pidSumLimit=500`, `pidSumLimitYaw=400`, `itermLimit=400`, `itermWindup=85 %`;
+  mincheck 1050, minthrottle 1070, maxthrottle 2000, mincommand 1000, idle 0.070,
+  range 0.930, RC center 1500, `rc_deadband_us=2` (±2 мкс, T-128), CRSF 250 Гц.
+
+### Санкционированные отклонения от буквальных дефолтов BF 4.5.1 (сводно, см. ADR-040)
+
+- `rc_deadband_us=2` вместо 0 (компенсация 11-битного CRSF квантования, T-128).
+- `rate_limit` 2000 → 1998 dps при записи в PG BF (CLI-максимум, T-131).
+- Моторный выход: точный float в `host_motor_float[]` + целочисленный PWM с усечением;
+  допуск 1 мкс (T-131), суммарная проверка газ→мотор ≤3 мкс.
+- `yaw pid_i[2]=20` вместо 80 (T-146) и `damp_yaw=2·ratio` вместо 8·ratio 1/с у yaw
+  (roll/pitch — 8·ratio 1/с); причина — T-146/ADR-039.
+- Для паритета Acro: в BF air mode off тестовым хуком (патч 0032), anti-taz off в
+  desktop/host-профиле BF (`runaway_takeoff_prevention=0`, патч 0033); `cfg.tune=0`;
+  в тестах чистый сенсор (`FC_GYRO_IDEAL`+`FC_IMU_EXTERNAL`); в игре — реалистичный
+  `FC_GYRO_ICM42688P`+`FC_IMU_INTERNAL` с калибровкой при ARM (T-126).
+- `FC_PARITY_YAW_LIMIT_RPS/DPS` = 3.6 рад/с (206.26481 dps) — **только порог требования
+  Level A** (PO T-133), не production-ограничение; выше порога проверяются нормальные
+  рейты/устойчивость/затухание, потолки CR/BF не выравниваются.
+
+### Принятое определение паритета (итог T-125…T-146)
+
+- Бит-в-бит паритет недостижим; принят **практический паритет по общему профилю**:
+  одинаковые входы/конфиг/физика и допуски Level A/B (ADR-040, research/08 §5.3 и
+  уточнения PO T-133): Acro — основной режим; знаки совпадают всегда; steady/mean ≤2 %
+  или ≤0.02 рад/с; overshoot ≤5 п.п.; rise/лаг ≤5 мс; rms/cross ≤2 % (yaw `|want|>0.1`
+  — относительный rms и `rms≤0.10·|mean|`); settle time после release roll/pitch ≤0.25 с,
+  yaw ≤1.5 с; угол ≤2–3°; на земле 10 с `|roll|,|pitch|≤0.05°`; hover-hold |Δ|≤3 мкс;
+  Level B: Δpos за 1 с ≤0.1 м, угол на длинном манёвре ≤5°.
+- Итог компаратора (T-135): full 58 сценариев — 560 PASS, Level A 0 / Level B 0; fast
+  16 — 133 PASS, 0/0 в обе стороны; `flight_control_e2e` 215/0 в CR и BF.
+- **T-134 (дефолты приложения/сценариев):** `MT_SIM_FC_HOVER_THROTTLE_US=1242`,
+  таймлайн `MT_SIM_FC_SCEN_ARM_TICKS=5200` / `_THROTTLE_TICKS=5800`, `tune=0`,
+  ICM42688P + `FC_IMU_INTERNAL`, CRSF 250 Гц/16 для CR и BF; проверочные сценарии
+  центрированы (демо-стики — `--demo-sticks`). Hover-hold parity 1234/1235 мкс —
+  результат теста, а не дефолт приложения.
+- **T-144/T-145 (границы):** калибровка HID по устройствам (`settings_calibration.json`
+  v2), блокировка неоткалиброванного физического пульта и HID hot plug/безопасное
+  состояние — app/HID/UI; профиль FC, физика и golden/хеши не менялись. Исключения
+  калибровки: клавиатура, виртуальный/REPLAY, WebHID/Gamepad, тестовый/синтетический ввод;
+  одинаковые пульты без уникального serial делят запись (`shared=true`).
+
+### Итоговые golden/fixtures (T-135, без перегенерации)
+
+- `hover` `0x195ddfcff020b547`, `step` `0xd4bd77b9bbf625f1`, `hover_fc`
+  `0x3aa251d1f7b2bc05`, `hover_bf` `0x1de1f2f6b52d129d`; `free_fall`
+  `0x467187f2a9315499`, `terminal` `0x827490f4ed74694c`, `crash` `0x5e795a66d27d90e8`.
+- Fixture `tests/fixtures/bf_configurator_e2e_transcript.hex` — LF SHA-256
+  `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254` (T-146, yaw I=20);
+  `fc_sitl_bf_msp` 158/0; повторная `--emit`-эмиссия совпадает после нормализации CRLF.
+- Гейты T-135 (Windows, clang-cl 20.1.8 + lld-link): cleanroom (SDL3) `ctest -LE slow`
+  66 (65 PASS + 1 SKIP), slow 4 (3 PASS + 1 SKIP), `mt_app_gl_smoke` PASS; betaflight
+  (headless) `ctest -LE "slow|level"` 72 (70 PASS + 2 SKIP), `flight_control_parity`
+  58/199 0 fails, `det_hover_bf` PASS; компаратор CR↔BF full 560 PASS (0/0), fast 133 PASS
+  (0/0); `fc_sitl_bf_msp` 158/0, `fc_sitl_bf_smoke` 205/0; `run_determinism`
+  `hover_fc`/`hover_bf` OK (4801 хеш); `check_deps` (14), `check_flags` (32 CR / 141 BF),
+  `check_symbols` (9/77 723 CR, 10/146 249 BF), `check_mojibake` (706), `py_compile`,
+  `git diff --check` PASS. CI в GitHub не проверялся по указанию PO (один прогон после
+  T-144/T-145/T-135). Подробности — `docs/handoff/fc_sitl.md`, раздел T-135.

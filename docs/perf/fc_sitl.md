@@ -1,6 +1,14 @@
 # perf: fc_sitl (Stage 2, clean-room FC web, ADR-021)
 
-**Дата:** 2026-12-15. **Окружение:** Windows 10 x64, GCC 16.2.0 `-O2` + strict-FP
+> **Актуальные итоги (T-135, 2026-12-22):** см. разделы **T-134** и **T-135** в конце
+> файла. Разделы T-003…T-146 ниже — исторические срезы на дату задачи (старые хеши
+> golden и прежние константы, например `0x6a8aa9…`/`0x9de627…`, `hover_fc`
+> `0x56cdab…` до T-134); актуальные эталоны: `hover` `0x195ddfcff020b547`, `step`
+> `0xd4bd77b9bbf625f1`, `hover_fc` `0x3aa251d1f7b2bc05`, `hover_bf` `0x1de1f2f6b52d129d`,
+> `free_fall`/`terminal`/`crash` без изменений; профиль ADR-040 с yaw I=20 и
+> демпфированием yaw 2 1/с (T-146), app-дефолты hover 1242 / timeline 5200/5800 (T-134).
+
+**Дата:** 2026-12-15 (исторический замер T-003). **Окружение:** Windows 10 x64, GCC 16.2.0 `-O2` + strict-FP
 (`mt_deterministic`); виртуализированное окружение; замеры зависят от нагрузки.
 Сборка: `-DMT_FC_BACKEND=cleanroom` (`C:\Temp\fpv-build-t003-cr`).
 
@@ -433,7 +441,9 @@ T-121 не менялся; бюджет `fc_step` ≤60 мкс/тик соблю
 yaw и include-dir теста. Бюджет `fc_step` ≤60 мкс/тик не затрагивается, замеры
 T-120 остаются в силе. `det_hover_fc` PASS на прежних хешах (финаль
 `0xfc2df44a768b0d4e`); `hover_bf` не менялся (нейтральный yaw 1500) и локально
-не пересобирался (submodules не инициализированы).
+не пересобирался (submodules не инициализированы). *Историческое: предел 2.8 рад/с
+T-132 пересмотрен PO в T-133 до 3.6 рад/с (только порог Level A); хеши позже
+изменены T-133/T-146/T-134 — актуальные в разделе T-135.*
 
 ## T-146 (2026-12-21): исправление yaw — горячий путь и golden
 
@@ -451,4 +461,50 @@ T-120 остаются в силе. `det_hover_fc` PASS на прежних хе
 - Golden перегенерированы (`hover`, `step`, `hover_fc`, `hover_bf`) по процедуре
   `docs/perf/mt_sim.md` — см. раздел T-146 в `docs/perf/mt_sim.md`
   (финальные хеши `0x195ddfcff020b547`, `0xd4bd77b9bbf625f1`,
-  `0x56cdab8550ae8c52`, `0x1de1f2f6b52d129d`); `det_*` PASS.
+  `0x56cdab8550ae8c52`, `0x1de1f2f6b52d129d`); `det_*` PASS. *Позже T-134
+  перегенерировал `hover_fc` до актуального `0x3aa251d1f7b2bc05` (единый газ 1242 и
+  таймлайн 5200/5800); `hover_bf` совпал с T-146.*
+
+## T-134 (2026-12-21): единый газ/таймлайн hover — golden `hover_fc` и метрики
+
+- Причина перегенерации: единые дефолты приложения/сценариев ADR-040 —
+  `MT_SIM_FC_HOVER_THROTTLE_US=1242` и таймлайн `MT_SIM_FC_SCEN_ARM_TICKS=5200` /
+  `MT_SIM_FC_SCEN_THROTTLE_TICKS=5800` (ранее для `hover_fc` было 1256 и ARM 2600).
+  Горячий путь `fc_step` не менялся: бюджет ≤60 мкс/тик сохраняется.
+- Golden по процедуре (двойная генерация + 3 replay): `hover_fc` финал
+  **`0x3aa251d1f7b2bc05`** (было `0x56cdab8550ae8c52`), replay SHA-256
+  `B5F87A34…E41C`, `replay_crc32=0xb38c449d`, hashes SHA-256 `701F4DA8…5A58`;
+  `hover_bf` бит-в-бит совпал с T-146 (`0x1de1f2f6b52d129d`). `det_hover_fc` (cleanroom,
+  WASM) и `det_hover_bf` PASS.
+- 60-с метрики `hover_fc`: финал `y=-2.86 м`, `vy=-0.86 м/с`, `y∈[-23.20; 9.20]`,
+  `motor_cmd∈[0; 0.2622]`, `nan=0`, `respawn=0`; `hover_bf`: финал `y=-7.84 м`,
+  `vy=-0.82 м/с`, `y∈[-24.0; 4.86]`, `motor_cmd∈[0; 0.3249]`, `nan=0`, `respawn=0`.
+- Проверки T-134: cleanroom `ctest -LE slow` 64/64 (2 SKIP), betaflight целевые
+  тесты PASS, компаратор CR↔BF full 560/0/0 и fast 133/0/0, `check_deps/flags/symbols/
+  mojibake` PASS.
+
+## T-135 (2026-12-22): фиксация паритета — golden/fixture без изменений, гейты
+
+- Golden/replays/fixtures сверены на текущем коде после T-146/T-134/T-144/T-145:
+  перегенерация не требовалась. Финальные хеши: `hover` `0x195ddfcff020b547`,
+  `step` `0xd4bd77b9bbf625f1`, `hover_fc` `0x3aa251d1f7b2bc05`,
+  `hover_bf` `0x1de1f2f6b52d129d`, `free_fall` `0x467187f2a9315499`,
+  `terminal` `0x827490f4ed74694c`, `crash` `0x5e795a66d27d90e8`.
+  Fixture `bf_configurator_e2e_transcript.hex` (LF SHA-256
+  `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254`) —
+  `fc_sitl_bf_msp` 158/0 и повторная `--emit`-эмиссия совпадает после нормализации CRLF.
+- Свежие замеры T-135 (Windows x64, clang-cl 20.1.8 + lld-link, Release/Ninja,
+  вне репозитория): cleanroom `test_fc_sitl` BENCH `fc_step` armed — 8k 0.275 мкс/тик,
+  4k 0.164, 2k 0.101 (бюджет ≤60); betaflight `test_fc_sitl_bf_bench` (N=100 000,
+  checks=28/0): `bf_armed_pid` 0.860, `bf_msp_crsf_rpm` 1.420, `bf_osd_bb` 1.660,
+  `bf_imu_noise` 3.420 мкс/тик (бюджет ≤60). Изменений hot-path в T-146/T-134/T-144/
+  T-145 не было; числа в пределах разброса предыдущих замеров.
+- Гейты T-135: cleanroom (SDL3) `ctest -LE slow` 66 (65 PASS + 1 SKIP: compare без
+  peer), `ctest -L slow` 4 (3 PASS + 1 SKIP), `mt_app_gl_smoke` PASS; betaflight
+  (headless) `ctest -LE "slow|level"` 72 (70 PASS + 2 SKIP: GL smoke/compare),
+  `flight_control_parity` 58/199 0 fails, `det_hover_bf` PASS; компаратор CR↔BF full
+  560 PASS Level A 0/Level B 0, fast 133 PASS 0/0 в обе стороны; `flight_control_e2e`
+  215/0 в CR и BF; `run_determinism` `hover_fc`/`hover_bf` OK (4801 хеш);
+  `check_deps` (14), `check_flags` (32 CR / 141 BF), `check_symbols` (9/77 723 CR,
+  10/146 249 BF), `check_mojibake` (706), `py_compile`, `git diff --check` PASS.
+  CI в GitHub не проверялся по указанию PO (один прогон после T-144/T-145/T-135).

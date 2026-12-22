@@ -1,6 +1,8 @@
 # ADR-040 — Единый профиль управления полётом FC (flight-control parity profile v1)
 
-**Дата:** 2026-12-20. **Статус:** принято оркестратором; реализация — T-130/T-131/T-132/T-133/T-134.
+**Дата:** 2026-12-20. **Статус:** принято оркестратором; реализация —
+T-130/T-131/T-132/T-133/T-134; профиль v1 и golden/fixtures **заморожены T-135**
+(2026-12-22, см. раздел T-135 в конце файла).
 
 ## Контекст
 
@@ -115,6 +117,7 @@ relative/Level B и остальные абсолютные проверки н�
 - `include/mt_api/*` не изменяется; публичный контракт остаётся замороженным.
 - Новые приватные файлы `src/fc_sitl/fc_parity.*` и тесты в зоне Dev-C/Dev-A; проверки `check_deps/flags/symbols/mojibake`, determinism, `fc_sitl_unit`, `flight_control_e2e`.
 - План T-129 завершён этим ADR; дальше — T-130 (cleanroom), T-131 (BF), T-132 (yaw), T-133 (e2e), T-134 (app), T-135 (фиксация). AUDIT-010 зависит от всей цепочки.
+- T-134/T-146/T-144/T-145 завершены; T-135 (2026-12-22) зафиксировал профиль v1, golden/fixtures и документацию — см. раздел T-135 в конце.
 
 ## Открытые вопросы
 
@@ -185,3 +188,34 @@ relative/Level B и остальные абсолютные проверки н�
 - Границы: Acro — основной; Angle/Horizon/air mode — T-136; калибровка/подсказки
   и предупреждение о ненулевом центре/триме — T-144; HID hot plug — T-145;
   финальная фиксация golden/fixtures/документации — T-135.
+
+## T-135 — заморозка профиля v1 и golden/fixtures (2026-12-22)
+
+- Профиль v1 (ADR-040) и общая физика T-146 заморожены для паритета Acro: rates ACTUAL
+  7/67/0 (670 dps), PID roll 45/80/40/FF120, pitch 47/84/46/FF125, yaw 45/**20**/0/FF120
+  (yaw I=20 — санкционированное T-146 отклонение), D_MIN 30/34/0; `damp_yaw=2·ratio`,
+  roll/pitch `8·ratio` 1/с. Санкционированные отклонения и определение Level A/B — ADR-039
+  (раздел T-135) и этот ADR; `include/mt_api/*` не менялся.
+- T-134 зафиксировал дефолты приложения/сценариев для CR и BF: hover 1242 мкс, timeline
+  ARM 5200 / газ 5800, `FC_GYRO_ICM42688P` + `FC_IMU_INTERNAL`, CRSF 250 Гц/16, `tune=0`.
+- T-144/T-145 (per-device HID-калибровка/блокировка неоткалиброванного физического пульта
+  и HID hot plug/безопасное состояние) — вне профиля FC; профиль/физика/golden ими не
+  затронуты. Исключения калибровки: клавиатура, виртуальный/REPLAY, WebHID/Gamepad,
+  тестовый/синтетический ввод; одинаковые пульты без уникального serial делят запись
+  (`shared=true`).
+- Golden/replays/fixture сверены на текущем коде и актуальны **без перегенерации**:
+  `hover` `0x195ddfcff020b547`, `step` `0xd4bd77b9bbf625f1`, `hover_fc`
+  `0x3aa251d1f7b2bc05`, `hover_bf` `0x1de1f2f6b52d129d`, `free_fall`
+  `0x467187f2a9315499`, `terminal` `0x827490f4ed74694c`, `crash` `0x5e795a66d27d90e8`;
+  fixture `tests/fixtures/bf_configurator_e2e_transcript.hex` LF SHA-256
+  `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254` (обновлена в T-146
+  под yaw I=20). `run_determinism` `hover_fc`/`hover_bf` OK (4801 хеш); `det_*` PASS.
+- Компаратор CR↔BF (T-135): full 58 сценариев — 560 PASS, Level A 0 / Level B 0; fast
+  16 — 133 PASS, 0/0 в обе стороны; `flight_control_e2e` 215/0 в CR и BF; cleanroom
+  `ctest -LE slow` 66 (65 PASS + 1 SKIP), slow 4 (3 PASS + 1 SKIP); betaflight
+  `ctest -LE "slow|level"` 72 (70 PASS + 2 SKIP); `fc_sitl_bf_msp` 158/0; гейты
+  `check_deps/flags/symbols/mojibake`, `py_compile`, `git diff --check` PASS.
+- Границы: Angle/Horizon и air mode как продуктовая опция — T-136 (не реализованы/planned);
+  публичное API тюнинга профиля — пост-MVP; CI в GitHub не проверялся по указанию PO
+  (один прогон после T-144/T-145/T-135). Подробности — `docs/handoff/fc_sitl.md` (T-135),
+  `docs/perf/mt_sim.md` (T-135), `docs/perf/fc_sitl.md` (T-135).

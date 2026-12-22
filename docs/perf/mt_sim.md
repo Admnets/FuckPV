@@ -1,5 +1,14 @@
 # perf: mt_sim (Stage 2, T-004 — ZOH-вход FC, ADR-023; после T-006/ADR-024, T-010 и T-014)
 
+> **Актуальные эталоны (T-135, 2026-12-22):** раздел **T-134** в конце файла —
+> `hover_fc` `0x3aa251d1f7b2bc05` (4801 хеш), `hover_bf` `0x1de1f2f6b52d129d`;
+> `hover` `0x195ddfcff020b547`, `step` `0xd4bd77b9bbf625f1`, `free_fall`
+> `0x467187f2a9315499`, `terminal` `0x827490f4ed74694c`, `crash` `0x5e795a66d27d90e8`.
+> Разделы T-004/T-010/T-014/T-016/T-092/T-127/T-128/T-130/T-131/T-133/T-146 ниже —
+> исторические срезы на дату задачи (в т.ч. хеши `0x848083…`, `0xe722f9…`,
+> `0xfc2df4…`, `0x56cdab…` и метрики `T_HOVER=1256`/ARM 2600 не являются текущими).
+> Процедура перегенерации golden — ниже и в `docs/handoff/fc_sitl.md` (T-135).
+
 **Дата:** 2026-12-15 (замеры), обновлено 2026-12-16 (T-010 — новый `fc_state_hash`;
 T-014 — сценарий `hover_bf` на Betaflight).
 **Окружение:** Windows 10 x64, GCC 16.2.0 `-O2` + strict-FP (`mt_deterministic`);
@@ -50,10 +59,11 @@ x86_64 CMake).
   просадки батареи (rate-режим без altitude hold, подъём/дрейф допустим);
 - полёт управляемый: крашей/respawn нет, углы/угловые скорости не расходятся
   (наклон 4,2° к концу 60 с, `max|ω|=0,129 рад/с`), NaN нет;
-- финальный хеш `hover_fc` = **`0x84808355567409fc`** (T-010, после включения `arm_lock`/
+- *Историческое (T-010):* финальный хеш `hover_fc` = **`0x84808355567409fc`** (T-010, после включения `arm_lock`/
   `was_armed` и общего префикса `fc_state_hash`; прежний `0x9b70b5bed256498a`); реплей
   `hover_fc.mtreplay` 38 528 Б (SHA-256 `9ba31a19517627a13cb8dcd69516b63950fcf8e9d9bc4a183d88ffe0be7ff658`),
-  golden 4801 строка.
+  golden 4801 строка. *Актуально (T-134/T-135): `0x3aa251d1f7b2bc05`, replay SHA-256
+  `B5F87A34…E41C`, hashes `1320c31e…e04` (LF); см. раздел T-134.*
 
 **Методика:** один тик — RC-ZOH (`fc_set_rc`) → `cp_step` с `cp_esc_input` из
 `fc_out.dshot` предыдущего тика → `fc_sensors` из свежего `cp_state` → `fc_step` ровно
@@ -80,10 +90,11 @@ T-015, профиль High 8k/8k, OSD/BB off, CRSF 16ch):**
   `vbat_min=24.382 В`, `vbat=24.717 В`, `ibat_max=56.520 А`, `ibat=4.283 А`, `soc=0.9431`;
   `contact_flags=0`, `nan_count=0`; горизонтальный дрейф (rate-режим без удержания позиции) —
   штатное поведение сценария.
-- Финальный хеш `hover_bf` = **`0xe722f95daebc40a8`**; реплей `hover_bf.mtreplay` 38 528 Б
+- *Историческое (T-014):* Финальный хеш `hover_bf` = **`0xe722f95daebc40a8`**; реплей `hover_bf.mtreplay` 38 528 Б
   (SHA-256 `dc21ee650be0e51464770be19ae9b05ea0d22886473e499c18aa934711ae6deb`), golden 4801
   строка (SHA-256 `6920562be77d297608e523070386bc9da919ae3be4db9d632b4181712b2b360b`);
-  3 повторных прогона бит-в-бит совпадают.
+  3 повторных прогона бит-в-бит совпадают. *Актуально (T-146/T-134/T-135):
+  `0x1de1f2f6b52d129d`, replay SHA-256 `22ee2aa1…5d4c`, hashes `976220e1…1f8` (LF).*
 - Перф: `cp_step+fc_step` 3,244–3,260 мкс/тик (запас ~26× к суммарному бюджету 85 мкс),
   время полного 60-с прогона 1,588–1,618 с wall; замер — временный харнесс
   (`clock()/CLOCKS_PER_SEC`, тот же цикл, без хеширования/I/O) и `mt_sim --replay`.
@@ -214,3 +225,25 @@ boot-фазы). 1242 выбран по 60-с прогону при реалис�
   y∈[-23.20; 9.20], vy∈[-7.14; 1.51], motor_cmd∈[0; 0.2622], nan=0, respawn=0;
   `hover_bf` финал y=-7.84 м, vy=-0.82 м/с, y∈[-24.0; 4.86], vy∈[-7.12; 1.39],
   motor_cmd∈[0; 0.3249], nan=0, respawn=0.
+
+## T-135 (2026-12-22): сверка golden после T-146/T-134/T-144/T-145 — без перегенерации
+
+Все golden/replays/fixture сверены на текущем коде `task/T-135-parity-freeze`:
+перегенерация не требовалась, `det_*` PASS на текущих эталонах. Актуальные финальные
+хеши (полные SHA-256 — `docs/handoff/fc_sitl.md`, T-135):
+- `hover` `0x195ddfcff020b547` (801 хеш), `step` `0xd4bd77b9bbf625f1` (321),
+  `hover_fc` `0x3aa251d1f7b2bc05` (4801), `hover_bf` `0x1de1f2f6b52d129d` (4801),
+  `free_fall` `0x467187f2a9315499` (81), `terminal` `0x827490f4ed74694c` (961),
+  `crash` `0x5e795a66d27d90e8` (121);
+- fixture `tests/fixtures/bf_configurator_e2e_transcript.hex` — LF SHA-256
+  `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254`, `fc_sitl_bf_msp`
+  158/0, повторная `--emit`-эмиссия побайтово совпадает после нормализации CRLF.
+- `run_determinism.py`: `hover_fc` (cleanroom `mt_sim`) и `hover_bf` (betaflight
+  `mt_sim`) → OK (4801 хеш); `det_hover`, `det_step`, `det_hover_fc`, `det_hover_bf`,
+  `det_free_fall`, `det_terminal`, `det_crash` PASS.
+- Компаратор CR↔BF: full 58 сценариев — 560 PASS, Level A 0 / Level B 0; fast 16 —
+  133 PASS, 0/0 (обе стороны); `flight_control_e2e` 215/0 в CR и BF; cleanroom
+  `ctest -LE slow` 66 (65 PASS + 1 SKIP), slow 4 (3 PASS + 1 SKIP); betaflight
+  `ctest -LE "slow|level"` 72 (70 PASS + 2 SKIP); гейты `check_deps/flags/symbols/
+  mojibake`, `py_compile`, `git diff --check` PASS. CI в GitHub не проверялся по
+  указанию PO (один прогон после T-144/T-145/T-135).

@@ -1,7 +1,19 @@
 # handoff: mt_sim / .mtreplay (Stage 1–2)
 
-**Состояние (T-004, ADR-023, после merge T-006/ADR-024; актуализировано T-010/A-003;
-дополнено T-014 — desktop Betaflight сценарий `hover_bf` 60 с, см. раздел ниже):**
+> **Актуальное состояние (T-135, 2026-12-22):** нижние разделы — исторические срезы
+> T-004/T-010/T-014/T-066/T-092/T-126/T-134; актуальные дефолты и эталоны — в разделе
+> **T-134** и **T-135** в конце файла. Единый конфиг сценариев `hover_fc`/`hover_bf`:
+> `mt_sim_fc_default_config` (High 8k/8k, `FC_GYRO_ICM42688P` + `FC_IMU_INTERNAL`,
+> CRSF 250 Гц/16, `tune=0`, T-134), газ `MT_SIM_FC_HOVER_THROTTLE_US=1242`, таймлайн
+> `MT_SIM_FC_SCEN_ARM_TICKS=5200` / `_THROTTLE_TICKS=5800`. Актуальные финальные хеши:
+> `hover` `0x195ddfcff020b547`, `step` `0xd4bd77b9bbf625f1`, `hover_fc`
+> `0x3aa251d1f7b2bc05`, `hover_bf` `0x1de1f2f6b52d129d`, `free_fall`
+> `0x467187f2a9315499`, `terminal` `0x827490f4ed74694c`, `crash` `0x5e795a66d27d90e8`;
+> fixture `tests/fixtures/bf_configurator_e2e_transcript.hex` (LF SHA-256
+> `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254`). В T-135 сверка
+> показала, что перегенерация golden/replays/fixture не требуется.
+
+**Состояние (историческое, T-004/T-010/T-014; актуальное — выше и разделы T-134/T-135):**
 - `src/app/mt_replay.c/.h` — `.mtreplay` v2 writer/reader (заголовок 96 Б, сэмплы 48 Б Q15,
   hash-манифест, трейлер 16 Б, CRC-32C заголовка/файла, чтение v1); формат не изменялся.
 - `src/app/mt_sim_main.c` — CLI `--headless --replay <f> [--ticks N] [--hash-every K] [--out file]
@@ -55,7 +67,8 @@
   и ctest `det_hover_fc` регистрируются только при `MT_FC_BACKEND=cleanroom`
   (`MT_FC_BACKEND_CLEANROOM`); сценарий `hover_bf` и ctest `det_hover_bf` — только при
   `MT_FC_BACKEND=betaflight` (`MT_FC_BACKEND_BETAFLIGHT=1`).
-- **Артефакты (перегенерированы в T-010 после изменения `fc_state_hash`):**
+- **Артефакты (историческое, T-010 после изменения `fc_state_hash`; актуальные значения —
+  раздел T-134/T-135 в конце):**
   `tests/replays/hover_fc.mtreplay` (38 528 Б, манифест 4801 хеш),
   `tests/determinism/golden/hover_fc.hashes` (4801 строка, meta
   scenario=hover_fc/hash_every=100/ticks=480000, platform=windows-gcc-local),
@@ -63,7 +76,9 @@
   **`9ba31a19517627a13cb8dcd69516b63950fcf8e9d9bc4a183d88ffe0be7ff658`** (был `12ac0122…`);
   повторная генерация/прогон бит-в-бит совпадают. Сгенерированы после T-006/ADR-024 и
   расширения cleanroom `fc_state_hash` в T-010/A-003 (`arm_lock`, `was_armed`, общий префикс
-  с betaflight-бэкендом); физические метрики полёта не изменились.
+  с betaflight-бэкендом); физические метрики полёта не изменились. *Актуально (T-134):
+  `hover_fc` `0x3aa251d1f7b2bc05`, replay SHA-256 `B5F87A34…E41C`, hashes `1320c31e…e04`
+  (LF); `hover_bf` `0x1de1f2f6b52d129d`, replay `22ee2aa1…5d4c`, hashes `976220e1…1f8`.*
 - `src/app/mt_default_desc.c/.h`, `mt_preset.c/.h` — без изменений в T-004 (взяты из main
   после T-006); сценарий `hover_fc` использует тот же пресет (default 5" или
   `--preset`/`--preset-name`).
@@ -246,3 +261,30 @@ replay-прогона байт-идентичны; `run_determinism.py --scenari
   `701F4DA843C45C8B525373A7C46904898F9EE79D8E82E5D50E7DF27246355A58`;
   `hover_bf` бит-в-бит совпал с T-146 (`0x1de1f2f6b52d129d`).
   `det_hover_fc`/`det_hover_bf` PASS; WASM `det_hover_fc` OK (4801 хеш).
+
+---
+
+## T-135 (2026-12-22): фиксация golden/fixtures для `mt_sim` — перегенерация не требовалась
+
+- На текущем коде `task/T-135-parity-freeze` (T-146/T-134/T-144/T-145) все эталоны
+  `mt_sim` актуальны: `det_hover` (`0x195ddfcff020b547`), `det_step`
+  (`0xd4bd77b9bbf625f1`), `det_hover_fc` (`0x3aa251d1f7b2bc05`), `det_hover_bf`
+  (`0x1de1f2f6b52d129d`), `det_free_fall` `0x467187f2a9315499`, `det_terminal`
+  `0x827490f4ed74694c`, `det_crash` `0x5e795a66d27d90e8` — PASS без перегенерации.
+- `run_determinism.py` для `hover_fc` (cleanroom `mt_sim`, 4801 хеш) и `hover_bf`
+  (betaflight `mt_sim`, 4801 хеш) → OK; `hover_fc.mtreplay`/`hover_bf.mtreplay` —
+  текущие SHA-256 `b5f87a34…e41c` / `22ee2aa1…5d4c` (38 528 Б каждый).
+- `tests/fixtures/bf_configurator_e2e_transcript.hex` (LF SHA-256
+  `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254`) соответствует
+  текущему коду: `fc_sitl_bf_msp` — 158/0, повторная `--emit`-эмиссия совпадает
+  побайтово после нормализации CRLF (в рабочей копии с CRLF 5332 Б, LF-блоб 5251 Б).
+- Актуальные дефолты сценариев — T-134: `MT_SIM_FC_HOVER_THROTTLE_US=1242`, таймлайн
+  `MT_SIM_FC_SCEN_ARM_TICKS=5200` / `MT_SIM_FC_SCEN_THROTTLE_TICKS=5800`, общий
+  `mt_sim_fc_default_config` (ICM42688P + `FC_IMU_INTERNAL`, `tune=0`). Процедура
+  будущей перегенерации не менялась (`docs/perf/mt_sim.md`: двойная генерация + 3 replay).
+- Гейты T-135: cleanroom `ctest -LE slow` 66 (65 PASS + 1 SKIP), slow 4 (3 PASS +
+  1 SKIP), betaflight `ctest -LE "slow|level"` 72 (70 PASS + 2 SKIP), компаратор CR↔BF
+  full 560 PASS (Level A 0 / Level B 0), fast 133 PASS (0/0) в обе стороны,
+  `check_deps` (14), `check_flags` (32 CR / 141 BF), `check_symbols` (9/77 723 CR,
+  10/146 249 BF), `check_mojibake` (706), `py_compile`, `git diff --check` — PASS.
+  CI в GitHub не проверялся по указанию PO (один прогон после T-144/T-145/T-135).

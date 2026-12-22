@@ -1,6 +1,15 @@
 # handoff: mt_app — Stage 4: сценарий, UI/HID/OSD, настройки (T-076, ADR-037)
 
-**Состояние (T-076):** `mt_app` интегрирует `ui_layer` v2 (`src/ui`) и
+> **Актуальное состояние (T-135, 2026-12-22):** разделы ниже — исторические срезы по
+> задачам; итоговые дефолты и поведение приложения: профиль ADR-040 (`tune=0`, единый газ
+> `MT_SIM_FC_HOVER_THROTTLE_US=1242`, таймлайн ARM 5200 / газ 5800, `FC_GYRO_ICM42688P` +
+> `FC_IMU_INTERNAL` — T-134), калибровка HID по устройствам с блокировкой
+> неоткалиброванного пульта (T-144), HID hot plug и безопасное состояние (T-145).
+> Golden/fixture в T-135 не перегенерировались (`hover_fc` `0x3aa251d1f7b2bc05`,
+> `hover_bf` `0x1de1f2f6b52d129d`; см. `docs/handoff/fc_sitl.md`, раздел T-135).
+> `docs/STATUS.md` и `docs/ORCHESTRATOR_LOG.md` обновляет оркестратор.
+
+**Состояние (T-076, историческое):** `mt_app` интегрирует `ui_layer` v2 (`src/ui`) и
 `platform_hid` в видимом окне SDL3/GL и в headless. Сценарий Stage 4:
 MAIN → LEVELS → пресет → уровень → FLIGHT (UI+OSD+стики+темпы) → PAUSE/модалка
 → выход/возврат; ввод клавиш/указателя SDL3 → `ui_input_frame` → `ui_requests`
@@ -722,7 +731,8 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   `(us−1000)/1000` заменён на BF-карту `0.070 + 0.930*(us−1050)/950` (idle 0.070 вместо 0.05).
   Демо-значение `T_HOVER` в `mt_app` по-прежнему 1256/1242 мкс и остаётся валидным как
   «restart/hover»; точная настройка газа и подсказок — T-134/T-129 (выполнено в T-134:
-  единый `MT_SIM_FC_HOVER_THROTTLE_US=1234`; подсказки/калибровка — T-144).
+  единый `MT_SIM_FC_HOVER_THROTTLE_US=1242`; 1234/1235 мкс — результат hover-hold parity
+  `test_flight_control_parity`, не дефолт приложения; подсказки/калибровка — T-144).
 - `mt_app_e2e` и `mt_app_smoke` в обеих сборках прошли без изменений (cleanroom 53 теста,
   betaflight в headless-конфигурации); OSD cleanroom продолжает показывать процент стика
   0..100%, как Betaflight (проверки `THR 0%`/`THR 50%` в `fc_sitl_unit` сохранены).
@@ -1051,3 +1061,24 @@ mt_app [--level <file.mtlvl>] [--preset <file|3|5|7>]
   пульта не проверялись.
 - **Границы:** `include/mt_api/*`, `research/`, `docs/STATUS.md`,
   `docs/ORCHESTRATOR_LOG.md` не менялись; ADR не требовался.
+
+### T-135 (2026-12-22): фиксация паритета, golden/fixtures и документация
+
+- Код приложения, HID и UI в T-135 не менялся; изменения — только документация
+  (`docs/handoff/fc_sitl.md`, `docs/handoff/mt_app.md`, `docs/perf/fc_sitl.md`,
+  `docs/perf/mt_sim.md`, `docs/handoff/mt_sim.md`, ADR-039, ADR-040).
+- Проверено, что T-144 (per-device `settings_calibration.json` v2, блокировка
+  неоткалиброванного физического пульта, исключения клавиатура/virtual/REPLAY/WebHID/
+  Gamepad/тест) и T-145 (hot plug attach/detach/reconnect, безопасный RC при отключении,
+  подхват калибровки по ключу T-144) не затронули профиль FC и golden/хеши: `hover_fc`
+  `0x3aa251d1f7b2bc05`, `hover_bf` `0x1de1f2f6b52d129d`, fixture
+  `tests/fixtures/bf_configurator_e2e_transcript.hex` (LF SHA-256
+  `67073ac319d098adc90445bca75f48507c38881522abe776fa30dc7df5009254`) — без
+  перегенерации; `mt_app_e2e`/`mt_app_smoke` PASS в cleanroom (SDL) и betaflight
+  (headless) сборках.
+- Локальные гейты T-135: cleanroom `ctest -LE slow` 66 (65 PASS + 1 SKIP), slow 4
+  (3 PASS + 1 SKIP), betaflight `ctest -LE "slow|level"` 72 (70 PASS + 2 SKIP),
+  компаратор CR↔BF full 560 PASS (Level A 0 / Level B 0) / fast 133 PASS (0/0),
+  `check_deps` (14), `check_flags` (32/141), `check_symbols` (9/77 723 и 10/146 249),
+  `check_mojibake` (706), `py_compile`, `git diff --check` — PASS. CI в GitHub не
+  проверялся по указанию PO (один прогон после T-144/T-145/T-135).
