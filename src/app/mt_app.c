@@ -668,6 +668,25 @@ static void app_bf_poll_info(app_ctx *ctx) {
 #endif
 }
 
+/* T-148/T-147: в меню/фоне, когда sim_step_tick/fc_step не идут (загрузка,
+ * пауза, MAIN/LEVELS/SETTINGS/OSD-меню и т.п.), обслуживаем только служебный
+ * MSP-запрос UI (PID/рейты для вкладки «Дрон/VTX») через fc_msp_service():
+ * без полётного тика, HID, физики и рендера сцены. */
+static void app_bf_service_ui_msp(app_ctx *ctx) {
+#ifdef MT_FC_BACKEND_BETAFLIGHT
+    if (!ctx || !ctx->sim.fc || !ctx->bf_msp_requested)
+        return;
+    if (ctx->bf_have_pid && ctx->bf_have_rates)
+        return;
+    if (ctx->bf_bridge && app_bf_bridge_is_running(ctx->bf_bridge))
+        return;
+    if (fc_msp_service(ctx->sim.fc))
+        ctx->sim.fcout.status_flags |= FC_STATUS_REBOOT_REQUIRED;
+#else
+    (void)ctx;
+#endif
+}
+
 #ifdef MT_FC_BACKEND_BETAFLIGHT
 /* T-147: NVM BF Configurator в workspace — settings_bf_nvm.bin рядом с
  * settings_ui.json (атомарная запись .tmp -> rename). Отключается вместе с
@@ -4115,10 +4134,12 @@ static int app_process_frame(app_ctx *ctx, int frame_no, int width, int height, 
     }
     /* T-147: активный тик FC обслуживает MSP внутри fc_step; при паузе/
      * неактивном/свёрнутом окне дрейним VCP-мост фоново. */
-    if (sim_running && steps > 0u && ctx->sim.world && ctx->sim.fc)
+    if (sim_running && steps > 0u && ctx->sim.world && ctx->sim.fc) {
         app_bf_bridge_poll(ctx);
-    else
+    } else {
         app_bg_service(ctx, 4);
+        app_bf_service_ui_msp(ctx);
+    }
     app_bf_poll_info(ctx);
     if (g_cpu_prof.enabled) {
         pt = mt_app_now_ns();
@@ -4982,6 +5003,7 @@ int main(int argc, char **argv) {
                     /* T-147: свёрнутое окно — кадр не строится, но мост/FC
                      * обслуживаются фоново (как в оконном цикле). */
                     app_bg_service(&ctx, 8);
+                    app_bf_service_ui_msp(&ctx);
                     mt_app_sleep_ms(10u);
                     executed++;
                     if (ctx.quit_requested)
@@ -5238,6 +5260,7 @@ int main(int argc, char **argv) {
             if (minimized || ctx.sim_minimized) {
                 /* T-147: в свёрнутом окне продолжаем обслуживать мост и FC. */
                 app_bg_service(&ctx, 8);
+                app_bf_service_ui_msp(&ctx);
                 mt_app_sleep_ms(10u);
                 continue;
             }
