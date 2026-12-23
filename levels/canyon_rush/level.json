@@ -147,12 +147,12 @@
       "material": {
         "id": "mat://shared/terrain_ground",
         "variant": "vertexlit",
-        "diffuse": "tex://shared/terrain_atlas.mttex",
+        "diffuse": "tex://shared/canyon_ground.mttex",
         "detail": "tex://shared/detail_noise.mttex",
         "tint": [
-          0.9,
-          0.56,
-          0.4,
+          1.0,
+          0.92,
+          0.86,
           1.0
         ],
         "uv_scale": [
