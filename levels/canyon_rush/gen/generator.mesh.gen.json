@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "generator",
+  "id": "levels/canyon_rush/meshes/generator",
+  "seed": 19145,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "length_m": 1.6,
+    "width_m": 0.9,
+    "height_m": 0.8
+  }
+}

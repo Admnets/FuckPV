@@ -1,0 +1,29 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "building",
+  "id": "levels/canyon_rush/meshes/ruin_shed",
+  "seed": 19113,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      4.0,
+      4.0,
+      3.0
+    ],
+    "module_m": 2.0,
+    "wall_thickness_m": 0.3,
+    "roof": "flat",
+    "roof_thickness_m": 0.25,
+    "tile_m": 2.0,
+    "openings": [
+      {
+        "side": "s",
+        "kind": "door",
+        "offset_m": 0.0,
+        "width_m": 1.4,
+        "height_m": 2.0
+      }
+    ]
+  }
+}

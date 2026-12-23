@@ -1,0 +1,30 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "gate",
+  "id": "levels/canyon_rush/meshes/gate_hoop_3",
+  "seed": 19104,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "shape": "hoop",
+    "inner_size": {
+      "width_m": 3.0,
+      "height_m": 3.0
+    },
+    "frame": {
+      "thickness_m": 0.14,
+      "depth_m": 0.35
+    },
+    "feet": "poles",
+    "pole": {
+      "length_m": 1.4,
+      "radius_m": 0.06,
+      "sides": 6
+    },
+    "hoop_segments": 16,
+    "banner": false,
+    "number_plate": false,
+    "arrow": false,
+    "lights": false
+  }
+}

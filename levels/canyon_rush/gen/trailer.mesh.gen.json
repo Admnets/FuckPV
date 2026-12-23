@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "trailer",
+  "id": "levels/canyon_rush/meshes/trailer",
+  "seed": 19146,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "length_m": 3.2,
+    "width_m": 1.6,
+    "height_m": 1.3
+  }
+}

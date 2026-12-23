@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "metal_corrugated_rust",
+  "id": "shared/metal_corrugated_rust",
+  "seed": 19005,
+  "w": 512,
+  "h": 512,
+  "format": "dxt1",
+  "tileable": true,
+  "mips": true,
+  "params": {}
+}

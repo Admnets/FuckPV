@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "barrel",
+  "id": "levels/canyon_rush/meshes/barrel",
+  "seed": 19141,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 0.3,
+    "height_m": 0.9,
+    "sides": 8
+  }
+}

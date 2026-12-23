@@ -1,0 +1,25 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "gate",
+  "id": "levels/canyon_rush/meshes/gate_arch_6",
+  "seed": 19103,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "shape": "arch",
+    "inner_size": {
+      "width_m": 6.0,
+      "height_m": 4.5
+    },
+    "frame": {
+      "thickness_m": 0.18,
+      "depth_m": 0.45
+    },
+    "feet": "none",
+    "arc_segments": 10,
+    "banner": false,
+    "number_plate": false,
+    "arrow": false,
+    "lights": false
+  }
+}

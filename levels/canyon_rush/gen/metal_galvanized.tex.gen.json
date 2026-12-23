@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "metal_galvanized",
+  "id": "shared/metal_galvanized",
+  "seed": 19004,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "tileable": true,
+  "mips": true,
+  "params": {}
+}

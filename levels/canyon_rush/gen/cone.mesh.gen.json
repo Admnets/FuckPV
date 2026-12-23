@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "cone",
+  "id": "levels/canyon_rush/meshes/cone",
+  "seed": 19143,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 0.18,
+    "height_m": 0.6,
+    "sides": 8
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "box",
+  "id": "levels/canyon_rush/meshes/platform_wood_6x0_4x3",
+  "seed": 19150,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      6.0,
+      0.4,
+      3.0
+    ],
+    "anchor": "bottom",
+    "tile_m": 2.0
+  }
+}

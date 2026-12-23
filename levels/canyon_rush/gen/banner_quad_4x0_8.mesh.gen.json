@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "quad",
+  "id": "levels/canyon_rush/meshes/banner_quad_4x0_8",
+  "seed": 19105,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      4.0,
+      0.8
+    ],
+    "axis": "xy",
+    "two_sided": true
+  }
+}

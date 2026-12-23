@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "fence",
+  "id": "levels/canyon_rush/meshes/fence_paddock_8x6",
+  "seed": 19160,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 8.0,
+    "depth_m": 6.0,
+    "height_m": 1.6,
+    "section_m": 2.0,
+    "post_size_m": 0.14,
+    "tile_m": 2.0
+  }
+}

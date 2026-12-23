@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "pallet",
+  "id": "levels/canyon_rush/meshes/pallet",
+  "seed": 19142,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 1.2,
+    "depth_m": 0.8,
+    "height_m": 0.15
+  }
+}

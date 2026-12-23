@@ -1,0 +1,15 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "crate",
+  "id": "levels/canyon_rush/meshes/crate",
+  "seed": 19140,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "size_m": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  }
+}

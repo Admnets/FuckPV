@@ -1,0 +1,21 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "scaffold",
+  "id": "levels/canyon_rush/meshes/scaffold_tower",
+  "seed": 19120,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 4.0,
+    "length_m": 4.0,
+    "height_m": 8.0,
+    "bay_m": 2.0,
+    "sides": 6,
+    "pole_radius_m": 0.06,
+    "decks": [
+      2.5,
+      5.0,
+      8.0
+    ]
+  }
+}

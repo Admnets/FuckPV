@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "banner_start",
+  "id": "shared/banner_start",
+  "seed": 19007,
+  "w": 512,
+  "h": 128,
+  "format": "rgba8",
+  "tileable": false,
+  "mips": true,
+  "params": {}
+}

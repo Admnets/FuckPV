@@ -1,0 +1,12 @@
+{
+  "schema": "mt_texgen-1.0",
+  "type": "wood_planks_old",
+  "id": "shared/wood_planks_old",
+  "seed": 19003,
+  "w": 256,
+  "h": 256,
+  "format": "dxt1",
+  "tileable": true,
+  "mips": true,
+  "params": {}
+}

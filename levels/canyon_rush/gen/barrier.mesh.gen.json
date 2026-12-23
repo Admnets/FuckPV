@@ -1,0 +1,13 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "barrier",
+  "id": "levels/canyon_rush/meshes/barrier",
+  "seed": 19144,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 1.5,
+    "height_m": 0.8,
+    "depth_m": 0.3
+  }
+}

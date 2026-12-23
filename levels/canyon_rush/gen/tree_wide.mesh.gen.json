@@ -1,0 +1,15 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "tree",
+  "id": "levels/canyon_rush/meshes/tree_wide",
+  "seed": 19171,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "trunk_radius_m": 0.2,
+    "trunk_height_m": 2.8,
+    "canopy_radius_m": 2.6,
+    "blobs": 4,
+    "sides": 6
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "bush",
+  "id": "levels/canyon_rush/meshes/bush_big",
+  "seed": 19172,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 1.1,
+    "blobs": 4
+  }
+}
