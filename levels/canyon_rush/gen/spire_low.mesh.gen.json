@@ -1,0 +1,16 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "silo",
+  "id": "levels/canyon_rush/meshes/spire_low",
+  "seed": 18502,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "radius_m": 2.4,
+    "height_m": 4.5,
+    "sides": 8,
+    "platform_y_m": 2.8,
+    "ladder": false,
+    "tile_m": 3.0
+  }
+}

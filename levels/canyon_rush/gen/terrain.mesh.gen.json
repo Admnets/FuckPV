@@ -2,115 +2,248 @@
   "schema": "mt_meshgen-1.0",
   "type": "terrain",
   "id": "levels/canyon_rush/meshes/terrain",
-  "seed": 20261222,
+  "seed": 20261224,
   "vertex_format": "world",
   "lod": 1,
   "params": {
     "origin_m": [
-      -100.0,
-      -100.0
+      -160.0,
+      -160.0
     ],
     "size_m": [
-      200.0,
-      200.0
+      320.0,
+      320.0
     ],
     "base_y_m": 0.0,
-    "amp_m": 30.0,
-    "feature_m": 62.0,
-    "freq": 3.1,
+    "amp_m": 14.0,
+    "feature_m": 85.0,
+    "freq": 2.6,
     "octaves": 4,
-    "gain": 0.55,
-    "ridged_mix": 0.62,
+    "gain": 0.5,
+    "ridged_mix": 0.35,
     "flatten": [
       {
-        "cx_m": -84.0,
+        "cx_m": -140.0,
+        "cz_m": -10.0,
+        "radius_m": 20.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -122.0,
+        "cz_m": 22.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -104.0,
+        "cz_m": 42.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -82.0,
         "cz_m": 30.0,
-        "radius_m": 15.0,
-        "blend_m": 9.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
         "cx_m": -64.0,
-        "cz_m": 22.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cz_m": 4.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": -46.0,
-        "cz_m": 30.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -44.0,
+        "cz_m": -22.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": -32.0,
-        "cz_m": 12.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -20.0,
+        "cz_m": -32.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": -14.0,
-        "cz_m": -2.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": 4.0,
+        "cz_m": -12.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 20.0,
+        "cz_m": 16.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 42.0,
+        "cz_m": 34.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 68.0,
+        "cz_m": 20.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 82.0,
+        "cz_m": -8.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 104.0,
+        "cz_m": -34.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 128.0,
+        "cz_m": -28.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 142.0,
+        "cz_m": 2.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 132.0,
+        "cz_m": 32.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 108.0,
+        "cz_m": 52.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 82.0,
+        "cz_m": 68.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 52.0,
+        "cz_m": 54.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 32.0,
+        "cz_m": 76.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
         "cx_m": 6.0,
-        "cz_m": -12.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cz_m": 96.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": 22.0,
-        "cz_m": 2.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -24.0,
+        "cz_m": 82.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": 36.0,
-        "cz_m": 20.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -50.0,
+        "cz_m": 64.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": 54.0,
-        "cz_m": 18.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -76.0,
+        "cz_m": 82.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": 66.0,
-        "cz_m": -2.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -104.0,
+        "cz_m": 66.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": 78.0,
-        "cz_m": -18.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -128.0,
+        "cz_m": 42.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
         "target_y_m": 0.0
       },
       {
-        "cx_m": 92.0,
-        "cz_m": -6.0,
-        "radius_m": 10.0,
-        "blend_m": 9.0,
+        "cx_m": -144.0,
+        "cz_m": 16.0,
+        "radius_m": 16.0,
+        "blend_m": 12.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -70.0,
+        "cz_m": -75.0,
+        "radius_m": 26.0,
+        "blend_m": 14.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 55.0,
+        "cz_m": -78.0,
+        "radius_m": 26.0,
+        "blend_m": 14.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": 96.0,
+        "cz_m": 88.0,
+        "radius_m": 24.0,
+        "blend_m": 14.0,
+        "target_y_m": 0.0
+      },
+      {
+        "cx_m": -30.0,
+        "cz_m": 112.0,
+        "radius_m": 24.0,
+        "blend_m": 14.0,
         "target_y_m": 0.0
       }
     ],
     "cells": [
-      96,
-      96
+      128,
+      128
     ],
-    "tile_m": 12.0
+    "tile_m": 16.0
   }
 }

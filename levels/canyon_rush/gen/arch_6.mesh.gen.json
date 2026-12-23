@@ -1,0 +1,26 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "arch_portal",
+  "id": "levels/canyon_rush/meshes/arch_6",
+  "seed": 18105,
+  "vertex_format": "world",
+  "lod": 1,
+  "params": {
+    "width_m": 18.0,
+    "height_m": 11.0,
+    "depth_m": 5.0,
+    "opening_width_m": 10.0,
+    "opening_height_m": 7.5,
+    "trim_height_m": 0.6,
+    "buttress_m": 1.0,
+    "tile_m": 3.0
+  },
+  "placement": {
+    "position_m": [
+      52.0,
+      0.0,
+      54.0
+    ],
+    "yaw_deg": -80.91
+  }
+}

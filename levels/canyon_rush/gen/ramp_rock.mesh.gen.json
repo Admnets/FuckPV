@@ -1,0 +1,15 @@
+{
+  "schema": "mt_meshgen-1.0",
+  "type": "ramp",
+  "id": "levels/canyon_rush/meshes/ramp_rock",
+  "seed": 18510,
+  "vertex_format": "prop",
+  "lod": 1,
+  "params": {
+    "width_m": 6.0,
+    "length_m": 10.0,
+    "height_m": 2.5,
+    "rails": false,
+    "tile_m": 4.0
+  }
+}

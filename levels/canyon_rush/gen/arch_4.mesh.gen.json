@@ -6,21 +6,21 @@
   "vertex_format": "world",
   "lod": 1,
   "params": {
-    "width_m": 15.5,
-    "height_m": 9.2,
-    "depth_m": 4.2,
-    "opening_width_m": 8.2,
-    "opening_height_m": 6.2,
+    "width_m": 17.0,
+    "height_m": 10.5,
+    "depth_m": 4.8,
+    "opening_width_m": 9.4,
+    "opening_height_m": 7.2,
     "trim_height_m": 0.6,
     "buttress_m": 1.0,
     "tile_m": 3.0
   },
   "placement": {
     "position_m": [
-      78.0,
+      82.0,
       0.0,
-      -18.0
+      -8.0
     ],
-    "yaw_deg": 98.746
+    "yaw_deg": 146.31
   }
 }
